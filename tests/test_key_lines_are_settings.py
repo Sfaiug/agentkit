@@ -2,7 +2,7 @@
 
 Set, lower or higher than ak's default, `executor_lines` is what a task's first review takes and
 what its executor's done is held to, and `orchestrator_lines` is the most a seat's own pull request
-adds.  Unset, they read 300 and 50.  Black-box: the program `AK_BIN` names runs from outside
+adds.  test_key_size_gate.py has both unset.  Black-box: the program `AK_BIN` names runs from outside
 through tests/fixtures/akbin.py, on a project from gitrig.py, a config from akconfig.py, a task
 from taskfile.py, scripted harnesses from fakeadapter.py, the seat of akseat.py and the GitHub
 of fakegh.py; this test fails against `/bin/false`.
@@ -21,9 +21,6 @@ from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
 TAIL = "(generated files aside; deletions never count): a first review takes at most"
-# `false` fails on the change and on its base alike: a proof only a dispute answers.
-FINDING = {"final": "Found one.", "hand_in": [
-    ["finding", "retry.txt:1", "fake defect", "it matters", "--run", "false"], ["done"]]}
 
 
 def rows(count):
@@ -36,17 +33,14 @@ def build(lines):
             "final": "## Summary\nwrote it", "hand_in": [["done"]]}
 
 
-# title: (config.toml's settings, the executor's turns then the fixer's, the reviewer's)
+# title: (config.toml's settings, the executor's turns, the reviewer's)
 TASKS = {
     "Cut to 120": ({"executor_lines": 120}, [build(150)], ["pass"]),
-    "Left at 300": ({}, [build(301)], ["pass"]),
-    "Raised to 500": ({"executor_lines": 500}, [build(350), "dispute"], [FINDING, "concede"]),
+    "Raised to 500": ({"executor_lines": 500}, [build(350)], ["pass"]),
 }
 # branch: (config.toml's settings, the lines its pull request adds)
 PULLS = {
     "cut-to-20": ({"orchestrator_lines": 20}, 25),
-    "left-at-50": ({}, 51),
-    "raised-to-100": ({"orchestrator_lines": 100}, 60),
     "raised-to-500": ({"orchestrator_lines": 500}, 400),
 }
 
@@ -96,14 +90,11 @@ class TaskChange(unittest.TestCase):
     def test_a_lower_setting_blocks_a_change_under_ak_s_default_and_the_executor_is_told(self):
         self.blocked("Cut to 120", 150, 120)
 
-    def test_no_setting_reads_300(self):
-        self.blocked("Left at 300", 301, 300)
-
     def test_a_higher_setting_takes_the_executor_s_done_over_ak_s_default_and_reviews_it(self):
         done, state, turns, reviewed = self.runs["Raised to 500"]
         self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertEqual((state["verdict"], reviewed), ("PASS", 2))
-        self.assertEqual([turn["role"] for turn in turns], ["executor", "fixer"])
+        self.assertEqual((state["verdict"], reviewed), ("PASS", 1))
+        self.assertEqual([turn["role"] for turn in turns], ["executor"])
         self.assertEqual(turns[0]["hand_ins"][0]["code"], 0, turns[0]["hand_ins"])
 
 
@@ -113,7 +104,7 @@ class SeatPullRequest(unittest.TestCase):
     def setUpClass(cls):
         prepared(cls)
         gh = GitHub(cls.home)
-        Seat(cls.home, "acme", model="opus", cwd=cls.rig.path, alive=False, planned=True)
+        Seat(cls.home, "acme", model="opus", cwd=cls.rig.path, asleep=True, planned=True)
         cls.pulls = {}
         for branch, (settings, lines) in PULLS.items():
             akconfig.write(cls.home, ["opus", "astra"], settings=settings)
@@ -135,15 +126,10 @@ class SeatPullRequest(unittest.TestCase):
     def test_a_lower_setting_refuses_a_pull_request_under_ak_s_default(self):
         self.refused("cut-to-20", 25, 20)
 
-    def test_no_setting_reads_50(self):
-        self.refused("left-at-50", 51, 50)
-
     def test_a_higher_setting_reviews_a_pull_request_over_ak_s_default(self):
-        for branch in ("raised-to-100", "raised-to-500"):
-            with self.subTest(branch=branch):
-                done, _, reviewed = self.pulls[branch]
-                self.assertEqual(done.code, 0, done.out + done.err)
-                self.assertEqual(reviewed, 1)
+        done, _, reviewed = self.pulls["raised-to-500"]
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(reviewed, 1)
 
 
 if __name__ == "__main__":

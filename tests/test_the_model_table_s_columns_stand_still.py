@@ -67,13 +67,14 @@ class EffortCells(unittest.TestCase):
         self.assertEqual(row(lines, "haiku")[1].split(), [*FULL["haiku"].split(), "○",
                                                           *("■", "xhigh") * 2])
         screen.press(DOWN * 2 + RIGHT * 2, lambda lines: on_effort(lines, "haiku"))
-        cells = moved(screen, SPACE)                    # onto none, its only effort
+        screen.through(SPACE + UP)                      # onto none, its only effort
+        cells = moved(screen, SPACE) + moved(screen, DOWN + SPACE) + moved(screen, ESC)
         lines = screen.through(b"")
         self.assertEqual(row(lines, "haiku")[1].split(),
                          ["›", *FULL["haiku"].split(), "○", "■", "none", "■", "xhigh"])
         self.assertEqual([cell for cell in cells if cell[0] == row(lines, "haiku")[0]], [])
         screen.leave()
-        self.assertEqual(screen.record()["efforts"]["haiku"]["exec_effort"], "none")
+        self.assertEqual(screen.record()["role_choices"]["executor"]["haiku"], ["none"])
 
     def test_the_highest_shimmers_once(self):
         screen = Screen(self, child=CLOCKED)
@@ -104,7 +105,7 @@ class EffortCells(unittest.TestCase):
         # with no colour to reverse, the effort is the highlighted row's cell with no mark bracketed
         screen.press(DOWN + RIGHT * 5, lambda lines: row(lines, "opus")[1].startswith("›")
                      and "[" not in row(lines, "opus")[1])
-        self.assertEqual(moved(screen, SPACE), [])
+        self.assertEqual(moved(screen, SPACE + DOWN + SPACE) + moved(screen, ESC), [])
         self.assertEqual(row(screen.through(b""), "opus")[1].split()[-1], "max")
         screen.leave()
 

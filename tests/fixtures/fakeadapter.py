@@ -18,6 +18,7 @@ is a word, which acts by the turn's role as its prompt's first line names it:
     fail        as work              as work              hand-in finding retry.txt:1, done
     dispute     as work              hand-in dispute      hand-in done
                                      retry.txt:1, done
+    uphold      hand-in uphold retry.txt:1, done (review only)
     concede     hand-in concede retry.txt:1, done (review only)
     blocked     hand-in blocked "the fixture needs the owner", in any role (a review
                 turn refuses it)
@@ -80,6 +81,10 @@ CONCEDE = {"final": "Conceded.", "hand_in": [
 LENT = ".fake/login.json"
 
 
+def uphold(path, *more):
+    return {"final": "Upheld.", "hand_in": [["uphold", f"{path}:1", "Required"], *more, ["done"]]}
+
+
 def missing_receipt(ak, request, checked=None):
     quote = shlex.quote(request)
     copy = f"cp conversation.md {shlex.quote(str(checked))}; " if checked is not None else ""
@@ -121,6 +126,7 @@ def _every(step):
 WORDS = {"work": {**_every(WORK), "reviewer": PASS}, "pass": _every(PASS),
          "fail": {**_every(WORK), "reviewer": FAIL},
          "dispute": {"executor": WORK, "fixer": DISPUTE, "reviewer": PASS},
+         "uphold": _every(uphold("retry.txt")),
          "concede": _every(CONCEDE),
          "blocked": _every({"final": "Blocked.",
                             "hand_in": [["blocked", "the fixture needs the owner"]]}),

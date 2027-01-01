@@ -2,9 +2,10 @@
 
 The owner, 25 Dec 2026, of `pause`, `models`, `first` and `close`: "right now, I have to go into the
 menu and from there press the buttons, but would be great to do it in both ways like inside of the
-session, be able to press the buttons".  A mark is turned there; `models` has its own screen, and
-so has `stop` on a bar written before it asked there
-(tests/test_a_session_is_stopped_from_its_own_bar.py), and leaving either is back in the session.
+session, be able to press the buttons".  A mark is turned there; `models` opens over the session
+(tests/test_a_session_s_models_open_over_it.py), `stop` on a bar written before it asked there
+has its own screen (tests/test_a_session_is_stopped_from_its_own_bar.py), and leaving either is
+back in the session.
 Black-box: `AK_BIN` from outside through tests/fixtures/akbin.py; it fails against `/bin/false`.
 """
 
@@ -102,10 +103,11 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
         self.term.keys("1")
         self.bar("acme", "stop")
         self.older("acme")
-        for word, opens in (("models", "acme · models"), ("stop", "Stop acme and everything it runs?")):
+        for word, opens in (("models", "esc close"), ("stop", "Stop acme and everything it runs?")):
             self.click(word)
             self.term.wait(opens)
             self.term.keys("Escape")
+            self.term.wait(lambda screen: opens not in screen and "┌" not in screen)   # box and all
             self.bar("acme", "stop")
         self.click("stop")
         self.term.wait("› ✓ Keep")

@@ -37,8 +37,9 @@ def mark_columns(line):
     return [mark.start() for mark in re.finditer("[●○■□]", line)]
 
 
-def change_opus(term, effort):
-    term.keys("Right", "Space")
+def change_opus(term, effort, off=None):
+    term.keys("Right")
+    term.tick(effort, off) if off else term.keys("Space")
     # A slow save temporarily replaces the table.
     return term.wait(lambda screen: "esc back" in screen
                      and "■" in (opus := model_line(screen, "Opus 5.5"))
@@ -69,7 +70,7 @@ class ColumnsStayInPlace(unittest.TestCase):
         while True:
             data = json.loads(path.read_text())
             if (data.get("workers") == workers
-                    and data.get("efforts", {}).get("opus", {}).get("exec_effort") == exec_effort):
+                    and data.get("role_choices", {}).get("executor") == {"opus": [exec_effort]}):
                 return
             self.assertLess(time.monotonic(), deadline, path.read_text())
             time.sleep(0.05)
@@ -93,12 +94,12 @@ class ColumnsStayInPlace(unittest.TestCase):
         self.assertEqual(haiku_one.index("none"), bars_all[0], f"\n{opus_all}\n{haiku_one}")
         term_all.keys("Escape")
 
-        # marking Opus for builds and stepping its effort leaves every head, mark and effort put
+        # marking Opus for builds and picking its effort leaves every head, mark and effort put
         marked = change_opus(term_one, "low")
         self.assertEqual(heads_line(marked), heads_all)
         self.assertEqual(mark_columns(model_line(marked, "Opus 5.5")), mark_columns(opus_all))
         self.assertEqual(model_line(marked, "Opus 5.5").index("low"), bars_all[1])
-        stepped = change_opus(term_one, "medium")
+        stepped = change_opus(term_one, "medium", "low")
         self.assertEqual(heads_line(stepped), heads_all)
         self.assertEqual(mark_columns(model_line(stepped, "Opus 5.5")), mark_columns(opus_all))
         self.assertEqual(model_line(stepped, "Opus 5.5").index("medium"), bars_all[1])
@@ -122,7 +123,7 @@ class ColumnsStayInPlace(unittest.TestCase):
         self.assertEqual(model_line(mid_marked, "Haiku 4.5").index("none"), haiku_effort)
         build_effort = model_line(mid_marked, "Opus 5.5").index("low")
 
-        mid_stepped = change_opus(term_mid, "medium")
+        mid_stepped = change_opus(term_mid, "medium", "low")
         self.assertEqual(heads_line(mid_stepped), mid_heads)
         self.assertEqual(mark_columns(model_line(mid_stepped, "Opus 5.5")), mid_marks)
         self.assertEqual(mark_columns(model_line(mid_stepped, "Haiku 4.5")), mid_marks)

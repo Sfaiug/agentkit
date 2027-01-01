@@ -31,9 +31,10 @@ MAIL_DIRECTORY = "https://autoconfig.thunderbird.net/v1.1"
 MAIL_EXCHANGERS = "https://dns.google/resolve"
 MAIL_PORTS = ((465, "SSL"), (587, "STARTTLS"))   # RFC 8314's, for a server only named
 # Words, then the names of a domain, each joined by single dots; no name has a hyphen at its edge.
-_WORD, _NAME = r"[\w!#$%&'*+/=?^`{|}~-]+", r"\b[a-z0-9-]+\b"
+_WORD, _NAME = r"[\w!#$%&'*+/=?^`{|}~-]+", r"\b[a-z0-9-]{1,63}\b"
 ADDRESS = re.compile(rf"{_WORD}(\.{_WORD})*@({_NAME}\.)+{_NAME}", re.ASCII | re.IGNORECASE)
 TOPIC_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"
+WEBHOOK = re.compile(rf"https?://(?i:(?:{_NAME}\.)*{_NAME})(?::([1-9]\d{{0,4}}))?/[!-~]+", re.ASCII)
 WEBHOOK_ENV = "AGENTKIT_DISCORD_WEBHOOK"
 USER_ID_ENV = "AGENTKIT_DISCORD_USER_ID"
 ENV_NAMES = (WEBHOOK_ENV, USER_ID_ENV)
@@ -156,6 +157,21 @@ def choose(key, login=None):
         return {**data, "on": key} if connected(data, key) else None
 
     _save(chosen)
+
+
+def keep_discord(name, typed):
+    from . import orch
+    hook = WEBHOOK.fullmatch(typed or configured_webhook() or "")
+    if name == "discord_webhook" and not (hook and int(hook[1] or 1) < 65536):
+        raise config.Error("a webhook's link reads like https://discord.com/api/webhooks/1/abc")
+    if name == "discord_user_id" and typed.strip("0123456789"):
+        raise config.Error("a user id is only digits: Discord's Copy User ID gives it")
+    try:
+        if typed:
+            config.ensure_dirs()
+            orch.replace_file(config.SECRETS / name, f"{typed}\n".encode())
+    except OSError as exc:
+        raise config.Error(f"discord: {exc}") from None
 
 
 def connected(data, name):
@@ -312,14 +328,12 @@ def _ask_telegram(token, method, **params):
     # what is no token never becomes part of an address
     answer = (Telegram(token, 0)._call(method, **params) if TELEGRAM_TOKEN.fullmatch(token)
               else {"code": 404})
-    if "result" in answer:
-        return answer["result"]
     match answer.get("code"):
         case 401 | 404:
             raise config.Error("Telegram does not know this token")
         case 409:
             raise config.Error("another program already reads this bot's messages; give ak a bot of its own")
-    raise config.Error("Telegram did not answer")
+    return answer.get("result")
 
 
 def telegram_bot(token):
@@ -329,21 +343,23 @@ def telegram_bot(token):
     raise config.Error("Telegram did not answer")
 
 
-def telegram_chat(token, code):
+def telegram_chat(token, code, left=lambda: False):
     """The chat whose private message to the bot was `/start <code>`, from then on where cards
     go; None as long as there is none. Opening `t.me/<bot>?start=<code>` and pressing Start
-    sends it."""
+    sends it. Once the page that asks is `left`, nothing more is asked or saved."""
     after = {}
     # An offset makes Telegram forget all before it, so each only passes messages read here. The
     # one looked for is never passed: where it cannot be saved, the next call finds it again.
     # A bot keeps the kinds of update it was last asked for, so messages are asked for by name.
-    while updates := _ask_telegram(token, "getUpdates", limit=100, allowed_updates=["message"], **after):
+    while not left() and (updates := _ask_telegram(
+            token, "getUpdates", limit=100, allowed_updates=["message"], **after)):
         for update in updates:
             match update:
                 case {"message": {"text": text, "chat": {"type": "private", "id": chat}}} if (
                         text == f"/start {code}" and _is_chat(chat)):
                     login = {"token": token, "chat": chat}
-                    _save(lambda saved: {**(saved or {}), "on": "telegram", "telegram": login})
+                    _save(lambda saved: None if left() else
+                          {**(saved or {}), "on": "telegram", "telegram": login})
                     return chat
         after = {"offset": updates[-1]["update_id"] + 1}
     return None
@@ -427,11 +443,15 @@ class Mail:
         return 0
 
 
+def mail_address(typed):
+    if not ADDRESS.fullmatch(typed):
+        raise config.Error("a mail address reads like name@example.com")    # it may be a password
+    return typed
+
+
 def mail_login(address, password, to=None, server=None):
     """The mailbox to keep, or None if the owner must name the server."""
-    to = to or address
-    if not (ADDRESS.fullmatch(address) and ADDRESS.fullmatch(to)):
-        raise config.Error("a mail address reads like name@example.com")    # it may be a password
+    address, to = mail_address(address), mail_address(to or address)
     # An app password is shown in four groups, on Google's page with no-break spaces.
     password = re.sub(r"\A(\S{4})\s(\S{4})\s(\S{4})\s(\S{4})\Z", r"\1\2\3\4", password)
     places = [(server, *at, address) for at in MAIL_PORTS] if server else _outgoing(address)
@@ -512,7 +532,7 @@ def saved_secret(name):
     """What ~/.agentkit/secrets/<name> holds, or "": the file install.sh and `Discord` write."""
     try:
         return (config.SECRETS / name).read_text().strip()
-    except OSError:
+    except (OSError, UnicodeError):
         return ""
 
 

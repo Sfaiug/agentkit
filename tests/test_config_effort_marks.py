@@ -42,10 +42,11 @@ class SessionMarks(Lists):
         screen.through(DOWN + RIGHT * right + SPACE)        # several: Space opens them
         self.shows(screen, SPACE, f"{head} □ low □ medium □ high ■ xhigh")
         self.assertEqual(screen.record(), held("xhigh"))
-        self.assertIn("␣ step", screen.through(ESC)[-1])
-        screen.through(SPACE)               # round from its highest
+        self.assertNotIn("␣", screen.through(ESC)[-1])
+        self.shows(screen, SPACE, f"{head} □ low □ medium □ high ■ xhigh")      # one: so too
+        screen.through(ESC)
         screen.leave()
-        self.assertEqual(screen.record(), held("low"))
+        self.assertEqual(screen.record(), held("xhigh"))
         self.assertEqual((other.read_bytes(), screen.path.read_bytes()), kept)
 
     def test_a_builder_at_two_efforts(self):
@@ -54,11 +55,17 @@ class SessionMarks(Lists):
     def test_a_reviewer_at_two_efforts_still_follows_the_builders(self):
         self.ticks_two("reviewer", "reviews", 5)
 
-    def test_a_step_not_saved_yet_stays_with_the_effort_ticked_and_a_refused_tick_leaves_both(self):
+    def test_a_pick_not_saved_yet_stays_with_the_effort_ticked_and_a_refused_tick_leaves_both(self):
         screen = self.open(session="fix-api")
         before, refuse = screen.session.read_bytes(), screen.path.parent.parent / "refuse"
         stepped = "builds □ low □ medium □ high ■ xhigh"
-        self.assertEqual(listed(screen.through(DOWN + RIGHT * 3 + SPACE + ENTER)), stepped)
+        screen.session.write_text(json.dumps({      # builds go on with it, until another window
+            **screen.record(), "workers": ["astra"], "continue_with": {"workers": ["opus"]}}))
+        screen.frame(lambda lines: "▒ high" in row(lines, "opus")[1])
+        self.assertEqual(listed(screen.through(DOWN + RIGHT * 3 + SPACE + DOWN + SPACE)),
+                         "builds ○ low ○ medium ○ high ● xhigh")
+        screen.session.write_bytes(before)                          # has it build again
+        screen.frame(lambda lines: listed(lines) == stepped)
         refuse.touch()
         lines = screen.press(UP * 3 + SPACE, lambda lines: "  refused" in lines)
         self.assertEqual((listed(lines), screen.session.read_bytes()), (stepped, before))
@@ -70,7 +77,7 @@ class SessionMarks(Lists):
         self.assertEqual(ticked["role_choices"]["executor"]["opus"], ["low"])
         screen.through(ESC)
         screen.leave()
-        self.assertEqual(screen.record(), ticked)       # the step went with the tick
+        self.assertEqual(screen.record(), ticked)       # the pick went with the tick
 
     def test_the_orchestrators_mark_opens_no_list_and_its_effort_picks_one(self):
         # a pool stored on the session too: it runs at one effort all the same
@@ -84,13 +91,12 @@ usage.collect =""", 1))
         self.click_on(screen, "high", "")               # folded, and open again
         self.click_on(screen, "high", picks)
         self.shows(screen, DOWN + SPACE, "orchestrates ○ low ○ medium ○ high ● xhigh")
-        screen.through(ESC + RIGHT * 2 + SPACE)         # its builds' effort steps too
-        screen.press(LEFT * 3 + UP + b"w", lambda lines: "▒" in row(lines, "fable")[1])
+        screen.press(ESC + LEFT + UP + b"w", lambda lines: "▒" in row(lines, "fable")[1])
         screen.press(ENTER, lambda lines: lines.lit and "│ ● xhigh" in lines[lines.lit[0]])    # lit, from a `▒`
         screen.through(ESC)
         screen.leave()
         self.assertEqual((screen.effort("opus"), screen.record()["efforts"]["opus"]["exec_effort"],
-                          screen.record()["role_choices"]["orchestrator"]), ("xhigh", "xhigh", {"opus": ["low", "high"]}))
+                          screen.record()["role_choices"]["orchestrator"]), ("xhigh", "high", {"opus": ["low", "high"]}))
 
     def test_by_mouse_at_40_columns(self):
         screen = self.open(session="fix-api", cols=40, rows=60)

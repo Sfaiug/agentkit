@@ -2552,7 +2552,7 @@ def hook_options():
 
 def look_options():
     """What tmux itself marks in a seat -- copy mode's selection, a search's matches and its mark,
-    its menu's pick, the pane borders, the clock, the pane numbers -- in the look's colours, in
+    its menu's pick, pane and box borders, the clock, the pane numbers -- in the look's colours, in
     the look kept as the lines are made (`terminal.kept_look`).  The server's defaults, so
     every window of every seat takes them, one opened by hand or linked in among them, and none
     is written over; a theme or colour kept since reaches the server at its next load.  A tmux
@@ -2567,7 +2567,8 @@ def look_options():
             "copy-mode-mark-style": f"fg={ink},bg={warning}",
             "pane-active-border-style": f"fg={accent}",
             **dict.fromkeys(("clock-mode-colour", "display-panes-active-colour"), accent),
-            "pane-border-style": f"fg={border}", "display-panes-colour": border}
+            **dict.fromkeys(("pane-border-style", "popup-border-style"), f"fg={border}"),
+            "display-panes-colour": border}
 
 
 def set_hook_options():
@@ -6609,6 +6610,9 @@ def main(argv):
         from . import statusbar   # here, not at the top: it imports this module
         statusbar.press(*argv[1:])
         return 0
+    if argv[:1] == ["box"]:
+        from . import menu   # here, not at the top: it imports this module
+        return menu.box(*argv[1:])
     if argv[:1] == ["rename"]:
         return cmd_rename(argv[1:])
     if argv[:1] == ["project"]:

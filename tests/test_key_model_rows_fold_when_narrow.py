@@ -50,26 +50,27 @@ class ModelRowsFold(unittest.TestCase):
         self.term.resize(32, 60)        # narrower than a row's options are drawn for
         self.term.wait(lambda screen: opus(screen)[0] == FOLDED)
 
-    def stepped_to(self, **efforts):
-        """Waits for the seat's record to hold EFFORTS with `efforts` changed."""
+    def high_in(self, role):
+        """Waits for the seat's record to hold high alone for `role`, EFFORTS as they were."""
         path = self.home.path / ".agentkit/state/session-acme-fix.json"
         deadline = time.monotonic() + 30
-        while json.loads(path.read_text())["efforts"]["opus"] != {**EFFORTS, **efforts}:
-            self.assertLess(time.monotonic(), deadline, path.read_text())
+        while [(now := json.loads(path.read_text())).get(key) for key in (
+                "role_choices", "efforts")] != [{role: {"opus": ["high"]}}, {"opus": EFFORTS}]:
+            self.assertLess(time.monotonic(), deadline, now)
             time.sleep(0.05)
 
-    def test_the_keys_walk_the_folded_cells_and_step_the_role_they_are_on(self):
+    def test_the_keys_walk_the_folded_cells_and_tick_the_role_they_are_on(self):
         self.term.keys("Down")
         self.term.wait(lambda screen: opus(screen)[0][2:] == ["    builds        [■]medium",
                                                               "    reviews        ■ medium"])
-        self.term.keys("Right", "Space")
+        self.term.keys("Right")
+        self.term.tick("high", "medium")
+        self.high_in("executor")
         self.term.wait(lambda screen: opus(screen)[0][1:] == ["    orchestrates   ● medium",
                                                               "    builds         ■ high",
                                                               "    reviews        ■ medium"])
-        self.term.keys("Escape")        # the page applies it as it closes
-        self.stepped_to(exec_effort="high")
 
-    def test_a_click_on_a_folded_effort_opens_that_role_and_space_steps_it_alone(self):
+    def test_a_click_on_a_folded_effort_opens_that_role_and_space_ticks_it_alone(self):
         shown, label = opus(self.term.screen())
         column = shown[3].index("medium") + 1
         row = label + 3
@@ -80,12 +81,11 @@ class ModelRowsFold(unittest.TestCase):
         self.term.wait("│[■]medium")       # its list dropped open
         self.term.keys("Escape")
         self.term.wait(lambda screen: "│[■]medium" not in screen)
-        self.term.keys("Space")
+        self.term.tick("high", "medium")
+        self.high_in("reviewer")
         self.term.wait(lambda screen: opus(screen)[0][1:] == ["    orchestrates   ● medium",
                                                               "    builds         ■ medium",
                                                               "    reviews        ■ high"])
-        self.term.keys("Escape")        # the page applies it as it closes
-        self.stepped_to(review_effort="high")
 
     def test_an_arrow_goes_where_it_points_line_by_line(self):
         for keys, lit in ((("Right", "Right", "Left"), "    orchestrates  [●]medium"),     # stays on its line
@@ -102,16 +102,18 @@ class ModelRowsFold(unittest.TestCase):
         self.term.wait("    orchestrates  [●]medium")
         self.term.keys("Down", "Down")                          # to the review mark, the last line
         self.term.wait("    reviews       [■]medium")
-        self.term.keys("Right", "Space")
-        self.term.wait("    reviews        ■ high")
-        self.term.keys("Left", "Down")                          # the review mark, onto the next row
+        for keys, shown in ((("Right", "Space"), "│[■]medium"),  # its list, cut to the page too
+                            (("Down", "Space"), "    reviews        ■ 2 efforts"),
+                            (("Up", "Space"), "    reviews        ■ high")):
+            self.term.keys(*keys)
+            self.term.wait(lambda screen: shown in screen)
+        self.high_in("reviewer")
+        self.term.keys("Escape", "Left", "Down")                # the review mark, onto the next row
         self.term.wait("    orchestrates  [○]")
         self.term.keys("Up")                                    # and back, whatever line it is on
         self.term.wait("    reviews       [■]high")
         self.term.keys("Up", "Up")
         self.term.wait("    orchestrates  [●]medium")
-        self.term.keys("Escape")        # the page applies it as it closes
-        self.stepped_to(review_effort="high")
 
     def test_a_wider_terminal_has_the_columns_back(self):
         self.term.resize(100, 60)

@@ -84,12 +84,12 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
     def check_grid(self, term, tail, saved, marks=True, opens="", orch="●"):
         orch_opens = opens if orch == "■" else ""       # a seat's orchestrator: not on its mark
         no_press = f"  ↑↓←→ move   {orch_opens}{tail}"
-        orch_keys = "␣ step   " * (orch == "■") + (opens or "␣ efforts   ")
-        orch_step = f"  ↑↓←→ move   {orch_keys}{tail}"
+        efforts = opens or "␣ efforts   "
+        orch_step = f"  ↑↓←→ move   {efforts}{tail}"
         w_tail = f"w ▒ continue with   {tail}" if marks else tail
         mark_keys = f"  ↑↓←→ move   ␣ {'main' if marks else 'mark'}   {w_tail}"
         ticked_keys = mark_keys.replace(w_tail, opens + w_tail)      # with a list to open
-        step_keys = f"  ↑↓←→ move   ␣ step   {opens}{w_tail}"
+        step_keys = f"  ↑↓←→ move   {efforts}{w_tail}"
         one_effort_keys = f"  ↑↓←→ move   {w_tail}"
         before = [path.read_bytes() for path in saved]
 
@@ -158,31 +158,29 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         self.assertEqual(last_line(moved_right), ticked_keys)
 
         # One-effort word at an effort it does not take (`xhigh`): lights under the pointer, key
-        # line names `␣ step`, and Space steps it onto `none`, as a click opens its efforts.
+        # line names its list, which Space opens, as a click does, `none` on there and it off.
         term.type(point(haiku_xhigh_col + 1, haiku_row))
         lit_xhigh = calm(term, lambda s: starts(s, "› Haiku 4.5")
                          and haiku_xhigh_col in lit_rows(s).get(haiku_row, []))
         self.assertEqual(last_line(lit_xhigh), step_keys)
-        self.assertIn("␣ step", last_line(lit_xhigh))
-        term.keys("Space")
-        stepped = calm(term, lambda s: plain(s[haiku_row - 1]).count("none") == 2)
-        self.assertNotIn("xhigh", plain(stepped[haiku_row - 1]))
+        term.tick("none", "xhigh")
+        calm(term, lambda s: plain(s[haiku_row - 1]).count("none") == 2
+             and "xhigh" not in plain(s[haiku_row - 1]))
 
     def test_new_seats_c(self):
         term = self.open_c()
         self.check_grid(term, NEW_TAIL, (self.config,), opens=OPENS, orch="■")
-        self.wait_until(lambda: "review_effort" not in akconfig.read(self.home)["models"]["haiku"],
-                        self.config.read_text)
-        self.assertEqual(akconfig.read(self.home)["models"]["haiku"]["effort"], "none")
-        # Space on the orchestrator in use's effort still steps it.
+        ticks = lambda role: akconfig.read(self.home)["defaults"].get("role_choices", {}).get(role)
+        self.wait_until(lambda: ticks("reviewer") == {"haiku": ["none"]}, self.config.read_text)
+        # Space on the orchestrator in use's effort opens its list too.
         shown = calm(term, lambda s: True)
         opus_row = row_of(shown, "Opus 5.5")[1]
         orch_xhigh = plain(shown[opus_row - 1]).index("xhigh") + 1
         term.type(point(orch_xhigh, opus_row))
         calm(term, lambda s: starts(s, "› Opus 5.5") and orch_xhigh in lit_rows(s).get(opus_row, []))
-        term.keys("Space")
+        term.tick("max")
         calm(term, lambda s: "max" in plain(s[opus_row - 1]))
-        self.wait_until(lambda: akconfig.read(self.home)["models"]["opus"]["effort"] == "max",
+        self.wait_until(lambda: ticks("orchestrator") == {"opus": ["xhigh", "max"]},
                         self.config.read_text)
 
     def test_seat_c(self):
@@ -192,8 +190,8 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         self.check_grid(term, SEAT_TAIL, (self.config, self.record), opens=OPENS)
         term.keys("Escape")
         term.wait("esc leave")
-        self.wait_until(lambda: json.loads(self.record.read_text())["efforts"]["haiku"] == {
-            "effort": "none", "exec_effort": "none"}, self.record.read_text)
+        self.wait_until(lambda: json.loads(self.record.read_text()).get("role_choices") == {
+            "reviewer": {"haiku": ["none"]}}, self.record.read_text)
 
     def test_new_session_model_grid(self):
         self.check_grid(self.open_born(), BORN_TAIL, (self.config, self.record), marks=False)

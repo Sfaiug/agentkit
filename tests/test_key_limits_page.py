@@ -1,5 +1,6 @@
 """`c` shows `executor_lines` and `review_rounds` on one `Settings` row, at a glance, and Enter
-there opens `config · settings`, four sentences over the rows of one setting.
+there opens `config · settings`, four sentences over the rows of one setting.  A limit's rows say
+what 1,000 finished lines took at each of its values.
 
 The owner's ask of 25 Dec 2026.  Black-box: the program
 `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py), its harnesses the fakes of
@@ -7,6 +8,7 @@ tests/fixtures/fakeadapter.py, judged by the screen and config.toml.  The termin
 (NO_COLOR).  This test fails against `/bin/false`.
 """
 
+import json
 import sys
 from pathlib import Path
 import time
@@ -23,7 +25,9 @@ MODELS = {"bolt": {"harness": "claude", "effort": "max"},
 SAID = ["  A builder adds at most [300] lines in one task, an orchestrator at most  50  itself.",
         "", "  A task gets  3  reviews, and  2  more when only one or two findings are left.", "",
         "  It is stopped and split when a review finds  6  or more.", "",
-        "  After a safety pause a session  waits for me", "", "─" * 100]
+        "  After a safety pause a session  waits for me", "", "─" * 100,
+        "  1,000 finished lines" + " " * 19 + "tasks   go through    held up    not counted yet"
+        + " " * 10 + "$"]
 
 
 def lines(screen):
@@ -67,6 +71,28 @@ class FourSentencesOverOneTable(unittest.TestCase):
                 term.keys("Escape")
                 shown = lines(term.wait("› Settings"))
                 self.assertIn(f"› Settings       {said}", shown)
+
+    def kept(self, **at_once):
+        """The hourly count: bolt's and gale's 20 launches with crux at 300 lines, bolt's at 250."""
+        took = lambda n, merged, lines, hours: [
+            ["launches", n], ["merged", merged], ["lines", lines], ["hours", hours],
+            ["lost", hours / 2], [["openai", "pro"], 9]]
+        at = [["executor_lines", 300, took(20, 10, 2500, 60)],
+              ["executor_lines", 250, took(20, 16, 3200, 32)],
+              ["review_rounds", 3, took(20, 16, 3200, 32)]]
+        other = [["executor_lines", 300, took(20, 18, 5000, 30)]]
+        role = lambda name, harness, effort: {"name": name, "model": name, "harness": harness,
+                                              "effort": effort, "reviewed": True}
+        state, term = self.home.path / ".agentkit/state", Terminal(self.home)
+        self._pane = term.pane
+        term.open("Your runs")      # ak's own count, of no run, says in which version it keeps one
+        term.wait(lambda _: (state / "your-runs.json").exists())
+        self.addCleanup((state / "same-work.json").unlink, True)
+        version = json.loads((state / "your-runs.json").read_text())["version"]
+        self.home.write(".agentkit/state/same-work.json", {**at_once, "version": version, "teams": [
+            {"orchestrator": None, "executor": role(name, "claude", "max"),
+             "reviewer": role("crux", "codex", "medium"), "at": took_at}
+            for name, took_at in (("bolt", at), ("gale", other))]})
 
     def test_sentences_over_the_lit_one_s_rows(self):
         _, shown = self.c()
@@ -123,6 +149,24 @@ class FourSentencesOverOneTable(unittest.TestCase):
                 self.assertEqual(akconfig.read(self.home)[key], value)
                 term.keys("Escape")
                 term.wait(lambda screen: "›" not in screen)
+
+    def test_a_table_says_what_1000_lines_took_by_the_team_now_its_columns_standing(self):
+        self.kept(at_once=2)
+        term, shown = self.c()
+        self.assertEqual([shown[len(SAID) + 2], rows(shown)[5]], [
+            "  1,000 finished lines by your team      tasks   go through    held up    all of it "
+            "done after     $",
+            "  ● tasks of 300 lines" + " " * 23 + "8          50%          4    ━━━━━━━━━ 12.0 h"
+            + " " * 6 + "1.66"])
+        term.keys("Down")       # 3 reviews but none beside them have 20 of the team's launches
+        term.wait("1,000 finished lines by every team")
+        for limit in (50, 350):      # nobody tried it, below or above both tried values
+            _, shown = self.c({"executor_lines": limit}, size=(60, 30))
+            self.assertIn("  by your team ", " ".join(shown))
+            self.assertEqual(rows(shown)[5].split()[-4:], ["50%", "12.0", "h", "1.66"])
+        _, shown = self.c({"executor_lines": 1300})      # 250 is now just above the first row
+        self.assertIn("by your team", " ".join(shown))
+        self.assertIn("50%", rows(shown)[0])
 
     def test_a_click_lights_a_setting_s_row_in_force_and_on_a_row_saves_it(self):
         term, shown = self.c()
