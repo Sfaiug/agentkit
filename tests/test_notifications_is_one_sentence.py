@@ -76,8 +76,16 @@ class Notifications(unittest.TestCase):
             term.keys("Escape")     # its message again
             term.wait("│ Phone push")
 
+    def test_an_arrow_goes_to_the_place_it_points_at(self):
+        with Home() as home:
+            term = Terminal(home, size=(40, 24), env={"NO_COLOR": "1"})
+            term.open("Notifications")
+            for key, lit in (("Up", "[○] Telegram"), ("Down", "[●] Discord")):  # from under it
+                term.keys(key)
+                term.wait(lit)
+
     def test_a_short_screen_shows_every_step_before_enter_connects(self):
-        for size, to_phone in (((100, 12), ("Left", "Left")), ((40, 12), ("Up",))):
+        for size, to_phone in (((100, 12), ("Left", "Left")), ((40, 12), ("Up", "Right"))):
             with self.subTest(size=size), Home() as home, Sink(home) as sink:
                 term = Terminal(home, size=size, env={"NO_COLOR": "1"})
                 term.open("Notifications")

@@ -7102,6 +7102,10 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 choices = list(acts)
                 opened = fresh, True
             on = choices[clicked]
+        elif here == tables.OPEN and acts:      # an arrow leaves only where no choice stands its way
+            to = terminal.moved(on, choices, spots.values(), terminal.step(terminal.Key(act, act)),
+                                (act == "right") - (act == "left"))
+            moved, on = moved if to == on else here, to
         here, flash = moved, None
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken
@@ -7113,7 +7117,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             here = ("row", "add")
         elif act == "+":
             here, on = tables.OPEN, None
-        elif act in ("left", "right") and acts:
+        elif act in ("left", "right") and here[0] == "sub":
             step = 1 if act == "right" else -1
             on = terminal.moved(on, [None, *choices], (), step)     # None, the login itself, first
         elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):

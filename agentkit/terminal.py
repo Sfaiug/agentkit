@@ -1782,15 +1782,18 @@ def step(key):
 def moved(here, rows, drawn, down=0, along=0):
     """The one of `rows` an arrow takes the highlight to from `here`: `down` that many lines or
     `along` its own, stopping at the ends.  Each row is a line but those that are cells of one
-    line `drawn`, as `under` reads them -- meters, buttons -- which ↑/↓ leave for the line above
-    or below, in their own column or its last."""
-    line_of = {cell[3]: line for line, (_, cells, *_) in enumerate(drawn) for cell in cells
-               if cell[3:]}
-    lines = [list(line) for _, line in groupby(rows, lambda row: line_of.get(row, row))]
+    line `drawn`, as `under` reads them, or their names -- meters, buttons, choices -- which ↑/↓
+    leave for the one over or under their middle, or the nearest to it."""
+    spots = {cell[-1]: (line, *cell[:2]) for line, (_, cells, *_) in enumerate(drawn)
+             for cell in cells if cell[3:]}
+    lines = [list(line) for _, line in groupby(rows, lambda row: spots.get(row, (row,))[0])]
     at = next((at for at, line in enumerate(lines) if here in line), len(lines))
-    column = lines[at].index(here) + along if at < len(lines) else 0
     line = lines[min(max(at + down, 0), len(lines) - 1)]
-    return line[min(max(column, 0), len(line) - 1)]
+    if here in line:
+        return line[min(max(line.index(here) + along, 0), len(line) - 1)]
+    middle = sum(spots.get(here, (0, 0, 0))[1:]) / 2
+    return min(line, key=lambda row: max(0, spots[row][1] - middle, middle - spots[row][2])
+               if row in spots else 0)
 
 
 def here():

@@ -8,8 +8,8 @@ key line does what its key does.  The owner (10 Nov 2026), of this page: "depend
 the provider, it either says add or open. Fix this. And this screen does not look astheitcally
 pleasing."
 
-`+` on `Subscriptions` turns the line itself into those choices, nothing over it moving: ←/→ go
-along them, Enter or a click adds one, a sign-in that fails comes back to it open on its choice,
+`+` on `Subscriptions` turns the line itself into those choices, nothing over it moving: an arrow
+goes to the one it points at, Enter or a click adds one, a sign-in that fails comes back to it open on its choice,
 Esc or another row closes it.
 
 Black-box: `AK_BIN`'s menu in a terminal of 24-bit colour (tests/fixtures/akterm.py) over two
@@ -232,11 +232,16 @@ class AddedInItsLine(unittest.TestCase):
         [call] = self.fakes["codex"].calls("login")
         self.assertNotIn(call["env"].get("AGENTKIT_ACCOUNT"), (None, "default"))
 
-    def test_the_keys_go_along_every_choice_on_a_terminal_of_any_size_and_enter_logs_in(self):
+    def test_an_arrow_goes_to_the_choice_it_points_at_on_any_terminal_and_enter_logs_in(self):
         self.assertEqual(self.term.offers(), CHOICES)
-        for size in ((100, 12), (40, 7), (40, 6)):     # down to their two lines on a page of one
-            self.term.resize(*size)
-            for way, choices in (("Right", CHOICES), ("Left", CHOICES[::-1])):
+        claude, chatgpt, muse, grok, gemini, other = CHOICES
+        along = (("Right", CHOICES), ("Left", CHOICES[::-1]))
+        wrapped = (("Right", (claude, chatgpt, muse, grok)), ("Down", (grok, other)),
+                   ("Up", (other,)), ("Left", (chatgpt, claude)), ("Down", (claude, gemini)),
+                   ("Right", (gemini, other)), ("Left", (other, gemini)), ("Up", (gemini,)))
+        for size, walk in (((100, 12), along), ((40, 7), wrapped), ((40, 6), wrapped)):
+            self.term.resize(*size)     # down to their two lines on a page of one
+            for way, choices in walk:
                 for choice in choices:
                     self.term.wait(lambda screen: title(screen) == PAGE and KEYS in lines(screen)
                                    and f"[{choice}]" in screen)

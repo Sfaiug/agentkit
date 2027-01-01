@@ -116,7 +116,8 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
 def offered(lead, words, width, on=None):
     """(lines, `matrix_key`'s places from 0) of row OPEN: `lead`, then `words`, (text, identity)
     each, number `on` lit, wrapped in `width` between two of them, under the first; one wider
-    than a line of its own folds at its words."""
+    than a line of its own folds at its words.  `matrix_key` moves over them as one row, so its
+    caller takes an arrow to the one it points at, by identity (`terminal.moved`)."""
     line = f"  {lead}" if on is None else terminal.highlight(f"  {lead}", band=False)
     lines, begins, spots, gap = [], terminal.cells(lead) + 4, {}, 2
     for n, (word, identity) in enumerate(words):
