@@ -147,6 +147,15 @@ def subject(checkout, commit):
     return _stored(checkout, commit, rules=True)
 
 
+def tree_suite(git, tree):
+    """The suite command `subject` finds in this root tree, read through the caller's `git`."""
+    try:
+        found = _subject(git, tree)
+    except ValueError:
+        return None
+    return found[2] if found else None
+
+
 def _stored(checkout, commit, *, rules):
     if not local_objects._oid(commit):
         return None
@@ -197,7 +206,7 @@ def _listing(git, tree):
     size = re.fullmatch(rb"tree ([0-9]+)\n", stored)
     if not size or int(size[1]) > TREE_BYTES:
         raise ValueError("unreadable Git tree")
-    entries = _entries(_checked(git, "ls-tree", "-z", tree), tree)
+    entries = _entries(_checked(git, "ls-tree", "-z", "--full-tree", tree), tree)
     if any("/" in name for name in entries):
         raise ValueError("invalid single-level tree entry")
     return entries
