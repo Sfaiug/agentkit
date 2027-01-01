@@ -83,19 +83,43 @@ class DeliveryBuildBudget(unittest.TestCase):
 
     def test_a_conflict_turn_is_counted_against_the_target_its_base_diverged_from(self):
         merge, rebase = "git commit --no-edit", "GIT_EDITOR=true git rebase --continue"
+        newer = (f"{merge} && git update-ref refs/remotes/origin/main origin/next"
+                 " && git merge --no-edit origin/main")     # the target moved on, and the fixer took that in too
         for how, ours, theirs, finish, code in (("rebase", 1, 60, rebase, 0), ("merge", 60, 1, merge, 2),
-                                                ("merge", 1, 60, "true", 0)):     # staged, not committed
+                                                ("merge", 1, 60, "true", 0),      # staged, not committed
+                                                ("merge", 1, 1, newer, 0)):
             with self.subTest(how=how, finish=finish), Home() as home:
                 akconfig.write(home, ["opus", "astra"], settings={"executor_lines": 40})
                 rig = Rig(home, "widgets", files={"widget": "old\n"})
                 rig.branch("feature", {"feature.txt": "feature\n" * ours})
                 rig.commit({"widget": "theirs\n", "theirs.txt": "row\n" * theirs})
+                rig.branch("next", {"next.txt": "row\n" * 60})
                 clash = {**fakeadapter.WORK, "write": {"widget": "mine\n", "retry.txt": "x\n"}}
                 solved = {**fakeadapter.PASS, "write": {"widget": "both\n"}, "sh": f"git add -A; {finish}"}
                 fake = fakeadapter.install(home, claude=[clash, solved], codex="pass")["claude"]
                 task = taskfile.write(home, rig.path, front={"base": "feature", "target": "main", "merge": how})
                 done = home.ak("run", str(task), "--no-merge", timeout=300)
                 self.assertEqual(fake.runs()[1]["hand_ins"][0]["code"], code, done.out + done.err)
+
+    def test_a_merge_not_committed_yet_is_counted_from_the_target_it_takes_in(self):
+        rows = "row\n" * 60
+        for kept, before, after, code in ((True, rows, None, 2), (False, None, rows, 0)):
+            with self.subTest(kept=kept), Home() as home:
+                rig = Rig(home, "widgets", files={"widget": "old\n", **({"data.txt": before} if before else {})})
+                base = rig.head()
+                rig.commit({"data.txt": after, "widget": "v2\n"})
+                rig.git("checkout", "-q", "-b", "work", base)
+                (rig.path / "retry.txt").write_text("x\n")
+                rig.git("add", "retry.txt")
+                rig.git("commit", "-q", "-m", "work")
+                rig.git("merge", "--no-commit", "origin/main")
+                if kept:
+                    rig.git("restore", "--source=HEAD", "--staged", "--worktree", "data.txt")
+                channel = hand_in.start(Path(tempfile.mkdtemp(dir=home.root)), rig.path, role="fixer", checks={
+                    "base": base, "upstream": "origin/main", "lines": 40, "files": ["retry.txt", "data.txt"][:1 + kept]})
+                done = home.ak("hand-in", "done", cwd=rig.path, env={hand_in.ENV: channel})
+                self.assertEqual((done.code, "split it" in done.err, "outside files" in done.err),
+                                 (code, bool(code), False), done.err)
 
     def test_done_refuses_each_turn_told_the_ceiling_and_uncountable_repo_still_runs(self):
         with Home() as home:

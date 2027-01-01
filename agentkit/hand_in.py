@@ -681,17 +681,13 @@ def check_fixer_proofs(turn, records):
                            'whose command exits 0.')
 
 
-def oversize(wt, base, tree, limit):
+def oversize(wt, base, head, limit):
     """The refusal and lines over `limit` for a turn before the first review, counted as the gate
-    after the turn counts the commit the loop makes of this workspace's `tree`
+    after the turn counts `head`, the commit the loop makes of this workspace
     (`roundloop.first_review_ceiling`), so whoever added them learns it with the work in front of it."""
-    from . import gitcall, transitions
+    from . import transitions
     if limit == "no limit":
         return None, None
-    # a merge staged but not committed yet holds the other side's lines, which are not this change's
-    merging = gitcall.git(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", check=False)
-    head = gitcall.git(wt, "commit-tree", tree, "-p", "HEAD", *(("-p", merging) if merging else ()),
-                       "-m", "hand-in", env=gitcall.STAMP)
     lines = transitions.diff_lines(wt, base, head, added_only=True)
     carried = transitions.carried_lines(wt, base, head)
     why = transitions.first_review_refusal("this change", lines, limit, carried)
@@ -713,8 +709,13 @@ def check_workspace(channel, rows):
     if not checks.get("base") or checks.get("scratch"):
         return
     wt, base = turn["workspace"], checks["base"]
-    base = gitcall.integrated_base(wt, base, checks.get("upstream"))
-    with gitcall.leftover_tree(wt, checks.get("artifacts", ()), channel.parent) as (head, index):
+    with gitcall.leftover_tree(wt, checks.get("artifacts", ()), channel.parent) as (tree, index):
+        # The commit the loop makes of this workspace. A merge not committed yet is its second parent:
+        # the target it takes in moves the base, as `roundloop.follow_target` will.
+        merging = gitcall.git(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", check=False)
+        head = gitcall.git(wt, "commit-tree", tree, "-p", "HEAD", *(("-p", merging) if merging else ()),
+                           "-m", "hand-in", env=gitcall.STAMP)
+        base = gitcall.integrated_base(wt, base, checks.get("upstream"), head)
         scope = change_rules.files_scope(wt, base, checks.get("files", ()), head=head)
         rules = change_rules.rules_check(wt, base, head=head, env=index, at_ceiling=checks.get("at_ceiling"),
                                          reverts=checks.get("reverts"))

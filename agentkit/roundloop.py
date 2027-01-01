@@ -1461,7 +1461,7 @@ def rebase_for_review(lp):
     how = how_to_integrate(lp)
     verb = "merging" if how == "merge" else "rebasing"
     lp.log(f"--- round {lp.rnd}: {verb} onto {lp.upstream} ({tip[:12]})")
-    lp.integration_tip = tip    # a conflict's turn is held to the base set below
+    lp.integration_tip = tip    # a conflict's turn is held to the base set below, or a newer one it takes in
     try:
         code, out = (gitcall.merge if how == "merge" else gitcall.rebase)(lp.wt, tip)
         if code:
@@ -1880,11 +1880,11 @@ def execute(lp, role, text, name):
             history[-1].pop("unwritten", None)
         lp.save()
         integrating = _integrating()
-        # Pin an integration's hand-ins to the integrated commit; an empty upstream stops
+        # Hold an integration's hand-ins to the integrated commit; a landing's empty upstream stops
         # `gitcall.integrated_base` from reading a moved tracking ref or guessing one.
         tip = getattr(lp, "integration_tip", None)
         base = None if lp.scratch else tip or lp.base_sha
-        upstream = "" if (integrating or tip) and not lp.scratch else getattr(lp, "upstream", None)
+        upstream = "" if integrating and not lp.scratch else getattr(lp, "upstream", None)
         landing = integrating or (lp.state.get("review_pending") or {}).get("record") is False
         # until the first review every turn is told the ceiling and what the branch already adds
         lines, adds = (run_record.policy_of(lp.state)["executor_lines"]

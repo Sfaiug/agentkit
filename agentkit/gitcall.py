@@ -2163,15 +2163,15 @@ def commit_identity(wt, *, env=None):
     raise config.Error(f"git rev-list returned an invalid commit and tree in {wt}")
 
 
-def integrated_base(wt, base, upstream=None):
-    """The newest target fork already integrated, never behind the run's base."""
+def integrated_base(wt, base, upstream=None, head="HEAD"):
+    """The newest target fork `head` already integrated, never behind the run's base."""
     if upstream is None:
         # Older turns named only a base; a single remote tip is unambiguous.
         tips = set(git(wt, "for-each-ref", "--format=%(objectname)", "refs/remotes/").split())
         upstream = tips.pop() if len(tips) == 1 else None
     if not upstream:
         return base
-    code, fork = git_out(wt, "merge-base", "HEAD", upstream)
+    code, fork = git_out(wt, "merge-base", head, upstream)
     if code != 0 or not fork or fork == base:
         return base
     return fork if git_out(wt, "merge-base", "--is-ancestor", base, fork)[0] == 0 else base
