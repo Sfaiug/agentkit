@@ -317,7 +317,7 @@ class BlockingGate(unittest.TestCase):
         prompt = self.prompt()
         self.assertIn("what changed since the last review)\n```diff\n(nothing changed)\n```", prompt)
         self.assertIn("## Earlier findings, re-proven by ak on this commit\n- api.py:1 - mode is wrong - still fails", prompt)
-        self.assertIn("A new finding blocks only inside the fix delta since", prompt)
+        self.assertIn("A new finding blocks only on the line of an earlier blocking finding, inside the fix delta since", prompt)
         self.assertEqual(self.records("finding"), [("api.py", 1, "still failing; it blocks until its proof passes")])
         self.assertEqual([row[:2] for row in self.records("follow-up")], [("api.py", 2)])
         # the line of an earlier finding stays open to another, its own one conceded
@@ -326,7 +326,6 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.review(["concede", "api.py:2", "branch is right"],
                                      finding("api.py:2", "flag is misnamed", self.never)), "FAIL")
         self.assertEqual(self.records("finding"), [("api.py", 2, "")])
-        self.assertIn("on the line of an earlier blocking finding", self.prompt())
 
     def disputed(self, *others):
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed), *others), "FAIL")
