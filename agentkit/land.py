@@ -1810,7 +1810,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             silence=60 * state.get("silence_minutes", record.SILENCE_MINUTES), heavy=True,
             marks=marks, shard=shard, pieces=pieces, only=only, confirmed=confirmed,
             flaky=flaky, checked=checked, exits=exits, timings=timings, took=lengths,
-            absent=absent, known=over, blamed=lead or kind == "landing",
+            absent=absent, known={suite: over} if over else {}, blamed=lead or kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
             spare_replay=spare_replay if len(cmds) == 1 and not (shard or only or over) and (
                 kind == "landing" or kind == "tip" and attempt) else None,
