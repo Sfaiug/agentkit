@@ -57,6 +57,7 @@ sys.exit(not result.wasSuccessful())
 
 _PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
                ("tox.ini", "pytest"), ("setup.cfg", "tool:pytest"))
+_TASK_SETTING = re.compile(r"\b(tox|nox|testenv|scripts|tasks)\b", re.I)
 
 
 def discover(read, fallback=None):
@@ -72,23 +73,46 @@ def discover(read, fallback=None):
             commands.append(f"{match[1]} {path}")
     if commands:
         return commands[0] if len(commands) == 1 else None
-    if _has_pytest(files):
+    if any(path in files and _ini_section(files[path], section) for path, section in _PYTEST_INI):
         return PYTEST
-    if fallback and not any(re.search(rb"\b(tox|nox|testenv|scripts)\b", files.get(path, b""), re.I)
-                            for path in ("pyproject.toml", "setup.cfg")):
-        return fallback()
-    return None
+    raw = files.get("pyproject.toml", b"")
+    if b"\0" in raw:
+        return None
+    try:
+        tool = tomllib.loads(raw.decode()).get("tool", {})
+        if not isinstance(tool, dict):
+            return None
+        pytest = tool.get("pytest")
+        if isinstance(pytest, dict) and isinstance(pytest.get("ini_options", {}), dict):
+            return PYTEST
+        if not fallback or _task_settings(tool):
+            return None
+    except (ValueError, RecursionError):
+        return None
+    if _TASK_SETTING.search(files.get("setup.cfg", b"").decode(errors="replace")):
+        return None
+    return fallback()
 
 
-_OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|e2e|noxfile|runner|suite"
+def _task_settings(node):
+    # Tool environments can nest tasks or scripts. [project.scripts] installs console entry points.
+    if isinstance(node, dict):
+        return any(_TASK_SETTING.fullmatch(key) or _task_settings(value) for key, value in node.items())
+    return isinstance(node, list) and any(map(_task_settings, node))
+
+
+_OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|e2e|noxfile|runner|suite|dodo|tasks"
                           r"|(?:check|verify|run)(?:\b|_))|(?:Tests?|Specs?)\.")
-_PROJECT_FILES = {".gitignore", ".gitattributes", ".python-version", ".keep", ".gitkeep",
-                  "LICENSE", "pyproject.toml", "setup.cfg"}
+_PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
+_PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
+                     ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
 
 
 def unittest_paths(paths):
     modules = []
     for path in paths:
+        if path.rpartition("/")[2] in (".gitignore", ".gitattributes", ".keep", ".gitkeep", "py.typed"):
+            continue
         if re.fullmatch(r"tests/test_\w+\.py", path, re.ASCII):
             modules.append(path)
             continue
@@ -97,7 +121,7 @@ def unittest_paths(paths):
             if path == "__main__.py" or not re.fullmatch(r"\w+\.py", path, re.ASCII):
                 return None
         # A build file or another language can define tests without any test-shaped paths.
-        elif path not in _PROJECT_FILES and not path.endswith((".py", ".pyi", ".md", ".rst", ".txt")):
+        elif path not in _PROJECT_FILES and not path.endswith(_PROJECT_SUFFIXES):
             return None
         if _OTHER_SUITE.search(path):
             return None
@@ -175,12 +199,6 @@ def _test_case(cls, imports):
     return any(name.startswith("test") for name in names)
 
 
-def _has_pytest(files):
-    if any(path in files and _ini_section(files[path], section) for path, section in _PYTEST_INI):
-        return True
-    return "pyproject.toml" in files and _pyproject_pytest(files["pyproject.toml"])
-
-
 class _Ini(configparser.RawConfigParser):
     # Only a comment may follow a section header. Keep option names case-sensitive.
     SECTCRE = re.compile(r"\[(?P<header>[^#;]+)\]\s*(?:[#;].*)?$")
@@ -198,22 +216,6 @@ def _ini_section(raw, section):
     except (ValueError, configparser.Error):
         return False
     return ini.has_section(section)
-
-
-def _pyproject_pytest(raw):
-    if b"\0" in raw:
-        return False
-    try:
-        data = tomllib.loads(raw.decode())
-    except (ValueError, RecursionError):
-        return False
-    tool = data.get("tool")
-    pytest = tool.get("pytest") if isinstance(tool, dict) else None
-    if not isinstance(pytest, dict):
-        return False
-    if "ini_options" in pytest:
-        return isinstance(pytest["ini_options"], dict)
-    return True
 
 
 def _commands(text):

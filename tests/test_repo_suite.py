@@ -385,18 +385,25 @@ class Pending(unittest.TestCase):
     def test_unittest_abstains_on_competing_collections_and_links(self):
         (self.repo / "tests").mkdir()
         (self.repo / "tests/test_fee.py").write_text(CASE)
-        (self.repo / "tests/latest.py").touch()
-        (self.repo / ".keep").touch()
-        (self.repo / "pyproject.toml").write_text('[project]\nname = "acme"\n')
-        self.git("add", "tests", ".keep", "pyproject.toml")
+        for path in ("tests/latest.py", ".keep", "uv.lock", "poetry.lock", "src/acme/py.typed",
+                     "data/.gitkeep", "billing/templates/invoice.html"):
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).touch()
+        (self.repo / "pyproject.toml").write_text('[project]\nname = "acme"\n[project.scripts]\nacme = "acme:main"\n')
+        self.git("add", ".")
         self.commit("---\nusers: none\nhealth: none\n---\n")
         self.assertEqual(gitcall.declared_suite(self.repo), suite_entry.UNITTEST)
         for path in ("tests/nested/test_tax.py", "src/billing/tests/test_tax.py", "billing/tax_test.py",
                      "tests/test-bad.py", "web/tax.test.js", "__tests__/tax.js", "web/tax.cy.js",
                      "scripts/test", "bin/check", "runtests.py", "Makefile", "justfile", "tox.ini", "noxfile.py",
-                     "features/fee.feature", "Cargo.toml", "tests/__main__.py", "tests/run_all.py"):
+                     "features/fee.feature", "Cargo.toml", "tests/__main__.py", "tests/run_all.py",
+                     "dodo.py", "tasks.py"):
             with self.subTest(path=path):
                 self.assertIsNone(suite_entry.unittest_paths(["tests/test_fee.py", path]))
+        for table in ("poe.tasks", "taskipy.tasks", "pixi.tasks", "hatch.envs.default.scripts"):
+            with self.subTest(table=table):
+                raw = f'[tool.{table}]\ntest = "python audit.py"\n'.encode()
+                self.assertIsNone(suite_entry.discover(lambda *p: {"pyproject.toml": raw}, self.fail))
         for path in ("test.sh", "tests/test_link.py", "tests/__init__.py"):
             with self.subTest(path=path):
                 target = self.repo / path
