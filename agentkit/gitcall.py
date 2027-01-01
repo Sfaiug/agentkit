@@ -1482,15 +1482,20 @@ def _stage_work(wt, real, gone, index):
 
 @contextmanager
 def leftover_tree(wt, artifacts=(), directory=None):
-    """Borrow the predicted commit tree and the index the loop will leave for its reads."""
+    """Borrow the commit `commit_leftovers` will leave at HEAD and the index the loop's reads find."""
     real, sandbox, displaced = _sort_dirty(wt, artifacts)
     deleted = git(wt, "diff", "--cached", "--ignore-submodules=none", "--name-only", "--no-renames",
                   "--diff-filter=D", "-z", "HEAD", "--", env=OWN_INDEX, decode=probe_decode)
     gone = sorted({*real, *sandbox, *displaced} & set(deleted.split("\0")))
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
-        _stage_work(wt, real, gone, index)
-        tree = git(wt, "write-tree", env=index)
+        head = git(wt, "rev-parse", "HEAD")
+        if real or gone:    # else the loop commits nothing, and a merge still pending stays so
+            _stage_work(wt, real, gone, index)
+            merging = Path(wt) / git(wt, "rev-parse", "--git-path", "MERGE_HEAD", env=OWN_INDEX)
+            parents = [head, *(merging.read_text().split() if merging.is_file() else ())]
+            head = git(wt, "commit-tree", git(wt, "write-tree", env=index),
+                       *(arg for parent in parents for arg in ("-p", parent)), "-m", "hand-in", env=STAMP)
         # The loop keeps other staged entries, which Git reads when attributes are absent on disk.
         source = Path(wt) / git(wt, "rev-parse", "--git-path", "index", env=OWN_INDEX)
         if source.is_file():
@@ -1499,7 +1504,7 @@ def leftover_tree(wt, artifacts=(), directory=None):
             git(wt, "read-tree", "--empty", env=index)
         _edit_index(wt, "reset", "-q", paths=sorted(set(sandbox) - set(gone)), env=index)
         add_paths(wt, real, env=index)
-        yield tree, index
+        yield head, index
 
 
 def _selects(checkout, own, wt, env):

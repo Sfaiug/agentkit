@@ -101,22 +101,32 @@ class DeliveryBuildBudget(unittest.TestCase):
                 done = home.ak("run", str(task), "--no-merge", timeout=300)
                 self.assertEqual(fake.runs()[1]["hand_ins"][0]["code"], code, done.out + done.err)
 
-    def test_a_merge_not_committed_yet_is_counted_from_the_target_it_takes_in(self):
-        rows = "row\n" * 60
-        for kept, before, after, code in ((True, rows, None, 2), (False, None, rows, 0)):
-            with self.subTest(kept=kept), Home() as home:
-                rig = Rig(home, "widgets", files={"widget": "old\n", **({"data.txt": before} if before else {})})
+    def test_a_merge_not_committed_yet_is_counted_as_the_loop_will_leave_it(self):
+        rows = {"data.txt": "row\n" * 60}
+        gone = {"data.txt": None}
+        for name, start, theirs, work, sides, kept, code in (
+                ("kept what they removed", rows, gone, {}, ["main"], True, 2),
+                ("took in what they added", {}, rows, {}, ["main"], False, 0),
+                ("kept, their side second", rows, gone, {}, ["side", "main"], True, 2),
+                ("took in, their side second", {}, rows, {}, ["side", "main"], False, 0),
+                ("nothing left to commit, so the loop commits no merge", {}, rows, rows, ["main"], False, 2)):
+            with self.subTest(name), Home() as home:
+                rig = Rig(home, "widgets", files={"widget": "old\n", **start})
                 base = rig.head()
-                rig.commit({"data.txt": after, "widget": "v2\n"})
+                rig.branch("side", {"side.txt": "x\n"})
+                rig.commit(theirs)
                 rig.git("checkout", "-q", "-b", "work", base)
-                (rig.path / "retry.txt").write_text("x\n")
-                rig.git("add", "retry.txt")
+                for path, text in {"retry.txt": "x\n", **work}.items():
+                    (rig.path / path).write_text(text)
+                rig.git("add", "-A")
                 rig.git("commit", "-q", "-m", "work")
-                rig.git("merge", "--no-commit", "origin/main")
+                rig.git("merge", "--no-commit", *(f"origin/{side}" for side in sides))
                 if kept:
                     rig.git("restore", "--source=HEAD", "--staged", "--worktree", "data.txt")
+                    (rig.path / "retry.txt").write_text("y\n")
+                files = ["retry.txt", "side.txt", *(["data.txt"] if code else [])]
                 channel = hand_in.start(Path(tempfile.mkdtemp(dir=home.root)), rig.path, role="fixer", checks={
-                    "base": base, "upstream": "origin/main", "lines": 40, "files": ["retry.txt", "data.txt"][:1 + kept]})
+                    "base": base, "upstream": "origin/main", "lines": 40, "files": files})
                 done = home.ak("hand-in", "done", cwd=rig.path, env={hand_in.ENV: channel})
                 self.assertEqual((done.code, "split it" in done.err, "outside files" in done.err),
                                  (code, bool(code), False), done.err)

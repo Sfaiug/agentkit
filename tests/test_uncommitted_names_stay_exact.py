@@ -45,9 +45,9 @@ class UncommittedNames(unittest.TestCase):
                 self.assertEqual([repo.git("show", ref) for ref in (
                     f"HEAD:{name}", f":venv/{name}", f":venv/{other}")], ["work", "old", "staged"])
                 repo.git("--literal-pathspecs", "rm", "-qf", "--cached", f"venv/{name}")
-                with gitcall.leftover_tree(repo.path) as (tree, _index):
+                with gitcall.leftover_tree(repo.path) as (head, _index):
                     self.sweep(repo)
-                self.assertEqual(repo.git("rev-parse", "HEAD^{tree}"), tree)
+                self.assertEqual(repo.git("rev-parse", "HEAD^{tree}"), repo.git("rev-parse", f"{head}^{{tree}}"))
                 self.assertEqual(gitcall.git_bytes(repo.path, "ls-tree", "-rz", "--name-only",
                                                    "HEAD", "venv"), f"venv/{other}\0")
 

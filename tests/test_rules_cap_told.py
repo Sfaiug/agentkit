@@ -288,8 +288,7 @@ class RulesCapTold(unittest.TestCase):
         base = self.commit_rules("Acme.\n")
         attrs.unlink()
         self.path.write_text("\n" * (LIMIT // 2 + 1))
-        with gitcall.leftover_tree(self.repo) as (tree, index):
-            head = gitcall.git(self.repo, "commit-tree", tree, "-p", "HEAD", "-m", "x", env=gitcall.STAMP)
+        with gitcall.leftover_tree(self.repo) as (head, index):
             self.assertEqual(change_rules.rules_check(self.repo, base, head=head, env=index), "")
 
     def test_a_pr_review_with_no_suite_checks_agents_md_and_says_why(self):

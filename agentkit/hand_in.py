@@ -709,12 +709,8 @@ def check_workspace(channel, rows):
     if not checks.get("base") or checks.get("scratch"):
         return
     wt, base = turn["workspace"], checks["base"]
-    with gitcall.leftover_tree(wt, checks.get("artifacts", ()), channel.parent) as (tree, index):
-        # The commit the loop makes of this workspace. A merge not committed yet is its second parent:
-        # the target it takes in moves the base, as `roundloop.follow_target` will.
-        merging = gitcall.git(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", check=False)
-        head = gitcall.git(wt, "commit-tree", tree, "-p", "HEAD", *(("-p", merging) if merging else ()),
-                           "-m", "hand-in", env=gitcall.STAMP)
+    with gitcall.leftover_tree(wt, checks.get("artifacts", ()), channel.parent) as (head, index):
+        # A merge the loop will commit moves the base, as `roundloop.follow_target` will.
         base = gitcall.integrated_base(wt, base, checks.get("upstream"), head)
         scope = change_rules.files_scope(wt, base, checks.get("files", ()), head=head)
         rules = change_rules.rules_check(wt, base, head=head, env=index, at_ceiling=checks.get("at_ceiling"),
