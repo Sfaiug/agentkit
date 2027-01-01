@@ -2646,12 +2646,13 @@ def _checked_reader():
                     except sqlite3.Error:
                         if snapshot is None or unreadable is None:
                             raise
+                        # COMMIT can repeat SQLITE_CORRUPT and skip the recount of healthy rows.
+                        db.rollback()
                         # Retry an interrupted scan without recounting permanent damage twice.
                         # The next pass checks both file identity and version again.
                         if snapshot == checked and retry:
                             retry = False
                             continue
-                        # Even a failed scan must let healthy rows get their recount.
                         result = unreadable
             except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
                 close()

@@ -321,6 +321,31 @@ class CodexTokens(unittest.TestCase):
                 with patch.object(history.waiter, "writing", side_effect=AssertionError("queued")):
                     self.assertEqual(read(), [])
 
+    def test_range_reads_recount_healthy_rows_despite_a_corrupt_overflow_page(self):
+        self.turn(1, (100, 0))
+        self.turn(2, (150, 0))
+        database = history.path()
+        with closing(sqlite3.connect(database)) as db, db:
+            size = db.execute("PRAGMA page_size").fetchone()[0]
+            db.execute(history.SCHEMA)
+            db.execute('ALTER TABLE runs ADD COLUMN "change" TEXT')
+            db.execute("INSERT INTO runs (run_id, finished_at, verdict) "
+                       "VALUES ('fix-api', 2, 'PASS'), ('bad', 1, ?)", ("z" * (5 * size),))
+        # A full overflow page holds the next page number followed by verdict bytes.
+        data = bytearray(database.read_bytes())
+        page = next(i for i in range(0, len(data), size) if data[i + 4:i + size] == b"z" * (size - 4))
+        data[page:page + size] = bytes(size)
+        database.write_bytes(data)
+
+        with closing(sqlite3.connect(database)) as db:
+            for read in (lambda: history.ended_runs(0, 3), lambda: history.changes_since(0)):
+                with db:
+                    db.execute("PRAGMA user_version=1")
+                    db.execute("UPDATE runs SET reviewer_tokens=250 WHERE run_id='fix-api'")
+                self.assertEqual(read(), [])
+                self.assertEqual(db.execute("SELECT reviewer_tokens FROM runs WHERE run_id='fix-api'")
+                                 .fetchone(), (150,))
+
     def test_recount_on_read_preserves_an_old_databases_schema(self):
         for number, counts in enumerate(TOTALS, 1):
             self.turn(number, counts)
