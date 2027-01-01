@@ -1,7 +1,5 @@
-"""`c` shows `executor_lines` and `review_rounds` on one `Settings` row, and Enter there opens
-`config · settings`: three sentences whose cells are the settings, over the rows of the lit one,
-`off`, `no limit` and one read plainly; a row chosen is saved at once under its own key, every
-other kept, one always `●`, and a save that fails changes nothing and says why.
+"""`c` shows `executor_lines` and `review_rounds` on one `Settings` row, at a glance, and Enter
+there opens `config · settings`, three sentences over the rows of one setting.
 
 The owner's ask of 25 Dec 2026.  Black-box: the program
 `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py), its harnesses the fakes of
@@ -32,7 +30,6 @@ def lines(screen):
 
 
 def rows(shown):
-    """The rows under the sentences' rule."""
     return [line for line in shown if line[2:3] in ("○", "●")]
 
 
@@ -50,7 +47,6 @@ class SentencesOverOneTable(unittest.TestCase):
             self.home.tmux("respawn-pane", "-k", "-t", pane, "sleep 86400", server=SERVER)
 
     def c(self, settings=None, size=(100, 40)):
-        """`config · settings` in a window of its own, over a config.toml setting `settings`."""
         self._close()
         akconfig.write(self.home, MODELS, settings=settings)
         term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
@@ -58,6 +54,18 @@ class SentencesOverOneTable(unittest.TestCase):
         self.addCleanup(self._close)
         term.open("Settings")
         return term, lines(term.wait("␣ choose"))
+
+    def test_c_shows_one_settings_row_with_the_lines_a_task_and_its_reviews(self):
+        for settings, said in (({}, "300 lines a task, 3 reviews"),
+                               ({"executor_lines": 0}, "0 lines a task, 3 reviews"),
+                               ({"review_rounds": 0}, "300 lines a task, 0 reviews"),
+                               ({"executor_lines": "no limit", "review_rounds": 1},
+                                "no line limit, 1 review")):
+            with self.subTest(said):
+                term, _ = self.c(settings)
+                term.keys("Escape")
+                shown = lines(term.wait("› Settings"))
+                self.assertIn(f"› Settings                     {said}", shown)
 
     def test_sentences_over_the_lit_one_s_rows(self):
         _, shown = self.c()
