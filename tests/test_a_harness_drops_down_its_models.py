@@ -149,32 +149,35 @@ config.catalog = late
         self.assertEqual(lines.lit[0], row - 1)     # and stays under the pointer
 
     def test_a_click_refused_under_the_page_leaves_its_row_there_over_the_count(self):
-        """On the only orchestrator marked: why not takes lines, and the row is the page's last."""
-        text = OLDER.replace("claude-opus-5-5", "claude-sonnet-5-5")
+        """On the only orchestrator marked: why not takes lines, and the row stays with what is
+        below it counted; nothing moves for the pointer after, on a row, the key line or an edge."""
         child = CHILD.replace("# a login", "config.catalog_held = lambda *a, **_kw: config.catalog(*a)\n"
                                            "# a login")     # whole as it comes up
         plain = lambda lines: [line[4:] for line in lines if line[4:5] in tuple("■□")]
         at = lambda name, lines: next(row for row, line in enumerate(lines, 1) if name in line)
-        # at 40 columns the key line of the list, opened by a click, takes the spare line itself
-        for rows, cols, page, listed in ((15, 100, Screen.frame, shown), (12, 100, models_page, plain),
-                                         (16, 40, models_page, plain), (16, 40, Screen.frame, shown)):
-            screen = Screen(self, child=child, session=None, rows=rows, cols=cols, text=text)
-            row = at("■ Sonnet", screen.click(4, at("Claude Code", page(screen)), listed))
-            lines = screen.click(8, row, lambda lines: "is the only orch" in " ".join(lines))
-            self.assertEqual((listed(lines), hidden(lines)),
-                             (["□ Opus 5.5", "■ Sonnet 5.5"], (0, 3)), lines)
-            self.assertIn("■ Sonnet", lines[row - 1])
-            self.assertLess(len(lines), rows)       # as many would scroll it from under the pointer
-        # the one model left below shows itself, and stays there for the pointer and its click
-        screen = Screen(self, child=child, session=None, rows=12, cols=100,
-                        text=TWO.replace("claude-opus-5-5", "claude-sonnet-5-5"))
-        row = at("■ Sonnet", screen.click(4, at("Claude Code", models_page(screen)), plain))
-        screen.click(8, row, lambda lines: "is the only orch" in " ".join(lines))
-        for spot, lit in ((8, "›"), (90, " ")):     # on it, then off every row
-            lines = screen.press(f"\x1b[<35;{spot};{row + 1 if spot == 8 else row + 2}M".encode(),
-                                 lambda lines: lines[row][:1] == lit)
-            self.assertIn("□ Haiku 5", lines[row])
-        screen.click(8, row + 1, lambda lines: "■ Haiku 5" in str(lines))
+        refused = lambda lines: "is the only orch" in " ".join(lines)
+        for text, only, sizes in (
+                (OLDER, "sonnet-5-5", ((15, 100, Screen.frame, shown), (12, 100, models_page, plain),
+                                       (16, 40, models_page, plain), (16, 40, Screen.frame, shown))),
+                (OLDER, "haiku-5", ((16, 40, Screen.frame, shown),)),
+                (TWO, "sonnet-5-5", ((12, 100, models_page, plain),))):
+            for rows, cols, page, listed in sizes:
+                screen = Screen(self, child=child, session=None, rows=rows, cols=cols,
+                                text=text.replace("claude-opus-5-5", "claude-" + only))
+                lines = screen.click(4, at("Claude Code", page(screen)), listed)
+                row, top = at("■", lines), at("□ Opus 5.5", lines)
+                lines = screen.click(8, row, refused)
+                held = lambda lines: (listed(lines), hidden(lines), at("■", lines), at("□", lines))
+                before = held(lines)
+                self.assertEqual((len(before[0]) + before[1][1], *before[2:]),
+                                 (5 if text is OLDER else 3, row, top), lines)
+                keys = at("␣", lines), lines[at("␣", lines) - 1].index("␣") + 1
+                for spot in (row, 8), (at("□ Opus 5.5", lines), 8), keys, (row, 1), (row, 8):
+                    self.assertEqual(held(lines), before, lines)
+                    self.assertTrue(refused(lines), lines)
+                    self.assertLess(len(lines), rows)   # as many would scroll it from under it
+                    lines = screen.through(f"\x1b[<35;{spot[1]};{spot[0]}M".encode())
+                self.assertEqual(held(lines), before, lines)
 
     def test_a_press_is_answered_off_the_list_as_drawn_whatever_is_listed_since(self):
         cfg = tomllib.loads(TWO)

@@ -279,7 +279,10 @@ class AddOpenCodeProvider(unittest.TestCase):
         taken.frame(lambda lines: "Rocket 1" in str(lines))
         taken.press(ENTER, lambda lines: "  effort" in lines)
         lines = taken.press(b"\x1b[<0;7;7M\x1b[<0;7;7m", lambda lines: "already" in str(lines))
-        self.assertEqual((named(lines), hidden(lines)), (efforts[:3], (0, 3)))
+        self.assertEqual((named(lines), hidden(lines)), (efforts[:4], (0, 2)))
+        # nothing moved, nor does it for the pointer on another row
+        self.assertEqual(named(taken.press(b"\x1b[<35;7;5M", lambda lines: "›   none" in str(lines))),
+                         efforts[:4])
 
     def test_esc_while_opencode_s_list_is_asked_goes_back_one_list(self):
         held = CHILD.replace("update.version =", "import threading\n"
