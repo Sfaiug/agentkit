@@ -49,7 +49,9 @@ class Notifications(unittest.TestCase):
             term.keys("Up", "Down")
             term.wait(lambda s: "when a session" in s and "No notifications selected" in s)
             term.resize(100, 10)            # and where it does not fit under the marks
-            term.keys("Up", "Down", "Down")
+            term.wait(lambda s: "when a session" in s and "esc back" in s
+                      and "No notifications selected" not in s)
+            term.keys("Down")
             term.wait(lambda s: "when a session" not in s and "No notifications selected" in s)
             term.keys("Right")
             term.resize(100, 16)
