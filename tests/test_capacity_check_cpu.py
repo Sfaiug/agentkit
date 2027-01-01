@@ -142,6 +142,50 @@ class IdleCpu(CpuPlacement):
         with self.clock(self.usage, change):
             return idle_cpu.measure(self.runs_dir, self.group)
 
+    def test_an_idle_piece_starts_on_no_limit_it_cannot_read(self):
+        def fits():
+            child = os.fork()    # closing a probe here would drop our own record lock
+            if not child:
+                try:
+                    with self.clock(self.usage):
+                        os._exit(int(gate.idle_piece_fits(*COST, 0, self.group)))
+                finally:
+                    os._exit(2)
+            return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+
+        def denied(name, real):
+            def read(path, *args, **kw):
+                if path == name:
+                    raise PermissionError(name)
+                return real(path, *args, **kw)
+            return read
+
+        self.write(self.proc, "stat", "procs_running 3\n")
+        with self.others(1, (8, 500)):
+            os.utime(gate.gate_lock(None, 0), (1, 1))
+            self.assertEqual(fits(), 1)    # nothing sets a limit
+            for group in (self.group, self.slice_dir, self.worker_dir):
+                self.write(group, "memory.current", str(100 << 20))
+                self.write(group, "memory.stat", "inactive_file 0\n")
+                for name in ("memory.high", "memory.max"):
+                    with self.subTest(group=group.name, name=name):
+                        self.write(group, name, str(4096 << 20))
+                        self.assertEqual(fits(), 1)
+                        with patch.object(Path, "read_text", denied(group / name, Path.read_text)):
+                            self.assertEqual(fits(), 0)
+                        (group / name).unlink()
+            self.write(self.slice_dir, "memory.pressure", "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\n")
+            self.assertEqual(fits(), 1)
+            self.write(self.slice_dir, "memory.pressure", "unread\n")
+            self.assertEqual(fits(), 0)
+            (self.slice_dir / "memory.pressure").unlink()
+            settings = config.HOME / config.CONFIG_NAME
+            settings.write_text("min_free_mb = 1\n")
+            self.assertEqual(fits(), 1)
+            settings.unlink()
+            settings.symlink_to("gone")
+            self.assertEqual(fits(), 0)
+
     def test_one_interval_pairs_each_limit_with_its_own_use(self):
         self.write(self.group, "cpuset.cpus.effective", "0-7\n")
         self.write(self.worker_dir, "cpu.max", "max 100000\n")

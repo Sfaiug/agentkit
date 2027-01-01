@@ -218,6 +218,10 @@ class ClaimStamp(unittest.TestCase):
                     raise OSError(errno.EIO, "open")
                 return opened(path, *args, **kw)
             fits(False, broken=patch.object(Path, "open", unread))
+            (file := Path(first.name)).rename(aside := self.root / "aside")
+            fits(False)    # its holder runs on, its file gone
+            aside.rename(file)
+            fits(True)
             for ahead in (0, 3600):    # a stamp from a clock since set back says nothing either
                 os.utime(second.fileno(), (gate.time.time() + ahead,) * 2)
                 fits(False)
@@ -229,6 +233,12 @@ class ClaimStamp(unittest.TestCase):
             with patch.object(os, "ftruncate", side_effect=OSError(errno.ENOSPC, "full")):
                 hold.suite((1, 600))
             fits(False)    # the older price stands under its old stamp
+            hold.suite(fixture.COST)
+            self.stamp(hold)
+            fits(True)
+            with patch.object(os, "utime", side_effect=OSError(errno.EIO, "stamp")):
+                self.assertTrue(hold.take(lambda: False))
+            fits(False)    # a piece just started, under an old stamp
 
     def test_a_price_said_starts_no_piece(self):
         self.sample(free=1550)

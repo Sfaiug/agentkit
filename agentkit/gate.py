@@ -1826,7 +1826,7 @@ def _heavy_held(since=math.inf):
 def _held_prices(count, vouched=False, since=math.inf, owned=(), settled=False):
     """{index: what one piece of its holder costs (`_held_cost`)} for each of the first `count`
     turns held by others, read inside `_place_costs`; `vouched`, None for one no holder vouches for
-    (`_vouch`) or that cannot be read; `settled`, also for one not surely granted, and its last
+    (`_vouch`) or whose file cannot be read or is gone: its holder may run on; `settled`, also for one not surely granted, and its last
     piece started, a poll before `since`, its memory measured or not.
 
     Slot files persist after their suites finish; only a lock still held counts.
@@ -1849,8 +1849,6 @@ def _held_prices(count, vouched=False, since=math.inf, owned=(), settled=False):
                     held[index] = (None if vouched and not _vouched(slot)
                                    or settled and (at is None or at / 1e9 >= since - GATE_POLL)
                                    else _held_cost(slot, since))
-        except FileNotFoundError:
-            pass
         except OSError:
             if vouched:
                 held[index] = None
@@ -2504,8 +2502,10 @@ class _GateHold:
                                         slot = self.idle.pop()
                                         self.looks.add(slot)
                                         if self.stamp:
-                                            with suppress(OSError):
+                                            try:
                                                 os.utime(slot.fileno())    # its piece starts now
+                                            except OSError:    # its file would say it settled
+                                                _vouch(slot, False)
                                     return slot
                             self.queue.close()    # with a turn it waits out of line
                             self.shown = False
@@ -2659,6 +2659,15 @@ def places(piece_cpus, piece_mem_mb):
     return _more(readings, len(others), piece_cpus, piece_mem_mb, True, others) or 0
 
 
+def _sure_config():
+    """The settings in one read, without waiting on what is no regular file; `config.Error` where
+    they cannot be known."""
+    cfg = config._read_toml(path := config.HOME / config.CONFIG_NAME, config.read_regular)
+    if cfg is None and os.path.lexists(path):    # a link to no file sets nothing knowable
+        raise config.Error(f"cannot read {path}")
+    return cfg or {}
+
+
 def idle_piece_fits(cpus, mem_mb, starting, group):
     """Whether CPU measured idle takes one more piece in the idle cgroup `group`, beside the
     `starting` ones no sample may show yet, where `places` finds none: a settled turn reserves
@@ -2676,10 +2685,20 @@ def idle_piece_fits(cpus, mem_mb, starting, group):
                                    settled=True).values())
     if not others or None in others or _starting_mb(others):
         return False
-    memory = free, whole, _, ceilings = _shared_memory(readings, True, others)
-    own = host._slice_memory(group)
-    rooms = free, whole, *(left for _, left, _ in ceilings), *(own[:1] if own else ())
-    if not all(map(run_record.finite_number, rooms)):
+    try:
+        if (readings.get("slice_memory_pressure", 0) is None
+                and host._file_present(orch.slice_cgroup() / "memory.pressure")):
+            return False
+        reserve = config.min_free_mb(_total_mb(readings), fallback=None, cfg=_sure_config())
+    except (config.Error, OSError):
+        return False
+    free, whole, shared, ceilings = _shared_memory(readings, True, others, reserve)
+    if own := host._slice_memory(group, unread=(None, None, None)):    # no held turn is in there
+        used, cap, _ = own
+        ceilings = [*ceilings, ([], None if used is None else cap - used, None)]
+    memory = free, whole, shared, ceilings
+    if (readings.get("memory_groups", ()) is None
+            or not all(map(run_record.finite_number, (free, whole, *(left for _, left, _ in ceilings))))):
         return False
     # No whole for the CPU: the sample holds every cap around `group`, less its live use.
     return _more_at(readings, len(others), True, others, min(room, measured[0]), None, memory, 0,
@@ -2728,11 +2747,8 @@ def spare_capacity(cost):
         now = {**sampled, **_run_readings(check=True, all_limits=True, memory_only=True)}
         pressure = now.get("slice_memory_pressure")
         sourced = before.get("pressure", "slice_memory_pressure" in now)    # a file, or a value
-        try:    # one read of the settings, without waiting on what is no regular file
-            cfg = config._read_toml(path := config.HOME / config.CONFIG_NAME, config.read_regular)
-            if cfg is None and os.path.lexists(path):    # a link to no file sets nothing knowable
-                return False
-            cfg = cfg or {}
+        try:
+            cfg = _sure_config()
             pinned, reserve = config.max_gates(cfg), config.min_free_mb(
                 _total_mb(now), fallback=None, cfg=cfg)
             memory = _shared_memory(now, True, others, reserve)
