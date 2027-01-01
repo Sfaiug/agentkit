@@ -5630,15 +5630,16 @@ def page_said(body, places, top, room, here=None):
     """What covers lines of the `room` from `top` where the models table is on a page too short for
     `body`, by its line there: on the first the column names (Heads) while a model, or a list
     over it, shows under them and how many rows have a line out of view above, on the last how
-    many below, `↓ 4 more`, on the rule over the page, -1, where the last is `here`'s, both counts
+    many below, `↓ 4 more`, each on the rule over the page, -1, where its line is `here`'s, both
     under the last on a short page (page_least) and an open list's own alone, what that hangs from
     over it (drop_list.Over), and nothing on the lines left of a row whose name is out of view."""
     if not (least := page_least(body, places)):
         return {}
     short, last, end = room < least, top + room - 1, len(body)
+    lit = [line for line in range(top, last + 1) if here in rows_on(places, line)]   # never covered
 
-    def rows(first, end):
-        return {row for line in range(first, end) for row in rows_on(places, line)}
+    def rows(first, end, but=()):
+        return {row for line in range(first, end) if line not in but for row in rows_on(places, line)}
     # the keys move in an open list alone, so its rows are all that is counted
     counted = {row for row in rows(0, end) if row[0] in LISTS} or rows(0, end)
     hung = drop_list.hung(body)
@@ -5651,11 +5652,10 @@ def page_said(body, places, top, room, here=None):
     kept = [line for at, line in enumerate(hung[:room - 1])      # a line left for the lit row
             if line < top + lead + at]
     shows, below = top + lead + len(kept), counted & rows(last + 1, end)
-    own = not short and here in rows_on(places, last)       # the lit row keeps its line
     # and what the count itself covers: a list's last row too, as its box's side is under it
-    if (below or hung) and not (short or own):
-        below |= counted & rows(last, end)
-    above = rows(0, shows)
+    if (below or hung) and not short:
+        below |= counted & rows(last, end, lit)
+    above = rows(0, shows, lit)
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
                 for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (counted & above, below)))
     nameless = above - {places[line][0] for line in hung}
@@ -5665,7 +5665,9 @@ def page_said(body, places, top, room, here=None):
         said[room] = up + down
     else:
         said.update({0: up + names[len(up):]} if lead else {})
-        said.update({-1 if own else room - 1: down} if down else {})
+        said.update({room - 1: down} if down else {})
+        rule = up * (top in lit) + down * (last in lit)
+        said.update({-1: rule} if rule else {})
     return {**{at: terminal.styled(line, "dim") for at, line in said.items()},
             **{at: body[line] for at, line in enumerate(kept, lead)}}
 

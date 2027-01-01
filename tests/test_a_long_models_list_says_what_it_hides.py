@@ -25,7 +25,7 @@ MORE = [f"Model {n}" for n in range(12)]
 
 def hidden(lines):
     """The rows a page says it hides, above and below, on the header's rule too."""
-    said = dict(re.findall(r"[ ─] ([↑^↓v]) (\d+) more(?=  | ─|$)", "\n".join(lines), re.M))
+    said = dict(re.findall(r"[ ─-] ([↑^↓v]) (\d+) more(?=  | [─-]|$)", "\n".join(lines), re.M))
     return int(said.get("↑", said.get("^", 0))), int(said.get("↓", said.get("v", 0)))
 
 
@@ -173,6 +173,15 @@ class AtManyHeights(Sandbox):
             self.assertEqual(said[0].split()[-3:], NAMES)
         for row in whole[:1] + whole[-1:]:      # the rows beside the counts, under the pointer
             self.assertEqual(page(row, top)[0], top)
+        # each row under a count, lit there as a pointer holds it: what is out of view stays said
+        counted = listed or rows
+        for lit in {row for at in menu.page_said(body, places, top, room) if at < room
+                    for row in menu.rows_on(places, top + at) if row in counted}:
+            shown, spots = menu.page_shown(body, places, lit, top, room)
+            said = [terminal.plain(line, True) for line in (
+                terminal.rule_line(said=menu.page_rule(body, places, lit, top, room)), *shown)]
+            self.assertEqual(sum(hidden(said)), sum(any(
+                line - top not in spots for line in lines) for lines in counted.values()), (lit, said))
         return top
 
 
