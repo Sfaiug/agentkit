@@ -1,7 +1,7 @@
 ---
 users: none
 tests: export AK_SHARD AGENTKIT_ACCEPTANCE_REQUIRED=1; qlen=$(cat /proc/sys/net/unix/max_dgram_qlen) && unshare --user --map-current-user --net --keep-caps sh -c 'echo "$0">/proc/sys/net/unix/max_dgram_qlen && grep -qx "$0" /proc/sys/net/unix/max_dgram_qlen || { echo "cannot copy max_dgram_qlen" >&2; exit 1; }; ip link set lo up && exec setpriv --inh-caps=-all --ambient-caps=-all "$@"' "$qlen" bash -c 'python3 tests/landing.py'
-health: git -C ~/agentkit merge-base --is-ancestor "$AK_MERGE_SHA" HEAD && test ! -e ~/.agentkit/state/agentkit-install-pending && ~/agentkit/bin/ak doctor >/dev/null
+health: cd ~/agentkit && installed() { git merge-base --is-ancestor "$AK_MERGE_SHA" HEAD && test ! -e ~/.agentkit/state/agentkit-install-pending; } && installed && ./bin/ak doctor >/dev/null && installed && test . -ef ~/agentkit
 ---
 # agentkit, for an agent working on it
 
@@ -29,9 +29,9 @@ This section changes only with the owner's yes. Every other line has one home, a
 
 ## Lessons
 
-Mistakes no check catches and no one area of code holds; one that becomes a check or a comment at its code leaves.
+Keep lessons until a check or local code comment covers them.
 
-- When wording changes, grep tests/ and fix assertions pinning it.
+- Grep tests/ for changed wording and update affected assertions.
 - Comments say why.
 - Each run has a memory cap (exit 137). Commit before a test sweep; run three files at most at once.
 - Tests use temporary HOME, fake process tables, units, tmux, seats, transcripts, state and injected kill/systemctl (`_proc_table()`, `AK_HOST_READINGS`). In-process `run.review`, `run.execute` and sweeps set `tests/fixtures/seats.py`'s run variables, or refusal SIGTERMs your run.

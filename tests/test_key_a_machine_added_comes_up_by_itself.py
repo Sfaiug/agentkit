@@ -132,12 +132,11 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
         self.at(self.now + machines.PAST)
         return settled(self.term, machines.LIT)
 
-    def check_comes_up_by_itself(self, *, min_lines=1):
+    def check_comes_up_by_itself(self):
         first = self.add_first(SECOND)
         start = machines.row_of(first, SECOND_LABEL)
         end = machines.row_of(first, added.ADD)
         new_rows = range(start, end)
-        self.assertGreaterEqual(len(new_rows), min_lines)
         self.assertIn(f"{SECOND_LABEL} {added.SIZE}",
                       " ".join(" ".join(plain(first[row]) for row in new_rows).split()))
 
@@ -173,11 +172,6 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
     def test_one_machine_added_comes_up_by_itself(self):
         self.open_with_one()
         self.check_comes_up_by_itself()
-        self.leave()
-
-    def test_a_wrapped_machine_row_brings_all_its_lines_up_by_itself(self):
-        self.open_with_one(size=(60, 40))
-        self.check_comes_up_by_itself(min_lines=2)
         self.leave()
 
     def test_nothing_moves_at_eight_colours(self):

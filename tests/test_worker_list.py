@@ -60,6 +60,12 @@ class WorkerList(unittest.TestCase):
         self.why = {}
         self.stack.enter_context(patch.object(usage, "harness_unready",
                                               side_effect=lambda harness, **_kw: self.why.get(harness)))
+        # The landing tests judge what a re-review is handed, over real commits and rebases. The
+        # checkout guard and the reviewer's private copy, each proven in files of their own, would
+        # start over 600 more gits in one test: a busy host stopped it at the file's time limit.
+        self.stack.enter_context(patch.object(gitcall, "check_integration", return_value=None))
+        self.stack.enter_context(patch.object(gitcall, "reviewer_checkout",
+                                              side_effect=lambda wt, *_a, **_kw: nullcontext(wt)))
         config.ensure_dirs()
         self.cfg = {"defaults": {"orchestrator": "seat",
                                  "workers": ["alpha", "beta", "gamma", "delta"]},

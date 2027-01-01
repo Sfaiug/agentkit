@@ -85,8 +85,19 @@ _BOX = (*_FILES, "--unshare-net", "--unshare-pid", "--proc", "/proc")
 @functools.cache
 def boxable():
     """Whether bubblewrap can build `home.tick()`'s box here."""
-    return bool(shutil.which("bwrap")) and subprocess.run(
-        [*_BOX, "--", "true"], capture_output=True, timeout=60).returncode == 0
+    mark = os.environ.get("AKBIN_BOXABLE_FILE")
+    if mark and Path(mark).is_file():
+        return True
+    # No short wall-clock cap: on a CPU-starved host `bwrap` can wait past a minute while the
+    # test runner's own bound still allows the file to finish.
+    ok = bool(shutil.which("bwrap")) and subprocess.run(
+        [*_BOX, "--", "true"], capture_output=True).returncode == 0
+    if ok and mark:
+        try:
+            Path(mark).touch()
+        except OSError:
+            pass
+    return ok
 
 
 def _binds(*paths):

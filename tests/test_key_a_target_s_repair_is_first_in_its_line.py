@@ -1,9 +1,8 @@
-"""A run repairing its line's target is first in that line, behind its green deliveries only.
+"""Status puts confirmed target failures ahead of flaky repairs in the landing line.
 
 Three runs wait in the line to land on main, and a repair of main, whose record holds the
 `repair` ak gives it, joined after them: `ak run status` reads the repair first in line and
-the others behind it in join order.  A green delivery, its stack tested, stays ahead of it, and
-two repairs keep their join order.
+the others behind it in join order.  Green deliveries stay ahead in tested stack order.
 
 Black-box: the runs are records written by hand where ak keeps them, and the program `AK_BIN`
 names runs from outside through tests/fixtures/akbin.py; this test fails against `/bin/false`.
@@ -21,7 +20,7 @@ from test_key_waiting_run_says_where_it_waits import lock, record, wait_lines
 WAITING = ["20261116-1001-fix-api", "20261116-1002-fix-docs", "20261116-1003-fix-ui"]
 REPAIR = "20261116-1004-repair-main"
 FLAKY = "20261116-1005-repair-clock"
-PLACES = "1st 2nd 3rd 4th 5th".split()
+PLACES = "1st 2nd 3rd 4th 5th 6th 7th".split()
 
 
 class RepairIsFirstInItsLine(unittest.TestCase):
@@ -57,10 +56,12 @@ class RepairIsFirstInItsLine(unittest.TestCase):
         self.join(tail, 1, wait={"land": "b" * 40, "after": {head: "a" * 40}})
         self.assertPlaces([REPAIR, WAITING[1]], green=(head, tail))
 
-    def test_two_repairs_keep_their_join_order(self):
-        self.join(FLAKY, 5, repair={"target": "main", "command": "tests/test_clock.py",
-                                    "flaky": self.now - 900})
-        self.assertPlaces([REPAIR, FLAKY, *WAITING])
+    def test_the_confirmed_failure_leads_earlier_and_later_flaky_repairs(self):
+        timer, alarm = "20261116-1006-repair-timer", "20261116-1007-repair-alarm"
+        for run, minute, file in ((alarm, 1, "alarm"), (timer, 1, "timer"), (FLAKY, 5, "clock")):
+            self.join(run, minute, repair={"target": "main", "command": f"tests/test_{file}.py",
+                                           "flaky": self.now - 900})
+        self.assertPlaces([REPAIR, timer, alarm, FLAKY, *WAITING])
 
 
 if __name__ == "__main__":

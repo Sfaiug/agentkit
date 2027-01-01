@@ -118,6 +118,20 @@ def probe(name, wait):
             return False
         return watch.screen_state(harness, pane)[0] == "at_prompt" and watch.composer_draft(harness, pane) == ""
 
+    def ready(pane):
+        if not at_empty(pane):
+            return False
+        if harness != "codex":
+            return True
+        # Codex draws an empty prompt and shortcuts on its splash screen before
+        # it takes keys. The live seat shows its model below the composer once ready.
+        rows = watch.strip_sgr(pane).splitlines()
+        prompt = next(iter(watch.prompt_rows(rows)), None)
+        composer = watch.screen(harness)["composer"]
+        return prompt is not None and any(
+            (match := composer.fullmatch(row.strip())) and match.groupdict().get("status")
+            for row in rows[prompt + 1:])
+
     def wait_step(step, check, label, *, live=False):
         found = {}
 
@@ -200,7 +214,8 @@ def probe(name, wait):
             return fail(8, "could not select the first option", fresh_pane(), logs)
 
     claude = harness == "claude"
-    steps = (lambda: wait_step(1, at_empty, "at_prompt with an empty composer"),
+    steps = (lambda: wait_step(1, ready, "at_prompt with an empty composer"
+                               + (" and model status" if harness == "codex" else "")),
              # ak puts a line off in a start's first moments, and its own passes try it again.
              lambda: send_step(2, HEADS, patience=wait),
              lambda: wait_step(3, working, "working"),

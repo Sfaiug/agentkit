@@ -26,8 +26,8 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from fractions import Fraction
 from pathlib import Path
 
-from . import (alike_tests, behind, check_activity, config, cores, gitcall, handback, helper,
-               history, host, launch_memory, look, machines, orch, stuck)
+from . import (alike_tests, behind, check_activity, config, cores, delivery_latency, gitcall,
+               handback, helper, history, host, launch_memory, look, machines, orch, stuck)
 from . import machine_setup, memory_comparison, pair_clock, suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission, versions
@@ -4119,16 +4119,20 @@ def unlike(pieces, whole):
 
 
 def split_suite_run(directory, state, command, seconds, path, log):
-    """Ask the session behind this green landing check to split its slow whole suite.
+    """Ask the session behind this green landing check to split a whole suite that alone outlasts
+    the median change's time from approval to live.
     The receipt lives with the green length, shared by every checkout of the repository."""
-    if names_shard(command) or seconds <= 120:
+    budget = min(delivery_latency.TARGETS)
+    if names_shard(command) or seconds <= budget:
         return
     # The follow-up can outlive the version that scheduled it.
     check = shlex.join([str(versions.installed_ak()), "pieces"])
-    text = (f"The repository's `tests:` suite ran whole for {seconds:g} seconds:\n"
+    text = (f"The repository's test suite ran whole for {seconds:g} seconds, longer than the "
+            f"{budget:g} the median change has from approval to live:\n"
             f"```bash\n{command}\n```\n\n"
-            "Make the `tests:` line run only its `AK_SHARD=k/N` share (1-based), and "
-            "everything when unset. Use the test runner's own sharding where it has one: "
+            "Make the `tests:` line in AGENTS.md's front matter, added where missing, run only its "
+            "`AK_SHARD=k/N` share (1-based), and everything when unset. Keep every existing test. "
+            "Use the test runner's own sharding where it has one: "
             "jest, vitest and playwright take `--shard=k/N`; pytest can select by a "
             "conftest option. Otherwise split the test file list by position. Where the runner can "
             "split by duration, balance the pieces by the file `AK_TIMES` names, ak's frozen "

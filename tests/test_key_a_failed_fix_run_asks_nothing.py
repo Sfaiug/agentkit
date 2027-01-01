@@ -25,10 +25,11 @@ from fixtures.gitrig import Rig
 
 SEAT = {"AGENTKIT_SESSION": "acme"}
 ROUTINE = "routine ending: recorded, not typed"
+# Its proof fails on base too: one passing there blocks, as the change caused it.
 FOLLOW_UP = {"final": "One for later.", "hand_in": [
     ["follow-up", "retry.txt:1", "fixture defect", "the fixture says so", "--run",
-     "test ! -f retry.txt || { wc -l < retry.txt; false; }"], ["done"]]}
-# The fix run's done-when, the follow-up's command, never passes: retry.txt stays.  Changing its
+     "wc -l < retry.txt; false"], ["done"]]}
+# The fix run's done-when, the follow-up's command, never passes.  Changing its
 # failure's output avoids the stop for identical failures before its last round.
 ATTEMPT = {"sh": "printf 'attempt\\n' >> retry.txt", "final": "Tried."}
 

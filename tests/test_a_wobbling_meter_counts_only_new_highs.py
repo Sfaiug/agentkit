@@ -1,8 +1,9 @@
 """A weekly meter that wobbles counts only what it rises past its week's high, while steps that
 rise nothing keep their tokens on their day.  A new week begins at a reading whose usable
-`resets_at` is over two hours later than the week's or that reads over 5 points under the week's
-high; a reading whose usable `resets_at` is over two hours before the week's is a late echo (no
-reading at all); one with no usable `resets_at` changes no week by it.
+`resets_at` is over two hours later than the week's, that reads over 5 points under the week's
+high or that names another plan; a reading whose usable `resets_at` had passed as it was read,
+or is over two hours before the week's and of its plan, is a late echo (no reading at all); one
+with no usable `resets_at` changes no week by it.
 
 Black-box: tests/test_key_models_json_week_meters.py's `WeekMeters` (`ak models --json`)."""
 
@@ -85,6 +86,28 @@ class AWobblingMeterCountsOnlyNewHighs(WeekMeters):
         self.assertEqual(found["points"], 5)
         self.assertEqual(found["tokens"], {
             "anvil-1": {"input": 7_000, "cache_write": 0, "cache_read": 0, "output": 0}})
+
+    def test_a_plan_that_comes_back_counts_at_once_though_its_week_ends_sooner(self):
+        for ago, used, plan, ends in (
+                (90, 10, "Max", -3), (80, 20, "Max", -3), (70, 30, "Free", 9),
+                (68, 90, "Max", -3), (60, 45, "Free", 9),       # an echo past its own reset
+                (50, 0, "Max", 8), (40, 20, "Max", 8),          # back, its reset before Free's
+                (30, 25, None, 8), (20, 45, "Max", 8),
+                (15, 95, "Max", 3)):                            # a late echo of its own plan
+            self.read(ago, used, plan, resets_at=THEN + ends * DAY)
+        for n, ago in enumerate((85, 75, 65, 55, 45, 35, 25, 10)):
+            self.seat(ago, 2 ** n * 1_000)
+        # Back with no reset yet, then an echo past its own.
+        for ago, used, plan, ends in (
+                (60, 90, "Pro", -3), (50, 10, "Flat", 9), (40, 11, "Pro", None),
+                (30, 90, "Pro", -3), (20, 15, "Pro", 8)):
+            self.read(ago, used, plan, account="second", resets_at=ends and THEN + ends * DAY)
+        for ago, tokens in ((35, 1_000), (25, 2_000)):
+            self.seat(ago, tokens, account="second")
+        found = self.week_meters()["acme"]
+        self.assertEqual({plan: (kept["points"], kept["tokens"]["anvil-1"]["input"])
+                          for plan, kept in found.items()},
+                         {"Max": (30, 17_000), "Free": (15, 4_000), "Pro": (4, 3_000)})
 
     def test_unusable_resets_at_changes_no_week_and_plan_or_nameless_rules_hold(self):
         t1, t2 = THEN + DAY, THEN + 8 * DAY

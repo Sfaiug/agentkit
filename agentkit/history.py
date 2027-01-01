@@ -41,8 +41,7 @@ WAITS = ("slot", "suite", "merge", "lander")
 SLOT_GATES = {"count": "admission", "load": "admission", "cpu": "admission", "disk": "admission",
               "memory": "memory", "unit memory": "memory"}
 _OPEN = {}     # run_id -> [step, since, opened]: the step this process runs, counted up to
-               # `since`, and its phase row's start
-_OPEN_LOCK = threading.Lock()
+               # `since`, which moves only in a writer's turn, and its phase row's start
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -900,14 +899,18 @@ def _update(connection, run_id, fields):
     connection.execute(f"UPDATE runs SET {columns} WHERE run_id=?", [*values, run_id])
 
 
-def add_seconds(run_id, step, seconds, *, log=None):
-    """Add one completed step duration to its cumulative column."""
+def add_seconds(run_id, step, seconds, *, connection=None, log=None):
+    """Add one completed step duration to its cumulative column, in the transaction of a caller
+    that has the writer's turn (`connection`) or in a write of its own."""
     column = STEP_COLUMNS.get(step)
     if column is None or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
         return
-    _write(lambda connection: connection.execute(
-        f"UPDATE runs SET {column}=COALESCE({column},0)+? WHERE run_id=?",
-        (max(0.0, seconds), run_id)), log)
+
+    def add(connection):
+        connection.execute(f"UPDATE runs SET {column}=COALESCE({column},0)+? WHERE run_id=?",
+                           (max(0.0, seconds), run_id))
+
+    add(connection) if connection else _write(add, log)
 
 
 def add_wait(run_id, wait, seconds, at=None, *, began=None, kind=None, log=None):
@@ -2244,11 +2247,11 @@ def open_step(run_id, step, at=None, *, log=None):
     at = time.time() if at is None else at
     close_step(run_id, at, log=log)
     if step in STEP_COLUMNS:
-        with _OPEN_LOCK:
-            _OPEN[run_id] = [step, at, at]
+        entry = _OPEN[run_id] = [step, at, at]
         # the row ends where it begins until a checkpoint or the close moves its end: a loop
-        # that dies before either leaves no endless row, and counts nothing, as its column
-        _write(lambda connection: phase(connection, run_id, step, at, at), log)
+        # that dies before either leaves no endless row, and counts nothing, as its column; a
+        # checkpoint that wrote first has moved `since`, and the end stays there
+        _write(lambda connection: phase(connection, run_id, step, at, entry[1]), log)
 
 
 def close_step(run_id, at=None, *, keep=False, log=None):
@@ -2261,15 +2264,22 @@ def close_step(run_id, at=None, *, keep=False, log=None):
     earlier: a wall clock stepped back counts nothing and moves no end back.
     """
     at = time.time() if at is None else at
-    with _OPEN_LOCK:
-        entry = _OPEN.get(run_id) if keep else _OPEN.pop(run_id, None)
-        if entry is None:
-            return None
-        step, since, opened = entry
-        if keep:
-            entry[1] = max(since, at)
-    add_seconds(run_id, step, at - since, log=log)
-    _write(lambda connection: phase(connection, run_id, step, opened, max(since, at)), log)
+    entry = _OPEN.get(run_id) if keep else _OPEN.pop(run_id, None)
+    if entry is None:
+        return None
+    step, _, opened = entry
+
+    def count(connection):
+        # A checkpoint and the close can reach the writer in either order, so what is left to
+        # count is read in its turn, and moves there once committed: a failed write leaves it.
+        since = entry[1]
+        end = max(since, at)
+        with connection:
+            add_seconds(run_id, step, end - since, connection=connection)
+            phase(connection, run_id, step, opened, end)
+        entry[1] = end
+
+    _write(count, log)
     return step
 
 
