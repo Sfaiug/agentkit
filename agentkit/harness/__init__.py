@@ -1336,6 +1336,10 @@ class Harness:
         the seat's session lock."""
         return self._to_main("queue_submission", name, expected, line, message_id, allow, deadline)
 
+    def start_queued(self, name, expected, line, message_id, allow, deadline=None):
+        """Begin a line `queue_result` queued there that stands in the queue with nothing beside it."""
+        return self._to_main("start_submission", name, expected, line, message_id, allow, deadline)
+
     def continue_main(self, name, expected, line, message_id, allow, deadline=None, *, refused=False, beside=False):
         """Start the idle main conversation again, as `queue_result` offers a result and with its
         answers: its unfinished goal, else `line`. A goal its owner stopped stays: 'unsent', or

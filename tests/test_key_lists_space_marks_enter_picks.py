@@ -1,8 +1,8 @@
 """On the pages `c` opens Space marks and Enter opens or picks, as on `c` itself.
 
 The owner (27 Oct 2026): "everywhere enter is for like opening, new page and stuff like that,
-and space should be select / unselect".  On `Models` Space takes a model in or out and its
-list stays open, Enter closing it; on `Weekly audit` Space flips `On`, Enter opens
+and space should be select / unselect".  In a harness's list on `c` Space takes a model in or out
+and the list stays open, Enter closing it; on `Weekly audit` Space flips `On`, Enter opens
 `Orchestrator`'s list, where Space moves the ● and Enter takes the highlighted model and closes
 it, each key line naming only what Space and Enter do there; on `Subscriptions` Enter or a
 click runs the lit act and Space runs nothing.  Black-box: `AK_BIN`'s menu in a terminal
@@ -26,7 +26,7 @@ from fixtures.akterm import SERVER, Terminal
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 MARK, OPEN = "  ↑↓←→ move   ␣ mark   esc back", "  ↑↓←→ move   ⏎ open   esc back"
 PICK = "  ↑↓←→ move   ␣ mark   ⏎ pick   esc back"
-CLOSE = "  ↑↓←→ move   ␣ mark   ⏎ close   esc back"
+CLOSE = "  ↑↓ move   ␣ on or off   ⏎ close the list   esc back"
 FABLE_LISTED = "claude-fable-5-1\tFable 5.1\tlow medium high xhigh max"
 
 
@@ -83,28 +83,25 @@ class ListsSpaceMarksEnterPicks(unittest.TestCase):
     def audit(self):
         return akconfig.read(self.home)["audit"]
 
-    def test_on_models_space_takes_a_model_in_and_out_and_enter_closes_the_list(self):
+    def test_in_a_list_on_c_space_takes_a_model_in_and_out_and_enter_closes_it(self):
+        lit = lambda mark: self.term.wait(lambda screen: f"│[{mark}]Fable 5.1" in screen
+                                          and key_line(screen) == CLOSE)
         self.term.keys("Down", "Down", "Space")   # past Codex: Astra orchestrates before Fable goes
         self.at("6 Astra             [■]")             # saved: ak lets go keys typed while a save waits
-        self.to("Models", "  ↑↓←→ move   ⏎ open   a apply to current sessions"
-                          "   esc back")
-        self.term.keys("Enter")
-        self.at("Claude Code", OPEN)
-        self.term.keys("Enter")
-        self.at("  ■ Fable 5.1", CLOSE)
+        self.term.drop("Claude Code")
+        lit("■")
         self.term.keys("Space")
-        self.at("  □ Fable 5.1", CLOSE)                # the list open still
+        shown = lines(lit("□"))                       # the list open still
         self.assertNotIn("fable", akconfig.read(self.home)["models"])
-        shown = lines(self.term.screen())             # a click on a mark does as Space does
-        row = next(n for n, line in enumerate(shown) if "□ Fable 5.1" in line) + 1
+        # a click on a mark does as Space does
+        row = next(n for n, line in enumerate(shown) if "[□]Fable 5.1" in line) + 1
         col = shown[row - 1].index("□") + 1
         self.term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
-        self.at("  ■ Fable 5.1", CLOSE)
+        lit("■")
         before = akconfig.read(self.home)
         self.assertIn("fable", before["models"])
         self.term.keys("Enter")
-        self.term.wait(lambda screen: "› Claude Code" in screen and "Fable 5.1" in screen
-                       and "■" not in screen and key_line(screen) == OPEN)
+        self.term.wait(lambda screen: "Claude Code ›" in lines(screen) and "│" not in screen)
         self.assertEqual(akconfig.read(self.home), before)
 
     def test_on_weekly_audit_space_flips_on_and_enter_opens_orchestrator_s_list_to_pick(self):

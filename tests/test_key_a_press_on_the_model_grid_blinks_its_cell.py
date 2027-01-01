@@ -16,6 +16,9 @@ from fixtures.aklooks import plain
 from fixtures.akterm import Terminal
 import test_key_a_press_that_changes_a_value_flashes as value_flashes
 
+CATALOG = ("claude-fable-5-1\tFable 5.1\tlow medium high xhigh max\n"
+           "claude-opus-5-5\tOpus 5.5\tlow medium high xhigh max\n")
+
 
 def lit(row):
     """The column indices on `row` whose background stands off its plain background."""
@@ -83,6 +86,26 @@ class APressOnTheModelGridBlinksItsCell(unittest.TestCase):
         self.blinks(before, opus, effort)
         after = self.past(opus)
         self.assertIn("xhigh", cell_text(after[opus]))
+
+    def test_a_model_taken_in_from_its_harness_s_list_blinks_its_line(self):
+        self.move = ()
+        self.opened()
+        self.fakes["claude"].answer("models", CATALOG)
+        self.move = ("Up", "Enter", "Down")
+        self.term.keys(*self.move)
+        # once the two models the harness lists are all of its list, no longer what it was held to
+        on = lambda mark: lambda rows: any(f"{mark} Opus 5.5" in cell_text(row) for row in rows
+                                           ) and not any("Sonnet" in plain(row) for row in rows)
+        self.shows(on("□"))
+        before = self.settled()
+        choice = next(n for n, row in enumerate(before) if "□ Opus 5.5" in cell_text(row))
+        inside = range(plain(before[choice]).index("│") + 1, plain(before[choice]).rindex("│"))
+
+        self.reached = on("■")
+        self.term.keys("Space")
+        self.blinks(before, choice, inside)
+        after = self.past(choice)
+        self.assertIn("■ Opus 5.5", cell_text(after[choice]))
 
 
 if __name__ == "__main__":

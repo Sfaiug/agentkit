@@ -104,6 +104,13 @@ class Terminal:
             at = name(self.wait(moved))
         self.keys("Enter")
 
+    def drop(self, harness):
+        """On `c`, a click on `harness`'s name, and the screen once its models' list is open."""
+        heads = lambda screen: [row.rstrip(" ›>") for row in screen.splitlines()]
+        at = self.wait(lambda screen: harness in heads(screen))
+        self.type("\033[<0;1;{0}M\033[<0;1;{0}m".format(heads(at).index(harness) + 1))
+        return self.wait("⏎ close the list")
+
     def press(self, seat, option):
         """Click `option` of the row of `seat` on the main screen: a row pointed at shows its."""
         row_of = re.compile(rf"[›> ] +\d+ [■# ] {re.escape(seat)}")

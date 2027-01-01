@@ -274,9 +274,13 @@ def _flat_suite(git, listing, tree):
 
 
 def _omits_tests(text):
-    """Whether AGENTS.md has one closed front-matter block with known keys and no `tests:`."""
+    """Whether AGENTS.md has one closed front-matter block with known keys and no `tests:`,
+    or is nonblank notes without `---` or the word test or tests anywhere."""
     front = gitcall.FRONT.match(text)
-    if not front or text[front.end():front.end() + 1] not in ("", "\n") or change_rules.unknown_front_lines(text):
+    if not front:
+        # Any mention counts: "- tests sh check.sh" could be prose or a misplaced declaration.
+        return bool(text.strip()) and not re.search(r"---|(?<![^\W_])tests?(?![^\W_])", text, re.I)
+    if text[front.end():front.end() + 1] not in ("", "\n") or change_rules.unknown_front_lines(text):
         return False
     for line in front.group(1).splitlines():
         body = line.strip()

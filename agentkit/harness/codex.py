@@ -2164,6 +2164,31 @@ def continue_submission(name, expected, *args, refused=False, **kwargs):
         client, expected, refused and target.rollout), **kwargs)
 
 
+def start_submission(name, expected, line, message_id, allow, *args, **kwargs):
+    """Begin `line`, queued there under `message_id` with nothing beside it: an idle thread leaves it from its
+    owner's Escape to their next prompt (Codex 0.180.0, 27 Dec 2026).  One begun already is refused."""
+    server = None
+
+    def standing(client, _target=None):
+        nonlocal server
+        server = client
+        page = client.call("thread/queue/list", {"threadId": expected})
+        # What else waits, on a further page too, would follow the line; one edited there is its owner's.
+        return (page.get("nextCursor") is None and len(page["data"]) == 1
+                and (entry := page["data"][0])["clientUserMessageId"] == message_id
+                and entry["input"] in _result_content(line)
+                and ("thread/queue/start", {"threadId": expected, "queuedSubmissionId": entry["id"]}))
+
+    def still():
+        # Codex starts by id whatever was queued or edited since, so the queue is read again after `allow`; the
+        # seat's records `allow` reads (pause, wait and question, hook) must stand as they were through that answer.
+        paths = config.session_path(name), config.seat_state_path(name), config.hook_facts_path(name)
+        records = lambda: [(read := config.read_regular_stat(path)) and read[1] for path in paths]
+        before = records()
+        return allow() is True and bool(standing(server)) and records() == before
+    return queue_submission(name, expected, line, message_id, still, *args, goal=standing, **kwargs)
+
+
 def goal_stopped(record):
     return _asked(record, lambda client, thread: _goal_on(client, thread) is False)
 

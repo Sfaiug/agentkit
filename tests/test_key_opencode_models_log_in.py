@@ -1,7 +1,7 @@
-"""OpenCode's row on `Models` lists every model OpenCode runs, and logs in to the config's
+"""OpenCode's list on `c` holds every model OpenCode runs, and logs in to the config's
 providers it has no login for: one logged in there lists its models, each taken in under it.
 
-On 20 Oct the owner could not pick a GPT model in OpenCode: `Models` listed only the models the
+On 20 Oct the owner could not pick a GPT model in OpenCode: its list held only the models the
 config already ran there, and a model OpenCode could run came in only through `+ add a
 subscription`.  Black-box: the program `AK_BIN` names, its menu in a person's terminal
 (tests/fixtures/akterm.py), its harnesses the fakes of tests/fixtures/fakeadapter.py, the fake
@@ -59,34 +59,19 @@ class OpenCodeModelsLogIn(unittest.TestCase):
         self.term.keys("c")
         self.term.wait("› MiMo V2.6 Pro")
 
-    def to(self, row):
-        """The highlight moved, a line at a time, onto the line that starts `row`."""
-        for _ in range(20):
-            shown = lines(self.term.screen())
-            now = next(n for n, line in enumerate(shown) if line[:2] == "› " or line[-2:] == " ›")
-            if shown[now].startswith(f"› {row}"):
-                return
-            there = next(n for n, line in enumerate(shown) if line.startswith(f"  {row}"))
-            self.term.keys("Down" if there > now else "Up")
-            self.term.wait(lambda screen: lines(screen)[now] != shown[now])
-        self.fail(f"the highlight never reached {row}")
-
-    def test_a_provider_logged_in_on_models_lists_its_models_to_take_in(self):
-        self.to("Models")
-        self.term.keys("Enter")
-        self.term.wait("agentkit · config · models")
-        self.to("OpenCode")
-        self.term.keys("Enter")
+    def test_a_provider_logged_in_from_the_list_lists_its_models_to_take_in(self):
+        self.term.drop("OpenCode")
         shown = self.term.wait(lambda screen: "OpenAI log in" in screen)
         self.assertEqual(ticks(shown), ["■ MiMo V2.6 Pro"])
         self.assertNotIn("Zeta", shown)
-        self.to("  OpenAI log in")
-        self.term.keys("Enter")
+        self.term.keys("Down")
+        self.term.wait("␣ log in")
+        self.term.keys("Space")
         shown = self.term.wait(lambda screen: "□ Vega 1" in ticks(screen))
         self.assertNotIn("log in", shown)
         self.assertEqual([call["env"].get("AGENTKIT_PROVIDER")
                           for call in self.fake.calls("login")], ["openai"])
-        self.to("  □ Vega 1")
+        self.assertIn("│[□]Vega 1", shown)
         self.term.keys("Space")
         self.term.wait(lambda screen: "■ Vega 1" in ticks(screen))
         taken = [entry for entry in akconfig.read(self.home)["models"].values()

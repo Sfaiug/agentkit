@@ -751,7 +751,7 @@ class ProjectFetch(Sandbox):
             "---\nusers: none\ntests:\n---\n", "---\nusers: none\nhealth: none\ntests\n---\n",
             "---\nusers: none\nhealth: none\ntests = none\n---\n",
             "---\nusers: none\nhealth: none\ntests none\n---\n",
-            "---\nusers: none\nhealth: none\ntest: none\n---\n", "# acme\n", ("link", "test.sh"),
+            "---\nusers: none\nhealth: none\ntest: none\n---\n", ("link", "test.sh"),
             b"---\nusers: none\n---\n\xff", b"---\nusers: none\n---\n\0")]
         refused += [commit({"test.sh": sh_body, "tests/run.sh": sh_body}, agents=a) for a in (rules, None)]
         refused += [commit({"test.sh": ("link", "other")}), commit({"scripts": ("link", "other")})]
@@ -763,6 +763,17 @@ class ProjectFetch(Sandbox):
         sub, other_sub, dup_sub = mktree(ent("test.sh", sblob)), mktree(ent("keep", sblob)), mktree(ent("test.sh", sblob) + ent("z", sblob) + ent("test.sh", bblob))
         mktag = lambda oid, kind: write_obj("mktag", data=f"object {oid}\ntype {kind}\ntag t\ntagger A <a@a> 1700000000 +0000\n\nt\n".encode())
         btag, ttag, csub = mktag(sblob, "blob"), mktag(sub, "tree"), self.git(repo, "commit-tree", sub, "-m", "sub")
+        # Plain notes leave the suite to discovery, unless they may hold a fence or mention a test at all.
+        noted = lambda text: self.git(repo, "commit-tree", mktree(ent("AGENTS.md", mkblob(text.encode())) + ent("test.sh", sblob)), "-m", "notes")
+        for text in ("# acme\n", "# acme\r\n\r\n- Use the latest version.\r\n", "Contest | fastest_route\n--|--\n"):
+            with self.subTest(notes=text):
+                expect(repo, oid := noted(text), "sh test.sh")
+                self.assertEqual(gitcall.declared_suite(repo, ref=oid), "sh test.sh")
+        for text in ("", " \n", "tests: none\n", "- tests sh check.sh\n", "- `tests` sh check.sh\n", "# acme\n\n## Test\n",
+                     "Run the\nTESTS before committing.\n", "- __tests__: none\n", "tests\u202f: sh check.sh\n", "Line.\u2028tests: none\n",
+                     "--- # acme\nusers: none\n", "# acme\n\n---\nusers: none\n---\n", "a | b\n---|---\n"):
+            with self.subTest(notes=text):
+                self.assertIsNone(verification_history.subject(repo, noted(text)))
         base_entry, z = ent("AGENTS.md", rblob), ent("z", sblob)
         refused += [self.git(repo, "commit-tree", mktree(ent("test.sh", sblob) + extra), "-m", "crafted")
                     for extra in (z + z, ent("AGENTS.md", sub, "40000"), ent("AGENTS.md", "f" * len(sblob)),
