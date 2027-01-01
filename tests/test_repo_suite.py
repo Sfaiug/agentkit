@@ -328,8 +328,7 @@ def main(args=None, plugins=()):
         tests.mkdir()
         (tests / "__init__.py").write_text('"""Tests."""\n')
         (tests / "helper.py").write_text("open('ran', 'w').close()\n")
-        module = tests / "test_fee.py"
-        module.write_text("from . import helper\nimport unittest.mock\n" + CASE + """
+        (tests / "test_fee.py").write_text("from . import helper\nimport unittest.mock\n" + CASE + """
 class Pending(unittest.TestCase):
     @classmethod
     def setUpClass(cls): raise unittest.SkipTest("later")
@@ -340,12 +339,13 @@ class Pending(unittest.TestCase):
         head = self.git("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/main", head)
         self.git("update-ref", config.RULES_REF, head)
-        module.write_text("def test_other(): assert False\n")
+        (tests / "__init__.py").write_text("def load_tests(*args): return None\n")
+        self.git("commit", "-qam", "package takes over discovery")
+        self.assertIsNone(gitcall.declared_suite(self.repo))
         run.require_project_contract(self.repo)
         self.assertEqual(gitcall.declared_suite(self.repo, "main"), suite_entry.UNITTEST)
         self.assertIsNone(verification_history.subject(self.repo, head))
         self.assertFalse((self.repo / "ran").exists())
-        self.git("restore", "tests")
         self.launch("inferred", ["true"])
         self.assertEqual(self.finals(), [["true"], [suite_entry.UNITTEST]])
 
@@ -392,6 +392,7 @@ class Pending(unittest.TestCase):
         (self.repo / "setup.cfg").write_text("[options.entry_points]\nconsole_scripts =\n    app = acme.scripts:main\n")
         self.git("add", ".")
         self.commit("---\nusers: none\nhealth: none\n---\n")
+        (self.repo / "tests/test_fee.py").write_text("def test_other(): assert False\n")
         self.assertEqual(gitcall.declared_suite(self.repo), suite_entry.UNITTEST)
         for path in ("tests/nested/test_tax.py", "src/billing/tests/test_tax.py", "billing/tax_test.py",
                      "tests/test-bad.py", "web/tax.test.js", "__tests__/tax.js", "web/tax.cy.js",
@@ -420,7 +421,6 @@ class Pending(unittest.TestCase):
         def accepts(source):
             return suite_entry.unittest_module("tests/test_fee.py", source.encode())
 
-        self.assertFalse(suite_entry.unittest_module("tests/__init__.py", b"def load_tests(*args): return None\n"))
         self.assertTrue(accepts(CASE + 'if __name__ == "__main__": unittest.main()\n'))
         direct = CASE.replace("import unittest", "from unittest import TestCase").replace("unittest.TestCase", "TestCase")
         self.assertTrue(accepts(direct))
