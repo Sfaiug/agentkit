@@ -410,6 +410,7 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.records("follow-up"), [("api.py", 2, "")])
 
     def test_a_finding_is_upheld_at_its_moved_line(self):
+        run.history.start_run("gate-fixture", repo="acme")
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
         self.write('mode = "fixed"\nimport os\nflag = "branch"\nextra = 1\n', "Fix the mode, add an import")
         self.dispute("api.py", 2, "flag is wrong", probe("True"))
@@ -419,6 +420,10 @@ class BlockingGate(unittest.TestCase):
         prompt = self.prompt()
         self.assertIn("api.py:3 - flag is wrong - disputed by the fixer", prompt)
         self.assertNotIn("still fails", prompt)
+        self.assertEqual(run.history._reviews_read()[2]["gate-fixture"], (1, 0))
+        self.dispute("api.py", 3, "flag is wrong", probe("True"))
+        self.assertEqual(self.review(["concede", "api.py:3", "Allowed"]), "PASS")
+        self.assertEqual(run.history._reviews_read()[2]["gate-fixture"], (1, 1))
         # ... and where the fix rewrote the disputed line and added one above it: upheld at the
         # line the fix put in its place
         self.setUp()

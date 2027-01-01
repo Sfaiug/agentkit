@@ -230,17 +230,19 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
             "INSERT INTO runs (run_id, repo, kind, final_state, finished_at, changed_lines) "
             "VALUES (?, ?, ?, ?, ?, ?)", ("fix-api", "acme", "task", "pass", now - 1, 1)))
         options = dict(harness="codex", model="crux-2", effort="medium", followup=0, note=0)
-        history.record_review("fix-api", "round-1", blocking=1, round=1, verdict="FAIL",
-                              records=[finding], **options)
-        history.record_review("fix-api", "round-2", blocking=0, round=2, verdict="PASS",
-                              records=[dict(row, outcome="conceded", conceded="agreed") for row in disputes],
-                              **options)
+        # A different finding with the same site and command counts separately.
+        other = dict(finding, why="another reason")
+        history.record_review("fix-api", "round-1", blocking=2, round=1, verdict="FAIL",
+                              records=[finding, other], **options)
+        history.record_review("fix-api", "round-2", blocking=0, round=2, verdict="FAIL",
+                              records=[*(dict(row, outcome="conceded", conceded="agreed") for row in disputes),
+                                       dict(disputes[0], finding=other, outcome="upheld")], **options)
         saved = [row for row in history.run_findings("fix-api") if row["review_id"] == "round-2"]
         self.assertEqual([(row["proof"], row["outcome"]) for row in saved],
-                         [(cmd, "conceded"), ("enabled = False", None)])
+                         [(cmd, "conceded"), ("enabled = False", None), (cmd, "upheld")])
         team, = ledger.counted(until=now)["teams"]
         self.assertEqual({key: team[key] for key in ("issues", "findings", "false_alarms")},
-                         {"issues": 1, "findings": 1, "false_alarms": 1})
+                         {"issues": 2, "findings": 2, "false_alarms": 1})
         # Mixed outcomes for one finding in either row order count as upheld, no false alarm.
         for run_id, pair in (("fix-api-a", ("conceded", "upheld")),
                              ("fix-api-b", ("upheld", "conceded"))):
@@ -253,14 +255,8 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
                                     for row, outcome in zip(disputes, pair))], **options)
             self.assertEqual([row["outcome"] for row in history.run_findings(run_id)],
                              [None, *(kept if kept == "upheld" else None for kept in pair)])
-        # A different finding with the same site and command counts separately.
-        other = dict(disputes[0], finding=dict(finding, why="another reason"))
-        history.record_review("fix-api", "round-3", blocking=1, round=3, verdict="FAIL",
-                              records=[dict(disputes[0], outcome="conceded"), dict(other, outcome="upheld")],
-                              **options)
-        self.assertEqual([row["outcome"] for row in history.run_findings("fix-api") if row["round"] == 3],
-                         ["conceded", "upheld"])
         counts = history._reviews_read()[2]
+        self.assertEqual(counts["fix-api"], (2, 1))
         self.assertEqual(counts["fix-api-a"], (1, 0))
         self.assertEqual(counts["fix-api-b"], (1, 0))
 

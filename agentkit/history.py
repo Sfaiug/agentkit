@@ -3,6 +3,7 @@
 import contextlib
 import errno
 import functools
+import hashlib
 import json
 import math
 import os
@@ -244,7 +245,7 @@ CREATE TABLE IF NOT EXISTS findings (
     at REAL
 )
 """
-FINDING_MIGRATIONS = (("inside_fix", "INTEGER"),)
+FINDING_MIGRATIONS = (("inside_fix", "INTEGER"), ("finding_id", "TEXT"))
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
 # rename or reused seat name moves it. NULL with no record, an unknown conversation or an older row.
@@ -1904,25 +1905,35 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
             rows = [(run_id, review_id, round, *_finding(row), at) for row in kept]
             connection.executemany(
                 "INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, proof, "
-                "commit_exit, base_exit, replayed, reason, outcome, inside_fix, at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                "commit_exit, base_exit, replayed, reason, outcome, inside_fix, finding_id, at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     _write(insert, log)
 
 
+def finding_id(row):
+    """Keep the original finding across replays without storing its proof output in history.
+    The loop adds inside_fix only to history's copy, after handing the finding to the fixer."""
+    if "finding_id" in row:
+        return row["finding_id"]
+    snapshot = {key: value for key, value in row.items() if key != "inside_fix"}
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+
+
 def _finding(row):
-    """A record's `findings` columns from `path` to `inside_fix`.  Its exit on base is its proof's
+    """A record's `findings` columns from `path` to `finding_id`.  Its exit on base is its proof's
     `base` part, or the proof itself where ak ran it on base alone: a follow-up handed in from
     before the task (`before`) and proven with no base part (`prompts.weigh_review`), never one
     on a reviewed commit that is base's own.  A record whose kind weighing left alone was handed
     in as that kind."""
     evidence = row["evidence"]
     on_base = evidence.get("base") or (evidence if "before" in row and "commit" in evidence else {})
+    target = row if row["kind"] == "finding" else row.get("finding")
     return (row["path"], row["line"], row.get("handed", row["kind"]), row["kind"],
             evidence.get("run", evidence.get("quote")),
             None if on_base is evidence else evidence.get("returncode"), on_base.get("returncode"),
             row.get("replayed"), row.get("conceded") or row.get("outside") or row.get("dropped"),
-            row.get("outcome"), row.get("inside_fix"))
+            row.get("outcome"), row.get("inside_fix"), finding_id(target) if target else None)
 
 
 def reviewed_runs(harness, model):
@@ -1958,9 +1969,9 @@ def _reviews_read():
     transaction of `reviews` and `findings`: each run's review rows in the order written, the
     first written of its lowest positive round, and its findings: each its reviews handed in and
     not ak's replay, that stood as one or made a note as its proof passed on the reviewed commit,
-    and of them the false, those notes and each given up once disputed (a dispute of its path and
-    line `conceded` or `dropped`); ({}, {}, {}) where the database cannot answer, and no
-    findings where `findings` cannot be read."""
+    and of them the false, those notes and each given up once disputed (`conceded` or `dropped`).
+    Only old rows without finding ids keep their site-based count. Returns ({}, {}, {}) where
+    the database cannot answer, and no findings where `findings` cannot be read."""
     _ensure_migrated()      # a reviews table from before rounds and efforts has neither column
     try:
         with _LOCK:
@@ -1979,10 +1990,12 @@ def _reviews_read():
                 try:
                     findings = {run: (found, false) for run, found, false in connection.execute(
                         "SELECT f.run_id, COUNT(*), SUM(f.kind = 'note' OR g.run_id IS NOT NULL) "
-                        "FROM findings f LEFT JOIN (SELECT DISTINCT run_id, path, line "
+                        "FROM findings f LEFT JOIN (SELECT DISTINCT run_id, "
+                        "COALESCE(finding_id, path || ':' || line) AS target "
                         "FROM findings WHERE kind = 'dispute' AND outcome IN ('conceded', "
-                        "'dropped')) g ON g.run_id = f.run_id AND g.path IS f.path "
-                        "AND g.line IS f.line WHERE f.handed = 'finding' AND f.replayed IS NULL "
+                        "'dropped')) g ON g.run_id = f.run_id "
+                        "AND g.target = COALESCE(f.finding_id, f.path || ':' || f.line) "
+                        "WHERE f.handed = 'finding' AND f.replayed IS NULL "
                         "AND (f.kind = 'finding' OR f.kind = 'note' AND f.commit_exit = 0) "
                         "GROUP BY f.run_id")}
                 except (OSError, sqlite3.Error, TypeError, ValueError):

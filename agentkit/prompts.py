@@ -883,7 +883,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             # where the fix left its line, whatever base has there: git's diff tells neither a
             # moved line nor one the change added from one it put back as base has it
             line, touched, sites = placed(lp, row, since, head)
-            row = {**row, "line": line}
+            row = {**row, "line": line, "finding_id": history.finding_id(row)}
             if not failing:
                 extra.append({**row, "handed": row["kind"], "kind": "note", "evidence": now,
                               "replayed": "fixed; its proof passes now"
