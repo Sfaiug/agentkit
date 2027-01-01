@@ -17,7 +17,7 @@ import threading
 import time
 from typing import NamedTuple
 
-from . import config, host, record, waiter
+from . import config, host, record, retention, waiter
 
 
 class Work(NamedTuple):
@@ -117,53 +117,69 @@ def _frame(data):
     return len(data).to_bytes(len(_CLEAR), "little") + hashlib.sha256(data).digest() + data
 
 
-def _unpublish(fd):
-    # A duplicate can keep the lock after unmap. Restore the staging name without
-    # writing to the payload, which may have other links or have been replaced.
-    with suppress(*_ERRORS):    # retirement must not mask a stop from unlink
-        # The directory may already hold the last available descriptor.
-        os.mknod("report", 0o600, dir_fd=fd)
+def _retired(folder, name):
+    # One private name per report, recoverable by GC if killed during unlink.
+    return f".{folder}.{name}"
 
 
-def _unlink_own(fd, names, payload):
-    """Unlink the first of `names` that is still our file and say whether it went."""
-    for name in names:
-        try:
-            current = os.lstat(name, dir_fd=fd)
-        except FileNotFoundError:
-            continue
-        if not os.path.samestat(current, payload):
-            continue
-        # Only a published report needs hiding. A staging name put back would hide others' reports.
-        published = name != "report"
-        if published and not current.st_size:    # mid-restore, leave the file to GC
-            _unpublish(fd)
+def _remove_entry(fd, name, private, expected, remove):
+    try:
+        current = os.lstat(name, dir_fd=fd)
+    except FileNotFoundError:
+        return False
+    if not os.path.samestat(current, expected):
+        return False
+
+    # A restore can take the public name even after lstat. Only remove the entry
+    # we actually moved, leaving the public name free for the next restore.
+    moved = removed = False
+    try:
+        retention.rename_noreplace(fd, name, private)
+        moved = True
+        claimed = os.lstat(private, dir_fd=fd)
+        if not os.path.samestat(claimed, expected):
             return False
-        try:
-            os.unlink(name, dir_fd=fd)
-        except BaseException:
-            if published:
-                _unpublish(fd)
-            raise
+        if name in _PUBLISHED and not claimed.st_size:    # mid-restore
+            return False
+        remove(private, dir_fd=fd)
+        removed = True
         return True
-    return False
+    finally:
+        if moved and not removed:
+            with suppress(*_ERRORS):    # a second restore wins, and a stop must survive
+                retention.rename_noreplace(fd, private, name)
+        # A duplicate can keep the lock after unmap. Hide only our own leftover
+        # report, without writing through hard links or needing another descriptor.
+        if not removed and name in _PUBLISHED:
+            with suppress(*_ERRORS):
+                if os.path.samestat(os.lstat(name, dir_fd=fd), expected):
+                    os.mknod("report", 0o600, dir_fd=fd)
+
+
+@contextmanager
+def _directory(path, flags=0):
+    fd = os.open(path, os.O_PATH | os.O_DIRECTORY | flags)
+    try:
+        yield fd
+    finally:
+        with suppress(*_ERRORS):    # a close error must not replace a stop
+            os.close(fd)
 
 
 def _remove_own(folder, directory, names, payload):
-    fd = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
+    with _directory(folder, os.O_NOFOLLOW) as fd:
         opened = os.fstat(fd)
         if not os.path.samestat(opened, directory):
             return
         if opened.st_mode & 0o300 != 0o300:
             os.chmod(f"/proc/self/fd/{fd}", 0o700)
-        if names and not _unlink_own(fd, names, payload):
+        if names and not any(_remove_entry(fd, name, _retired(folder.name, name), payload, os.unlink)
+                             for name in names):
             return
-        if os.path.samestat(folder.lstat(), opened):
-            os.rmdir(folder)
-    finally:
-        with suppress(*_ERRORS):    # a close error must not replace a stop
-            os.close(fd)
+    # Reuse the last available descriptor. Keep the writer's mark across a SIGKILL.
+    with _directory(folder.parent) as parent:
+        private = folder.name.rpartition("-")[0] + "-" + secrets.token_hex(8)
+        _remove_entry(parent, folder.name, private, opened, os.rmdir)
 
 
 @contextmanager
@@ -407,8 +423,9 @@ def clear_report(folder, *, parent=None):
     """Only our own names, even if another file arrived or a link took the folder."""
     with record.writable_scratch(folder, parent) as fd:
         for name in ("report", *_PUBLISHED):
-            with suppress(FileNotFoundError):
-                os.unlink(name, dir_fd=fd)
+            for entry in (name, _retired(Path(folder).name, name)):
+                with suppress(FileNotFoundError):
+                    os.unlink(entry, dir_fd=fd)
         os.rmdir(folder, dir_fd=parent)
 
 

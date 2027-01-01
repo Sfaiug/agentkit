@@ -657,18 +657,19 @@ def _watch_tmp_opens(stack, libc, parent, name):
     return unopened
 
 
+def rename_noreplace(parent, source, target):
+    """Claim a name or put it back without overwriting a concurrent publication."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(parent, os.fsencode(source), parent, os.fsencode(target), 1):  # RENAME_NOREPLACE
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), source, None, target)
+
+
 def remove_tmp_file(path, expected, *, guard=None, check=None):
     """Claim the name before unlinking so a publisher can reuse it at any time."""
     libc = ctypes.CDLL(None, use_errno=True)
     if not hasattr(libc, "renameat2") or not hasattr(os, "O_PATH"):
         return False
-
-    def move(source, target):
-        # RENAME_NOREPLACE also protects a second publication during restoration.
-        if libc.renameat2(parent, os.fsencode(source), parent, os.fsencode(target), 1):
-            code = ctypes.get_errno()
-            raise OSError(code, os.strerror(code), str(path.parent / source), None,
-                          str(path.parent / target))
 
     def matches():
         return (_stat_fingerprint(os.lstat(path.name, dir_fd=parent)) == expected
@@ -725,7 +726,7 @@ def remove_tmp_file(path, expected, *, guard=None, check=None):
                 return False
             if not (guard(matches) if guard else matches()) or (check is not None and not quiet(False)):
                 return False
-            move(path.name, private)
+            rename_noreplace(parent, path.name, private)
             removed = False
             try:
                 # The open descriptor prevents reuse of the checked inode.
@@ -736,7 +737,7 @@ def remove_tmp_file(path, expected, *, guard=None, check=None):
                 removed = True
             finally:
                 if not removed:
-                    move(private, path.name)
+                    rename_noreplace(parent, private, path.name)
             return not present(path)
 
 
