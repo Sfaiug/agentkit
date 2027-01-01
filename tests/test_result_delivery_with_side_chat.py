@@ -23,7 +23,7 @@ class SideChat(MainResult):
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
         self.overloaded, self.escaped, self.standing, self.cursor, self.after_list = False, False, [], None, QUIET
-        self.goal = "usageLimited"
+        self.goal, self.whole = "usageLimited", 0       # seconds a turn takes to read whole
         self.loaded = {}        # beside main: each thread's source, or the error its server answers of it
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
         codex.time.time = watch.time.time
@@ -66,6 +66,7 @@ class SideChat(MainResult):
             self.after_list()
             return {"data": self.standing, "nextCursor": self.cursor}
         if method == "thread/turns/list":
+            self.now += self.whole if "itemsView" in params else 0
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
             return {"goal": None if self.goal is None else {"status": self.goal}}
@@ -176,10 +177,10 @@ class SideChat(MainResult):
         kept = watch.seat_read("acme")["wait"]
         newer = lambda: watch.seat_write("acme", wait=WAIT | {"at": 10000, "over": None})
         for last, change, undo in (
-                (2, newer, lambda: watch.seat_write("acme", wait=kept)),    # before the permission check
-                (3, newer, lambda: watch.seat_write("acme", wait=kept)),    # after it, as the last read is answered
-                (3, lambda: looker.record("acme", "PermissionRequest", "Bash", ""), config.hook_facts_path("acme").unlink),
-                (3, lambda: config.set_seat_paused("acme", True), lambda: config.set_seat_paused("acme", False))):
+                (3, newer, lambda: watch.seat_write("acme", wait=kept)),    # before the permission check
+                (4, newer, lambda: watch.seat_write("acme", wait=kept)),    # after it, as the last read is answered
+                (4, lambda: looker.record("acme", "PermissionRequest", "Bash", ""), config.hook_facts_path("acme").unlink),
+                (4, lambda: config.set_seat_paused("acme", True), lambda: config.set_seat_paused("acme", False))):
             reads = []
             self.after_list = lambda: reads.append(1) or len(reads) == last and change()
             stands()
@@ -188,6 +189,11 @@ class SideChat(MainResult):
             undo()
         send(), send()
         self.assertEqual((told(), self.standing, self.queued), (True, [], ["main"]))
+
+    def test_a_turn_slow_to_read_whole_holds_back_no_line_left_standing(self):
+        self.escaped, self.whole = True, 5.1
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+            self.told_once(*caller())
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True

@@ -21,7 +21,8 @@ NEWER = {"id": "turn-2", "status": "inProgress", "items": [OTHER]}
 READ = {"id": 2, "method": "thread/read", "params": {"threadId": "main", "includeTurns": False}}
 LIST = {"id": 3, "method": "thread/turns/list",
         "params": {"threadId": "main", "limit": 2, "deferImages": True}}
-WHOLE = {"id": 4, "method": "thread/turns/list", "params": LIST["params"] | {"limit": 1, "itemsView": "full"}}
+QUEUE = {"id": 4, "method": "thread/queue/list", "params": {"threadId": "main"}}
+WHOLE = {"id": 5, "method": "thread/turns/list", "params": LIST["params"] | {"limit": 1, "itemsView": "full"}}
 
 
 def turns(data, serial=3, **extra):
@@ -48,8 +49,9 @@ class MainReceipt(LocalPeer, FreshStart):
         self.assertIs(self.seen("acme", "main", LINE, MESSAGE, deadline=deadline, offered_at=at),
                       expected)
         self.assertEqual(sock.fileno(), -1)
-        # what the summary does not show is asked for whole: said here only where that is the point
-        got = [packet for packet in map(unframe, self.sent[3:]) if whole or "itemsView" not in packet["params"]]
+        # what no summary shows is asked of the queue, then for whole: said here only where that is the point
+        got = [packet for packet in map(unframe, self.sent[3:]) if whole or packet["id"] == 3
+               or "itemsView" not in packet["params"] and packet["method"] != QUEUE["method"]]
         self.assertEqual(got, [READ, LIST] if packets is None else packets)
 
     def test_no_connection(self):
@@ -76,11 +78,14 @@ class MainReceipt(LocalPeer, FreshStart):
             self.check(True, turns(order, nextCursor="older"), status="active", deadline=deadline)
 
     def test_behind_its_owner_s_message(self):
-        """A turn's summary has its first message alone, the owner's where the line went in after."""
+        """A turn's summary has its first message alone, the owner's where the line went in after.
+        No turn is read whole for a line its queue still holds."""
         joined = {"id": "turn-3", "items": [OTHER, USER], "startedAt": 100}
-        for items, seen in ([OTHER, USER], True), ([OTHER], None):
-            self.check(seen, turns([joined | {"items": [OTHER]}, NEWER]), turns([joined | {"items": items}], 4),
-                       packets=[READ, LIST, WHOLE], whole=True, at=100.5)
+        for held, items, seen in (("other", [OTHER, USER], True), ("other", [OTHER], None),
+                                  (MESSAGE, [OTHER, USER], None)):
+            queue = frame({"id": 4, "result": {"data": [{"clientUserMessageId": held}]}})
+            self.check(seen, turns([joined | {"items": [OTHER]}, NEWER]), queue, turns([joined | {"items": items}], 5),
+                       packets=[READ, LIST, QUEUE] + [WHOLE] * (held != MESSAGE), whole=True, at=100.5)
 
     def test_earlier_turn(self):
         """Offered at `at`, the result's turn started in that whole second or later: older pages
