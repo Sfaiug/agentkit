@@ -1827,6 +1827,11 @@ def next_move(state, way):
     return "read the result", ""
 
 
+def next_step(state, run_dir):
+    """What that run's ending asks of its seat, whole (`next_move`)."""
+    return "".join(next_move(state, _way_on(state, run_dir)))
+
+
 def not_live_line(told, run_dir):
     """The decision line of a merge its target's checks or `health:` broke, its result keeping `told`
     whole: a run cleaned up since gets back the directory that result is in."""

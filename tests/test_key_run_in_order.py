@@ -137,8 +137,8 @@ class ATaskThatFailsEndsTheJob(Case):
         self.assertEqual(len(taskfile.runs(self.home)), 2)
         self.tick()
         self.assertEqual(self.notices(),
-                         [f"job {self.directory.name}: b.md: FAIL after 1 round: needs you; "
-                          "not started: c.md"])
+                         [f"job {self.directory.name}: b.md: FAIL after 1 round: launch the fix the result "
+                          f"names, `ak run resume {self.run_of('b')['run_id']} --rounds 3`; not started: c.md"])
 
 
 class ATaskThatPassesUnmergedEndsTheJob(Case):

@@ -467,6 +467,16 @@ def job_verdict_line(task, run_state=None):
     return f"{name}: FAIL {after}: needs you"
 
 
+def ending_line(task):
+    """That task's line as its job's ending tells it, with what its run's own ending asks of the
+    seat (`handback.next_step`) where it says `needs you`.  That was all the 12 jobs that failed
+    from 30 Dec 2026 to 1 Jan 2027 said, though each of their runs knew to split the task."""
+    line, run_dir = task["verdict_line"], config.RUNS / (task.get("run_id") or "-")
+    if not line.endswith("needs you") or not (state := record.read_state(run_dir)):
+        return line
+    return line.removesuffix("needs you") + handback.next_step(state, run_dir)
+
+
 def seat_line(job_dir, line):
     """The job's `line` as its seat can be handed it (`watch.too_long`), cut as a run's notice is
     (`handback.seat_notice`): as it is while it fits, else its reason cut at a word and the whole
@@ -1966,7 +1976,7 @@ def run_job_loop(cfg, job_dir, job):
     ender = job_ender(job)
     if ender:
         unstarted = ", ".join(task["name"] for task in job["tasks"] if task["state"] == "skipped")
-        text = (f"job {job['job_id']}: {ender['verdict_line']}"
+        text = (f"job {job['job_id']}: {ending_line(ender)}"
                 + (f"; not started: {unstarted}" if unstarted else ""))
     line = seat_line(job_dir, f"{text}. Result: {job_dir / 'log.txt'}. Decide the next step.")
     # the job's end is its seat's to act on, as a single run's ending is.  Under the job's
