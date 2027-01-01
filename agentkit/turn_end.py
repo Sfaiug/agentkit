@@ -54,7 +54,6 @@ so no screen ever reads one before it has been judged.
 
 import json
 import os
-import time
 from contextlib import suppress
 
 from . import config, harness, lifecycle, notify, questions, usage
@@ -246,7 +245,8 @@ def unpark(launched, payload):
     wrong (`usage.answered`), where that login answered it; whatever fails here, the Stop is
     judged, written down and answered as without it.  True where that turn was answered, on that
     login and no error, whatever became of the login: what stalled in the seat before it is over
-    once its Stop stands (`watch.stall_ended`).
+    once its Stop stands (`watch.stall_ended`).  One that ended on no words was answered where
+    its harness's own record says it ended on no error.
 
     On 19 Nov 2026 a login 25% used was parked for an hour while it answered the owner: "even
     this session says out of usage".  Asked on 20 Nov whether ak should unpark an account as
@@ -291,9 +291,9 @@ def unpark(launched, payload):
     """
     answered = False
     try:
-        if (payload.get("terminationReason") not in (None, "", "NO_TOOL_CALL")
-                or last_message(payload) is None):
-            return False    # as `held` reads it: no turn ending on words it can read
+        if payload.get("terminationReason") not in (None, "", "NO_TOOL_CALL"):
+            return False    # as `held` reads it: no turn ending on its words
+        said = last_message(payload) is not None
         turn = moment(read(config.stop_path(launched)).get("turn"))
         cfg = config.load()
         record = config.resolved_record(launched) or {}
@@ -302,6 +302,8 @@ def unpark(launched, payload):
         if config.account_env(record.get("account"))[config.ACCOUNT_ENV] != told:
             return False    # the record read below is another login's
         plugin = harness.load(entry["harness"])
+        if not (said or plugin.keeps_errors):
+            return False    # nothing says how it ended
         cwd = conversation = None
         if plugin.keeps_errors or getattr(plugin.module, "last_request", None):
             # only look up the conversation when a reader needs it: a plugin may claim under a lock
@@ -310,9 +312,10 @@ def unpark(launched, payload):
         if plugin.keeps_errors and plugin.error(record, cwd, conversation) != "":
             return False
         answered = True
-        # a turn no prompt dated, or one its limit wrapped up, shows no refusal of its login wrong
-        if turn is None or (plugin.keeps_errors
-                            and plugin.wrapped_up(record, cwd, conversation) is not None):
+        # one without words, that no prompt dated or that its limit wrapped up, shows no refusal of
+        # its login wrong
+        if not said or turn is None or (
+                plugin.keeps_errors and plugin.wrapped_up(record, cwd, conversation) is not None):
             return True
         sent = plugin.last_request(record, cwd, conversation)
         usage.answered(cfg, entry["provider"], told or None, record["orchestrator"],
@@ -455,7 +458,7 @@ def judge(launched, payload, records=None):
                 asked = True
         return json.dumps(notify.QUESTION_CONTEXT) + "\n" if asked else ""
     handed = lifecycle.handed_over(payload) is not None
-    at, now = None, time.time()
+    at = None
     if handed:
         # date this Stop before unpark, held or turn_ended runs so a prompt heard while deciding
         # stays newer; publish it only after the decision
@@ -470,7 +473,7 @@ def judge(launched, payload, records=None):
         # record before this harness takes its next prompt (`watch.turn_ended`)
         turn_ended(resolve(launched))
         if answered:        # one sent back can still fail
-            stall_ended(launched, at or now)
+            stall_ended(launched)
     # a harness that lists none has its stops judged, and written down, as before
     if handed:
         if at is not None:

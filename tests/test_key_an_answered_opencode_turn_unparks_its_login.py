@@ -117,6 +117,8 @@ class AnAnsweredOpencodeTurnUnparksItsLogin(unittest.TestCase):
     def test_a_turn_without_text_ended_stays_parked(self):
         self.park(); self.drive([e for e in turn_events() if e["type"] != "session.text.ended"])
         self.assertTrue(self.parked())
+        # its record says it ended on no error, though: what stalled there before is over
+        self.assertIn("stall_over", json.loads((self.home.path / ".agentkit/state/seat-acme.json").read_text()))
 
     def test_text_ended_before_execution_started_stays_parked(self):
         self.park(); events = turn_events()

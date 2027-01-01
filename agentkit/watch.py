@@ -664,12 +664,14 @@ def state_lock():
 def standing(name, stall):
     """That stall of a seat, or that `usage_refusal`; {} where it began before its owner typed past the alert of one or
     a turn there was answered (`stall_over`), though an older read holds it or puts it back: what is there then is a new
-    one.  A login's and a safety check's ask on, and a limit acted on (`handled`) stays so."""
+    one.  A login's and a safety check's ask on, and a limit acted on (`handled`) stays so.  A moment still to come, from
+    before the clock was set back, ends nothing: every new stall would read as older."""
     stall = stall if isinstance(stall, dict) else {}
     if stall.get("kind") not in (None, "quiet") or stall.get("handled") or stall.get("signature") == SAFETY_REFUSAL:
         return stall
     began = _stamp(stall.get("since", stall.get("at")))
-    return {} if began is not None and began < (_stamp(seat_read(name).get("stall_over")) or 0) else stall
+    over = _stamp(seat_read(name).get("stall_over"))
+    return {} if None not in (began, over) and began < over <= time.time() else stall
 
 
 def sync_seen(data, current):
@@ -3700,17 +3702,16 @@ def turn_ended(name):
         pass
 
 
-def stall_ended(launched, at):
-    """A turn of the seat launched under that name was answered, its Stop heard `at`: what stalled there before is over
-    (`standing`).  Written with the seat's record locked, which a rename moves its files under (`config.rename_session`):
-    never left under a name it had.  Never earlier than it stands: a Stop can be written down after a later word."""
+def stall_ended(launched):
+    """A turn of the seat launched under that name was answered: what stalled there before now is over (`standing`), by the
+    clock stalls are dated on, which can be set back where `config.heard_at` only grows.  Written with the seat's record
+    locked, which a rename moves its files under (`config.rename_session`): never left under a name it had."""
     with suppress(OSError, config.Error):
         while True:
             name = config.resolve_session(launched)
             with seat_lock(name), config._record_lock(config.session_path(name)):
                 if config.resolve_session(launched) == name:
-                    data = seat_read(name)
-                    _seat_put(name, data, {"stall_over": max(at, _stamp(data.get("stall_over")) or 0)})
+                    _seat_put(name, seat_read(name), {"stall_over": time.time()})
                     return
 
 
@@ -4675,6 +4676,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     if out and not several_logins(cfg := config.load() if cfg is None else cfg, seat_model(cfg, name)[1]):
         return {"word": "needs you", "reason": login_reason(harness), "since": out.get("at")}
     last = notify.last(name)
+    if last and told_over(name, last):
+        last = None     # it asks nobody, nor goes out late, though only the next tick takes it back
     # 1a. ... and a run of this seat's parked on one is the same news about a login he has to
     # go and fix.  The run being parked is the evidence: nothing here re-asks the verb for it,
     # because the tick that can answer is the one that unparks it, and until it does the work

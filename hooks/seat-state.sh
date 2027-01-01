@@ -65,8 +65,8 @@ from agentkit import config, turn_end, watch
 seat = sys.argv[2]
 if watch.stop_enforced(watch.seat_model(config.load(), turn_end.resolve(seat))[0]):
     if turn_end.unpark(seat, turn_end.loads(sys.stdin.read())):
-        watch.stall_ended(seat, float(sys.argv[3]))
-' "${BASH_SOURCE[0]}" "$1" "$3" <<<"$2"
+        watch.stall_ended(seat)
+' "${BASH_SOURCE[0]}" "$1" <<<"$2"
 }
 
 seat_state() {
@@ -154,7 +154,7 @@ except Exception:
         raise
 ' "${BASH_SOURCE[0]}" "$row" "$seat" "$ts" "$sub" <<<"$payload" && {
       look "$seat"
-      [[ $event != Stop ]] || unpark "$seat" "$payload" "$ts"
+      [[ $event != Stop ]] || unpark "$seat" "$payload"
     }
     return 0
   fi
@@ -171,7 +171,7 @@ config.record_hook_fact(row, {"session": seat, "event": event, "kind": kind,
                               "text": sys.stdin.read()[:-1], "at": float(at)})
 ' "${BASH_SOURCE[0]}" "$row" "$seat" "$event" "$kind" "$ts" <<<"$text"
   look "$seat"
-  unpark "$seat" "$payload" "$ts"
+  unpark "$seat" "$payload"
 }
 
 main() {

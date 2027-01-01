@@ -380,6 +380,7 @@ class SeatErrorRecord(unittest.TestCase):
                 # neither says anything of a parked login, and each was answered
                 ("stall", "stalled", {}, {"since": [prompt("Next."), capped, answer("Done.")]}, True, False),
                 ("stall", "stalled", {}, {"latch": {}}, True, False),       # a goal's own next turn
+                ("stall", "stalled", {}, {"said": None}, True, False),      # on no words, its record on no error
                 ("stall", "stalled", {}, {"renamed": True}, True, False),   # as its end is written down
                 ("auth", "logged out", {"kind": "auth"}, {}, False, True),
                 # a safety check's is for the record to end, which names another error by then
@@ -402,13 +403,30 @@ class SeatErrorRecord(unittest.TestCase):
                     stack.enter_context(patch.object(watch, "seat_lock", renamed_first))
                 said = turn.get("said", f"{text} Done.")
                 back = turn_end.judge(launched, json.dumps({"last_assistant_message": said, "terminationReason": turn.get("reason")}), records=[])
-                self.assertEqual((bool(back), self.seat["name"]), ("said" in turn, name))
+                self.assertEqual((bool(back), self.seat["name"]), (bool(turn.get("said")), name))
                 self.assertEqual((watch.standing(name, told), watch.told_over(name, watch.notify.last(name))),
                                  ({}, not stands) if over else (told, False))
+                # its word, which decides whether a card still queued goes out, waits for no tick
+                self.assertEqual(watch.session_state(name, session=self.seat, records=[])["word"] == "needs you", stands or not over)
                 with max((self.root / ".claude").rglob("*.jsonl")).open("a") as log:
                     log.write(json.dumps(api_error(*outage)) + "\n")
                 watch.health({}, state := watch.load_state(), False, self.lines.append)
                 self.assertEqual((bool(watch.notify.last(name)), "told" in state["stalls"].get(name, {})), (stands, stands > over))
+
+    def test_a_stall_is_typed_past_though_the_clock_was_set_back_around_the_stop_before_it(self):
+        for before, after in ((600, 0), (0, 600)):
+            with self.subTest(before=before, after=after), patch.object(watch, "sync_title"), \
+                    patch.object(turn_end, "start_look"):
+                name = self.record("claude", answered("claude", "Done."), "❯")
+                config.write_latch(config.stop_path(name), {"turn": config.heard_at(name)})
+                self.now -= before
+                turn_end.judge(name, json.dumps({"last_assistant_message": "Done.", "background_tasks": []}), records=[])
+                self.assertIn("stall_over", watch.seat_read(name))
+                self.now += 5 - after
+                with max((self.root / ".claude").rglob("*.jsonl")).open("a") as log:
+                    log.writelines(json.dumps(entry) + "\n" for entry in failed("claude", *CASES[3][1:4]))
+                self.health(name)
+                self.assertEqual(self.typed, ["continue"])
 
     def test_an_answer_quoting_a_quota_is_no_stall_and_parks_nothing(self):
         for harness, pane in ANSWERS:
