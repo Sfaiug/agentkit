@@ -134,14 +134,16 @@ def _unlink_own(fd, names, payload):
             continue
         if not os.path.samestat(current, payload):
             continue
-        # A staged report starts empty. A published one is mid-restore, left to GC.
-        if not current.st_size and name != "report":
+        # Only a published report needs hiding. A staging name put back would hide others' reports.
+        published = name != "report"
+        if published and not current.st_size:    # mid-restore, leave the file to GC
             _unpublish(fd)
             return False
         try:
             os.unlink(name, dir_fd=fd)
         except BaseException:
-            _unpublish(fd)
+            if published:
+                _unpublish(fd)
             raise
         return True
     return False
@@ -258,8 +260,9 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                 with tempfile.TemporaryFile(dir=folder) as pin:
                     _map(pin.fileno(), held)
                 path = folder / "report"
-                # Unbuffered, so closing has no failed write to repeat over a stop.
-                with path.open("x+b", buffering=0) as report:
+                # Unbuffered, so a failed write raises here and not in close.
+                report = path.open("x+b", buffering=0)
+                try:
                     try:
                         payload = os.fstat(report.fileno())
                         names.append(path.name)
@@ -275,6 +278,9 @@ def _report(run_dir, kind, identity, changing, clear_on_error=True):
                         data = _encode((*base, owner, address))
                         if report.write(data) != len(data):
                             raise OSError("cannot write activity")
+                finally:
+                    with suppress(*_ERRORS):    # a close error must not replace a stop
+                        report.close()
                 published = path.with_suffix(_PROGRESS if changing else ".json")
                 names.append(published.name)    # a stop can arrive as the rename returns
                 path.rename(published)

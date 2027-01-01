@@ -459,6 +459,42 @@ class CrewAndSquares(Sandbox):
                                           directory.glob("tmp-activity-*/*")}, expected)
                         self.assertEqual(folder.exists(), bool(expected))
 
+    def test_stop_in_failed_staging_survives_a_close_error_and_hides_no_other_report(self):
+        path_open, unlink = Path.open, os.unlink
+
+        def close_error(path, *args, **kw):
+            file = path_open(path, *args, **kw)
+            if path.name == "report":
+                close = file.close
+
+                def fail():
+                    close()
+                    raise OSError
+
+                file.close = fail
+            return file
+
+        def fail(*_):
+            folder, = directory.glob("tmp-activity-*")
+            other = held.enter_context((folder / "report.json").open("w"))
+            fcntl.flock(other, fcntl.LOCK_EX)
+            json.dump(["other", 1, {}], other)
+            other.flush()
+            raise OSError
+
+        def stop(*args, **kw):
+            unlink(*args, **kw)
+            raise record.StopRequested
+
+        for publish in (activity.scope, activity.progress):
+            directory = self.ended(publish.__name__)
+            with self.subTest(publish=publish.__name__), ExitStack() as held:
+                with (self.assertRaises(record.StopRequested), patch.object(Path, "open", close_error),
+                      patch.object(activity, "_lock", fail), patch.object(os, "unlink", stop),
+                      publish(directory, "test")):
+                    self.fail("the command ran despite the stop")
+                self.assertEqual(activity.current(directory), [("other", 1, {})])
+
     def test_staging_stopped_or_failed_after_its_mapping_leaves_nothing(self):
         rename = os.rename
 
