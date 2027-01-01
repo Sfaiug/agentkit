@@ -672,6 +672,14 @@ def standing(name, stall):
     return {} if began is not None and began < (_stamp(seat_read(name).get("stall_over")) or 0) else stall
 
 
+def ended_well(name):
+    """Whether that seat's last turn is over, on no error by its harness's record: one only begun may yet fail too."""
+    harness = orch.seat_plugin(config.session_record(name) or {}).name
+    last = last_look(name, harness) or {}
+    return (last.get("hooked") == "at_prompt" and last.get("hooked_event") not in marked_events(harness, "failed")
+            and recorded_error(harness, name) == "")
+
+
 def sync_seen(data, current):
     """A newer lifecycle generation wins over any stall record a tick kept in memory, and so does its owner typing
     past it since (`standing`)."""

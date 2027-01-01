@@ -275,6 +275,13 @@ class Rule(unittest.TestCase):
         self.stall_tick("at_prompt")
         self.assertEqual(len(self.posts), 1, self.posts)
 
+    def test_an_hour_of_stall_asks_once_though_later_turns_work_a_while_and_fail_too(self):
+        self.stall_tick("at_prompt")
+        for after, word in (9, "working"), (200, "needs you"), (300, "needs you"):
+            with patch.object(watch, "session_state", return_value={"word": word, "reason": "stalled"}):
+                notify.transition("seat", seat=self.seat(), now=time.time() + after)
+        self.assertEqual(len(self.posts), 1, self.posts)
+
     def test_v5d_an_hour_of_stall_on_a_working_seat_asks_once(self):
         state = self.stall_tick("working")
         # the seat is mid-turn, so the word is working: the question is asked and

@@ -513,8 +513,9 @@ def answered(session, at, typed=None, replies=None, asked=()):
             return
         if previous and previous.get("watcher") is True:
             if (replies is None and typed is not None and watch.typed_past(previous)
-                    and watch._stamp(previous.get("time")) is not None and typed > previous["time"]
-                    and watch.seat_write(session, stall_over=typed)):    # what ak gave up on before (`watch.standing`)
+                    and watch._stamp(previous.get("time")) is not None
+                    and (typed > previous["time"] or watch.ended_well(session))     # what ak gave up on before goes (`watch.standing`)
+                    and watch.seat_write(session, stall_over=typed if typed > previous["time"] else at)):
                 clear(session, notice=previous["text"])
             return
         notice_ids = set()
@@ -712,6 +713,8 @@ def answer_written(name, at=None, wait=0):
             if when > first:
                 native_answered = bool(answered(name, at or time.time(), typed=when, replies=replies,
                                                 asked=asked)) or native_answered
+        if typed is None and watch.typed_past(notice):
+            typed = 0.0     # none of theirs: whether a turn has ended well without them is judged under the lock
         now = time.monotonic()
         if typed is not None and (typed > since or now >= deadline):
             return answered(name, at or time.time(), typed=typed) or native_answered
@@ -1966,7 +1969,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             since = since if isinstance(since, (int, float)) and math.isfinite(since) else at
             word = answer["word"]
             # An older command's clock cannot make input before the current question its answer.
-            asked = (declared.get("time") if watch.owner_question(declared)
+            asked = (declared.get("time") if (watch.owner_question(declared) or declared and watch.typed_past(declared))
                      and not resolved(declared) else None)
             if word == "needs you" and isinstance(asked, (int, float)) and math.isfinite(asked):
                 since = max(since, asked)

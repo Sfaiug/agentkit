@@ -289,6 +289,19 @@ class AnswerTypedIntoTurn(Sandbox):
                               ({"kind": "auth", "since": 900.0}, True)):
             self.assertEqual(bool(watch.standing(SEAT, stall)), stands)
 
+    def test_a_turn_that_ended_well_since_ends_it_too(self):
+        """A question it asked on the way stands, though its end is on record only as the tick has read the conversation."""
+        kept = {"text": QUESTION, "questions": [{"text": QUESTION, "at": 950.0}]}
+        for asked, event, error, left in ((None, "Stop", "", None), (None, "Stop", "API Error: 500", "stalled"), (None, "Stop", None, "stalled"),
+                                          (None, "UserPromptSubmit", "", "stalled"), (None, "StopFailure", "", "stalled"), (kept, "Stop", "", QUESTION)):
+            watch.seat_write(SEAT, unasked=asked, stall_over=None)
+            notify.record(SEAT, "needs", "stalled", time=955.0, source=f"stall:{SEAT}:900.0", watcher=True)
+            config.record_hook_fact(SEAT, {"session": SEAT, "event": event, "at": config.heard_at(SEAT)})
+            with patch.object(watch, "recorded_error", return_value=error), patch.object(notify, "reply_at", lambda *_, **_kw: watch.turn_ended(SEAT)):
+                self.tick_at(980.0)
+            self.assertEqual((notify.last(SEAT) or {}).get("text"), left, (event, error))
+            self.assertEqual(bool(watch.standing(SEAT, {"since": 975.0})), bool(left), (event, error))     # an error of before that end is over with it
+
     def test_a_harness_that_reads_no_messages_answers_nothing(self):
         self.asks_at(1000.0)
         self.harness.user_messages = lambda *args, **kw: (_ for _ in ()).throw(OSError("gone"))
