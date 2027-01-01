@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import tempfile
 import threading
 import time
@@ -132,9 +133,9 @@ def _move(fd, source, target, *, restoring=False):
         if exc.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
             raise
 
-    # Only the writer uses its private name. A public name can be restored at
-    # any moment, so even without RENAME_NOREPLACE never rename over it.
-    if restoring:
+    # Hard links keep a second restore safe. Directories cannot be linked, so
+    # check for an occupied name first and let rename refuse a nonempty one.
+    if restoring and not stat.S_ISDIR(os.lstat(source, dir_fd=fd).st_mode):
         os.link(source, target, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
         os.unlink(source, dir_fd=fd)
         return
@@ -198,8 +199,7 @@ def _remove_own(folder, directory, names, payload):
         if names and not any(_remove_entry(fd, name, _retired(folder.name, name), payload, os.unlink)
                              for name in names):
             return
-    # Don't move other files even briefly. Without RENAME_NOREPLACE a directory
-    # cannot be put back safely by linking it like a file.
+    # Avoid moving other files even briefly.
     with os.scandir(folder) as entries:
         if next(entries, None) is not None:
             return

@@ -561,6 +561,14 @@ class CrewAndSquares(Sandbox):
                 self.assertTrue(os.path.samestat(public.stat(), expected))
 
     def test_cleanup_without_rename_noreplace(self):
+        replace = os.replace
+
+        def restore(source, target, **kw):
+            if source == folder.name:
+                folder.rename(directory / "old")
+                incoming.rename(folder)
+            replace(source, target, **kw)
+
         for error in (AttributeError(), OSError(errno.EINVAL, "unsupported")):
             with self.subTest(error=error), patch.object(retention, "rename_noreplace", side_effect=error):
                 directory = self.ended(type(error).__name__)
@@ -569,6 +577,12 @@ class CrewAndSquares(Sandbox):
                         folder, = directory.glob("tmp-activity-*")
                         folder.chmod(0o300)
                     self.assertFalse(any(directory.glob("tmp-activity-*")))
+                incoming = directory / "incoming"
+                incoming.mkdir()
+                (incoming / "saved").write_text("other")
+                with patch.object(os, "replace", restore), activity.scope(directory, "test"):
+                    folder, = directory.glob("tmp-activity-*")
+                self.assertEqual((folder / "saved").read_text(), "other")
                 with activity.scope(directory, "test"):
                     report, = directory.glob("tmp-activity-*/*.json")
                     saved = report.with_name("saved")
