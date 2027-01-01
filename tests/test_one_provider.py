@@ -17,7 +17,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
-from agentkit import config, handback, history, job as jobs, run, staffing, status, terminal, transitions, turns, usage
+from agentkit import config, gitcall, handback, history, job as jobs, run, staffing, status, terminal, transitions, turns, usage
 from agentkit import record
 
 
@@ -358,7 +358,7 @@ class OneProvider(unittest.TestCase):
                 stack.enter_context(patch.object(config, key, self.root / key.lower()))
             stack.enter_context(patch.object(config, "RUNS", self.root))
             stack.enter_context(patch.object(config, "load", return_value=self.cfg))
-            stack.enter_context(patch.object(run, "commit_identity", return_value=identity))
+            stack.enter_context(patch.object(gitcall, "commit_identity", return_value=identity))
             drive = stack.enter_context(patch.object(run, "drive", return_value=0))
             stack.enter_context(redirect_stdout(io.StringIO()))
             self.assertEqual(run.resume_run([lp.run_dir.name]), 0)

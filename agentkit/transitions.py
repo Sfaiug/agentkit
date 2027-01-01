@@ -808,6 +808,19 @@ def failed_in_integration(state, run_dir=None):
             and len(state.get("round_summaries") or []) < (state.get("rounds") or 0))
 
 
+def standing_pass(state):
+    """(the checkout's commit identity, the recorded PASS of exactly that commit): what a resume of an
+    integration FAIL merges on without another review.  {} where git cannot tell, None without one."""
+    try:
+        identity = gitcall.commit_identity(state["worktree"])
+    except (config.Error, OSError):
+        return {}, None
+    return identity, next(
+        (row for row in (state.get("review"), *reversed(state.get("round_summaries") or []))
+         if isinstance(row, dict) and row.get("verdict") == "PASS" and row.get("done_when") is True
+         and all(row.get(key) == value for key, value in identity.items())), None)
+
+
 def judged_in_integration(state, run_dir=None):
     """A judged FAIL after the rebase with rounds left: a fixer round carries it on.
 
@@ -921,7 +934,8 @@ def continue_line(state, run_dir=None):
             # --rounds takes only decimal digits. If the cap needs hex, offer one more round.
             rounds = str(spent + 1)
         return f"continue: ak run resume {state['run_id']} --rounds {rounds}"
-    if failed_in_integration(state, run_dir):
+    # its resume retries the merge on a PASS of this very commit, else needs a review
+    if failed_in_integration(state, run_dir) and (not change_spent(state) or standing_pass(state)[1]):
         return f"continue: ak run resume {state['run_id']}"
     if judged_in_integration(state, run_dir) and not change_spent(state):    # its fixer round needs a review
         return f"continue: ak run resume {state['run_id']}"

@@ -337,7 +337,7 @@ class Parked(unittest.TestCase):
                 waiting = record.read_state(run_dir)
                 self.assertEqual(waiting["state"], "waiting")
                 self.assertNotIn("--rounds", transitions.continue_line(waiting, run_dir))
-                with patch.object(run, "commit_identity", return_value=identity), \
+                with patch.object(gitcall, "commit_identity", return_value=identity), \
                         patch.object(run, "drive", return_value=0):
                     self.assertEqual(run.cmd_resume([run_dir.name]), 0)
                 after = record.read_state(run_dir)
@@ -1156,7 +1156,7 @@ class Parked(unittest.TestCase):
                                                 "done_when": True}],
                               waiting_on={"ref": "origin/main", "sha": "0" * 40})
         (waiter / "log.txt").write_text(f"not merged: {CONFLICT_NOTE}\n")
-        with patch.object(run, "commit_identity", return_value={}), \
+        with patch.object(gitcall, "commit_identity", return_value={}), \
                 patch.object(run, "drive", return_value=0):
             self.assertEqual(run.cmd_resume([waiter.name]), 0)
         after = record.read_state(waiter)

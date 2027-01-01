@@ -5,6 +5,7 @@ holding the rest.  30 Oct 2026: the median FAIL line was 985 characters; Claude 
 Offline: a temporary HOME (`Sandbox`) and its adapters' folds.
 """
 
+from contextlib import nullcontext
 import os
 import re
 from types import SimpleNamespace
@@ -107,7 +108,9 @@ class DecisionLine(Sandbox):
     def test_a_rejected_rebase_names_its_resume_only_while_a_review_is_left(self):
         directory, state = self.ending("late", spent=2, state="fail", verdict="FAIL", base="origin/main",
                                        review_records=[CLAIM, {"kind": "done"}],    # cut short in the seat's line
+                                       handback_pending=True, policy={"review_rounds": 3},
                                        merge_note="done-when or review after the rebase of origin/main did not pass")
+        config.save_session(self.cfg, "fix-api", "opus", ["astra"], {"cwd": str(self.root), "conversation": "thread"})
         state["round_summaries"][-1].update(head_sha="b" * 40)
         record.save_state(directory, state)
         (directory / "log.txt").write_text(f"WARN not merged: {state['merge_note']}\n")
@@ -116,10 +119,24 @@ class DecisionLine(Sandbox):
         for left in (True, False):
             if not left:
                 self.ending("again", spent=1, state="fail", verdict="FAIL", change="late")
+                # a seat reopened to hear of it is sent to the result, current before it is told
+                with patch.object(handback, "launcher_world", return_value=nullcontext(False)), \
+                        patch.object(watch, "revive", side_effect=lambda *_a, **_kw: self.assertNotIn(
+                            "ak run resume late", (directory / "result.md").read_text())) as revive:
+                    handback.announce(state, directory, lambda _line: None, self.cfg)
+                revive.assert_called_once()
             shown = (handback.handback_line(state, directory, self.cfg), (directory / "result.md").read_text(),
                      "\n".join(status.status_details(directory, state, activity=None)),
                      " / ".join(stop.ways_out(state, directory)))
             self.assertEqual(["ak run resume late" in text for text in shown], [left] * 4, shown)
+        # a rebase nobody judged needs a review too, unless a PASS of this very commit is left to merge on
+        commit = {"head_sha": "d" * 40, "tree_sha": "e" * 40}
+        state.update(review=None, merge_note="the fixer did not finish the rebase of origin/main; it was aborted")
+        state["round_summaries"][0].update(commit, verdict="PASS")
+        state["round_summaries"][1] = {"round": 2, "verdict": "FAIL", "done_when": False}
+        for head, offered in (("d" * 40, True), ("f" * 40, False)):
+            with patch.object(gitcall, "commit_identity", return_value={**commit, "head_sha": head}):
+                self.assertEqual("ak run resume late" in stop.ways_out(state, directory), offered)
 
     def test_each_ending_is_one_line_cut_at_a_sentence_with_its_next_step(self):
         for name, spent, extra, word, starts, ends, move in ENDINGS:

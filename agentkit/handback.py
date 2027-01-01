@@ -2165,7 +2165,9 @@ def announce(state, run_dir, log, cfg=None, busy=None, records=None):
             log(f"run {run_dir.name} is a {watch.PREEXISTING_NOTE}")
             return
         task = state.get("title") or state.get("run_id") or run_dir.name
-        verdict = "PASS" if transitions.delivery(state, transitions.report_config(cfg)).startswith("PASS") else "FAIL"
+        outcome = transitions.delivery(state, transitions.report_config(cfg))
+        decision_line(state, run_dir, outcome)     # the seat is sent to the result: its advice is made current
+        verdict = "PASS" if outcome.startswith("PASS") else "FAIL"
         opening = f"run {run_dir.name} finished {verdict}"
         if _tell_gone(state, run_dir, held, f"continue {task}: {opening}, "
                       f"result at {run_dir / 'result.md'}", f"{opening}.", log, busy):

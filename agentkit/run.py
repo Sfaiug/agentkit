@@ -2944,24 +2944,11 @@ def resume_run(argv, seen=None):
         # PASS verdict when it started, so without this `drive` enters ordinary rounds and
         # spends a fixer turn on work nobody faulted.  Classified without regard to budget,
         # so an integration FAIL at its budget resumes the same way once `--rounds` grows.
-        try:
-            identity = commit_identity(wt) if wt is not None and wt.is_dir() else {}
-        except config.Error:
-            identity = {}
-        if not identity.get("head_sha") or not identity.get("tree_sha"):
-            identity = {}
-        review = state.get("review")
-        if (identity and isinstance(review, dict) and review.get("verdict") == "PASS"
-                and review.get("done_when") is True
-                and review.get("head_sha") == identity["head_sha"]
-                and review.get("tree_sha") == identity["tree_sha"]):
+        identity, match = transitions.standing_pass(state)
+        if match is not None and match is state.get("review"):
             state["verdict"] = "PASS"
         elif identity:
             summaries = state.get("round_summaries") or []
-            match = next((e for e in reversed(summaries)
-                          if e.get("verdict") == "PASS" and e.get("done_when") is True
-                          and e.get("head_sha") == identity["head_sha"]
-                          and e.get("tree_sha") == identity["tree_sha"]), None)
             if match is not None:
                 try:
                     exec_provider, review_provider = review_providers(

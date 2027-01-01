@@ -131,7 +131,6 @@ class OwnPr(unittest.TestCase):
             patch.object(run, "review", side_effect=faces[reviewer]),
             patch.object(run, "restore_review_checkout", return_value=None),
             patch.object(handback, "launcher_world", side_effect=lambda *a, **k: nullcontext(False)),
-            patch.object(run, "commit_identity", return_value={"head_sha": HEAD, "tree_sha": "c" * 40}),
             patch.object(gitcall, "commit_identity", return_value={"head_sha": HEAD, "tree_sha": "c" * 40}),
         ]
 
