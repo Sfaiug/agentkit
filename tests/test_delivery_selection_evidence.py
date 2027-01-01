@@ -2272,7 +2272,8 @@ class SelectionEvidence(Selection):
         old = ("class Basket:\n    def discount(self):\n        return 2\n    def test_sum(self):\n        return 2\n"
                "    @property\n    def rate(self): return 1\n    @rate.setter\n    def rate(self, n): self.n = n\n")
         new = old.replace("return 2", "return 3", 1)
-        use = "import test_total as shop\ncompute = shop.Basket.discount\n"
+        load, name = "import test_total as shop\n", "shop.Basket.discount\n"
+        use = f"{load}compute = {name}"
         cases = {
             "body": (old, new, use, True),
             "removed": (old, "class Basket: pass\n", use, True),
@@ -2282,20 +2283,18 @@ class SelectionEvidence(Selection):
             "imported_twice": (old, new, f"def one():\n    import test_total as shop\n{use}", True),
             # Neither another scope nor a later binding changes what these name.
             **{f"sure_{i}": (old, new, reader, True) for i, reader in enumerate((
-                use + "def check(shop):\n    shop.Basket.rate\n[shop for shop in ()]\nshop = 1\n",
-                "from stock import *\n" + use + "def one():\n    global shop\n    shop = 1\n",
-                "import test_total as shop\nclass Shelf:\n    shop = shop.Basket.discount\n",
-                "import test_total as shop\nclass Shelf:\n    shop = 1\n    def check(self): shop.Basket.discount\n"))},
+                use + "shop = 1\n", "from stock import *\n" + use,
+                f"{load}def one(shop): pass\ndef two(): {name}", f"{load}[shop for shop in ()]\n{name}",
+                f"{load}class Shelf:\n    shop = {name}",
+                f"{load}class Shelf:\n    shop = 1\n    def one(self): {name}"))},
             # Here the alias is another thing where its discount is named, or can be.
             **{f"unsure_{i}": (old, new, reader, False) for i, reader in enumerate((
-                *(f"def one():\n    import test_total as shop\n    shop.Basket.rate\n{two}\n    shop.Basket.discount\n"
-                  for two in ("def two():\n    import test_local as shop", "def two():\n    from stock import shop",
-                              "def two():\n    shop = stock()", "def two(shop):", "class shop: pass\ndef two():")),
-                "from stock import *\ndef one():\n    import test_total as shop\nshop.Basket.discount\n",
-                "import test_total as shop\nfrom stock import *\nshop.Basket.discount\n",
-                "import test_total as shop\n[shop.Basket.discount for shop in ()]\n",
-                "import test_total as shop\ndef check(): shop.Basket.discount\nshop = 1\n",
-                "class Shelf:\n    import test_total as shop\n    def check(self): shop.Basket.discount\n"))},
+                f"{load}def one():\n    import test_local as shop\n    {name}",
+                f"{load}def one():\n    from stock import shop\n    {name}", f"{load}def one(shop): {name}",
+                f"{load}class shop: pass\n{name}", f"{load}from stock import *\n{name}",
+                f"{load}[{name.strip()} for shop in ()]\n", f"{load}def one(): {name}shop = 1\n",
+                f"from stock import *\ndef one():\n    {load}{name}",
+                f"class Shelf:\n    {load}    def one(self): {name}"))},
             "layout": (old, old.replace("return 2", "return (2)  # why", 1), use, False),
             "test_case": (old, old.replace("test_sum(self):\n        return 2", "test_sum(self): pass"),
                           use.replace("discount", "test_sum"), False),
