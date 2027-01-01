@@ -1518,6 +1518,22 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": 15})
                 (self.root / "once").unlink()
 
+    def test_a_pinned_go_of_some_tests_keeps_no_time_of_one_it_named_failed(self):
+        for name in ("test_tax.py", "test_ok.py"):
+            (self.root / name).touch()
+        whole = 'echo "PASS  test_tax.py (60s)"'
+        narrowed = ('cp "$AK_ONLY" "$AK_RAN"; head -n 1 "$AK_ONLY" >"$AK_FAILED"; '
+                    'echo "PASS  test_tax.py (2s)"; echo "PASS  test_ok.py (3s)"')
+        for failed in ("test_tax.py", "test_tax.py::case"):
+            for end in ("", "; exit 1"):
+                with self.subTest(failed=failed, end=end):
+                    # The whole file's time, from another command of the same check, stays.
+                    ok, text = self.check([whole, narrowed + end], shard="1/2",
+                                          only=[failed, "test_ok.py"])
+                    self.assertFalse(ok, text)
+                    self.assertEqual(suite_times.read(suite_times.handed(self.root)),
+                                     {"test_tax.py": 60, "test_ok.py": 3})
+
     def test_a_split_piece_that_exits_nonzero_keeps_its_clean_retry_time(self):
         (self.root / "test_tax.py").touch()
         cmd = ('[ "$AK_SHARD" != 2/2 ] || exit 0; '
