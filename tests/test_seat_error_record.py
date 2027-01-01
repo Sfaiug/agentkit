@@ -365,14 +365,29 @@ class SeatErrorRecord(unittest.TestCase):
                 self.assertEqual(self.typed, [])
                 self.auth.assert_not_called()
 
+    def gave_up(self, name):
+        """The tick's state once it has asked about an hour-old error there, just now."""
+        since = self.now - watch.GIVE_UP
+        watch.notify.record(name, "needs", "stalled", watcher=True, source=f"stall:{name}:{since}")
+        state = watch.load_state()
+        state["stalls"][name] = {"since": since, "told": self.now}
+        watch.save_state(state)
+        return state
+
     def test_a_stall_s_alert_is_over_once_a_turn_has_ended_since_on_no_error(self):
-        """Each row: what came after the error, the hooks of it and how long after the alert."""
+        """Each row: what came after the error, the hooks of it and how long after the alert, each
+        looked at as it is heard."""
         said, idle = answered, ("Notification", "idle_prompt", 70)
         outage = {"claude": CASES[3][1:4], "codex": CASES[7][1:4]}
         for harness, later, hooks, over in (
                 ("claude", said("claude", "Done."), [("Stop", "", 10), idle], True),
                 ("claude", failed("claude", *outage["claude"]), [("StopFailure", "", 10), idle], False),
                 ("claude", failed("claude", *CASES[2][1:4]), [("StopFailure", "", 10)], False),
+                ("claude", [prompt("continue")], [("StopFailure", "", 10)], False),     # not on record yet
+                ("claude", [prompt("continue")], [("StopFailure", "background", 10)], False),
+                # another turn has begun before the tick looks
+                ("claude", said("claude", "Done.") + [prompt("Next.")],
+                 [("Stop", "", 10), ("UserPromptSubmit", "", 20)], True),
                 ("codex", said("codex", "Done."), [("Stop", "", 10)], True),
                 # its goal's next turn, which runs no hook as it begins nor where it fails
                 ("codex", [started("turn-2")], [("Stop", "", -10)], False),
@@ -381,15 +396,51 @@ class SeatErrorRecord(unittest.TestCase):
                  [("Stop", "", 10)], False)):
             with self.subTest(harness=harness, hooks=hooks, later=later[-1]), patch.object(watch, "sync_title"):
                 name = self.record(harness, failed(harness, *outage[harness]) + later, "❯")
-                watch.notify.record(name, "needs", "stalled", watcher=True,
-                                    source=f"stall:{name}:{self.now - watch.GIVE_UP}")
-                state = watch.load_state()
-                state["stalls"][name] = {"since": self.now - watch.GIVE_UP, "told": self.now}
-                watch.save_state(state)
+                state = self.gave_up(name)
                 for event, kind, at in hooks:
                     config.record_hook_fact(name, {"event": event, "kind": kind, "at": self.now + at})
+                    watch.live_state(self.seat, harness, pane=self.pane, cfg=self.cfg)
                 self.now += 180
                 watch.health({}, state, False, self.lines.append)
+                self.assertEqual((watch.notify.last(name) is None, name in state["stalls"]),
+                                 (over, not over))
+
+    def test_a_good_turn_ends_a_stall_whose_alert_a_question_replaced_and_leaves_the_question(self):
+        name = self.record("claude", failed("claude", *CASES[3][1:4]) + answered("claude", "Done."), "❯")
+        state = self.gave_up(name)
+        watch.notify.record(name, "needs", "Which target should I deploy?")
+        config.record_hook_fact(name, {"event": "Stop", "at": self.now + 10})
+        self.now += 180
+        with patch.object(watch, "sync_title"):
+            watch.health({}, state, False, self.lines.append)
+        self.assertEqual(watch.notify.last(name)["text"], "Which target should I deploy?")
+        self.assertNotIn(name, state["stalls"])
+
+    def test_a_stall_where_no_record_is_kept_is_over_by_its_hook_or_by_its_screen(self):
+        """Muse draws only its composer after a refusal, which its hook alone says; Antigravity has
+        no hook for a turn's end, which its screen alone shows."""
+        from test_antigravity_seat_states import pane as agy
+        muse = (REPO / "tests/fixtures/muse-prompt-pane.txt").read_text()
+        error = "⚠ UNAVAILABLE (code 503): overloaded\nError ID: a1234"
+        for harness, model, provider, looks, over in (
+                ("muse", "spark", "meta", [("StopFailure", muse)], False),
+                ("muse", "spark", "meta", [("Stop", muse)], True),
+                ("antigravity", "gemini", "google", [(None, agy("working")), (None, agy("prompt"))], True),
+                ("antigravity", "gemini", "google", [(None, agy("working")), (None, error)], False),
+                ("antigravity", "gemini", "google", [(None, agy("working"))], False),
+                ("antigravity", "gemini", "google", [(None, agy("prompt"))], False)):    # no turn was seen
+            with self.subTest(harness=harness, looks=len(looks), over=over), patch.object(watch, "sync_title"):
+                self.seats += 1
+                name = self.seat["name"] = f"fix-api-{self.seats}"
+                self.harness, self.provider = harness, provider
+                config.save_session(self.cfg, name, model, [model], {"cwd": str(self.work)})
+                watch.live_state(self.seat, harness, pane=error, cfg=self.cfg)
+                state = self.gave_up(name)
+                for event, self.pane in looks:
+                    self.now += 180
+                    if event:
+                        config.record_hook_fact(name, {"event": event, "at": self.now})
+                    watch.health({}, state, False, self.lines.append)
                 self.assertEqual((watch.notify.last(name) is None, name in state["stalls"]),
                                  (over, not over))
 

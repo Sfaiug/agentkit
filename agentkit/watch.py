@@ -1405,6 +1405,24 @@ def stop_marks(harness, pane, found, previous, at):
     return marks
 
 
+def ended_well(name, harness, pane, found, previous, marks):
+    """When that seat's last turn ended, where this look reads no error of it, as the mark a stall ak gave up
+    on is over by (`health`), or nothing: kept, as the next prompt's hook takes the place of the one that said so.
+
+    Its hook says when, and whether it failed, which its harness's record can say only later; where no hook
+    speaks, the screen does, back from a turn it showed running (`stop_marks`).
+    """
+    ended = (_stamp(found["hooked_at"]) if found["hooked"] == "at_prompt" else
+             marks.get("stop_said_at") if not found["hooked"] and found["authority"]
+             and previous.get("state") == "working" else None)
+    if (ended is None or ended <= (_stamp(previous.get("ended_well")) or 0)
+            # a manifest may mark the event alone, whatever its kind
+            or str(found["hooked_event"]).partition("/")[0] in marked_events(harness, "failed")
+            or stall_mark(harness, pane, name, lambda _: None) or stuck_on(harness, pane_tail(pane), name)):
+        return {}
+    return {"ended_well": ended}
+
+
 def stop_enforced(harness):
     """Does the whole end-of-turn rule have to be typed at this harness, for want of a hook?
 
@@ -3387,7 +3405,8 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.
     kept = pane.strip() or found["authority"]
-    fields = dict(found, **stop_marks(harness, pane, found, previous, at)) if kept else {}
+    marks = stop_marks(harness, pane, found, previous, at) if kept else {}
+    fields = dict(found, **marks, **ended_well(name, harness, pane, found, previous, marks)) if kept else {}
     if any(previous.get(key) != value for key, value in fields.items()):
         seat_write(name, **fields)
     return found
@@ -9077,12 +9096,14 @@ def health(cfg, state, dry_run, log, names=None):
                     with announcing(name):
                         if seat_read(name).get("stall") == SAFETY_REFUSAL:
                             seat_write(name, stall=stall_mark(harness, pane, name, lambda _: None))
-            # So can a stalled one: once a turn has ended there since they were asked, and nothing
-            # says an error any more, that alert is over.
-            if (typed_past(alert) and live.get("hooked") == "at_prompt"
-                    and (_stamp(live.get("hooked_at")) or 0) > (_stamp(alert.get("time")) or math.inf)
-                    and not stall_mark(harness, pane, name, log) and not stuck_on(harness, tail, name)):
-                clear_stall(name, {"told": True, "notice": alert["text"]})
+            # So can a stalled one: a turn that ended on no error since ak gave up is the end of that
+            # stall, whatever has begun or been asked there since, and of its alert where it stands.
+            marks, asked = seat_read(name), typed_past(alert)
+            gave_up = [alert.get("time") if asked else None, *(
+                stall.get("told") for stall in (stalls.get(name, {}), marks.get("usage_refusal") or {})
+                if not stall.get("kind") and "heard" not in stall)]
+            if (marks.get("ended_well") or 0) > max(filter(None, map(_stamp, gave_up)), default=math.inf):
+                clear_stall(name, {"told": True, "notice": alert["text"] if asked else None})
                 log(f"{name}: moving again")
             if paused or config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
