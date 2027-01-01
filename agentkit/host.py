@@ -1009,6 +1009,12 @@ def _file_present(name, dir_fd=None):    # OSError where the lookup itself fails
     return True
 
 
+def says_memory_pressure(cgroup):
+    """Whether the cgroup has a memory pressure file: a reading of None from one is unread, not
+    none kept.  OSError where the lookup itself fails."""
+    return _file_present(cgroup / "memory.pressure")
+
+
 def _cpu_ceiling_files(fd):
     """Both ceilings for comparison and the finite cap, failing on any unreadable file."""
     def read(name):
@@ -1056,7 +1062,7 @@ def ceiling_files(slice_dir, cpu_dir):
                     if (name.startswith("memory.") and text.strip() != "max"
                             and cgroup_path(own).is_relative_to(group)):
                         said["memory"].append((str(group), int(text) / (1024 * 1024)))
-        said["pressure"] = _file_present(sl / "memory.pressure")
+        said["pressure"] = says_memory_pressure(sl)
     except OSError:
         return None
     said["cpu"] = _cpu_limits(sl, cd, rates={}, identities={})

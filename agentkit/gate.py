@@ -2674,7 +2674,7 @@ def _sure_memory(readings, others, group):
     try:
         if _memory_pressure_reason(readings)[0] or (
                 readings.get("slice_memory_pressure", 0) is None
-                and host._file_present(orch.slice_cgroup() / "memory.pressure")):
+                and host.says_memory_pressure(orch.slice_cgroup())):
             return None
         reserve = config.min_free_mb(_total_mb(readings), fallback=None, cfg=_sure_config())
     except (config.Error, OSError):
