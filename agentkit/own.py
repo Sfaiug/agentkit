@@ -555,9 +555,9 @@ class UsageAmounts:
         plans = {role: self.priced(team, (role,)) for role in ROLES}
         if any(price is None for of in plans.values() for _, price in of):
             return {}
-        costs = {role: cost(of, 1) for role, of in plans.items()}
-        return {role: took / sum(costs.values()) for role, took in costs.items() if any(
-            costs.values())}
+        costs = {role: cost(of, 1) if of else 0 for role, of in plans.items()}
+        whole = sum(costs.values())
+        return {role: took / whole for role, took in costs.items()} if whole else {}
 
     def took(self, row, roles):
         """Money per merged task, or in all (`per_merged`); a week's share for unpriced plans."""

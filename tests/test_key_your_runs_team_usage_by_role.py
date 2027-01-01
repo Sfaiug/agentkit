@@ -60,6 +60,14 @@ class YourRunsTeamUsageByRole(unittest.TestCase):
             "reviewing      ====---------  USD 0.23",
             ""])
 
+    def test_a_missing_role_keeps_the_other_shares_exact(self):
+        with used_home() as home:
+            with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
+                db.execute("UPDATE meter_readings SET used = 11 WHERE used = 12")
+            line = self.run_models(home, columns=117)[1]
+        # 3/4 of 26 half-cells is exactly 19.5, rounding to 20.
+        self.assertEqual(list(map(filled, re.split("building|reviewing", line))), [6, 20, 0])
+
     def test_unpriced_reviewer_leaves_shares_and_no_bars_keeping_priced_roles_money(self):
         with used_home("reviewer") as home:
             with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:

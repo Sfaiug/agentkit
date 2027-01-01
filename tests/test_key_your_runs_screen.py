@@ -55,7 +55,7 @@ def counted(term, team, rows, *keys):
     first = f"  {lead}   {tasks} tasks    {round(100 * int(live) / int(tasks))}% merged" if live \
         else f"  {lead}   no tasks yet"
     term.keys(*keys)
-    term.wait(lambda screen: "".join(lines(screen)[3:4]).startswith(first) and rows == " ".join(
+    return term.wait(lambda screen: "".join(lines(screen)[3:4]).startswith(first) and rows == " ".join(
         map("".join, re.findall(r"(?m)^([●○■□]) .*?  +(\d+)(?:  .*)?$", screen))))
 
 
