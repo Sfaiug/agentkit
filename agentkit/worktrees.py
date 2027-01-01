@@ -20,17 +20,20 @@ from . import record as run_record
 
 
 _REFUSED = ContextVar("refused_checkouts")
+_REMOVED = ContextVar("removed_merged_endings")
 
 
 @contextmanager
 def removal_pass():
     """A run ending, seat release or collection may try the same path several times.
-    A refusal lasts through those steps, never into a later removal."""
+    Refusals and completed merged endings last only through those steps."""
     refused = _REFUSED.get(set())
     token = _REFUSED.set(refused)
+    removed = _REMOVED.set(_REMOVED.get([]))
     try:
         yield refused
     finally:
+        _REMOVED.reset(removed)
         _REFUSED.reset(token)
 
 
@@ -169,15 +172,22 @@ def _drop_told(state, log, run_dir=None, told=None):
     """
     if not isinstance(state, dict):
         return
+    snapshot = copy.deepcopy(state) if told is None else told
+    # Even a completed ending must supersede an earlier request under the lock.
     if told is None and run_record.after_release(
-            run_dir, partial(_drop_released, copy.deepcopy(state), log, run_dir)):
+            run_dir, partial(_drop_released, snapshot, log, run_dir)):
         return
-    if merged_delivery(state) or state.get("state") == "not_needed":
+    merged = merged_delivery(state)
+    if merged or state.get("state") == "not_needed":
+        removed = _REMOVED.get(None) if merged else None
+        if removed and any(_same_ending(previous, state) for previous in removed):
+            return
         # A merged or not_needed run's leftovers go with its checkout; a staged deletion or
         # dual-version edit every other cleanup refuses to lose holds the checkout instead,
         # as does an unreadable index.
         wt = state.get("worktree")
-        if isinstance(wt, str) and checkout_removable(state) and os.path.lexists(wt):
+        removable = isinstance(wt, str) and checkout_removable(state)
+        if removable and os.path.lexists(wt):
             try:
                 artifacts = state.get("artifacts", ())
                 gitcall.refuse_undone_deletions(wt, artifacts)
@@ -185,7 +195,9 @@ def _drop_told(state, log, run_dir=None, told=None):
             except (config.Error, OSError) as exc:
                 log(gitcall.shown(f"WARN left worktree {wt}: {exc}"))
                 return
-        drop_checkout(state, log, keep_branch=False, told=told, run_dir=run_dir)
+        dropped = drop_checkout(state, log, keep_branch=False, told=told, run_dir=run_dir)
+        if dropped is True and removable and removed is not None:
+            removed.append(snapshot)
         return
     if state.get("state") in (*run_record.FAILED, "stopped"):
         if resume_holds_tree(state, run_dir) or state.get("checkout_kept"):
