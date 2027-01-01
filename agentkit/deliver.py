@@ -1354,7 +1354,8 @@ def _approval(state):
 
 
 def _line_checks(lp, turn, verdict, tip):
-    """The passing checks recorded for `verdict`'s tree if they cover `tip`'s suite, else None."""
+    """What a run keeps of the pass recorded for `verdict`'s tree, its checks and the tree they
+    ran on, if they cover `tip`'s suite, else None."""
     try:
         suite = gitcall.declared_suite(lp.wt, ref=tip)
     except (config.Error, OSError, ValueError):
@@ -1362,15 +1363,47 @@ def _line_checks(lp, turn, verdict, tip):
     entry = None if verdict.get("over") else landing.passed(turn, verdict["land"])
     checks = entry.get("checks") if isinstance(entry, dict) else None
     if isinstance(checks, list) and (not suite or suite in checks):
-        return list(checks)
-    return [] if not suite else None
+        return {"line_checks": list(checks), "line_tree": entry.get("tested")}
+    return {"line_checks": []} if not suite else None
 
 
-def _saved_line_pass(state, suite):
-    passed = state.get("line_pass")
-    checks = state.get("line_checks")
-    return (bool(passed) and passed == _approval(state)
-            and (not suite or isinstance(checks, list) and suite in checks))
+def _saved_line_pass(lp, tip, suite):
+    passed = lp.state.get("line_pass")
+    checks = lp.state.get("line_checks")
+    return (bool(passed) and passed == _approval(lp.state)
+            and (not suite or isinstance(checks, list) and suite in checks
+                 and _added_tests(lp, tip, lp.state.get("line_tree")) is not None))
+
+
+def _added_tests(lp, tip, tested):
+    """The test files HEAD adds to `tip`, None unless each is a plain file just as `tested` held it.
+
+    A rebase can bring the target's edits into a moved test after its checks passed, and a link
+    says nothing of the file behind it."""
+    def changes(since, *how):
+        return gitcall.git_bytes(lp.wt, "diff-tree", "-r", "-z", "--no-renames", *how, since, "HEAD", "--",
+                                 env={"GIT_NO_REPLACE_OBJECTS": "1"}).split("\0")[:-1]
+
+    # A move counts as an addition: its new path can break a test, or first make one of it.
+    fields = changes(tip, "--raw", "--diff-filter=A")
+    added = {path: entry.split()[1] for entry, path in zip(fields[::2], fields[1::2], strict=True)
+             if prompts.test_named(path)}
+    # Any name but a full object ID, such as HEAD, can mean another tree now than it did then.
+    if added and not (prompts.commit_sha(tested)
+                      and all(mode in ("100644", "100755") for mode in added.values())
+                      and added.keys().isdisjoint(changes(tested, "--name-only"))):
+        return None
+    return added.keys()
+
+
+def _chose_added_tests(lp, tip, reviewed, suite):
+    """Whether the review ran each added test whole: it leaves out one with no timed test beside
+    it (`round_tests`), which only the suite runs."""
+    added = _added_tests(lp, tip, reviewed)
+    if not added:
+        return added is not None
+    from . import verification_selection
+    return added <= verification_selection.whole_files(lp.run_dir, reviewed, suite)
 
 
 def _merges_ahead(lp, tip, line, *, checked=False):
@@ -1394,14 +1427,15 @@ def _merges_ahead(lp, tip, line, *, checked=False):
         if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
             return False, ""
         suite = gitcall.declared_suite(lp.wt, ref=tip)
-        if not checked and not _saved_line_pass(lp.state, suite):
+        if not checked and not _saved_line_pass(lp, tip, suite):
             if users == "real" and (reason := _risk(lp)):
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
             # The probe head can predate a conflict fix, and HEAD can be a later rebase.
             reviewed = lp.state["review"].get("reviewed_head_sha")
             if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
                               and verification_result.suite_passed(
-                                  line, history.suite_repository(lp.state.get("repo")), suite)):
+                                  line, history.suite_repository(lp.state.get("repo")), suite)
+                              and _chose_added_tests(lp, tip, reviewed, suite)):
                 return False, ""
         # Only the line runs task # once checks.
         return all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)), ""
@@ -1678,15 +1712,15 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                     return False
                 if (not wait.get("behind")
                         and _merges_ahead(lp, tip, turn.name,
-                                          checked=(checks := _line_checks(lp, turn, wait, tip)) is not None)[0]
+                                          checked=(kept := _line_checks(lp, turn, wait, tip)) is not None)[0]
                         and roundloop.current_review(lp) and _predecessors_landed(wait)):
                     # A moving target could cost the same approval a whole suite forever.
                     # Rejoin outside the lock on a new tree or a conflict, never on a failed read.
                     code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
                     if code in (0, 1) and tree.strip() != wait["land"]:
                         approval = _approval(lp.state)
-                        if checks is not None:
-                            lp.state["line_checks"] = checks
+                        if kept is not None:
+                            lp.state.update(kept)
                         elif lp.state.get("line_pass") != approval:
                             lp.state.pop("line_checks", None)
                         lp.state.update(line_pass=approval, line_head=lp.state["review"]["head_sha"])
