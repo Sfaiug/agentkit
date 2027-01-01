@@ -81,6 +81,22 @@ class DeliveryBuildBudget(unittest.TestCase):
         self.assertEqual([re.findall(r"branch's commits added ([0-9]+)[.] A change", text) for text in said],
                          [["0"], ["5"], ["7"]])     # the build, its red check's repair, the rebase's conflict
 
+    def test_a_conflict_turn_is_counted_against_the_target_its_base_diverged_from(self):
+        merge, rebase = "git commit --no-edit", "GIT_EDITOR=true git rebase --continue"
+        for how, ours, theirs, finish, code in (("rebase", 1, 60, rebase, 0), ("merge", 60, 1, merge, 2),
+                                                ("merge", 1, 60, "true", 0)):     # staged, not committed
+            with self.subTest(how=how, finish=finish), Home() as home:
+                akconfig.write(home, ["opus", "astra"], settings={"executor_lines": 40})
+                rig = Rig(home, "widgets", files={"widget": "old\n"})
+                rig.branch("feature", {"feature.txt": "feature\n" * ours})
+                rig.commit({"widget": "theirs\n", "theirs.txt": "row\n" * theirs})
+                clash = {**fakeadapter.WORK, "write": {"widget": "mine\n", "retry.txt": "x\n"}}
+                solved = {**fakeadapter.PASS, "write": {"widget": "both\n"}, "sh": f"git add -A; {finish}"}
+                fake = fakeadapter.install(home, claude=[clash, solved], codex="pass")["claude"]
+                task = taskfile.write(home, rig.path, front={"base": "feature", "target": "main", "merge": how})
+                done = home.ak("run", str(task), "--no-merge", timeout=300)
+                self.assertEqual(fake.runs()[1]["hand_ins"][0]["code"], code, done.out + done.err)
+
     def test_done_refuses_each_turn_told_the_ceiling_and_uncountable_repo_still_runs(self):
         with Home() as home:
             rig = Rig(home, "widgets", files={"widget": "old\n"})

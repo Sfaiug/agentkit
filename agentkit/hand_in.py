@@ -688,7 +688,10 @@ def oversize(wt, base, tree, limit):
     from . import gitcall, transitions
     if limit == "no limit":
         return None, None
-    head = gitcall.git(wt, "commit-tree", tree, "-p", "HEAD", "-m", "hand-in", env=gitcall.STAMP)
+    # a merge staged but not committed yet holds the other side's lines, which are not this change's
+    merging = gitcall.git(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", check=False)
+    head = gitcall.git(wt, "commit-tree", tree, "-p", "HEAD", *(("-p", merging) if merging else ()),
+                       "-m", "hand-in", env=gitcall.STAMP)
     lines = transitions.diff_lines(wt, base, head, added_only=True)
     carried = transitions.carried_lines(wt, base, head)
     why = transitions.first_review_refusal("this change", lines, limit, carried)
