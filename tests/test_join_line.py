@@ -286,11 +286,42 @@ class JoinLine(Sandbox):
 
     def test_fork_delivers_without_joining(self):
         self.rights.return_value = ("acme/widget", "READ")
-        with patch.object(deliver, "land", side_effect=lambda lp, upstream, verify, deliver: deliver()), patch.object(deliver, "fork_and_pr", return_value=True) as fork:
+        with patch.object(deliver, "fork_and_pr", return_value=True) as fork:
             self.assertTrue(run.merge(self.lp))
         fork.assert_called_once_with(self.lp, "main", "acme/widget", "READ")
         self.assertNotIn("waiting_on", self.saved())
         self.start.assert_not_called()
+
+    def test_neither_a_release_branch_nor_a_stale_ref_can_supply_the_defaults_health(self):
+        self.rights.return_value = ("acme/widget", "READ")
+        configured = self.lp.base_sha
+        run.git(self.owner, "push", "origin", "main:release")
+        (self.owner / "AGENTS.md").write_text("---\nusers: none\n---\n")
+        run.git(self.owner, "commit", "-am", "remove health")
+        run.git(self.owner, "push", "origin", "main")
+        run.git(self.wt, "fetch", "origin")
+        missing = run.git(self.wt, "rev-parse", "origin/main")
+        run.git(self.wt, "replace", missing, configured)
+        # A configured release branch cannot supply the default's missing contract.
+        # A stale tracking ref cannot supply the verified target's missing contract either.
+        for target, rules in (("release", missing), ("main", configured)):
+            self.lp.target = target
+            run.git(self.wt, "update-ref", config.RULES_REF, rules)
+            with self.subTest(target=target), self.assertRaisesRegex(run.Blocked, "health:"), \
+                    patch.object(deliver, "fork_and_pr", side_effect=AssertionError("fork")):
+                run.merge(self.lp)
+
+    def test_retrying_an_open_pr_cannot_skip_health_on_an_unchanged_head(self):
+        self.rights.return_value = ("acme/widget", "READ")
+        self.lp.state.update(state="pass", merge_failed=True, pr="https://github.com/acme/widget/pull/7")
+        self.lp.write()
+        info = {"headRefOid": self.lp.state["delivery_sha"], "baseRefName": "main", "state": "OPEN"}
+        run.git(self.wt, "symbolic-ref", "--delete", config.RULES_REF)
+        with patch.object(run, "pr_view", return_value=info), patch.object(run, "finish", return_value=1), \
+                patch.object(run, "wait_checks", side_effect=AssertionError("delivery")):
+            self.assertEqual(run.cmd_merge([self.directory.name]), 1)
+        self.assertEqual(self.saved()["state"], "blocked")
+        self.assertIn("health:", self.saved()["error"])
 
     def test_review_pr_joins_without_taking_the_delivery_lock(self):
         self.lp.state["own_orchestrator"] = "opus"
