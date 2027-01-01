@@ -1,4 +1,4 @@
-"""`config · machines` lists each machine by its short name, and titles its page with it.
+"""`config · machines` lists each machine by its short name, its history under the table too.
 
 The short name is the part of the listed name after the last `@`, cut at its first `.` where that
 part begins with a letter (`ak@acme-box.example.ts.net` shows as `acme-box`; `10.0.0.5` and
@@ -74,19 +74,14 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
         for label in ("acme-box", "10.0.0.5", "10.0.0.6", "acme-mac"):
             self.assertIn("■ builds ■ tests", " ".join(self.row_of(screen, label).split()))
 
-        # Enter opens the machine's page titled with its short name, and saves under its listed key.
         self.term.keys("Down")
         self.term.wait("› acme-box")
-        self.term.keys("Enter")
-        page = self.term.wait(lambda s: "config · machines · acme-box" in s
-                              and "builds and reviews" in s and "esc back" in s)
-        self.assertNotIn(tailscale, page)
-        self.term.keys("Space")
-        self.term.wait("○ off")
+        self.term.keys("Left", "Left", "Space")
+        self.assertNotIn(tailscale, self.term.wait("□ builds"))
         cfg = akconfig.read(self.home)
         self.assertEqual(set(cfg["machines"]), {tailscale, ipv4, user_ipv4, alias})
         self.assertEqual(cfg["machines"][tailscale]["work"], ["tests"])
-        self.leave(4)
+        self.leave()
 
     def test_two_machines_with_the_same_short_name_show_their_listed_names(self):
         first = "ak@acme-box.one.ts.net"
@@ -98,13 +93,10 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
         for label in (first, second, plain, other):
             self.assertIn("■ builds ■ tests", " ".join(self.row_of(screen, label).split()))
 
-        # Enter on a colliding row titles its page with its listed name.
+        # The history under the table names the lit one by its listed name too.
         self.term.keys("Down")
-        self.term.wait(f"› {first}")
-        self.term.keys("Enter")
-        self.term.wait(lambda s: f"config · machines · {first}" in s
-                       and "builds and reviews" in s and "esc back" in s)
-        self.leave(4)
+        self.term.wait(lambda s: f"› {first}" in s and f"\n  {first} " in s)
+        self.leave()
 
     def test_adding_a_colliding_machine_keeps_the_highlight_on_the_same_row(self):
         address = "ak@acme-box.example.ts.net"
@@ -112,11 +104,7 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
         self.open_page()
         self.term.keys("Down")
         self.term.wait("› acme-box")
-        self.term.keys("Enter")
-        self.term.wait(lambda s: "config · machines · acme-box" in s
-                       and "builds and reviews" in s and "esc back" in s)
         self.write_machines(address, "acme-box")
-        self.term.keys("Escape")
         screen = self.term.wait(lambda s: "config · machines" in s
                                 and "+ add a machine" in s and address in s)
         self.assertTrue(self.row_of(screen, address).lstrip().startswith(f"› {address} "), screen)
@@ -134,11 +122,8 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
         self.assertIn("■ builds ■ tests", " ".join(self.row_of(screen, address).split()))
         self.assertIn("stand-in · copy 3m old", " ".join(self.row_of(screen, "acme-box").split()))
         self.term.keys("Down")
-        self.term.wait(f"› {address}")
-        self.term.keys("Enter")
-        self.term.wait(lambda s: f"config · machines · {address}" in s
-                       and "builds and reviews" in s and "esc back" in s)
-        self.leave(4)
+        self.term.wait(lambda s: f"› {address}" in s and f"\n  {address} " in s)
+        self.leave()
 
 
 if __name__ == "__main__":

@@ -7051,7 +7051,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                                     for text in total)],
                 room, at, words, None if empty else 0 if typed else
                 choices.index(on) if on in acts else None, was,
-                own=2 if typed or priced and choices and choices[0][0] == "price" else None)
+                own=(2,) if typed or priced and choices and choices[0][0] == "price" else ())
         body, places = drawn(cells, places)
         moves = meter_moves(subs, cells, range(1, len(subs) + 1),
                             lambda shown, kept=places: dict(enumerate(drawn(shown, kept)[0])))
@@ -7897,17 +7897,10 @@ def _typical(seconds):
 
 
 def config_machines(cfg):
-    """machines_page's rows; Enter opens each one's page with its work marks (mark_row).  Each
-    machine that copies this one (standby.copies) is said over the history of the first listed
-    one but the home whose last reading names its host, one machine one row, else under them on
-    a row of its own; why they cannot be read under the rows.  One whose record says it takes
-    over ends its machine's page with the row that makes it home (home_rows), and its own row
-    opens a page of that row alone, else nothing.
+    """machines_page's table, each machine changed on its row, over `cfg` read again (_reread).
     Last, `+ add a machine` takes an ssh address, or with none typed finds those that ran the
     line making a new machine one it adds (machines.join_line, under its field; machines.found),
     and writes each to config.toml once it answers (machines.add), else says why not."""
-    on, off = ("●", "○") if terminal.utf8() else ("*", ".")
-
     def add_field(draw):
         join = machines.join_line()
 
@@ -7938,94 +7931,11 @@ def config_machines(cfg):
         cfg.setdefault("machines", {}).update({name: {} for name in names})
         return _saved(cfg, cfg, before)
 
-    def home_rows(listed, host=None):
-        """The row making home the stand-in whose record takes over, joined to machine `listed`,
-        else, `listed` None, `host` on a row of its own, from `cfg` and the record as each draw
-        and Enter read them (the owner, 24 Nov 2026: "my mac mini should be main hub, I can pick
-        this").  Enter writes `home = "HOST"` at the top of config.toml (standby._told), or takes
-        out the one naming it, the row blinking (config_page); once the record no longer takes
-        over, it writes nothing and says so."""
-        def takers():
-            return [found for same, found, _, takes in machines_page.stand_ins(machines.known())[0]
-                    if takes in standby.OVER and same == listed and (listed or found == host)]
-
-        def row(found):
-            def pick(draw):
-                if found not in takers():     # said, or config_page would blink the row
-                    return f"{machines.label(found, cfg=cfg, host=found)} no longer takes over"
-                before = copy.deepcopy(cfg)
-                if cfg.pop("home", None) != found:      # it named another, or none: now this one
-                    cfg["home"] = found
-                return _saved(cfg, cfg, before)
-            label, said, word = (("becoming the home", "after it is steady · Enter takes that back",
-                                  "take back") if cfg.get("home") == found else
-                                 ("make this the home",
-                                  "home moves here after it is steady", "pick"))
-            return (label, "home"), [(said, "dim")], (pick, word)
-        return [row(found) for found in takers()]
-
-    def mark_row(name, word, label, *said):
-        """`label`, on where `name`'s work (machines.work) holds `word`, else off and `said` dim.
-        Space flips `word` in its table's `work`, the home's the top of cfg's."""
-        home = name == machines.HERE
-
-        def flip():
-            before = copy.deepcopy(cfg)
-            work = machines.work(name, cfg)
-            table = cfg if home else cfg.setdefault("machines", {}).setdefault(name, {})
-            table["work"] = [item for item in ("turns", "tests")
-                             if (item in work) != (item == word)]
-            return _saved(cfg, cfg, before)
-        held = word in machines.work(name, cfg)
-        return (label, [(on, "accent") if held else (off, "dim"), ("on" if held else "off", None),
-                        *((words, "dim") for words in said if not held)],
-                ("mark", flip))
-
-    def home_page():
-        nonlocal cfg
-        cfg = _reread(cfg)
-        config.load()       # as on Machines' own page
-        return [mark_row(machines.HERE, "turns", "builds and reviews",
-                         "runs here only when no other machine takes it"),
-                mark_row(machines.HERE, "tests", "tests",
-                         "run here only when no other machine takes them")], ""
-
-    def work_page(name):
-        def page():
-            nonlocal cfg
-            cfg = _reread(cfg)
-            if name not in machines._listed(cfg):   # removed elsewhere: closed, not written back
-                return [], ""
-            config.load()       # as on Machines' own page
-            return [*(mark_row(name, word, label)
-                      for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
-                    *home_rows(name)], ""
-        return page
-
-    def stand_in_opens(host, shown):
-        def page():
-            nonlocal cfg
-            cfg = _reread(cfg)
-            config.load()       # as on Machines' own page
-            return home_rows(None, host), ""
-
-        def open_page(draw):
-            return config_page(f"machines · {shown}", page) or ""
-        return open_page
-
-    def opens(name, label):
-        def open_page(draw):
-            config_page(f"machines · {label}",
-                        home_page if name == machines.HERE else work_page(name))
-            return ""
-        return open_page
-
     def read():
         nonlocal cfg
         cfg = _reread(cfg)
         return cfg
-    machines_page.show(read, lambda key, label: (
-        opens if key[0] == "machine" else stand_in_opens)(key[1], label), add_field)
+    machines_page.show(read, add_field)
 
 
 def show_config(dry_run=False, keyboard=None, session=None):

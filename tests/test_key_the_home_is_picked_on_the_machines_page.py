@@ -1,10 +1,8 @@
-"""The page of a listed machine that is a stand-in whose record here says it takes over ends with
-`make this the home`, dim `home moves here after it is steady`: Enter writes
-`home = "HOST"` at the top of config.toml and the row reads `becoming the home`, dim `after it is
-steady · Enter takes that back`, whose Enter takes the line out; Enter on it once its record
-says `no` writes nothing and says `HOST no longer takes over`, on Machines where the page held
-that row alone.  A machine with no record, one whose record says `no`, and the home's
-own page have no such row; a stand-in that is no listed machine opens a page of that row alone.
+"""On `config · machines` the lit row of a stand-in whose record here says it takes over ends with
+`make home`: Enter writes `home = "HOST"` at the top of config.toml and the word reads `stay home`,
+whose Enter takes the line out; once its record says `no` the word is gone from under the light,
+which lights no other.  A machine with no record, one whose record says `no`, and the home's own
+row have no such word; a stand-in that is no listed machine has that word alone.
 
 Black-box: AK_BIN under a terminal in a temporary HOME with invented machines and recorded
 readings, the home's clocks from AK_NOW (`wall seconds-since-boot boot`).  No machine is asked.
@@ -22,8 +20,7 @@ from fixtures.akterm import Terminal
 TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's request
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
 AT = 1789000000 - 60                       # the tick that last read each machine
-PICK = "make this the home home moves here after it is steady"
-PICKED = "becoming the home after it is steady · Enter takes that back"
+PICK, PICKED = "make home", "stay home"
 
 
 def reading(name):
@@ -33,13 +30,13 @@ def reading(name):
 
 
 def machine_page(term, downs, held=False):
-    """`term`'s ak, as it opens, on the page `downs` rows down `config · machines` opens, each
+    """`term`'s ak, as it opens, `downs` rows down `config · machines`, that
     screen known by its title and rows; by its rows alone where its motion clock is `held`
     (AK_MOTION_CLOCK), as no title then writes itself out."""
     term.open("Machines")
     term.wait(lambda screen: (held or "config · machines" in screen)
               and "+ add a machine" in screen)
-    term.keys(*(["Down"] * downs), "Enter")
+    term.keys("Up", *["Down"] * downs)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -62,20 +59,18 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
         done = self.home.ak("standby", "--copied", host, *began.out.split(), takes)
         self.assertEqual(done.code, 0, done.out + done.err)
 
-    def opened(self, downs, title, *rows):
-        """The rows of the page `downs` rows down `config · machines` opens (shows)."""
+    def opened(self, downs, name, held):
+        """The row of `name`, `downs` rows down `config · machines` (shows)."""
         self.term = Terminal(self.home, size=(160, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
         machine_page(self.term, downs)
-        return self.shows(f"config · machines · {title}", *rows)
+        return self.shows(name, held)
 
-    def shows(self, title, *rows):
-        """The rows under `title`, each its words one space apart, once it shows `rows`."""
-        screen = self.term.wait(lambda screen: all(
-            row in " ".join(screen.split()) for row in (title, *rows, "esc back")))
-        lines = [" ".join(line.replace("›", "").split()) for line in screen.splitlines()]
-        first = next(at for at, line in enumerate(lines) if title in line) + 2  # under the rule
-        last = next(at for at, line in enumerate(lines) if "esc back" in line)
-        return [line for line in lines[first:last] if line]
+    def shows(self, name, held):
+        """`name`'s row, its words one space apart, once it is lit and holds `held`, the lit word
+        in brackets."""
+        lit = lambda screen: " ".join(screen.partition("\n›")[2].partition("\n")[0].split())
+        return lit(self.term.wait(lambda screen: lit(screen).startswith(f"{name} ")
+                                  and held in lit(screen)))
 
     def home_lines(self):
         """config.toml's `home` lines, each with whether it stands above every table."""
@@ -88,42 +83,37 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
         self.assertEqual(self.term.exit_code(), 0)
         self.assertEqual(self.home.calls("ssh"), [])
 
-    def test_the_stand_in_s_page_makes_it_the_home_and_takes_that_back(self):
+    def test_the_stand_in_s_row_makes_it_the_home_and_takes_that_back(self):
         self.told("acme-vm", "yes")
-        rows = self.opened(1, "acme-box", "tests ●", PICK)
-        self.assertEqual(rows[-1], PICK, rows)
-        self.term.keys(*(["Down"] * (len(rows) - 1)))
-        self.term.wait("› make this the home")
+        self.opened(1, "acme-box", f"[{PICK}]")
         self.term.keys("Enter")
-        self.assertEqual(self.shows("acme-box", PICKED)[-1], PICKED)
+        self.shows("acme-box", f"[{PICKED}]")
         self.assertEqual(self.home_lines(), [('home = "acme-vm"', True)])
         self.term.keys("Enter")
-        self.assertEqual(self.shows("acme-box", PICK)[-1], PICK)
+        self.shows("acme-box", f"[{PICK}]")
         self.assertEqual(self.home_lines(), [])
-        self.told("acme-vm", "no")      # under the row as it was drawn
-        self.term.keys("Enter")
-        self.term.wait(lambda screen: "make this the home" not in screen
-                       and "acme-vm no longer takes over" in screen)
+        self.told("acme-vm", "no")      # under the word as it was drawn
+        self.term.wait(lambda screen: PICK not in screen)
+        self.term.keys("Enter", "Down")     # nothing lit in its place, so Enter does nothing
+        self.shows("acme-laptop", "tests")
         self.assertEqual(self.home_lines(), [])
         self.leave()
 
-    def test_no_record_no_takeover_and_the_home_have_no_such_row(self):
+    def test_no_record_no_takeover_and_the_home_have_no_such_word(self):
         self.told("acme-vm", "no")
         for downs, title in ((0, "this one"), (1, "acme-box"), (2, "acme-laptop")):
-            rows = self.opened(downs, title, "tests ●")
-            self.assertTrue(rows[-1].startswith("tests ●"), rows)
+            self.assertNotIn("home", self.opened(downs, title, "tests"))
             self.leave()
 
-    def test_a_stand_in_no_listed_machine_is_opens_a_page_of_the_row_alone(self):
+    def test_a_stand_in_no_listed_machine_is_has_the_word_alone(self):
         self.told("acme-mini", "back")
-        self.assertEqual(self.opened(3, "acme-mini", PICK), [PICK])
+        self.assertTrue(self.opened(3, "acme-mini", f"[{PICK}]").endswith(f"… [{PICK}]"))
         self.term.keys("Enter")
-        self.assertEqual(self.shows("acme-mini", PICKED), [PICKED])
+        self.shows("acme-mini", f"[{PICKED}]")
         self.assertEqual(self.home_lines(), [('home = "acme-mini"', True)])
-        self.told("acme-mini", "no")    # under the row as it was drawn
+        self.told("acme-mini", "no")    # under the word as it was drawn
+        self.shows("acme-mini", " stand-in · copy 3m old")
         self.term.keys("Enter")
-        self.term.wait(lambda screen: "+ add a machine" in screen
-                       and "acme-mini no longer takes over" in screen)
         self.assertEqual(self.home_lines(), [('home = "acme-mini"', True)])
         self.leave()
 

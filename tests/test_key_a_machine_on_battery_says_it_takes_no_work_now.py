@@ -2,7 +2,7 @@
 its row says `on battery` where its bars stand, as ak gives it none until a check finds it on
 power, and with it lit so does the history under the table, beside its stand-in words where it is
 the stand-in too.  The same machine on power, and one
-on battery that does not answer, do not; its own page shows its marks.
+on battery that does not answer, do not; its marks stand on its row as ever.
 
 Black-box: AK_BIN runs under a terminal in a temporary HOME, with invented machines and recorded
 readings, stamped by the real clock, the home's clocks for the stand-in from AK_NOW
@@ -67,12 +67,6 @@ class AMachineOnBatterySaysItTakesNoWorkNow(unittest.TestCase):
             rows["acme-shut"],
             r"^acme-shut "
             r"not answering since (?:\d{1,2} [A-Z][a-z]{2} )?\d{2}:\d{2} 100 GB – □ builds ■ tests$")
-        # its own page holds its marks as ever
-        self.term.keys("Down", "Enter")
-        page = self.term.wait(lambda screen: "config · machines · acme-laptop" in screen
-                              and "tests ● on" in " ".join(screen.split()))
-        self.assertIn("builds and reviews ○ off", " ".join(page.split()))
-        self.term.keys("Escape")
         self.leave()
 
     def test_on_battery_as_the_stand_in_its_row_says_so_before_its_copy(self):

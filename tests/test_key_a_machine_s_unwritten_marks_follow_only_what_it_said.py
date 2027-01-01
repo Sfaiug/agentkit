@@ -27,15 +27,14 @@ class AMachinesUnwrittenMarksFollowOnlyWhatItSaid(unittest.TestCase):
         term = Terminal(home, size=(120, 40), env={"NO_COLOR": "1"})
         term.open("Machines")
         term.wait(lambda screen: "config · machines" in screen and "acme-new" in screen)
-        term.keys("Down", "Enter")
-        term.wait(lambda screen: "config · machines · acme-new" in screen and all(
-            mark in " ".join(screen.split()) for mark in ("builds and reviews ○ off", "tests ● on")))
-        term.keys("Space")
-        term.wait(lambda screen: "builds and reviews ● on" in " ".join(screen.split()))
+        term.wait(lambda screen: "acme-new never answered – □ builds ■ tests" in " ".join(
+            screen.split()))
+        term.keys("Down", "Left", "Left", "Space")
+        term.wait("[■ builds] ■ tests")       # lit as a word, in brackets with no colours
         cfg = akconfig.read(home)
         self.assertNotIn("turns_on_machines", cfg)
         self.assertEqual(cfg["machines"], {"acme-new": {"work": ["turns", "tests"]}})
-        term.keys("Escape", "Escape", "Escape", "Escape")
+        term.keys("Escape", "Escape", "Escape")
         self.assertEqual(term.exit_code(), 0)
 
 

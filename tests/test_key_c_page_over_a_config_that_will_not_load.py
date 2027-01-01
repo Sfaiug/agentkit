@@ -1,4 +1,4 @@
-"""A `c` page that reads config.toml itself, `Machines` and a machine's under it, brings the owner
+"""A `c` page that reads config.toml itself, `Machines`, a field open on it or not, brings the owner
 back to `c` saying why once the file will not load, open as it broke or opened after:
 the menu stays up, one Esc on `c` leaves it, and nothing is written over the file.
 
@@ -53,11 +53,11 @@ class CPageOverAConfigThatWillNotLoad(unittest.TestCase):
         self.term.keys("j")
         self.back_on_c()
 
-    def test_a_machine_open_as_the_file_breaks(self):
-        self.term.keys("j")
-        self.term.wait("› acme-linux")
+    def test_a_field_open_as_the_file_breaks(self):
+        self.term.keys("j", "j")
+        self.term.wait("› + add a machine")
         self.term.keys("Enter")
-        self.term.wait("builds and reviews")
+        self.term.wait("its ssh address")
         self.breaks()
         self.term.keys("j")
         self.back_on_c()

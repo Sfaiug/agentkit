@@ -1,6 +1,6 @@
 """`config · machines` gives a machine that is both listed and the stand-in one row: a stand-in
 whose host name is the `name` a listed machine's last reading prints has no row of its own, and
-that machine's row opens its page on Enter, and with it lit the line under the table says that it
+that machine's row offers `make home`, and with it lit the line under the table says that it
 takes over and how old its copy is.  Where two listed machines' readings print the name, the first in list
 order takes it; the home's row never does, so a stand-in no listed machine's reading names keeps
 its own row.
@@ -81,7 +81,7 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         self.assertEqual(self.term.exit_code(), 0)
         self.assertEqual(self.home.calls("ssh"), [])
 
-    def test_the_listed_machine_that_is_the_stand_in_says_so_on_its_row_and_opens_its_page(self):
+    def test_the_listed_machine_that_is_the_stand_in_says_so_on_its_row_and_has_its_word(self):
         self.machines("acme-home", **{"acme-box": ("acme-vm",),
                                       "acme-laptop": ("acme-laptop", "macOS")})
         self.told()
@@ -93,11 +93,7 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         self.assertEqual(rows[3], "+ add a machine", rows)
         self.assertNotIn("stand-in", " ".join(rows[:1] + rows[2:]))
         self.assertIn(f"8 GB memory {OVER}, copied 3m ago 24 hours [7 days]", self.under("acme-box"))
-        self.term.keys("Enter")
-        self.term.wait(lambda screen: "config · machines · acme-box" in screen
-                       and "builds and reviews" in screen)
-        self.term.keys("Escape")
-        self.term.wait("› acme-box")
+        self.assertIn("make home", self.term.screen())
         self.leave()
 
     def test_one_home_goes_back_to_says_the_same_under_the_table(self):
