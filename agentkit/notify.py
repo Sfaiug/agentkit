@@ -488,7 +488,7 @@ def answered(session, at, typed=None, replies=None, asked=()):
 
     The hook owns this fact. Keep it on the notice so a later line of ak's own or a rename
     cannot reopen it. The background look checks the pane and waits for this lock; card
-    delivery stays with the tick. Watcher alerts end through their own recovery rules.
+    delivery stays with the tick. Only a stall alert can be answered by typing (`watch.typed_past`).
     With no question notice standing, the needs you only the screen said -- a dialog, a
     waiting prompt -- is what was answered, and its card keeps the answer.  An answered
     question lets go of the stall latch it held (`watch.forget`): opening the seat kept it.
@@ -512,6 +512,10 @@ def answered(session, at, typed=None, replies=None, asked=()):
         if replies is None and typed is not None and not previous and not typed > (asked_at(session) or math.inf):
             return
         if previous and previous.get("watcher") is True:
+            if (replies is None and typed is not None and watch.typed_past(previous)
+                    and watch._stamp(previous.get("time")) is not None and typed > previous["time"]
+                    and watch.seat_write(session, stall_over=typed)):    # what ak gave up on before (`watch.standing`)
+                clear(session, notice=previous["text"])
             return
         notice_ids = set()
 
@@ -629,12 +633,12 @@ def said(notice, question):
 
 
 def asked_at(session):
-    """When the newest standing question was said, or an unanswered screen alone began asking."""
+    """When the newest question, stall alert or unanswered screen began asking."""
     from . import watch
     notice = last(session)
     if notice:
-        return (spoken_at(notice) if watch.owner_question(notice)
-                and isinstance(notice.get("time"), (int, float)) else None)
+        return (spoken_at(notice) if (watch.owner_question(notice) or watch.typed_past(notice))
+                and watch._stamp(notice.get("time")) is not None else None)
     card = _card_read(session)
     return (card["since"] if card.get("word") == "needs you" and not _queue_settled(card)
             and (card.get("answered_at") or 0) <= card["since"]
@@ -646,11 +650,11 @@ PROMPT_WRITTEN = 2     # seconds a prompt's own message is given to reach the se
 WRITTEN_STEPS = (0.02, 0.03, 0.05, 0.08, 0.12, 0.2)
 
 
-def reply_at(name, since, seat=None):
-    """When the owner last wrote after the question, excluding replies to specific cards."""
+def reply_at(name, since, seat=None, *, pick=max):
+    """When the owner wrote after the question, excluding replies to specific cards."""
     if since is not None:
-        return max((m["at"] for m in owner_messages(name, seat, after=since)
-                    if "replies" not in m and m["at"] > since), default=None)
+        return pick((m["at"] for m in owner_messages(name, seat, after=since)
+                     if "replies" not in m and m["at"] > since), default=None)
 
 
 def answer_written(name, at=None, wait=0):
@@ -683,7 +687,8 @@ def answer_written(name, at=None, wait=0):
                         took = _answered_kept(locked, past, message["at"], {}, {}, after=after)
                     if took:
                         native_answered = True
-                        watch.forget(name, acknowledge=False, opening=True)    # they took the seat over, as by opening it
+                        # A stall alert has its own date below, even alongside a card.
+                        watch.forget(name, acknowledge=False, opening=True, unless=watch.typed_past)
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
@@ -700,7 +705,9 @@ def answer_written(name, at=None, wait=0):
         first = min((said(notice, q) for q in questions(notice)), default=since)
         # dialogs take the whole conversation: a prompt waits for its own message alone, and leaves them to the next look
         with nullcontext() if wait else harness.one_read():
-            typed, dialogs = reply_at(name, first, seat), [] if wait else dialog_answers(name, seat)
+            # A later message must not put away an error that began after the first one.
+            typed = reply_at(name, first, seat, pick=min if watch.typed_past(notice) else max)
+            dialogs = [] if wait else dialog_answers(name, seat)
         for when, replies, asked in dialogs:
             if when > first:
                 native_answered = bool(answered(name, at or time.time(), typed=when, replies=replies,
