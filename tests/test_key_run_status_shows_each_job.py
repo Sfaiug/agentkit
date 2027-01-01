@@ -175,14 +175,15 @@ class RunStatusShowsEachJob(unittest.TestCase):
         self.assertEqual(printed("--pending"), [printed("20261107-093000-ship-closed"),
                                                 printed("20261030-090000-ship-old")])
 
-    def test_a_job_whose_result_waits_says_so_in_every_view(self):
+    def test_a_job_whose_result_waits_says_why_in_every_view(self):
         now = time.time()
         busy, closed = "20261107-093000-ship-busy", "20261107-090000-ship-closed"
         ended(self.home, busy, now - 5400, now - 4800, handback_pending="done")  # its seat is in a turn
         ended(self.home, closed, now - 7200, now - 6000, handback_pending="done",
               handback_wait_reason="session closed by the owner")
         said = {busy: "  hand-back waiting", closed: "  hand-back waiting: session closed by the owner"}
-        for view in ((), ("--plain",), ("--why",), ("--history",), (busy,), (busy, "--pending"), (closed,)):
+        for view in ((), ("--plain",), ("--why",), ("--history",), (busy,), (busy, "--pending"),
+                     (closed,), (closed, "--why")):
             with self.subTest(view=view):
                 shown = self.status(*view)
                 jobs = [job for job in said if job in view] or list(said)
