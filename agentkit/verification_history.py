@@ -230,12 +230,12 @@ def _candidates(git, listing, tree, paths):
 
 
 def _flat_blobs(listing, tree, prefix=""):
-    blobs = {}
-    for name, (entry, oid) in listing(tree).items():
+    blobs, entries = {}, listing(tree)
+    for name, (entry, oid) in entries.items():
         if entry in _REGULAR:
             blobs[prefix + name] = oid
-        elif not prefix and name == "tests" and entry == "040000 tree":
-            blobs.update(_flat_blobs(listing, oid, "tests/"))
+        elif not prefix and entry == "040000 tree" and (name == "tests" or "go.mod" in entries):
+            blobs.update(_flat_blobs(listing, oid, name + "/"))
         else:
             raise ValueError("unsupported project layout")
     return blobs

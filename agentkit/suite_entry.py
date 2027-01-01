@@ -152,6 +152,43 @@ if not result.passed:
 sys.exit(not result.wasSuccessful())
 """) + ")'"
 
+# Go's exit code is 0 for a module without tests, or where a TestMain drops a failure. Its events
+# show both: every package and test that starts must end, none may fail and one without subtests
+# must pass. Actions not named here carry no result, and newer Go versions add some. A package's
+# own and external tests can share a name and run at once, so they are counted.
+GO_TEST = "python3 -I -X utf8 -c 'exec(" + json.dumps(r"""import json, os, re, subprocess, sys
+from collections import Counter
+
+if not re.fullmatch(r"(\s|-p=[0-9]+)*", os.environ.get("GOFLAGS", "")):
+    sys.exit("GOFLAGS can leave out tests: unset it or keep only -p=N")
+running, parents = Counter(), set()
+bad = passed = False
+with subprocess.Popen(["go", "test", "-count=1", "-json", "./..."], stdout=subprocess.PIPE,
+                      env={**os.environ, "GOWORK": "off", "GOENV": "off"}) as go:
+    for row in go.stdout:
+        try:
+            event = json.loads(row)
+            action, package, test = event["Action"], event.get("Package"), event.get("Test")
+            key = package, test
+            if action == "start":
+                bad |= not package or key in running
+                running[key] = 1
+            elif action == "run":
+                bad |= not test or not running[package, None]
+                running[key] += 1
+                parents.update((package, test[:i]) for i, char in enumerate(test) if char == "/")
+            elif action in ("pass", "skip", "fail", "build-fail"):
+                bad |= "fail" in action or not running[key] or not running[package, None]
+                running[key] -= 1
+                passed |= action == "pass" and bool(test) and key not in parents
+            print(event.get("Output", ""), end="", flush=True)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            bad = True
+            print(row.decode(errors="replace"), end="", flush=True)
+bad |= not passed or any(running.values())
+sys.exit(go.returncode or bad and "go test reported no complete passing result")
+""") + ")'"
+
 _PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
                ("tox.ini", "pytest"), ("setup.cfg", "tool:pytest"))
 _TASK_SETTING = re.compile(r"\b(tox|nox|testenv|scripts|tasks)\b", re.I)
@@ -248,17 +285,26 @@ def _task_settings(node):
     return isinstance(node, list) and any(map(_task_settings, node))
 
 
-_OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|e2e|noxfile|runner|suite|dodo|tasks"
-                          r"|(?:check|verify|run)(?:\b|_))|(?:Tests?|Specs?)\.")
+_OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|e2e|noxfile|magefile|runner|suite"
+                          r"|dodo|tasks|(?:check|verify|run)(?:\b|_))|(?:Tests?|Specs?)\.")
+_KEPT = (".gitignore", ".gitattributes", ".keep", ".gitkeep")
 _PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
 _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
                      ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
+# `./...` passes over testdata, vendor and names that start with a dot or an underscore.
+_GO_SOURCE = re.compile(r"(?!(?:testdata|vendor)/)(?:[^\W_][\w.-]*/)?[^\W_][\w.-]*\.go", re.ASCII)
+# A build tag line or go.mod's ignore leaves tests out, and whether they belong is a guess.
+_GO_LEFT_OUT = re.compile(rb"^(?://go:build|//[ \t]*\+build|ignore)\b", re.M)
+_GO_TEST_FUNCTION = re.compile(rb"^func Test(?!Main\(|[a-z])", re.M)
 
 
 def unittest_paths(paths):
+    """The files `flat_suite` reads to name the suite, none where another could hide."""
+    if "go.mod" in paths:
+        return _go_paths(paths)
     modules = []
     for path in paths:
-        if path.rpartition("/")[2] in (".gitignore", ".gitattributes", ".keep", ".gitkeep", "py.typed"):
+        if path.rpartition("/")[2] in (*_KEPT, "py.typed"):
             continue
         if re.fullmatch(r"tests/test_\w+\.py", path, re.ASCII):
             modules.append(path)
@@ -277,12 +323,33 @@ def unittest_paths(paths):
     return modules
 
 
+def _go_paths(paths):
+    tests = []
+    for path in paths:
+        name = path.rpartition("/")[2]
+        if path.count("/") > 1:
+            return None
+        if path in ("go.mod", "go.sum") or name in (*_KEPT, "LICENSE") or name.endswith((".md", ".rst")):
+            continue
+        if not _GO_SOURCE.fullmatch(path):
+            return None
+        if name.endswith("_test.go"):
+            tests.append(path)
+        elif _OTHER_SUITE.search(path):
+            return None
+    return tests and [*tests, "go.mod"]
+
+
 def _inert(node):
     return isinstance(node, ast.Pass) or (
         isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
 
 
 def flat_suite(sources):
+    if "go.mod" in sources:
+        plain = (any(map(_GO_TEST_FUNCTION.search, sources.values()))
+                 and not any(map(_GO_LEFT_OUT.search, sources.values())))
+        return GO_TEST if plain else None
     commands = set()
     try:
         for path, source in sources.items():
