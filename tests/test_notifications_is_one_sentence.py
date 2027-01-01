@@ -71,7 +71,7 @@ class Notifications(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {
                 "on": "push", "push": {"topic": topic}, "needs": True, "done": True})
             self.assertEqual(sink.pages(), ["🙋 Needs you · agentkit"])
-            term.keys("Up", "Up", "Right", "Enter")     # its steps again, for a second phone
+            term.keys("Up", "Up", "Enter")      # its steps again, for a second phone
             term.wait(f"  2  Subscribe in it to {topic}\n")
             term.keys("Escape")     # its message again
             term.wait("│ Phone push")
@@ -196,7 +196,7 @@ class Notifications(unittest.TestCase):
             if path.exists():
                 self.assertLessEqual({f"From: {sender}", f"To: {to}"}, set(box.mails[-1].decode().splitlines()))
                 self.assertEqual(json.loads(path.read_text())["email"]["password"], password)
-                term.keys("Up", "Up", "Right", "Right", "Enter")        # its steps again
+                term.keys("Up", "Up", "Right", "Enter")     # its steps again
         term.type("\r\rother@acme.test\r")      # whose password is not the one saved
         term.wait("settings\n\n\n  ⏎ connect")
 
