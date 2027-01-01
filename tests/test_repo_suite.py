@@ -304,7 +304,7 @@ def main(args=None, plugins=()):
     plugin, = plugins
     monitors = []
     plugin.pytest_configure(types.SimpleNamespace(pluginmanager=types.SimpleNamespace(
-        add_hookcall_monitoring=lambda before, after: monitors.append(before))))
+        add_hookcall_monitoring=lambda before, after: monitors.append(after))))
     for event in os.environ['REPORTS'].split():
         outcome, _, phase = event.partition(':')
         if outcome == 'exit':
@@ -313,7 +313,9 @@ def main(args=None, plugins=()):
             plugin.pytest_keyboard_interrupt(None)
             continue
         if outcome in ('internalerror', 'sessionfinish'):
-            monitors[0]('pytest_' + outcome, [], {'exitstatus': int(phase or 0)})
+            raised = (SystemExit, SystemExit(0), None) if phase == 'raise' else None
+            monitors[0](types.SimpleNamespace(excinfo=raised), 'pytest_' + outcome, [],
+                        {'exitstatus': int(phase) if phase.isdigit() else 0})
             continue
         report = types.SimpleNamespace(when=phase or 'call', passed=outcome in ('pass', 'xpass'),
                                        skipped=outcome in ('skip', 'xfail'), failed=outcome == 'fail')
@@ -330,7 +332,7 @@ def main(args=None, plugins=()):
                 (b"reported a failure", ("pass fail", "fail pass sessionfinish:0", "pass fail:setup", "pass fail:teardown",
                                          "fail:collect pass")),
                 (b"stopped before it finished", ("interrupt", "pass interrupt sessionfinish:0", "pass exit",
-                                                 "pass internalerror sessionfinish:0"))):
+                                                 "pass internalerror sessionfinish:0", "pass sessionfinish:raise"))):
             for reports in runs:
                 with self.subTest(reports=reports):
                     ended = suite("src", reports=reports)

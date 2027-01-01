@@ -13,7 +13,7 @@ import tomllib
 # Load the installed runner before exposing the checkout and PYTHONPATH to test imports.
 # A project can rewrite what pytest.main returns, so the plugin keeps what pytest itself saw:
 # reports count as in pytest's own Session, and pytest_sessionfinish gets the original status.
-# A project hook can exit before a hook of ours, but never before the plugin manager's monitor.
+# A project hook can exit before a hook of ours runs; the plugin manager's monitor still hears it.
 # The shell sees only a status's low byte, so 256, a raw os.system() failure, would read as 0.
 PYTEST = """python3 -B -E -P -c $'import os, sys
 
@@ -32,13 +32,14 @@ class Results:
         self.stopped = True
 
     def pytest_configure(self, config):
-        config.pluginmanager.add_hookcall_monitoring(self.watch, lambda *_: None)
+        config.pluginmanager.add_hookcall_monitoring(lambda *_: None, self.watch)
 
-    def watch(self, hook, impls, kwargs):
+    def watch(self, outcome, hook, impls, kwargs):
         if hook == "pytest_internalerror":
             self.stopped = True
         elif hook == "pytest_sessionfinish":
             self.status = kwargs["exitstatus"]
+            self.stopped |= outcome.excinfo is not None
 
 results = Results()
 try:
