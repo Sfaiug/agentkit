@@ -271,6 +271,26 @@ class CheckLookup(Sandbox):
             pass
         self.assertEqual(history.test_audit("acme"), ({}, 4, 10 / 86400))
 
+    def test_rebuilding_checks_clears_old_shards_and_tracks_new_ones(self):
+        with closing(history._connect()) as db, db:
+            old_history(db)
+            splits(db, [("fix-api", "old", 80, 0)])
+            db.execute("DROP TABLE checks")
+        with closing(history._connect()) as db, db:
+            self.assertEqual(db.execute("SELECT has_shards FROM runs").fetchone(), (0,))
+            splits(db, [("fix-api", "new", 20, 0)])
+            self.assertEqual(db.execute("SELECT has_shards FROM runs").fetchone(), (1,))
+        self.assertEqual(history.test_audit("acme")[1], 20)
+
+    def test_audit_recovers_shards_recorded_without_the_insert_trigger(self):
+        with closing(history._connect()) as db, db:
+            old_history(db)
+            db.execute("DROP TRIGGER shards_add_check")
+            splits(db, [("fix-api", "whole", 20, 0)])
+        self.assertEqual(history.test_audit("acme")[1], 20)
+        with closing(history._connect()) as db:
+            self.assertEqual(db.execute("SELECT has_shards FROM runs").fetchone(), (1,))
+
     def test_audit_tracks_shards_finished_or_moved_after_insertion(self):
         with closing(history._connect()) as db, db:
             old_history(db)

@@ -194,7 +194,8 @@ class SeatTokens(unittest.TestCase):
         self.assertEqual(scoreboard.compute(NOW)["tokens"][0]["seat_tokens"], 457)
 
     def store(self):
-        self.stack.enter_context(patch.object(parsed, "FRESH", 0))
+        # Age only stores. A seat can join in the same clock tick as the last directory read.
+        self.stack.enter_context(patch.object(antigravity, "parsed", wraps=parsed, FRESH=0))
         self.read_store = self.stack.enter_context(patch.object(
             antigravity, "seat_token_entries", wraps=antigravity.seat_token_entries))
         self.seat("pine", "antigravity", id_source=antigravity.SOURCE)
@@ -263,7 +264,7 @@ class SeatTokens(unittest.TestCase):
         config.session_path("pine").unlink()
         self.read_store.reset_mock()
         with (patch("time.time_ns", return_value=path.stat().st_ctime_ns),
-              patch.object(parsed, "FRESH", 1)):
+              patch.object(antigravity.parsed, "FRESH", 1)):
             self.collect(10)
         self.collect(10)
         self.collect(10)

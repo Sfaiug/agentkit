@@ -101,6 +101,16 @@ if not review:
 (out / "session_id").write_text("fake-review" if review else "fake-execute")
 ''')
         self.now = time.time()
+        self.head = None
+        self.children = []
+        # Only fixture-owned processes are visible to this offline test. Production's
+        # unreadable-process refusal is tested separately; never inspect account processes.
+        self.stack.enter_context(patch.object(retention, "process_dirs", side_effect=lambda:
+            [Path(f"/proc/{os.getpid()}"), *[Path(f"/proc/{c.pid}") for c in self.children
+                                          if c.poll() is None]]))
+        self.addCleanup(self.stop_children)
+
+    def checkout(self):
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.git(self.repo, "init", "-q", "-b", "main")
@@ -111,13 +121,6 @@ if not review:
         self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "-qm", "fixture base")
         self.head = self.git(self.repo, "rev-parse", "HEAD")
-        self.children = []
-        # Only fixture-owned processes are visible to this offline test. Production's
-        # unreadable-process refusal is tested separately; never inspect account processes.
-        self.stack.enter_context(patch.object(retention, "process_dirs", side_effect=lambda:
-            [Path(f"/proc/{os.getpid()}"), *[Path(f"/proc/{c.pid}") for c in self.children
-                                          if c.poll() is None]]))
-        self.addCleanup(self.stop_children)
 
     def script(self, path, body):
         path.write_text(f"#!{sys.executable}\n{scripted(body)}")
@@ -145,6 +148,8 @@ if not review:
     def receipt(self, name, state="pass", age=20 * DAY, **extra):
         directory, wt = config.RUNS / name, config.WT / name
         directory.mkdir()
+        if self.head is None:
+            self.checkout()
         self.git(self.repo, "worktree", "add", "-q", str(wt), "-b", "ak/" + name)
         record = {"run_id": name, "title": name, "state": state, "verdict": "PASS",
                   "repo": str(self.repo), "worktree": str(wt), "branch": "ak/" + name,
@@ -212,6 +217,7 @@ if not review:
                 seen.update(directory for directory, _, _ in os.walk(top))
         with patch.object(os, "mkdir", reader):
             self.setUp()
+            self.checkout()
         before = self.snapshot(self.root)
         for directory in seen:
             with suppress(OSError):     # a parallel run's fixture may be gone already

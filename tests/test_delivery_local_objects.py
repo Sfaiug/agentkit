@@ -8,9 +8,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import (config, delivery_latency, gate, gitcall, landing_history, record, verification_checkout as vc,
-                      verification_delta, verification_patterns, verification_result, verification_service as vs,
-                      verification_worker as vw, worker)
+from agentkit import (config, delivery_latency, gate, gitcall, landing_history, record, suite_entry,
+                      verification_checkout as vc, verification_delta, verification_history as vh,
+                      verification_patterns, verification_result, verification_service as vs, verification_worker as vw,
+                      worker)
 from agentkit.suite_maintenance import expensive
 
 
@@ -802,6 +803,74 @@ class LocalObjects(Sandbox):
         self.assertEqual((missing.exists(), os.listdir(private_wt), (other / "keep").read_text(),
                           list(config.TMP.iterdir())), (False, ["other"], "old", []))
 
+    def test_verification_worker_runs_flat_unittest_from_committed_revision(self):
+        self._verify_flat_suite("import unittest\nfrom fees import fee\nclass Charge(unittest.TestCase):\n"
+                                "    def test_fee(self): self.assertEqual(fee, 4)\n", suite_entry.UNITTEST)
+
+    def test_verification_worker_runs_plain_assertions_from_committed_revision(self):
+        if subprocess.run(["python3", "-B", "-E", "-P", "-c", "import pytest"], capture_output=True).returncode:
+            return
+        (self.root / "pytest.ini").write_text('[pytest]\naddopts = -k "not limit"\n')
+        self._verify_flat_suite("from fees import fee\ndef test_limit(): assert fee == 4\n"
+                                "def test_type(): assert isinstance(fee, int)\n", suite_entry.PYTEST)
+
+    def _verify_flat_suite(self, source, command):
+        repo = self.source
+        git(repo, "rm", "-r", "--", "dir", "[case]")
+        (repo / "AGENTS.md").write_text("---\nhealth: none\nusers: none\n---\n")
+        (repo / "tests").mkdir()
+        module = repo / "tests/test_fee.py"
+        module.write_text(source)
+        heads = []
+        for fee in (4, 5):
+            (repo / "fees.py").write_text(f"fee = {fee}\n")
+            git(repo, "add", "."); git(repo, "commit", "-qm", "fee", env=gitcall.STAMP)
+            heads.append(git(repo, "rev-parse", "HEAD"))
+        (repo / "fees.py").write_text("fee = 4\n")
+        module.write_text("exit(0)\n")
+        slot = {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
+        for sha, want in zip(heads, ("pass", "fail")):
+            answer = vw.check(repo, sha, "origin/main", slot)
+            self.assertEqual((answer["outcome"], answer["command_sha256"]), (want, vs._digest(command)))
+
+    def test_unittest_needs_complete_flat_trees_and_bounded_modules_by_path(self):
+        repo = self.source
+        def store(data, kind="blob"):
+            path = self.root / "object"
+            path.write_bytes(data)
+            return git(repo, "hash-object", "-w", "--literally", "-t", kind, str(path))
+
+        def entry(name, oid, mode="100644"):
+            return f"{mode} {name}\0".encode() + bytes.fromhex(oid)
+
+        rules = entry("AGENTS.md", store(b"---\nusers: none\n---\n"))
+        source = b"import unittest\nclass Fee(unittest.TestCase):\n    def test_fee(self): pass\n"
+        blob = store(source)
+        first = entry("test_a.py", blob)
+        second = entry("test_b.py", blob, "100755")
+
+        def commit(children, extra=b""):
+            tree = store(rules + extra + entry("tests", store(children, "tree"), "40000"), "tree")
+            return git(repo, "commit-tree", tree, "-m", "case", env=gitcall.STAMP)
+
+        both = commit(first + second)
+        with patch.object(vh, "RULE_BYTES", 2 * len(source)):
+            self.assertEqual(vh.subject(repo, both)[2], suite_entry.UNITTEST)
+        with patch.object(vh, "RULE_BYTES", 2 * len(source) - 1):
+            self.assertIsNone(vh.subject(repo, both))
+        helper = entry("helper.py", blob)
+        for children, extra in (
+                (first + second + first, b""), (first, helper + entry("other.py", blob) + helper),
+                (first, entry("Makefile", blob)), (first, entry("src", self.tree, "40000")),
+                (first + entry("util", self.tree, "40000"), b""), (first + entry("test_b.py", blob, "120000"), b""),
+                (first, entry("lib.py", git(repo, "rev-parse", "HEAD"), "160000")),
+                (first + entry("test_b.py", self.tree), b""), (first, entry("fees.py", self.tree)),
+                (first + entry("test_b.py", store(b"exit(0)")), b"")):
+            with self.subTest(children=children, extra=extra):
+                self.assertIsNone(vh.subject(repo, commit(children, extra)))
+        (repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        self.assertIsNone(vh.subject(repo, both))
+
     def test_verification_worker_runs_discovered_suite_from_committed_revision(self):
         (self.source / "AGENTS.md").write_text("---\nhealth: none\nusers: none\n---\n")
         (self.source / "test.sh").write_text('#!/bin/sh\n[ "$(cat result)" = 100 ]\n')
@@ -825,7 +894,7 @@ class LocalObjects(Sandbox):
         git(self.root, "clone", "-q", "--no-checkout", "--filter=blob:none", self.source.as_uri(), str(lean))
         git(lean, "cat-file", "blob", f"{heads[0]}:AGENTS.md")
         before = {p: p.read_bytes() for p in (lean / ".git/objects").rglob("*") if p.is_file()}
-        self.assertIsNone(vw.verification_history.subject(lean, heads[0]))
+        self.assertIsNone(vh.subject(lean, heads[0]))
         self.assertEqual({p: p.read_bytes() for p in (lean / ".git/objects").rglob("*") if p.is_file()}, before)
 
 

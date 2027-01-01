@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import (config, gate, gitcall, host, machines, orch, owner, record, run, verification,
+from agentkit import (config, gate, gitcall, host, machines, orch, owner, record, run, suite_entry, verification,
                       verification_admission, verification_history, verification_service,
                       verification_worker, watch, worker)
 
@@ -716,9 +716,16 @@ class ProjectFetch(Sandbox):
         (repo / "scripts").mkdir(exist_ok=True); (repo / "scripts/test.sh").write_text("checkout\n")
         (repo / "package.json").write_text("checkout\n")
         expect(repo, nested, "sh scripts/test.sh")
-        expect(repo, npm, "npm test")
+        (repo / ".npmrc").write_text("workspaces=true\n")
+        expect(repo, npm, suite_entry.NODE_TEST)
         self.assertEqual((gitcall.declared_suite(repo, ref=nested), gitcall.declared_suite(repo, ref=npm)),
-                         ("sh scripts/test.sh", "npm test"))
+                         ("sh scripts/test.sh", suite_entry.NODE_TEST))
+        (repo / ".npmrc").unlink()
+        for oid in (commit({"package.json": npm_body, ".npmrc": "workspaces=true\n"}),
+                    commit({"package.json": npm_body, ".npmrc": ("link", "settings")}),
+                    commit({"package.json": npm_body}, agents="---\ntests: npm test\n---\n")):
+            expect(repo, oid, "npm test")
+            self.assertEqual(gitcall.declared_suite(repo, ref=oid), "npm test")
         # Non-regular siblings (symlink, file-as-parent, dir) are ignored without blocking one regular script.
         mixed = commit({"test.sh": sh_body, "package.json": ("link", "other"), "scripts": "file", "tests/run.sh": "dir"})
         expect(repo, mixed, "sh test.sh")
@@ -726,7 +733,7 @@ class ProjectFetch(Sandbox):
         sha256 = self.root / "sha256-infer"
         self.git(self.root, "init", "-q", "--object-format=sha256", str(sha256))
         (sha256 / "AGENTS.md").write_text(rules); (sha256 / "scripts").mkdir()
-        (sha256 / "scripts/test.sh").write_text("#!/usr/bin/env bash\necho ok\n")
+        (sha256 / "scripts/test.sh").write_text("#!/usr/bin/env bash\ntest -f AGENTS.md\n")
         self.git(sha256, "add", "."); self.git(sha256, "commit", "-qm", "s256")
         expect(sha256, self.git(sha256, "rev-parse", "HEAD"), "bash scripts/test.sh")
         # Explicit declarations, duplicates, ambiguity and absent/invalid/malformed AGENTS.md are never overridden.

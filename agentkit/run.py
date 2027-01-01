@@ -684,7 +684,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     lp = Loop(cfg, run_dir, state, opts, log, wt, body, cmds, "", handed=handed)
     target = state.get("target") or state.get("base")
     cmds = round_commands(cmds, wt, target, scratch=state.get("scratch"), landing=not state.get("no_merge"))
-    every, once = taskfile.group_commands(cmds)
+    lp.set_commands(cmds)
     body += linked_outcome(state, body) + repo_rules(wt, state.get("base_sha"))
     run_record.save_state(run_dir, state)
     # a scratch workspace never moves, so the task says it; a branch's base is each turn's to say
@@ -694,12 +694,11 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     context = (f"{where}{body}\n\n"
                f"{shell_foreground_note()}\n\n"
                f"Done-when commands, all must exit 0 (run them in {wt}):\n"
-               + "\n".join(f"  $ {c}" for c in every))
-    if once:
+               + "\n".join(f"  $ {c}" for c in lp.every))
+    if lp.once:
         context += ("\nThe loop runs these once your work is done; do not run them yourself:\n"
-                    + "\n".join(f"  $ {c}" for c in once))
-    lp.body, lp.cmds, lp.context = body, cmds, context
-    lp.every, lp.once = every, once
+                    + "\n".join(f"  $ {c}" for c in lp.once))
+    lp.body, lp.context = body, context
     try:
         if prior is None and fetched:
             check_fix_on_tip(lp)

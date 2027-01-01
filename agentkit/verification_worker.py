@@ -29,7 +29,7 @@ from . import (config, delivery_latency, gate, gitcall, helper, landing_history,
 # Never inherited, beside Git's own: a shell's start-up files and `cd` search, and the controls
 # of whatever suite share the caller runs in (`gate.suite_env`).
 DROPPED = ("ENV", "BASH_ENV", "CDPATH", "AK_SHARD", "AK_ONLY", "AK_TIMES", "AK_FAILED", "AK_RAN",
-           "AK_FLAKY", "AK_NOT_THERE")
+           "AK_FLAKY", "AK_NOT_THERE", "AK_STARTED")
 # Git reading no account or host setting, and local file transport for a suite whose tests make
 # Git remotes of their own: the box has no network anyway.
 OWN = dict(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",

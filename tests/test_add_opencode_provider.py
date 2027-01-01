@@ -20,6 +20,7 @@ import re
 import unittest
 from unittest.mock import patch
 
+from test_a_long_models_list_says_what_it_hides import hidden
 from test_config_matrix import DOWN, ENTER, ESC, Screen, highlighted
 from test_provider_screen import (ADD, GIVE, ONE, PAGE, SHIPPED, TAKE, back, open_providers, pick,
                                   providers, subscriptions, title)
@@ -243,6 +244,42 @@ class AddOpenCodeProvider(unittest.TestCase):
         self.assertEqual(screen.path.read_bytes(), before)
         back(screen)
         screen.leave()
+
+    def test_a_list_past_the_screen_counts_its_rows_out_of_view(self):
+        named = lambda lines: [row[0] for row in listed(lines)]
+        every = ["Rocket 1", "Zeta Free", "Zeta Cloud", "MiMo", "Anthropic", "OpenAI"]
+        screen = Screen(self, child=CHILD, text=ONE, rows=10)
+        lines = through(screen)
+        for name in every:
+            self.assertIn(name, highlighted(lines))
+            first, *others = map(every.index, named(lines))
+            self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
+            lines = screen.through(DOWN)
+        short = Screen(self, child=CHILD, text=ONE, rows=9)      # one line, the one typed in
+        through(short)
+        short.press(ENTER, lambda lines: "  effort" in lines)
+        short.press(b"/zz", lambda lines: "  effort  /zz" in lines and "holds zz" in lines[-3])
+        # the pointer on the last row shown, whose longer key line wraps, and a click whose note
+        # takes lines of the page: the row stays shown, and the count with it
+        alone = CHILD.replace("menu.show_config(False, keyboard)", "keyboard.take(); "
+                              "menu.config_add(config.load(), keyboard, 'opencode')")
+        narrow = Screen(self, child=alone, text=ONE, rows=12, cols=40)
+        lines = narrow.frame(lambda lines: "↓ 3 more" in str(lines))
+        self.assertEqual(named(lines), every[:3])
+        lines = narrow.press(b"\x1b[<35;7;6M", lambda lines: "›   Zeta Cloud" in str(lines))
+        self.assertEqual((named(lines), hidden(lines)), (every[:3], (0, 3)))
+        # one line for the page, its heading off it: what is typed after `/` shows once two fit
+        found = Screen(self, child=alone, text=ONE, rows=8, cols=40)
+        found.frame(lambda lines: "↓ 5 more" in lines[1])
+        found.press(b"/e", lambda lines: "  model  /e" in lines)
+        efforts = ["none", "low", "medium", "high", "xhigh", "max"]
+        taken = Screen(self, rows=13, child=alone.replace('["high", "max"]', str(efforts)), text=ONE + (
+            '[models.rocket]\nharness = "opencode"\nprovider = "opencode"\n'
+            'model = "opencode/rocket-1"\nlabel = "Rocket 1"\neffort = "medium"\n'))
+        taken.frame(lambda lines: "Rocket 1" in str(lines))
+        taken.press(ENTER, lambda lines: "  effort" in lines)
+        lines = taken.press(b"\x1b[<0;7;7M\x1b[<0;7;7m", lambda lines: "already" in str(lines))
+        self.assertEqual((named(lines), hidden(lines)), (efforts[:3], (0, 3)))
 
     def test_esc_while_opencode_s_list_is_asked_goes_back_one_list(self):
         held = CHILD.replace("update.version =", "import threading\n"

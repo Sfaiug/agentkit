@@ -10,6 +10,7 @@ import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import warnings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures import live_runs
@@ -2193,6 +2194,176 @@ class SelectionEvidence(Selection):
                                  ["removed_reference", reason, "path_coedit"])
                 self.assertEqual(self._receipt(head), (got, saved))
                 self.assertEqual([call.args[-1]["solo_matches"] for call in fit.call_args_list], [["arg.t"]] * 2)
+
+    def test_method_reader_adds_only_the_cheapest_importer_to_an_empty_last_slot(self):
+        from agentkit import verification_selection
+
+        helper = "class Basket:\n    def discount(self):\n        return 2\n"
+        use = "import test_total as shop\ncompute = shop.Basket.discount\n"
+        key, peer = "test_other.py", "test_another.py"
+        self._commit({"test_total.py": helper, key: use, peer: use}, "base")
+        self.base = self.head()
+        self._commit({"test_total.py": helper.replace("2", "3")}, "edit")
+        head, target = self.head(), self.wt / key
+        path = self.round_dir / f"selection-{head}.json"
+        self.times = costs = {"test_total.py": 6, key: 2, peer: 4, "limit.py": 180, "recent.py": 119,
+                              "part.py": 1, "alert.t": 100}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py", "recent.py"]))
+        self.enterContext(patch.object(history, "round_audit", return_value=({}, [])))
+        prior = ["test_total.py", "limit.py", "recent.py", "part.py"]
+        v = verification_patterns
+        with patch.object(v, "method_references", return_value=None):
+            _, without = self._receipt(head)
+        path.unlink()
+        chosen, saved = self._receipt(head)
+        frozen = path.read_bytes()
+        self.assertEqual((chosen, chosen.fill), ([*prior, key], {"part.py"}))
+        added = dict(name=key, reason="method_reader", estimated_seconds=2)
+        self.assertEqual(saved, without | {"tests": [*without["tests"], added]})
+        self.assertEqual(saved["reference_matches"], [key, peer])
+
+        def check(*extra, **kw):
+            self.assertEqual(self._receipt(head, **kw), ([*prior, *extra], saved))
+            self.assertEqual(path.read_bytes(), frozen)
+
+        check(key)
+        # The edited test's time and the median deadline both bound the cost. Names break a tie.
+        for source, one, other, extra in ((6, 6, 7, [key]), (6, 6.1, 7, []), (6, 4, 4, [peer]),
+                                          (90, 60, 61, [key]), (90, 60.1, 61, [])):
+            with self.subTest(source=source, one=one, other=other):
+                self.times = costs | {"test_total.py": source, key: one, peer: other}
+                check(*extra)
+        # With no importer on the panel there is nothing to compare.
+        self.times = {name: cost for name, cost in costs.items() if name not in (key, peer)} | {"linked.py": 3}
+        with patch.object(v, "method_references") as read:
+            check()
+            read.assert_not_called()
+        self.times = costs
+        # An earlier kind of match keeps the slot.
+        with (patch.object(round_tests, "_path_matches", return_value=[dict(name=peer, estimated_seconds=4)]),
+              patch.object(verification_coedit, "matches", return_value=[peer])):
+            check(peer)
+            path.unlink()
+            self.assertEqual(self._receipt(head)[1]["tests"][-1]["reason"], "path_coedit")
+        path.write_bytes(frozen)
+        # An excused file leaves the slot to its peer. One failing the final checks does not.
+        check(peer, waiting_on={"fix": {"excused": [f"./{key}::case"]}})
+        with patch.object(verification_selection, "RECEIPT", len(frozen)):
+            check()
+        target.write_text("changed\n")
+        check()
+        target.write_text(use)
+        dup = self.wt / "copy"
+        dup.hardlink_to(target)
+        check()
+        dup.unlink()
+        with patch.object(v, "_origins_diff", return_value=""):
+            check()
+        check(line=LINE)
+        with patch.object(v, "method_references", side_effect=SyntaxError):
+            check()
+        for stop in (gitcall.Stopped, record.StopRequested):
+            with patch.object(v, "method_references", side_effect=stop("stop")):
+                self.assertRaises(stop, self._receipt, head)
+        check(key)
+
+    def test_method_references_need_a_changed_method_of_one_file_beside_its_importers(self):
+        v = verification_patterns
+        old = ("class Basket:\n    def discount(self):\n        return 2\n    def test_sum(self):\n        return 2\n"
+               "    @property\n    def rate(self): return 1\n    @rate.setter\n    def rate(self, n): self.n = n\n")
+        new = old.replace("return 2", "return 3", 1)
+        load, other, name = "import test_total as shop\n", "import test_local as shop\n", "shop.Basket.discount"
+        use = f"{load}compute = {name}\n"
+        cases = {
+            "body": (old, new, use, True),
+            "removed": (old, "class Basket: pass\n", use, True),
+            "class_gone": (old, "pass\n", use, True),
+            "setter": (old, old.replace("self.n = n", "self.n = 0"), use.replace("discount", "rate"), True),
+            "unnamed": (old, new, "def run():\n    import test_total\n    test_total.Basket.discount('\\d')\n", True),
+            "imported_twice": (old, new, f"def one():\n    import test_total as shop\n{use}", True),
+            # What binds the alias after the use, out of its sight or before a sure import changes nothing.
+            **{f"sure_{i}": (old, new, reader, True) for i, reader in enumerate((
+                f"{use}shop = 1\n", f"{use}from stock import *\n", f"from stock import *\n{use}", f"{other}{use}",
+                f"{use}def one():\n    global shop\n    shop = 1\n",
+                f"{load}def one(price):\n    if shop := price: pass\n{name}\n",
+                f"{use}def one():\n    shop = 1\n    def two():\n        nonlocal shop\n        shop = 2\n",
+                f"{load}[shop for shop in ()]\n{name}\n", f"{load}class Shelf: shop = 1\n{name}\n",
+                f"{load}class Shelf:\n    def one(self, shop): pass\n    def two(self): {name}\n",
+                f"{load}class Shelf:\n    shop = 1\n    def one(self): {name}\n",
+                f"{load}class Shelf:\n    shop = {name}\n", f"{load}def one(price={name}):\n    {other}",
+                f"{load}class Shelf:\n    shop = 1\n    class Rack: {name}\n",
+                f"{load}class Shelf:\n    {other}    [{name} for _ in ()]\n", f"{other}class Shelf:\n    {load}    {name}\n",
+                f"{other}def one():\n    {load}    {name}\n", f"{load}for shop in {name}: pass\n",
+                f"{load}[{name} for _ in ()]\nshop = 1\n"))},
+            # Here the alias is another thing, or can be.
+            **{f"unsure_{i}": (old, new, reader, False) for i, reader in enumerate((
+                f"{load}def one():\n    {other}    {name}\n", f"{load}def one():\n    from stock import shop\n    {name}\n",
+                f"{load}def one(shop): {name}\n", f"{load}class shop: pass\n{name}\n",
+                f"{load}def one(): {name}\nshop = 1\n", f"{load}if stock: shop = 1\n{name}\n",
+                f"{other}@{name}\ndef one():\n    {load}", f"{other}def one(price: {name}) -> {name}:\n    {load}",
+                f"{other}class Shelf({name}):\n    {load}",
+                f"{other}class Shelf:\n    {load}    [{name} for _ in ()]\n",
+                f"{load}class Shelf:\n    {other}    def one(self, price: {name} = {name}): pass\n",
+                f"{load}class Shelf:\n    {other}    @{name}\n    class Rack({name}, price={name}): pass\n",
+                f"{other}class Shelf:\n    if stock:\n        {load}    {name}\n",
+                f"{other}class Shelf:\n    {load}    del shop\n    {name}\n",
+                f"{other}def one():\n    def two(): {name}\n    two()\none()\n{load}",
+                f"{load}prices = ({name} for _ in '1')\nshop = 1\nnext(prices)\n", f"{load}import shop.cart\n{name}\n",
+                f"{load}class Shelf:\n    {other}    [_ for _ in {name}]\n",
+                f"{load}[{name} for shop in () for _ in {name}]\n", f"{load}[shop := 1 for _ in ()]\n{name}\n",
+                f"def one():\n    global shop\n    shop = 1\n{load}one()\n{name}\n",
+                f"def one():\n    def two():\n        nonlocal shop\n        shop = 1\n    {load}    two()\n    {name}\n",
+                f"{other}def one():\n    global shop\n    {load}    return lambda: {name}\n",
+                f"{other}def one():\n    {load}    class Shelf:\n        shop = {name}\n",
+                f"{load}match {{}}:\n    case {{**shop}}: {name}\n", f"{load}from stock import *\n{name}\n",
+                f"from stock import *\ndef one():\n    {load}{name}\n",
+                f"class Shelf:\n    {load}    def one(self): {name}\n"))},
+            "replaced": (old, new, f"{load}{name} = 1\n", False),
+            "layout": (old, old.replace("return 2", "return (2)  # why", 1), use, False),
+            "test_case": (old, old.replace("test_sum(self):\n        return 2", "test_sum(self): pass"),
+                          use.replace("discount", "test_sum"), False),
+            "gained": (old, old + "    def total(self): pass\n", use.replace("discount", "total"), False),
+            "other_method": (old, new, use.replace("discount", "rate"), False),
+            "other_class": (old, new, use.replace("Basket", "Cart"), False),
+            "class_only": (old, new, use.replace(".discount", "") + "discount = 'shop.Basket.discount'\n", False),
+            "other_module": (old, new, use.replace("test_total", "test_totals"), False),
+            "elsewhere/below": (old, new, use, False),
+            "bad_before": ("def\n", new, use, None), "bad_after": (old, "def\n", use, None),
+            "bad_reader": (old, new, use + "def\n", None)}
+
+        def source(name):
+            return f"{name.partition('/')[0]}/test_total.py"
+
+        self._commit({path: body for name, (body, _, reader, _) in cases.items()
+                      for path, body in ((source(name), body), (f"{name}/reader.py", reader))}
+                     | {"body/test_sum.py": old,
+                        "body/both.py": f"import test_sum as shop\nfrom stock import *\nif shop:\n    {use}",
+                        "body/ended.py": f"import test_sum as shop\nshop = 1\n{name}\n"}, "before")
+        before = self.git(self.wt, "write-tree")
+        self._commit({source(name): body for name, (_, body, _, _) in cases.items()} | {"body/test_sum.py": new}, "after")
+        after = self.git(self.wt, "write-tree")
+
+        def find(edited, *readers):
+            return v.method_references(self.wt, before, after, edited, list(readers))
+
+        for name, (_, _, _, found) in cases.items():
+            with self.subTest(name), warnings.catch_warnings(action="error"):
+                args = [source(name)], f"{name}/reader.py"
+                if found is None:
+                    self.assertRaises(SyntaxError, find, *args)
+                else:
+                    self.assertEqual(find(*args), (source(name), {f"{name}/reader.py"}) if found else None)
+        both = ["body/test_total.py", "body/test_sum.py"]
+        self.assertEqual(find(both, "body/reader.py"), ("body/test_total.py", {"body/reader.py"}))
+        self.assertIsNone(find(both, "body/both.py"))
+        # It can name either file's, so beside a sure reader the source is still ambiguous.
+        self.assertIsNone(find(both, "body/both.py", "body/reader.py"))
+        self.assertEqual(find(both, "body/ended.py", "body/reader.py"), ("body/test_total.py", {"body/reader.py"}))
+        self.assertEqual(find([both[0], "bad_after/test_total.py"], "body/reader.py"), (both[0], {"body/reader.py"}))
+        self.assertIsNone(find(["body/test_total.py", "removed/test_total.py"], "body/reader.py", "removed/reader.py"))
+        self.assertIsNone(find(["../bad.py"], "body/reader.py"))
+        with patch.object(v, "MAX_CHANGE_BYTES", 1):
+            self.assertIsNone(find(both, "body/reader.py"))
 
     def test_coedit_matches_name_only_unselected_files_once_per_receipt(self):
         chosen = self._coedited()
