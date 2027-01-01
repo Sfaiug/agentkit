@@ -3,13 +3,18 @@
 The panes are Codex 0.177.4's, captured on a real seat with blank rows left out and names
 invented: `request_user_input_async` questions queued over the composer, and opened in its place.
 Read through the look, the ladder and the card pass over the seat's `UserPromptSubmit` fact; a
-sandbox HOME, a fixed clock, tmux and Discord faked.
+sandbox HOME, a fixed clock, tmux and Discord faked; only the keys that put them away go to a real tmux.
 """
 
 import fcntl
 import json
 import os
+import shlex
+import subprocess
+import time
 import unittest
+from contextlib import ExitStack
+from pathlib import Path
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
@@ -17,6 +22,7 @@ from agentkit import config, history, look, notify, orch, record, watch
 from agentkit.harness import codex
 
 SEAT = "fix-api"
+TMUX_OUT = orch.tmux_out       # the real one, before any test mocks it
 WORKING = "◦ Working (7s • esc to interrupt)"
 COMPOSER = ["─" * 59, "› Ask Codex to do anything", "─" * 59,
             "  GPT-6.3-Astra medium · ~/code · Test native question UI",
@@ -943,38 +949,70 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(notify._pending_question_ids(SEAT), [first])
 
     def test_questions_taken_back_are_put_away_with_their_owners_own_keys(self):
-        """Each row: the pane, how many questions the seat keeps, what comes true as that pane is read, and the
-        keys its launch pane gets: %9, a window its owner selected, gets none."""
-        self.status, sent, shut, aside = "delivered", [], "S-Left C-] C-]", " Aside ×                 +  ›"
+        """On a real tmux, each row: the pane, how many questions the seat keeps, what happens once that pane is
+        read, and the keys its program gets."""
+        self.status, keys, shut, aside = "delivered", self.root / "keys", b"\x1b[1;2D\x1d\x1d", " Aside ×                 +  ›"
         ask = lambda *titles: [watch.keep(SEAT, f"Which {t}?", question_id=codex.question_id(t, 0)) for t in titles]
-        holds, nobody = {}, "#{==:#{session_attached},0}"
 
-        def tmux(*args, **_kw):
-            if args[0] == "if-shell" and (args[4] == "1" or args[4] == nobody and "attached" not in holds):
-                # off its record first: no skip of its owner's
-                sent.append((args[3], args[5], *notify._pending_question_ids(SEAT)))
-            if args[0] == "show-options":
-                return (124, "") if "unnamed" in holds else (0, "%7")
-            return 0, {"#{session_name}": SEAT, "#{pane_dead}": "01"["exited" in holds], "#{pane_id}": "%9",
-                       "#{pane_id}\t#{pane_pid}": "%9\t42"}.get(args[-1], "")
-        self.stack.enter_context(patch.object(orch, "tmux_out", tmux))
-        for pane, kept, how, keys in (
-                (PANES["queued"], 2, {"attached": True}, shut), (PANES["queued"], 3, {}, shut), (PANES["queued"], 1, {}, ""),
-                (PANES["queued"], 2, {"unread": True}, ""), ([aside, *PANES["queued"]], 2, {}, ""),
-                (PANES["queued"], 2, {"exited": True}, ""), (PANES["queued"], 2, {"unnamed": True}, ""),
-                (PANES["queued"], 2, {"asked": ["size"]}, ""), ([], 2, {}, ""), (PANES["worked-on"], 1, {}, ""),
-                (SECOND["last"], 2, {"attached": True}, ""), (SECOND["last"], 2, {}, "C-] C-]"), (PANES["open-last"], 1, {}, "C-]")):
-            def read(_seat):
-                holds.update(how), ask(*how.get("asked", ()))
-                return "\n".join(pane)
-            holds.clear(), holds.update({k: v for k, v in how.items() if k in ("exited", "unnamed")})
-            with self.subTest(pane=pane, kept=kept, **how), patch.object(watch, "pane_text", read), \
-                    patch.object(watch, "pane_unread", lambda _seat: "unread" in holds):
-                ask(*range(kept)), sent.clear(), notify.settled()
-                self.assertEqual((sent, notify._pending_question_ids(SEAT)), (
-                    [("%7", f"send-keys -t %7 {keys}")] if keys else [], [codex.question_id(t, 0) for t in how.get("asked", ())]))
+        def tmux(*args):
+            rc, out = TMUX_OUT(*args)
+            self.assertEqual(rc, 0, out)
+            return out
+
+        def until(done):
+            end = time.monotonic() + 30
+            while not done():
+                self.assertLess(time.monotonic(), end)
+                time.sleep(.01)
+
+        def draw(rows, shown=[]):
+            if rows == shown:
+                return
+            shown[:], title = rows, f"drawn-{time.monotonic()}"     # tmux has drawn what stands before it
+            Path(tty).write_text("\x1b[2J\x1b[H" + "\r\n".join(rows) + f"\x1b]2;{title}\a")
+            until(lambda: tmux("display-message", "-p", "-t", pane, "#{pane_title}") == title)
+
+        def attach(session):        # a terminal of its owner's, until that row ends
+            client = subprocess.Popen(orch.tmux_argv(orch.socket_name(), "-C", "attach", "-t", session),
+                                      env=orch.tmux_env(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+            row.callback(client.communicate, timeout=30)
+            until(lambda: tmux("list-clients", "-t", session))
+            return client
+
+        def mirror():               # on a session grouped with the seat's, whose own terminal left last
+            tmux("new-session", "-d", "-s", "mirror", "-t", SEAT), row.callback(tmux, "kill-session", "-t", "=mirror")
+            attach("=mirror"), attach(f"={SEAT}").communicate(timeout=30)
+            until(lambda: not tmux("list-clients", "-t", f"={SEAT}"))
+        self.addCleanup(TMUX_OUT, "kill-server")
+        pane, tty = tmux("-f", "/dev/null", "new-session", "-dP", "-F", "#{pane_id} #{pane_tty}", "-s", SEAT, "-x", "100",
+                         "-y", "30", f"stty raw -echo; exec cat > {shlex.quote(str(keys))}").split()
+        until(keys.exists)
+        tmux("set-option", "-t", SEAT, orch.PANE_OPTION, pane)
+        unread, expected = patch.object(watch, "pane_unread", return_value=True), b""
+        for rows, kept, then, sent in (
+                (PANES["queued"], 3, None, shut), (PANES["queued"], 1, None, b""), (PANES["queued"], 2, lambda: attach(f"={SEAT}"), shut),
+                (PANES["queued"], 2, lambda: row.enter_context(unread), b""), (PANES["queued"], 2, lambda: ask("size"), b""),
+                (PANES["queued"], 2, lambda: ask("size") and config.seat_state_path(SEAT).write_text("{"), b""),
+                (PANES["queued"], 2, lambda: draw(SECOND["last"]), b""), (SECOND["last"], 2, None, shut[-2:]),
+                (SECOND["last"], 2, lambda: attach(f"={SEAT}"), b""), (SECOND["last"], 2, mirror, b""), (PANES["worked-on"], 1, None, b""),
+                ([aside, *PANES["queued"]], 2, None, b""), (PANES["recounting"], 2, lambda: tmux("copy-mode", "-t", pane), shut),
+                (PANES["recounting"], 2, lambda: tmux("set-option", "-u", "-t", SEAT, orch.PANE_OPTION), shut),
+                (PANES["recounting"], 2, None, b"")):       # its launch pane is not known any more
+            happens, expected = [then] if then else [], expected + sent
+
+            def server(*args, **how):
+                answer = TMUX_OUT(*args, **how)
+                if "capture-pane" in args and happens:
+                    happens.pop()()
+                return answer
+            with ExitStack() as row, patch.object(orch, "tmux_out", server):
+                draw(rows), ask(*range(kept)), notify.settled()
+                self.assertEqual(happens, [])
             notify.clear(SEAT)
-        holds.clear(), ask("size"), self.looked("counting"), self.looked("counting"), notify.settled()
+        tmux("set-buffer", "-b", "end", ".", ";", "paste-buffer", "-d", "-b", "end", "-t", pane)
+        until(lambda: keys.read_bytes().endswith(b"."))
+        self.assertEqual(keys.read_bytes(), expected + b".")
+        ask("size"), self.looked("counting"), self.looked("counting"), notify.settled()
         self.assertEqual((self.looked("worked-on")[0], len(self.posts)), ("working", 1))       # as Codex draws then
         ask("color")
         self.assertEqual(([self.looked("counting")[0] for _ in "ab"][-1], len(self.posts)), ("needs you", 2))

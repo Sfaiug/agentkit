@@ -8416,9 +8416,12 @@ def put_away(name, kept):
     seat takes back all it asks: drawn on, they would ask until its turn ends.  Their owner's own
     keys for it (`[screen] queue_skip`) go in one go to the pane its launch made, never another,
     guarded as `dismiss` guards its key, and only while a read there finds no more of them than the
-    `kept` its record held, and it has kept none since: one is on record before it is drawn
-    (`keep_questions`), and waits for that record's lock while the keys go.  One open on its owner's
-    terminal stays, as they may be halfway to an answer: tmux looks for one as it sends."""
+    `kept` its record held, and that record, read whole, holds none since: one is on record before
+    it is drawn (`keep_questions`), and waits for the record's lock while the keys go.
+
+    One open on its owner's terminal stays, as they may be halfway to an answer, and they can open
+    it or come back at any moment: so tmux itself looks, as it sends, for the row of a shut queue
+    still drawn, or for an attached session holding the pane of an open one."""
     harness = seat_model(config.load(), name)[0]
     keys = screen(harness)["queue_skip"] if harness else ()
     server = orch.socket_name()
@@ -8431,11 +8434,14 @@ def put_away(name, kept):
     drawn, shut = rule == notify.QUEUED_RULE and notify._visible_queued(text, evidence) or 0, evidence.startswith("?")
     if not 0 < drawn <= kept or side_chat(harness, text):
         return
+    held = f"#{{S:#{{?#{{session_attached}},#{{W:#{{P:#{{?#{{==:#{{pane_id}},{pane}}},1,}}}}}},}}}}"
+    still = f"#{{C/r:^  [?] {drawn} questions?( .*[0-9]s)?$}}" if shut else f"#{{==:{held},}}"
+    typed = orch.tmux_word((keys[0] if shut else "") + "".join(keys[1:]) * drawn)
     with seat_lock(name):
-        if not notify._pending_question_ids(name) and not pane_unread(seat):
-            orch.tmux_out("if-shell", "-F", "-t", pane, "1" if shut else "#{==:#{session_attached},0}",
-                          " ".join(("send-keys -t", pane, *(keys[:1] if shut else ()), *keys[1:] * drawn)),
-                          socket=server)
+        if config._read_json(config.seat_state_path(name))["unasked"] is None and not pane_unread(seat):
+            # pasted, as copy mode left on there takes `send-keys` for its own
+            orch.tmux_out("if-shell", "-F", "-t", pane, still, f"set-buffer -b ak_skip {typed} ; "
+                          f"paste-buffer -d -b ak_skip -t {pane}", socket=server)
 
 
 def settle_account(cfg, session, log, records=None):
