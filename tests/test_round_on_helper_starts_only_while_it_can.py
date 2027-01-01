@@ -38,6 +38,7 @@ class RoundOnHelper(unittest.TestCase):
         patch.object(gate, "run_done_when", side_effect=self.run_here).start()
         patch.object(gate.suite_times, "handed", return_value="").start()
         patch.object(helper, "start", return_value=(AWAY, "")).start()
+        patch.object(helper, "reports", return_value=(b"",) * 4).start()
         self.finish = patch.object(helper, "finish").start()
 
     def run_here(self, cmds, *_a, **_kw):

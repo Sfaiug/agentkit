@@ -111,6 +111,12 @@ jobs:
           ~/.local/bin/ak --help
           ~/.local/bin/ak --dry-run | grep -Fx "$EXPECTED"
           bash -n tools/linux-machine.sh
+          # The update opening ak starts: this ak moves to its home's commit, one on, as `ssh` says.
+          git -c user.name=ak -c user.email=ak@example.com commit -q --allow-empty -m next
+          git branch -f main HEAD
+          printf '#!/bin/sh\necho %s\n' "$(git rev-parse HEAD)" > "$HOME/ssh" && chmod +x "$HOME/ssh"
+          (cd ~/agentkit && PATH="$HOME:$PATH" python3 -m agentkit.update --agentkit)
+          test "$(git -C ~/agentkit rev-parse HEAD)" = "$(git rev-parse HEAD)"
 
   windows-client:
     runs-on: windows-latest

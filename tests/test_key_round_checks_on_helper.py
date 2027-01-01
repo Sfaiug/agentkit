@@ -37,6 +37,8 @@ if verb == "probe":
     print(open(helper + "/probe").read())
 elif verb == "prepare":    # KEY IMAGE REPO, the parcel on stdin
     tarfile.open(fileobj=sys.stdin.buffer, mode="r|").extractall(helper + "/" + args[0])
+elif verb == "reports":
+    sys.stdout.buffer.write(b"\\0" * 4)
 elif verb == "run":        # KEY IMAGE NAME CPUS MEMORY_MB REPO SHARD BRANCH DEFAULT PROGRAMS COMMAND
     there = helper + "/" + args[0]
     work = there + "/work-" + args[2]
@@ -97,7 +99,7 @@ class AllGreenThere(Round, unittest.TestCase):
     def test_only_the_hand_in_runs_here_and_the_round_passes(self):
         self.passed()
         self.assertEqual(self.marks(), (["made"], ["made"]))
-        self.assertEqual(self.calls(), ["probe", "known", "prepare", "run", "finish"])
+        self.assertEqual(self.calls(), ["probe", "known", "prepare", "run", "reports", "finish"])
         self.assertIn("done-when on the suite helper acme-mac, as one piece", self.log)
 
     def test_the_reviewer_reads_what_ran_and_where(self):
@@ -113,7 +115,7 @@ class RedThere(Round, unittest.TestCase):
     def test_the_commands_run_here_which_decides(self):
         self.passed()
         self.assertEqual(self.marks(), (["mark"] * 2, ["mark"]))
-        self.assertEqual(self.calls()[-2:], ["run", "finish"])
+        self.assertEqual(self.calls()[-3:], ["run", "reports", "finish"])
         self.assertIn("done-when runs here: helper acme-mac failed (exit 1)", self.log)
 
     def test_what_the_piece_printed_there_stays_above_the_run_here(self):

@@ -96,10 +96,13 @@ def push(lp):
         body = merge_body(lp, head)
         message = add_suite_trailer(lp, old, body[-1] if body else None)
         if message != old.rstrip():
-            gitcall.git(lp.wt, "-c", f"core.hooksPath={os.devnull}", "commit", "--amend", "--only",
-                "-m", message)
-            head = gitcall.git(lp.wt, "rev-parse", "HEAD")
-            lp.state["review"]["head_sha"] = head
+            with _rewrite(lp, "amend") as tracked:
+                gitcall.git(lp.wt, "-c", f"core.hooksPath={os.devnull}", "commit", "--amend", "--only",
+                            "-m", message)
+            if tracked:
+                head = _finish_rewrite(lp)["head_sha"]
+            else:
+                head = lp.state["review"]["head_sha"] = gitcall.git(lp.wt, "rev-parse", "HEAD")
             if body:
                 lp.state["final_check"]["sha"] = head
             lp.write()
@@ -1690,6 +1693,51 @@ def _predecessors_landed(wait):
     return True
 
 
+@contextmanager
+def _rewrite(lp, how, tip=None):
+    """Git records this attempt's mark with the branch update, even if ak dies before lp.write()."""
+    wait = lp.state.get("waiting_on")
+    if not wait or not wait.get("line"):
+        yield False
+        return
+    action = "ak-" + os.urandom(16).hex()
+    wait["rewrite"] = {"how": how, "tip": tip, "action": action}
+    lp.write()
+    token = gitcall.reflog_action.set(action)
+    try:
+        yield True
+    finally:
+        gitcall.reflog_action.reset(token)
+
+
+def _finish_rewrite(lp, *, interrupted=False):
+    """Use the same proof after a restart as just after Git returned."""
+    wait = lp.state["waiting_on"]
+    rewrite = wait["rewrite"]
+    review = lp.state["review"]
+    head = review["head_sha"]
+    amend = rewrite["how"] == "amend"
+    if interrupted and not amend:
+        gitcall.abort_interrupted(lp.wt, rewrite["how"], rewrite["tip"], "refs/heads/" + lp.state["branch"],
+                                  head, rewrite["action"])
+    identity = gitcall.commit_identity(lp.wt)
+    if identity["head_sha"] != head:
+        # A later local commit, even one with the same tree, has no such transition.
+        branch = "refs/heads/" + lp.state["branch"]
+        if (gitcall.head_branch(lp.wt) != branch
+                or not gitcall.recorded_update(lp.wt, branch, head, identity["head_sha"], rewrite["action"])
+                or (amend and identity["tree_sha"] != review["tree_sha"])):
+            raise _Reintegrate("the reviewed commit changed", rewrite["tip"] or lp.state["target_sha"])
+    if not interrupted or identity["head_sha"] != head:
+        if amend:
+            review["head_sha"] = identity["head_sha"]
+        else:
+            lp.state["review"] = {**review, **identity, "passed_head_sha": roundloop.passed_review_head(lp.state),
+                                  "rebased_from": head}
+    del wait["rewrite"]
+    return identity
+
+
 def land_from_line(lp, upstream, deliver, *, resuming=False):
     """Consume the lander's verdict in this run; only delivery holds the plain merge flock."""
     wait = lp.state["waiting_on"]
@@ -1710,6 +1758,9 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 tip = _fetch_target_tip(lp, upstream, turn)
                 if tip is None:
                     return False
+                if "rewrite" in wait:
+                    _finish_rewrite(lp, interrupted=True)
+                    lp.write()
                 if (not wait.get("behind")
                         and _merges_ahead(lp, tip, turn.name,
                                           checked=(kept := _line_checks(lp, turn, wait, tip)) is not None)[0]
@@ -1727,13 +1778,17 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                         lp.write()     # step is already "merge": those checked on top wait (`land.landing_anew`)
                         raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
                 how = roundloop.how_to_integrate(lp)
-                saved = dict(lp.state["review"])
+                # Only integration may carry the review forward. HEAD could have moved while we waited.
+                if not roundloop.review_matches_head(lp):
+                    raise _Reintegrate("the reviewed commit changed", tip)
                 try:
-                    code, _ = (gitcall.merge if how == "merge" else gitcall.rebase)(lp.wt, tip)
+                    with _rewrite(lp, how, tip):
+                        code, _ = (gitcall.merge if how == "merge" else gitcall.rebase)(lp.wt, tip)
                 except gitcall.Stopped:
                     roundloop.abort_stopped_integration(lp, how)
                     raise
                 if code:
+                    del wait["rewrite"]
                     roundloop.abort_integration(lp, how)
                     reason = f"its {how} onto {upstream} at {tip[:12]} stopped on a conflict"
                     if wait.get("behind"):
@@ -1742,12 +1797,8 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                         raise _Reintegrate(reason, tip)
                     return rejoin_line(lp, upstream, reason + "; the lander checks it again",
                                        checked_turn=turn)
+                identity = _finish_rewrite(lp)
                 roundloop.set_base(lp, tip)
-                identity = gitcall.commit_identity(lp.wt)
-                lp.state["review"] = {**saved, **identity,
-                                      "passed_head_sha": roundloop.passed_review_head(lp.state),
-                                      "rebased_from": saved["head_sha"]}
-                lp.write()
                 if identity["tree_sha"] != wait["land"] and not wait.get("behind"):
                     # Its tree alone on the tip is not the stack the lander passed: a change
                     # stacked ahead of it has not landed yet, or the target moved.
