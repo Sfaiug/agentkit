@@ -4699,6 +4699,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     them it hands as its own, not as named failed before, names the go in the log (`go_label`).
     `pieces`, a dict, gets each piece's result by share, including named failures, None for
     one killed at the limit and `OUT_OF_MEMORY` for one the kernel killed for memory.
+    A measured whole command leaves `1/1` only if its last attempt ran out of memory.
     A piece its first go's silence stopped goes again, alone, after its siblings, which run on:
     a hang costs its piece, never the pieces that pass.  A later go silence stops is red in
     what it had begun and not ended (`unfinished`). A whole piece's hung
@@ -4873,18 +4874,24 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                               quiet=measured.quiet if measured else None, failed=failed,
                               flaky=flaky, used=used, **prepare, **kwargs)
         observed("", result[0], result[2])
-        result = outcome(result, failed, output, start)
+        code, text, killed = outcome(result, failed, output, start)
+        starved = measured and not killed and measured.starved(code, measured.kills)
+        if pieces is not None:
+            if starved:
+                pieces["1/1"] = OUT_OF_MEMORY
+            else:
+                pieces.pop("1/1", None)    # a retry decides, even after a memory kill
         if failures is not None:
             failures[:] = failed
-        confirmed["1/1"] = failed if result[0] > 0 else []
-        if named is not None and result[0] > 0:
+        confirmed["1/1"] = failed if code > 0 and not starved else []
+        if named is not None and code > 0:
             named.extend(failed)
-        if measured and not result[2] and result[0] != SUITE_BUSY:
-            measured.save(path, 1, 1, not result[0])
+        if measured and not killed and code != SUITE_BUSY:
+            measured.save(path, 1, 1, not code)
             measured.paced(path, 1)
         if measured:
             measured.overflowed(path, planned)
-        return result
+        return code, text, killed
     with gate_turn(run_dir, activity, log, command, cwd, **remote_commit), ExitStack() as files:
         hold = getattr(_GATE_HELD, "hold", None)
         away = getattr(_GATE_HELD, "away", None)
@@ -6210,8 +6217,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     killed at the limit or never run, and none for those after a kill: what decides a proof,
     never the text, which a command can print anything into. `exits` keeps each piece's attempt
     exits as a list (None for a kill), before coverage validation, so names cannot hide a flake.
-    `pieces`, a dict, gets the same
-    for each sharded command's pieces, by command then share (`run_suite`); `shard` runs
+    `pieces`, a dict, gets `run_suite`'s final results by command then share; `shard` runs
     every command as that one piece alone, a command like any other, its re-run included,
     and with `only` just those of its tests.  `confirmed`, a dict, gets by command what
     `run_suite` confirms: the tests a red piece named that failed again alone. `split_attempts`
