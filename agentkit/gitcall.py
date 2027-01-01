@@ -2559,26 +2559,26 @@ def _pick_files(wt, listing, head, tip, env):
     seen = {wt: retention.fingerprint(wt)}
     for line in filter(None, listing.split("\0")):
         entry, name = line.split("\t", 1)
-        _, mode, oid, _ = entry.split()
+        _, raw_mode, oid, _ = entry.split()
         if any(part in ("", ".", "..", ".git") for part in name.split("/")):
             raise ValueError("invalid pick path")
-        path = wt / name
+        mode, path = int(raw_mode, 8), wt / name
         for parent in path.parents:
             if parent in seen:
                 break
             if not retention.safe(parent) or not parent.is_dir():
                 raise ValueError(f"unsafe pick directory at {parent}")
             seen[parent] = retention.fingerprint(parent)
-        if mode == "160000" and not _populated(wt, name):
+        if mode == 0o160000 and not _populated(wt, name):
             if path.exists():
                 seen[path] = retention.fingerprint(path)
             continue
         info = path.lstat()
         seen[path] = retention._stat_fingerprint(info)
-        if mode == "120000":
+        if mode == 0o120000:
             if os.readlink(os.fsencode(path)) == _git_stdout(wt, "cat-file", "blob", oid):
                 continue
-        elif retention.matches_blob(path, info, int(mode, 8), bytes.fromhex(oid)):
+        elif retention.matches_blob(path, info, mode, bytes.fromhex(oid)):
             continue
         raise ValueError(f"changed file at {path}")
     if _listing(wt, "ls-files", "--others", "--exclude-standard", "-z", env=env, check=True):
