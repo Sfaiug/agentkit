@@ -7,7 +7,8 @@ whole beside it, under `VERSIONS`, as a worktree of ak's repository at `REPOSITO
 rename(2) exchanges the two directories: a move cut off anywhere before that leaves ~/agentkit
 as it was, and nothing after it matters to what runs.  Every path stays what it was -- the cron
 line, hooks, links and the project all name ~/agentkit -- and the version swapped out waits
-under `VERSIONS` until no process uses it.  ~/agentkit is ak's own, never edited: what git
+under `VERSIONS` until no process uses it, or on a Mac, which cannot tell, until a later version
+is checked out in it (`_reuse`).  ~/agentkit is ak's own, never edited: what git
 finds changed or added in a version swapped out keeps it there all the same.  Each version's
 record in the repository is locked: a `git worktree prune` that could not see ~/agentkit would
 take it, and without it no git works there and nothing moves it again.
@@ -24,7 +25,7 @@ step is one rename or one write, and one cut off is done again by the next move.
 """
 
 import ctypes
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import errno
 import fcntl
 import json
@@ -499,6 +500,37 @@ def keep_times(live, new, commit):
         pass            # a time not kept costs one restart
 
 
+def _reuse(live, new, commit, keep):
+    """Whether `new`, an empty folder, now holds `commit`, checked out in a version swapped out before.
+    On a Mac alone: nothing there says what a process uses, so `tidy` removes no version and each
+    move would leave one more.  Git writes over nobody's change, and a version with a change or a
+    commit of its own in it stays as it is, as does the way back, `keep`.  A process still working
+    in the one taken finds `commit`'s files there: none of ak's is, each goes by ~/agentkit."""
+    taken = None, owned(live), keep and owned(keep)     # None: no version made here, as the clone adopted
+
+    def free(at):
+        with suppress(OSError, ValueError, RuntimeError):     # one that cannot be read is not
+            return (owned(at) not in taken
+                    and not git(at, "merge-base", "--is-ancestor", "HEAD", commit)[0]
+                    and git(at, "--no-optional-locks", "status", "--porcelain",
+                            "--untracked-files=normal") == (0, ""))
+
+    for path in sorted(new.parent.iterdir()) if sys.platform == "darwin" else ():
+        if (keep and path.name == keep.name) or not free(path):
+            continue
+        try:
+            path.rename(new)    # from here on under a name nothing else has; a link never gets it
+        except OSError:
+            continue
+        if free(new) and not git(new, "checkout", "--quiet", "--detach", commit)[0] and free(new):
+            for module in (new / "agentkit").glob("*.py"):
+                module.touch()      # as in a new checkout, for `update.code_moved`
+            return True
+        new.rename(path)
+        new.mkdir()
+    return False
+
+
 def switch(live, commit, *, rollback=False, cleanup=None):
     """Put `commit` live at `live`, swapped in whole: "" once it is or there is nothing to move,
     None to wait for a tick, else why it failed. Forward only, except a rollback to an ancestor."""
@@ -520,8 +552,9 @@ def switch(live, commit, *, rollback=False, cleanup=None):
     if not intermediate:
         tidy(live)
     new = Path(tempfile.mkdtemp(prefix=f"{commit[:12]}.", dir=config.HOME / VERSIONS))
-    code, said = git(repository(), "worktree", "add", "--quiet", "--detach", "--lock", "--reason",
-                     LOCKED, str(new), commit)
+    reused = _reuse(live, new, commit, intermediate)
+    code, said = (0, "") if reused else git(repository(), "worktree", "add", "--quiet", "--detach",
+                                            "--lock", "--reason", LOCKED, str(new), commit)
     if code:
         remove(new)
         return f"{commit[:12]} could not be checked out in {new}: {said}"
@@ -547,10 +580,12 @@ def switch(live, commit, *, rollback=False, cleanup=None):
             pending.unlink(missing_ok=True)
         if kept() == new:       # nothing was replaced
             keep.unlink(missing_ok=True)
-        remove(new)
+        if not reused:
+            remove(new)
         return f"{new} could not be swapped in for {live}: {exc}"
     if deferred:
-        remove(new)     # outside holding() so the tick can finish
+        if not reused:
+            remove(new)     # outside holding() so the tick can finish
         return None
     if rollback:
         keep.unlink(missing_ok=True)

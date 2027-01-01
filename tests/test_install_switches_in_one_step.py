@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import py_compile
+import shutil
 import signal
 import subprocess
 import sys
@@ -319,6 +320,108 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         self.assertFalse((config.STATE / update.PENDING).exists())
         self.assertIsNone(versions.kept())
         self.assertEqual(self.swapped_out(), [third])
+
+    def left(self):
+        """Each folder under `VERSIONS`, the commit in it and what git finds changed there."""
+        return {path.name: (git(path, "rev-parse", "HEAD"), git(path, "status", "--porcelain"))
+                for path in (config.HOME / versions.VERSIONS).iterdir()}
+
+    def mac_move(self, name, final=True):
+        """`name` live on a Mac, where nothing says what a process uses, and what it `left`."""
+        commit = self.push(name)
+        git(self.clone, "fetch", "-q", "origin", "main")
+        with patch.object(sys, "platform", "darwin"), \
+                patch.object(gc, "tmp_processes", return_value=(None, None)):
+            self.assertEqual(versions.switch(self.clone, commit), "")
+        if final:
+            versions.keep_link().unlink()
+        self.live(commit)
+        return self.left()
+
+    def spare(self, name):
+        """A version swapped out before."""
+        path = config.HOME / versions.VERSIONS / name
+        git(self.clone, "worktree", "add", "-q", "--detach", "--lock", "--reason", versions.LOCKED,
+            str(path))
+        return path
+
+    def test_a_mac_makes_each_version_in_one_it_replaced(self):
+        module = self.root / "seed" / "agentkit" / "x.py"
+        module.parent.mkdir()
+        module.touch()
+        self.enterContext(patch.object(config, "__file__", str(self.clone / "agentkit" / "x.py")))
+        self.mac_move("one", final=False)       # swaps out the clone ak began as, here the way back
+        self.mac_move("two", final=False)
+        for name in ("three.md", "four"):       # as while no install.sh passes, or each day after
+            live, written = git(self.clone, "rev-parse", "HEAD"), config.code_written()
+            left = self.mac_move(name, final=name == "four")
+            self.assertEqual(len(left), 2)
+            self.assertIn((live, ""), left.values())
+            # what ak runs changed, no module among it: an open menu starts again all the same
+            self.assertEqual(config.code_written() == written, name == "three.md")
+
+    def test_a_mac_leaves_a_version_somebody_worked_in_as_it_is(self):
+        self.mac_move("one")
+        (self.spare("0-added") / "mine").touch()
+        (self.spare("1-changed") / "notes").write_text("mine\n")
+        git(self.spare("2-committed"), "commit", "-q", "--allow-empty", "-m", "mine")
+        (versions.owned(self.spare("3-locked")) / "index.lock").touch()     # as a git at work there
+        before = self.left()
+        for name in ("two", "three"):       # the first in a new folder, the next in the one it left
+            left = self.mac_move(name)
+            self.assertEqual({name: left[name] for name in before}, before)
+            self.assertEqual(len(left), len(before) + 1)
+
+    def test_a_mac_keeps_what_is_saved_while_git_works_and_the_version_of_a_failed_swap(self):
+        self.mac_move("one")
+        self.spare("0")
+        real = versions.git
+
+        def saving(where, *args):
+            """A process working in the one taken saves a file there as git begins."""
+            if args[0] == "checkout":
+                (where / "mine").touch()
+            return real(where, *args)
+        with patch.object(versions, "git", saving):
+            left = self.mac_move("two")         # in a new folder, without that file
+        self.assertEqual((left["0"][1], len(left)), ("?? mine", 3))
+        live, commit = git(self.clone, "rev-parse", "HEAD"), self.push("three")
+        git(self.clone, "fetch", "-q", "origin", "main")
+        with patch.object(sys, "platform", "darwin"), \
+                patch.object(gc, "tmp_processes", return_value=(None, None)), \
+                patch.object(versions, "exchange", side_effect=OSError(errno.EIO, "no swap")):
+            self.assertIn("could not be swapped in", versions.switch(self.clone, commit))
+        self.live(live)
+        left = self.left()
+        self.assertEqual(len(left), 3)
+        self.assertIn((commit, ""), left.values())      # whole, for the move after
+        self.assertEqual(len(self.mac_move("four")), 3)
+
+    def test_a_mac_makes_no_version_in_the_way_back_or_with_the_record_of_one_in_use(self):
+        self.mac_move("one")
+        one = git(self.clone, "rev-parse", "HEAD")
+        self.mac_move("two", final=False)
+        kept, read, failed = versions.kept(), Path.read_text, []
+
+        def unread(path, *args, **kw):
+            """The way back's record not read at first, where its name still tells it."""
+            if path == kept / ".git" and not failed:
+                failed.append(path)
+                raise OSError(errno.EIO, "I/O error")
+            return read(path, *args, **kw)
+        with patch.object(Path, "read_text", unread):
+            left = self.mac_move("three", final=False)
+        self.assertEqual((left[kept.name], len(failed)), ((one, ""), 1))
+        three = git(self.clone, "rev-parse", "HEAD")
+        folder = kept.parent
+        (folder / "0").symlink_to(self.wt)      # a link to somebody's worktree, clean
+        for name, path in (("1", self.clone), ("2", kept)):
+            shutil.copytree(path, folder / name, symlinks=True)
+        left = self.mac_move("four", final=False)
+        self.assertEqual((versions.kept(), left[kept.name]), (kept, (one, "")))
+        self.assertIn((three, ""), [at for name, at in left.items() if name not in "012"])
+        self.assertEqual(((folder / "0").readlink(), left["0"]), (self.wt, (self.old, "")))
+        self.assertEqual(len(left), 6)      # the clone, the way back, the one replaced, and these
 
     def test_a_tick_completing_during_checkout_sets_the_new_way_back(self):
         self.go_live(final=False)
