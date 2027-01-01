@@ -496,8 +496,11 @@ def cut_file(output, start, where, name, cap=OUT_CAP):
         output.seek(start)
         line = f"{kept(output, where, name)}\n"
     # Replacement characters and indents can grow the payload; ignore only the new cut's split
-    # character, and never let that cut take just an indent.
-    tail = re.sub(rb"\Af(?=laky: )", b"", tail[max(0, len(tail) - cap):])
+    # character. A cut must not make a record of what it leaves first: not by taking just an
+    # indent, nor by a line break that reads as a blank line under `kept`'s.
+    tail = tail[max(0, len(tail) - cap):]
+    if line:
+        tail = re.sub(rb"\A(?:[\r\n]+|f(?=laky: ))", b"", tail)
     return line + tail.decode("utf-8", errors="ignore")
 
 
