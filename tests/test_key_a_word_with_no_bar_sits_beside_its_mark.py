@@ -1,6 +1,6 @@
 """All effort words line up beside their marks. A click on a word opens the
-worker's efforts and Space still steps it (the owner, 25 Nov 2026).  Black-box: `AK_BIN` as the menu over akseat.py seats
-in an akterm.py terminal, its harness fakeadapter.py's; it fails against `/bin/false`."""
+worker's efforts, as Space does (the owner, 25 Nov 2026).  Black-box: `AK_BIN` as the menu over
+akseat.py seats in an akterm.py terminal, its harness fakeadapter.py's; `/bin/false` fails it."""
 
 import json
 import re
@@ -41,10 +41,10 @@ class WordWithNoBar(unittest.TestCase):
         opened = term.wait(lambda screen: "esc back" in screen and "Haiku 4.5" in screen)
         return term, opened
 
-    def record_waits(self, seat, expected):
+    def record_waits(self, seat, role):     # Haiku ticked at none alone in `role`
         path = self.home.path / f".agentkit/state/session-{seat}.json"
         deadline = time.monotonic() + 30
-        while json.loads(path.read_text()).get("efforts", {}).get("haiku") != expected:
+        while json.loads(path.read_text()).get("role_choices", {}).get(role) != {"haiku": ["none"]}:
             self.assertLess(time.monotonic(), deadline, path.read_text())
             time.sleep(0.05)
 
@@ -68,14 +68,13 @@ class WordWithNoBar(unittest.TestCase):
         term.wait("│[■]xhigh")             # its list
         term.keys("Escape")
         term.wait(lambda screen: "│" not in screen)
-        term.keys("Space")
+        term.tick("none", "xhigh")          # its list again: none on, then xhigh off
         stepped = term.wait(lambda screen: "xhigh" not in model_row(screen, "Haiku 4.5")[0])
         self.assertEqual([word.start() for word in re.finditer(
             "none", model_row(stepped, "Haiku 4.5")[0])], bars[1:])
-        term.keys("Escape")
-        self.record_waits("acme-fix", {"effort": "none", "review_effort": "none"})
+        self.record_waits("acme-fix", "executor")
 
-        # in the orchestrator column too, and Space on a cell-less word steps it
+        # in the orchestrator column too, and Space on a cell-less word opens its list
         orch_efforts = {"effort": "none", "exec_effort": "none", "review_effort": "xhigh"}
         term2, opened2 = self.open_c("acme-orch", {
             "orchestrator": "haiku", "workers": ["opus", "haiku"], "reviewers": ["opus", "haiku"],
@@ -88,10 +87,10 @@ class WordWithNoBar(unittest.TestCase):
             [bars[0], *bars2], f"\n{opus_line2}\n{haiku_line2}")
         self.assertEqual(bars2[0], bars[1])             # role columns stay in place
         self.assertEqual(bars2[1] - bars2[0], bars[2] - bars[1])
-        term2.keys("Down", "Right", "Right", "Right", "Right", "Right", "Space")
+        term2.keys("Down", "Right", "Right", "Right", "Right", "Right")
+        term2.tick("none", "xhigh")
         term2.wait(lambda screen: "xhigh" not in model_row(screen, "Haiku 4.5")[0])
-        term2.keys("Escape")
-        self.record_waits("acme-orch", {"effort": "none", "exec_effort": "none"})
+        self.record_waits("acme-orch", "reviewer")
 
         _, narrow = self.open_c("acme-narrow", {
             "orchestrator": "haiku", "workers": ["opus", "haiku"], "reviewers": ["opus", "haiku"],

@@ -1488,10 +1488,10 @@ def effort_rank(effort):
 
 
 def efforts(harness, model=None, listing=None):
-    """That harness's effort words, in the order the `c` screen cycles them -- or that model's.
+    """That harness's effort words, in the order the `c` screen lists them -- or that model's.
 
     A model's are the first of these to say them: its harness's `listing` (catalog() unless
-    given: catalog_now for a key, catalog_held for a draw), its adapter's `[catalog]` row --
+    given: catalog_held for a draw), its adapter's `[catalog]` row --
     `none` alone for one that runs at no effort, or for a `<model>-<effort>` full id where the
     manifest sets `[effort] suffixed_ids = true` and `<model>` takes `<effort>` -- its adapter's
     `[effort] levels`, the fixed list, which holds every word the shipped defaults use.  Without

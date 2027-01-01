@@ -46,9 +46,12 @@ class MarkDefaultOrchestrators(unittest.TestCase):
         applied = screen.press(b"a", lambda ls: any("Choose sessions" in ln for ln in ls))
         self.assertEqual((mark(applied, "fable"), mark(applied, "opus")), ("■", "■"))
         screen.press(ESC, lambda ls: any("Your runs" in ln for ln in ls))
-        # Apply offers the pair as stepped, and leaves a session that runs one of them alone.
-        # `press`, not `through`: a slow save's wait answers the probe before the step is drawn.
-        screen.press(RIGHT + SPACE, lambda ls: effort(ls, "fable") == "max")
+        # Apply offers the pair as ticked, and leaves a session that runs one of them alone.
+        # `press`, not `through`: a slow save's wait answers the probe before the tick is drawn.
+        screen.through(RIGHT + SPACE + DOWN)
+        screen.press(SPACE, lambda ls: "xhigh, max" in row(ls, "fable")[1])
+        screen.press(UP + SPACE, lambda ls: effort(ls, "fable") == "max")
+        screen.through(ESC)
         asked = screen.press(b"a", lambda ls: any("Choose sessions" in ln for ln in ls))
         self.assertEqual((effort(asked, "fable"), "  Already up to date" in asked), ("max", True))
         screen.press(ESC, lambda ls: any("Your runs" in ln for ln in ls))

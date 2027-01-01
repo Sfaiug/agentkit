@@ -23,29 +23,7 @@ from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home, owner
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
-
-
-def finding(path):
-    """A blocking finding on `path`'s first line, proven until the line reads `ready`."""
-    return ["finding", f"{path}:1", "setting is wrong", "breaks callers", "--run",
-            f"grep -qx ready {path}"]
-
-
-ONE = {"final": "Found one.", "hand_in": [finding("retry.txt"), ["done"]]}
-THREE = {"final": "Found three.", "hand_in": [finding("retry.txt"), finding("other.txt"),
-                                             finding("third.txt"), ["done"]]}
-# words but no verdict: the reviewer never answers, asked once more or not
-SILENT = {"final": "Looks fine."}
-WORK = {"write": {"retry.txt": "wrong\n"}, "commit": "add retry.txt",
-        "final": "## Summary\nwrote retry.txt", "hand_in": [["done"]]}
-# a fixer that fixes nothing: its done waits on the finding's proof, so it disputes the finding
-DISPUTE = {"final": "Disputed.", "hand_in": [
-    ["dispute", "retry.txt:1", "not a defect", "--run", "true"], ["done"]]}
-# ... and one that adds lines of its own, which the next review's further findings are on
-DISPUTE_ADDING = {**DISPUTE, "write": {"other.txt": "wrong\n", "third.txt": "wrong\n"},
-                  "commit": "add other.txt and third.txt"}
-FIX = {"write": {"retry.txt": "ready\n"}, "commit": "fix retry.txt",
-       "final": "## Summary\nfixed retry.txt", "hand_in": [["done"]]}
+from test_key_one_finding_left_gets_extra_rounds import DISPUTE, DISPUTE_ADDING, FIX, ONE, SILENT, THREE, WORK
 
 
 def record(run_dir):
@@ -106,7 +84,7 @@ class Rows(unittest.TestCase):
 
 class FourthReviewParked(Rows):
     claude = [WORK, DISPUTE, DISPUTE, FIX]
-    codex = [ONE, ONE, ONE, SILENT]
+    codex = [ONE, "uphold", "uphold", SILENT]
 
     def test_its_row_shows_round_4_of_3(self):
         self.assertNotEqual(self.done.code, 0, self.done.out + self.done.err)
@@ -122,7 +100,7 @@ class FourthReviewParked(Rows):
 class FourthFixerWaitingForItsRetry(Rows):
     # a 500 from the provider: its bad minute, which the run waits out before it resumes the turn
     claude = [WORK, DISPUTE, DISPUTE, "flaky", FIX]
-    codex = [ONE]
+    codex = [ONE, "uphold"]
     wait_for = staticmethod(lambda state: state.get("transient_wait") and state.get("state") == "queued")
 
     def test_its_row_shows_round_4_of_3(self):
@@ -133,7 +111,7 @@ class FourthFixerWaitingForItsRetry(Rows):
 
 class FailedAfterThree(Rows):
     claude = [WORK, DISPUTE, DISPUTE_ADDING]
-    codex = [ONE, ONE, THREE]
+    codex = [ONE, "uphold", THREE]
 
     def test_its_row_shows_round_3_of_3(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)

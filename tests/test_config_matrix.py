@@ -375,9 +375,11 @@ class Matrix(unittest.TestCase):
         self.assertEqual(lines[-1], NEW_KEYS)
         lines = screen.press(DOWN + RIGHT, lambda lines: on_effort(lines, "opus"))
         self.assertEqual(screen.path.read_bytes(), before)
-        screen.press(SPACE, lambda lines: effort(lines, "opus") == "max")
-        self.assertEqual(screen.saved()["models"]["opus"]["effort"], "max")
-        self.assertEqual(screen.saved()["defaults"], tomllib.loads(before.decode())["defaults"])
+        screen.press(SPACE + DOWN + SPACE, lambda lines: "xhigh, max" in row(lines, "opus")[1])
+        was = tomllib.loads(before.decode())
+        self.assertEqual(screen.saved(), {**was, "defaults": {
+            **was["defaults"], "role_choices": {"orchestrator": {"opus": ["xhigh", "max"]}}}})
+        screen.through(ESC)
         screen.leave()
 
     def test_moving_to_a_worker_and_flipping_it_is_saved_to_the_record(self):
@@ -451,26 +453,26 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.saved()["models"]["opus"]["effort"], "xhigh")
         screen.leave()
 
-    def test_space_steps_an_effort_up_and_round_from_its_highest(self):
+    def test_space_opens_an_effort_s_list_and_picks_or_ticks_in_it(self):
         screen = Screen(self, workers=["opus", "haiku"])
         screen.frame()
         given, record = screen.path.read_bytes(), screen.session.read_bytes()
-        # opus takes low to max, picked in the list Space opens: a seat's orchestrator runs at one
         screen.through(DOWN + RIGHT + SPACE)
         screen.press(DOWN + SPACE, lambda lines: effort(lines, "opus") == "max")
         screen.press(UP * 4 + SPACE, lambda lines: effort(lines, "opus") == "low")
         screen.press(DOWN + b" ", lambda lines: effort(lines, "opus") == "medium")
-        screen.through(ESC)
-        # haiku takes only none, its word alone: from xhigh its build effort lands there, and
-        # none is all there is
-        built = lambda lines: row(lines, "haiku")[1].split()[-4:-2] == ["■", "none"]
-        screen.press(DOWN + RIGHT * 2 + SPACE, built)
-        lines = screen.through(SPACE)
-        self.assertTrue(built(lines), row(lines, "haiku")[1])
         self.assertEqual(screen.session.read_bytes(), record)     # held till the page closes
+        screen.through(ESC)
+        built = lambda lines: row(lines, "haiku")[1].split()[-4:-2] == ["■", "none"]
+        screen.press(DOWN + RIGHT * 2 + SPACE + UP + SPACE,
+                     lambda lines: "none" in row(lines, "haiku")[1])
+        screen.press(DOWN + SPACE, built)
+        lines = screen.through(ESC + SPACE)
+        self.assertTrue(built(lines), row(lines, "haiku")[1])
+        self.assertNotIn("│", "".join(lines))
         screen.leave()
         self.assertEqual(screen.effort("opus"), "medium")
-        self.assertEqual(screen.record()["efforts"]["haiku"]["exec_effort"], "none")
+        self.assertEqual(screen.record()["role_choices"]["executor"]["haiku"], ["none"])
         self.assertEqual(screen.path.read_bytes(), given)     # the seat's, not new seats'
 
     def test_a_press_on_new_seats_moves_the_effort_its_cell_shows(self):
@@ -480,15 +482,13 @@ class Matrix(unittest.TestCase):
         ticked = lambda *efforts: text + "".join(map(tick, menu.config.ROLE_EFFORTS, efforts))
         screen = Screen(self, session=None, text=ticked("max", "high", "high"))
         number, line = row(screen.frame(), "opus")
-        screen.press(DOWN + RIGHT + SPACE, lambda lines: effort(lines, "opus") == "low")
         # A save can discard a probe queued behind Space. Wait for the new effort itself.
-        # Fable, which builds go on with, picks max in its list.
-        for keys, word in ((b"", "medium"), (RIGHT * 2, "xhigh"), (UP + SPACE + DOWN, "●"),
-                           (ESC + DOWN + RIGHT * 2, "xhigh")):
-            screen.through(keys)
-            screen.press(SPACE, lambda lines: lines.lit and lines.lit[1] == word)
-        lines = screen.through(DOWN + SPACE)
-        self.assertEqual((lit(lines, "haiku"), "step" in lines[-1]), ("none", False))
+        for keys in (DOWN + RIGHT + SPACE + UP * 3, DOWN * 3, ESC + RIGHT * 2 + SPACE + DOWN, UP,
+                     ESC + UP + SPACE + DOWN, ESC + DOWN + RIGHT * 2 + SPACE + DOWN, UP):
+            mark = screen.through(keys).lit[1]
+            screen.press(SPACE, lambda lines: lines.lit and lines.lit[1] != mark)
+        lines = screen.through(ESC + DOWN + SPACE)
+        self.assertEqual((lit(lines, "haiku"), "efforts" in lines[-1]), ("none", False))
         screen.click(line.index("max") + 1, number + 1)   # nor a click: that is its one effort
         screen.leave()
         text = text.replace("[models.fable]", '[models.fable]\nexec_effort = "max"')  # a fallback
@@ -500,11 +500,10 @@ class Matrix(unittest.TestCase):
                   " apply(cfg, seat, held, *rest))[1]\nusage.collect =")   # Astra drawn unmarked
         screen = Screen(self, workers=["opus"], child=CHILD.replace("usage.collect =", racing))
         screen.frame()
-        screen.press(DOWN + RIGHT * 3 + SPACE, lambda lines: "max" in row(lines, "opus")[1])
-        # Wait for the redraw after Space: apply_held runs a non-leavable wait that drops keys
-        # queued while it runs, so Esc sent on Down's frame is lost.  Not Fable: the step asked
-        # Claude's listing, so Fable 5.2 is out and Fable 5.1 takes no new mark.
-        screen.press(DOWN * 2 + SPACE, lambda lines: "■" in row(lines, "astra")[1])
+        screen.press(DOWN * 2 + RIGHT + b"w", lambda lines: "▒" in row(lines, "haiku")[1])
+        screen.through(RIGHT + SPACE + UP + SPACE + ESC)        # Haiku's build effort, held
+        screen.press(DOWN + SPACE, lambda lines: not any("┌" in line for line in lines)
+                     and "■" in row(lines, "astra")[1])     # the list, while open, covers Astra
         screen.leave()
         self.assertEqual(screen.record()["workers"], ["opus", "astra"])
 
@@ -538,7 +537,8 @@ class Matrix(unittest.TestCase):
         self.assertTrue(on_effort(lines, "opus"), lines.lit)
         self.assertIn("Opus 5.5", highlighted(lines))
         self.assertEqual(screen.path.read_bytes(), before)
-        screen.press(SPACE, lambda lines: effort(lines, "opus") == "max")  # still the effort
+        self.assertIn("│ ■ xhigh", "\n".join(screen.through(SPACE)))        # still the effort
+        screen.through(ESC)
         screen.leave()
 
     def test_a_click_flips_a_mark(self):
@@ -751,7 +751,7 @@ with closing(""", 1)
         self.assertLessEqual(top, 5)
         self.assertLess(5, top + room)
 
-    def test_one_effort_cell_stays_visible_when_folded_and_steps_if_catalog_now_grows(self):
+    def test_one_effort_cell_stays_visible_when_folded_and_opens_if_catalog_now_grows(self):
         base = (REPO / "config.default.toml").read_text().replace(
             'workers = ["opus", "astra"]', 'workers = ["opus", "haiku"]')
         haiku_none = HAIKU.replace('effort = "xhigh"', 'effort = "none"')
@@ -762,13 +762,13 @@ with closing(""", 1)
         self.assertTrue(any(line.strip().startswith("orch") and "■ none" in line for line in after))
         self.assertEqual(after.lit[1], "none")
         folded.leave()
-        child = CHILD.replace("update.version =", (
-            'config.catalog_now = lambda harness, cfg=None: [{"id": "claude-haiku-4-5", '
-            '"label": "Haiku 4.5", "efforts": ["low", "high"]}]\nupdate.version ='))
+        child = CHILD.replace('["none"]', '["low", "high"]').replace("update.version =",
+            'config.catalog_now = lambda *_: setattr(config, "catalog_held", config.catalog)\nupdate.version =')
         screen = Screen(self, text=base + haiku_none, session=None, child=child)
         self.assertEqual(screen.through(DOWN * 2 + RIGHT * 2).lit[1], "none")
-        screen.through(SPACE)
-        self.assertEqual(screen.saved()["models"]["haiku"].get("exec_effort"), "low")
+        box = [line.split("│")[1].split() for line in screen.through(SPACE) if line.count("│") == 2]
+        self.assertEqual(box, [["□", "low"], ["□", "high"], ["■", "none"]])
+        screen.through(ESC)
         screen.leave()
 
     def test_arrows_reach_a_role_with_no_click_and_the_wheel_still_takes_a_model(self):

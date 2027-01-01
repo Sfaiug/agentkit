@@ -49,20 +49,18 @@ FINDING = {"final": "Found one.", "hand_in": [
 
 # title: (the executor's turns, then the fixer's; the reviewer's; the task's check)
 CASES = {
-    "At the ceiling": ([change({"big.txt": rows(300)})], ["pass"], "test -f big.txt"),
     # Executors leave their work uncommitted; the branch the blocked run keeps must hold it.
     "Past the ceiling": ([change({"big.txt": rows(301)}, commit=False)], ["pass"],
                          "test -f big.txt"),
-    "Move the table": ([change({"table.txt": HEADING,
-                                "shelf.txt": rows(600, "old", indent="    ") + rows(10)})],
+    # deletes the table's 600 rows and 400 more, and adds 600 moved, 500 generated and 10 to read
+    "Move the table": ([change({"table.txt": HEADING, "stock.txt": "none left\n",
+                                "shelf.txt": rows(600, "old", indent="    ") + rows(10),
+                                "dist/app.js": rows(500, "built")})],
                        ["pass"], "test -f shelf.txt"),
-    "Drop the table": ([change({"table.txt": HEADING, "notes.txt": rows(10)})], ["pass"],
-                       "test -f notes.txt"),
-    "Rebuild the bundle": ([change({"dist/app.js": rows(500, "built"), "notes.txt": rows(10)})],
-                           ["pass"], "test -f notes.txt"),
     "Move half and grow": ([change({"table.txt": HEADING + rows(300, "old"),
                                     "shelf.txt": rows(300, "old", start=300, indent="\t")
                                     + rows(301)})], ["pass"], "test -f shelf.txt"),
+    # exactly 300 lines at its first review
     "Grow after review": ([change({"flaw.txt": "x\n", "big.txt": rows(299)}),
                            {"sh": "git rm -q flaw.txt", **change({"more.txt": rows(300)})}],
                           [FINDING, "pass"], "test -f big.txt"),
@@ -80,7 +78,8 @@ class TaskChange(unittest.TestCase):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
         cls.rig = Rig(cls.home, "widgets", files={
-            "table.txt": HEADING + rows(600, "old"), "dist/app.js": "built\n",
+            "table.txt": HEADING + rows(600, "old"), "stock.txt": rows(400, "stock"),
+            "dist/app.js": "built\n",
             ".gitattributes": "dist/*.js linguist-generated\n"})
         akconfig.write(cls.home, ["opus", "astra"])
         fakes = fakeadapter.install(cls.home, claude="pass", codex="pass")
@@ -95,6 +94,7 @@ class TaskChange(unittest.TestCase):
                         if path.name.endswith("-" + taskfile.slug(title))]
             cls.runs[title] = (done, run_dir, json.loads((run_dir / "run.json").read_text()),
                                reviews(fakes) - before)
+        cls.first, = fakes["claude"].runs()[0]["hand_ins"]
 
     def reviewed(self, title, rounds=1):
         """The run ended PASS after `rounds` reviews, none of them refused for its size."""
@@ -113,11 +113,11 @@ class TaskChange(unittest.TestCase):
         for line in ("VERDICT: BLOCKED", "rounds: 0 of 3", "## Blocked", why):
             self.assertIn(line, lines)
 
-    def test_three_hundred_added_lines_get_their_first_review(self):
-        self.reviewed("At the ceiling")
-
     def test_one_line_more_ends_the_run_blocked_before_any_review(self):
         self.blocked("Past the ceiling", f"The change on ak/past-the-ceiling adds 301 lines {TAIL}")
+        # its executor heard so first, with time to trim it in that turn
+        self.assertNotEqual(self.first["code"], 0)
+        self.assertIn(f"this change adds 301 lines {TAIL}", self.first["err"])
 
     def test_one_line_more_is_refused_before_its_checks_run(self):
         # refused straight after the build: no done-when check, no fixer turn
@@ -131,14 +131,8 @@ class TaskChange(unittest.TestCase):
         self.assertEqual(self.rig.git("show", f"{branch}:big.txt") + "\n", rows(301))
         self.assertEqual(self.rig.branches(), ["main"])
 
-    def test_lines_moved_unchanged_whitespace_aside_are_not_counted(self):
-        # 610 added lines, 600 of them the table's rows re-indented in another file
+    def test_deleted_generated_and_moved_lines_are_not_counted_whitespace_aside(self):
         self.reviewed("Move the table")
-
-    def test_deleted_lines_and_generated_files_are_not_counted(self):
-        for title in ("Drop the table", "Rebuild the bundle"):
-            with self.subTest(title):
-                self.reviewed(title)
 
     def test_a_refusal_says_how_many_of_its_lines_were_moved(self):
         # 601 added, 300 of them moved: 301 left to read
@@ -146,7 +140,7 @@ class TaskChange(unittest.TestCase):
                      "The change on ak/move-half-and-grow adds 601 lines, 300 of them moved "
                      f"unchanged from lines it deletes {TAIL}")
 
-    def test_only_the_first_review_is_held_to_the_ceiling(self):
+    def test_a_first_review_takes_300_lines_and_only_it_is_held_to_the_ceiling(self):
         # 300 lines reviewed first, then a fix adding 300 more is reviewed again
         self.reviewed("Grow after review", rounds=2)
         tree = self.home.run("git", "-C", self.runs["Grow after review"][2]["worktree"],
@@ -163,7 +157,7 @@ class SeatPullRequest(unittest.TestCase):
         cls.gh = GitHub(cls.home)
         akconfig.write(cls.home, ["opus", "astra"])
         fakes = fakeadapter.install(cls.home, claude="pass", codex="pass")
-        Seat(cls.home, "acme", model="opus", cwd=cls.rig.path, alive=False, planned=True)
+        Seat(cls.home, "acme", model="opus", cwd=cls.rig.path, asleep=True, planned=True)
         cls.reviews = {}
         for branch, count in (("big-change", 51), ("fit-change", 50)):
             cls.rig.branch(branch, {f"{branch}.txt": rows(count)})

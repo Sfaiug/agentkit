@@ -69,7 +69,7 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
         self.assertTrue(hand_in.read(self.file).done)
         self.assertEqual((self.workspace / "api.py").read_text(), "answer = 1\n")
 
-    def test_a_dispute_must_pass_and_then_skips_every_proof_at_its_site(self):
+    def test_a_dispute_must_pass_and_then_skips_its_own_proof_alone(self):
         self.findings.append(self.finding("touch replayed; exit 1"))
         self.start()
         result = self.cli("dispute", "api.py:1@1", "The proof uses an obsolete API.", "--run", "false")
@@ -80,10 +80,16 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         # A resumed fixer keeps the dispute that its previous turn handed in.
         self.start(previous=self.file)
+        refused = self.cli("done")
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertNotIn("answer is still wrong", refused.stderr)
+        (self.workspace / "replayed").unlink()
+        result = self.cli("dispute", "api.py:1@2", "This is intentional.", "--run", "true")
+        self.assertEqual(result.returncode, 0, result.stderr)
         result = self.cli("done")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.workspace / "replayed").exists())
-        self.assertEqual(len(hand_in.read(self.file).disputes), 1)
+        self.assertEqual(len(hand_in.read(self.file).disputes), 2)
 
     def test_every_undisputed_proof_runs_and_reports_its_last_lines(self):
         self.findings = [self.finding("printf 'start\\n'; seq 1 30; exit 1"),

@@ -1,14 +1,4 @@
-"""An effort step or list is drawn at once, and MiMo's two efforts reach OpenCode.
-
-The step: `menu.show_config` runs in a child process on a pty of its own, through
-tests/test_config_matrix.py's Screen, in a temporary HOME whose config.toml is the shipped
-default.  Claude's adapter is a fake in a directory of its own ($AGENTKIT_ADAPTER_DIR) whose
-`models` sleeps five seconds before it lists Opus at `low high` alone: every step taken while it
-sleeps must be on the screen before it answers, off the catalog in hand, and the one after it
-answers steps along its listing.  A list of efforts opens so too, and then offers that listing.
-No step is timed against the clock: host load at landing
-would break it (AGENTS.md), and a step drawn while the listing still sleeps is the proof.
-
+"""The effort list opens and takes ticks while the catalog loads.
 The run: adapters/opencode.sh with a stub `opencode` first on PATH that records its argv and the
 config document it was launched with, so a MiMo model at `none` and at `high` is seen asking
 for thinking off and on.  Nothing here contacts a provider or reads the owner's ~/.agentkit or
@@ -21,12 +11,11 @@ from pathlib import Path
 import shlex
 import subprocess
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
 from test_config_matrix import DOWN, ENTER, ESC, REPO, RIGHT, SPACE, Screen, on_effort
-from agentkit import config, terminal
+from agentkit import config
 
 CHILD = r"""
 import os, sys
@@ -58,18 +47,8 @@ printf '%s' "${OPENCODE_CONFIG_CONTENT:-}" >"$STUB_DIR/config"
 """
 
 
-def drawn(screen, keys, shown):
-    """`keys` typed, then the screen showing `shown`, read every 2 ms for ten seconds."""
-    mark, start = len(screen.text()), time.monotonic()
-    os.write(screen.master, keys)
-    while shown not in terminal.ANSI.sub("", screen.text()[mark:]):
-        screen.case.assertLess(time.monotonic() - start, 10, f"{shown} never drawn")
-        time.sleep(0.002)
-
-
 class EffortStep(unittest.TestCase):
-    def slow(self):
-        """`c` on Opus's effort, over Claude's adapter, and that adapter's directory."""
+    def test_a_list_opens_while_the_listing_sleeps_and_then_offers_what_it_lists(self):
         adapters = Path(tempfile.mkdtemp(prefix="effort-step-"))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(adapters)])
         (adapters / "claude.sh").write_text(SLOW)
@@ -78,10 +57,6 @@ class EffortStep(unittest.TestCase):
             screen = Screen(self, child=CHILD)
         screen.frame()
         screen.press(DOWN + RIGHT, lambda lines: on_effort(lines, "opus"))   # opus's effort
-        return screen, adapters
-
-    def test_a_list_opens_while_the_listing_sleeps_and_then_offers_what_it_lists(self):
-        screen, adapters = self.slow()
         box = lambda lines: [line.split("│")[1].strip() for line in lines if line.count("│") == 2]
         shows = lambda *rows: screen.frame(lambda lines: box(lines) == [*rows])
         os.write(screen.master, ENTER)          # the manifest's table while the listing sleeps
@@ -89,32 +64,12 @@ class EffortStep(unittest.TestCase):
         os.write(screen.master, DOWN + SPACE)
         shows("□ low", "□ medium", "□ high", "■ xhigh", "■ max")
         self.assertFalse((adapters / "answered").exists(), "the listing is still asleep")
+        self.assertEqual(screen.saved()["defaults"]["role_choices"],
+                         {"orchestrator": {"opus": ["xhigh", "max"]}})
         # once it answers, the open list offers it, and what is ticked beside it
         shows("□ low", "□ high", "■ xhigh", "■ max")
         self.assertTrue((adapters / "answered").exists())
         screen.through(ESC)
-        screen.leave()
-
-    def test_a_step_is_drawn_while_the_listing_sleeps_and_the_next_reads_it(self):
-        screen, adapters = self.slow()
-        # the manifest's table while the listing sleeps: xhigh, max, then round to low
-        drawn(screen, SPACE, "■ max")
-        self.assertFalse((adapters / "answered").exists(), "the listing is still asleep")
-        drawn(screen, SPACE, "■ low")
-        self.assertFalse((adapters / "answered").exists(), "the listing is still asleep")
-        drawn(screen, SPACE, "■ medium")
-        self.assertTrue((adapters / "asked").exists(), "the listing was asked for")
-        self.assertFalse((adapters / "answered").exists(), "the listing is still asleep")
-        self.assertEqual(screen.saved()["models"]["opus"]["effort"], "medium")
-        # once it answers, a step reads it: medium is not among `low high`, so it lands on low
-        deadline = time.monotonic() + 15
-        while not (adapters / "answered").exists():
-            self.assertLess(time.monotonic(), deadline, "the listing never answered")
-            time.sleep(0.05)
-        time.sleep(0.2)
-        drawn(screen, SPACE, "■ low")
-        drawn(screen, SPACE, "■ high")
-        self.assertEqual(screen.saved()["models"]["opus"]["effort"], "high")
         screen.leave()
 
     def test_a_mimo_run_and_seat_at_each_effort_ask_opencode_for_it(self):

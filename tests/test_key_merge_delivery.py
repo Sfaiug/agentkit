@@ -3,7 +3,12 @@
 Merging is the job: without --no-merge, a run that passes pushes its branch, opens a PR into
 the target with the run's own title and description, reads which checks the target requires
 before it merges, merges with --squash at the very commit that was tested and reviewed, and
-then removes its worktree, with run.json and result.md saying it merged.  Black-box: the
+then removes its worktree, with run.json and result.md saying it merged.
+
+A repository declares its whole suite once, as `tests:` in its AGENTS.md front matter, and ak
+runs it once, at landing, on the commit it merges, never in a round.  The merge commit then
+ends with `Suite-Passed-Tree: <tree>` after the body GitHub would have written, so whatever
+reads the target can tell the tree it holds is the one that suite passed.  Black-box: the
 program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, against the bare
 origin of gitrig.py and the GitHub of fakegh.py, with scripted harnesses from fakeadapter.py.
 """
@@ -19,13 +24,19 @@ from fixtures.akbin import Home
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
+# Each run of the suite leaves a line where the test can count it: the clone's own .git, which
+# every checkout of the project shares.
+SUITE = 'echo suite-ran >> "$(git rev-parse --git-common-dir)/suite.log"; test -f retry.txt'
+DEFAULT_BODY = "* add retry.txt"    # what fakegh's GitHub writes for a squash of the work
+
 
 class MergeDelivery(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
-        cls.rig = Rig(cls.home, "widgets")
+        cls.rig = Rig(cls.home, "widgets", files={
+            "AGENTS.md": f"---\nhealth: none\ntests: {SUITE}\n---\n# widgets\n"})
         cls.base = cls.rig.head()
         cls.gh = GitHub(cls.home)
         cls.gh.grant(cls.rig.slug, "WRITE")      # enough to push and merge without a fork
@@ -86,11 +97,21 @@ class MergeDelivery(unittest.TestCase):
         self.assertEqual({key: self.state.get(key) for key in (
             "state", "verdict", "merged", "no_merge")}, {
             "state": "pass", "verdict": "PASS", "merged": True, "no_merge": False})
-        self.assertEqual({key: self.state["final_check"].get(key) for key in (
-            "outcome", "where", "sha")}, {
-            "outcome": "passed", "where": "landing", "sha": self.state["delivery_sha"]})
+        checked = self.state["final_check"]
+        self.assertEqual({key: checked.get(key) for key in ("outcome", "where", "suite")},
+                         {"outcome": "passed", "where": "landing", "suite": SUITE})
+        self.assertEqual(checked["sha"], self.state["delivery_sha"])
+        self.assertEqual(checked["tested"], checked["tree_sha"])
+        self.assertEqual((self.rig.path / ".git/suite.log").read_text().splitlines(),
+                         ["suite-ran"])
         self.assertFalse((self.home.path / ".agentkit/wt" / self.run_dir.name).exists())
         self.assertFalse(Path(self.state["worktree"]).exists())
+
+    def test_the_merge_keeps_github_s_body_and_names_the_tree_the_suite_passed(self):
+        tree = self.rig.origin("rev-parse", "main^{tree}")
+        self.assertEqual(tree, self.state["final_check"]["tree_sha"])
+        self.assertEqual(self.rig.origin("log", "-1", "--format=%b", "main"),
+                         f"{DEFAULT_BODY}\n\nSuite-Passed-Tree: {tree}")
 
 
 if __name__ == "__main__":

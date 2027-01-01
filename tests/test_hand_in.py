@@ -497,16 +497,15 @@ sys.exit(row.get("code", 0))
             (rd / name).mkdir(parents=True)
             hand_in.start(rd / name, self.workspace)
         # a line cut short, a line nested past the parser, and headers no call can continue from:
-        # a dispute is handed with a path, an int line and one or more int lines (`moved_lines`)
-        disputed = '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py","line":1,"lines":%s}]}\n'
+        finding = {"kind": "finding", "path": "api.py", "line": 1, "what": "wrong result"}
+        dispute = {**finding, "kind": "dispute", "finding": finding}
         for unreadable in ('{"kind":"turn"}\n{"kind":', "[" * 100000, '{"kind":"turn","findings":null}\n',
-                           '{"kind":"turn","disputes":[{"kind":"dispute","line":1,"lines":[1]}]}\n',
-                           '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py","lines":[1]}]}\n',
-                           '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py","line":true,"lines":[1]}]}\n',
-                           *(disputed % lines for lines in ("null", "[]", '["1"]', "[null]", "[true]"))):
+                           '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py","line":1,"lines":[1]}]}',
+                           *(json.dumps({"kind": "turn", "disputes": [{**dispute, key: value}]})
+                             for key, value in (("path", None), ("line", True), ("what", 1), ("finding", [])))):
             (rd / "reviewer-spark" / hand_in.FILE).write_text(unreadable)
             self.assertEqual(turns.latest_hand_in(rd, ["reviewer", "reviewer-spark"]), rd / "reviewer-retry10")
-        (rd / "reviewer-spark" / hand_in.FILE).write_text(disputed % "[1,2]")
+        hand_in.write(rd / "reviewer-spark" / hand_in.FILE, [{"kind": "turn", "disputes": [dispute]}])
         self.assertEqual(turns.latest_hand_in(rd, ["reviewer", "reviewer-spark"]), rd / "reviewer-spark")
         (rd / "reviewer" / f"{hand_in.STAGING}cut").write_text("Usage limit reached\n")
         self.assertEqual(turns.harness_said(rd / "reviewer", "", "claude"), "")
@@ -545,12 +544,14 @@ sys.exit(row.get("code", 0))
             res = self.cli(*bad)
             self.assertEqual((res.returncode, "handed in already" in res.stderr), (2, True))
         earlier = self.root / "earlier.json"
-        earlier.write_text(json.dumps([self.rows()[1], {"kind": "dispute", "path": "api.py", "line": 2, "lines": [2]}]))
+        finding = self.rows()[1]
+        earlier.write_text(json.dumps([{**finding, "kind": "dispute", "finding": finding}]))
         fresh = hand_in.start(self.root, self.workspace, role="reviewer", findings=earlier)
-        for args in (("follow-up", "api.py:2", "was followup", "why", "--run", cmd),
-                     ("finding", "api.py:2", "still wrong", "still breaks callers", "--run", cmd), ("done",)):
-            self.assertEqual(self.cli(*args, AK_HAND_IN=fresh).returncode, 0)
-        self.assertEqual([r["kind"] for r in hand_in.read(fresh).records], ["finding", "done"])
+        for args, code in ((("follow-up", "api.py:2", "was followup", "why", "--run", cmd), 0),
+                           (("finding", "api.py:2", "still wrong", "breaks callers", "--run", cmd), 2),
+                           (("uphold", "api.py:2", "Required"), 0), (("done",), 0)):
+            self.assertEqual(self.cli(*args, AK_HAND_IN=fresh).returncode, code)
+        self.assertEqual([r["kind"] for r in hand_in.read(fresh).records], ["follow-up", "uphold", "done"])
 
     def test_run_evidence_and_published_bodies_are_bounded(self):
         command = "for ((i=0; i<3000; i++)); do printf 'evidence line %04d: wrong answer repeated\\n' \"$i\"; done; exit 7"

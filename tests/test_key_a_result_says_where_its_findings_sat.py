@@ -33,7 +33,6 @@ WORK = {"write": {"retry.txt": "wrong\nwrong\n", "other.txt": "wrong\n"},
         "hand_in": [["done"]]}
 THREE = {"final": "Found three.", "hand_in": [finding("retry.txt", 1), finding("other.txt", 1),
                                              finding("retry.txt", 2), ["done"]]}
-ONE = {"final": "Found one.", "hand_in": [finding("retry.txt", 1), ["done"]]}
 # fixes all but retry.txt's first line, which it disputes: its done waits on that proof
 FIX_ALL_BUT_ONE = {**extra.DISPUTE, "write": {"retry.txt": "wrong\nready\n", "other.txt": "ready\n"},
                    "commit": "fix retry.txt's second line and other.txt"}
@@ -42,7 +41,7 @@ FIX_ALL_BUT_ONE = {**extra.DISPUTE, "write": {"retry.txt": "wrong\nready\n", "ot
 class FailsThreeRounds(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        extra.run(cls, [WORK, FIX_ALL_BUT_ONE, extra.DISPUTE], [THREE, ONE, ONE],
+        extra.run(cls, [WORK, FIX_ALL_BUT_ONE, extra.DISPUTE], [THREE, "uphold"],
                   {"extra_rounds": 0}, "--no-merge")
         cls.result = (cls.run_dir / "result.md").read_text()
 

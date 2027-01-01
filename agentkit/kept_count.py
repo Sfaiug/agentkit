@@ -3,6 +3,7 @@ lock, and beside it a file of what launches took at each value of a setting (`sa
 The tick keeps it detached at low priority (`schedule`, `refresh`); pages only read it (`read`),
 counting once themselves (`build`) when none can be read."""
 
+from collections import Counter
 from contextlib import suppress
 from fractions import Fraction
 from pathlib import Path
@@ -107,6 +108,32 @@ def write(plans, own_teams, worked, at=None, before=None, tests=None):
 def write_same_work(teams, at_once):
     teams = [{**t, "at": [[*key, [[k, _num(v)] for k, v in sums.items()]] for key, sums in t["at"].items()]} for t in teams]
     _put(config.STATE / SAME_WORK, {"version": VERSION, "teams": teams, "at_once": _num(at_once)})
+
+
+def same_work():
+    """`(teams, at_once)` as `same_work.counted` wrote them, kept by stat (`parsed`), else None."""
+    try:
+        return parsed.read(config.STATE / SAME_WORK, _same_work)
+    except OSError:
+        return None
+
+
+def _same_work(path):
+    def amount(n):
+        if not _finite(n):
+            raise ValueError
+        return int(n) if n == int(n) else Fraction(str(n))
+
+    with suppress(KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        raw = json.loads(path.read_bytes())
+        at_once = amount(raw["at_once"])
+        teams = [{**{role: team[role] and dict(team[role]) for role in ledger.ROLES}, "at": {
+            (setting, value): Counter({tuple(key) if type(key) is list else key: amount(took)
+                                       for key, took in sums})
+            for setting, value, sums in team["at"]}} for team in raw["teams"]]
+        if raw["version"] == VERSION and at_once > 0 and all(
+                type(value) is int for team in teams for _, value in team["at"]):
+            return teams, at_once
 
 
 def _put(dest, body):
