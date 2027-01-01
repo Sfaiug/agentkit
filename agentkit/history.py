@@ -256,7 +256,7 @@ CREATE TABLE IF NOT EXISTS owner (
     waited REAL
 )
 """
-OWNER_MIGRATIONS = (("conversation", "TEXT"),)
+OWNER_MIGRATIONS = (("conversation", "TEXT"), ("seat", "REAL"))
 # A seat's done, one row each, keyed by its harness and conversation so a rename or a reused
 # name moves nothing: `began` is the owner's first message there since its previous done, NULL
 # where ak cannot know it or the done finished nothing new.  `work` fingerprints the seat's
@@ -2069,8 +2069,10 @@ def owner_time(kind, at, waited=None, *, session=None, log=None):
     def insert(connection):
         seat = notify.conversation_of(session) if session else None
         conversation = f"{seat[0].name}:{seat[3]}" if seat and seat[3] else None
-        connection.execute("INSERT INTO owner (at, kind, waited, conversation) VALUES (?, ?, ?, ?)",
-                           (at, kind, waited, conversation))
+        # where its harness cannot say the conversation now, its record still names the seat
+        held = seat[1] if seat else config.session_records().get(session)
+        connection.execute("INSERT INTO owner (at, kind, waited, conversation, seat) VALUES (?, ?, ?, ?, ?)",
+                           (at, kind, waited, conversation, seat_key(held)))
     _write(insert, log)
 
 
@@ -2148,8 +2150,9 @@ def dones(since, until):
     `live` is the last of its runs' moments verified live by `until` (`delivery_latency.PROVEN`)
     once every run has ended (`record.ENDED`) by `until`, at least one passed and every pass is
     verified.  Otherwise it is None, as in a history keeping no done runs, merges or probes.
-    `answered` sums that conversation's answered waits between began and done, zero
-    with none, None before owner rows named conversations. None where the database cannot answer."""
+    `answered` sums the answered waits of that conversation, and of its seat in any other, between
+    began and done, zero with none, None before owner rows named conversations. None where the
+    database cannot answer."""
     from . import delivery_latency
     try:
         with _LOCK:
@@ -2169,11 +2172,12 @@ def dones(since, until):
                          "FROM done_runs LEFT JOIN runs AS attempts USING (run_id) "
                          "WHERE at BETWEEN :since AND :now LIMIT -1 OFFSET 0) GROUP BY conversation, at"
                          if proven else "SELECT NULL AS conversation, NULL AS at, NULL AS live")
+                kept = {row[1] for row in connection.execute("PRAGMA table_info(owner)")}
+                moved = " OR owner.seat = dones.seat" if _name_seats(connection, "owner", "dones") else ""
                 answers = ("(SELECT COALESCE(SUM(waited), 0) FROM owner WHERE kind = 'answered' "
-                           "AND owner.conversation = dones.conversation "
+                           f"AND (owner.conversation = dones.conversation{moved}) "
                            "AND owner.at >= dones.began AND owner.at <= dones.at)"
-                           if "conversation" in {row[1] for row in connection.execute("PRAGMA table_info(owner)")}
-                           else "NULL")
+                           if "conversation" in kept else "NULL")
                 return connection.execute(f"SELECT at, began, live, {answers} FROM dones "
                                           f"LEFT JOIN ({lives}) USING (conversation, at) "
                                           "WHERE at BETWEEN :since AND :now",
@@ -2210,12 +2214,18 @@ def _receipt_evidence(connection, since, until):
     return turns, reviews
 
 
+def _name_seats(connection, *tables):
+    """Whether rows of each of `tables` can name their seat: a read adds no column, and an upgrade
+    cut short has added it to some tables alone."""
+    return all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'seat'",
+                                  (name,)).fetchone() for name in tables)
+
+
 def _seat_tokens(connection, table, tokens):
     """The SQL summing `tokens` of the rows in `table` that name a done's seat, from its `began`
     to its `at`: NULL for an intent begun before the first done naming a seat, as part of its
     rows may name none, and where the history lacks what it reads."""
-    if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'seat'",
-                                  (name,)).fetchone() for name in ("dones", table)):
+    if not _name_seats(connection, "dones", table):
         return "NULL"
     # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`)
     columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}

@@ -158,6 +158,35 @@ class IntentRow(Sandbox):
         self.assertEqual(board["intent"][0]["hours"], 50)
         self.assertIn("12.8% of intent time waiting for the owner's answers", "\n".join(scoreboard.render(board)))
 
+    def test_an_intent_counts_the_answers_its_seat_waited_for_before_it_moved(self):
+        self.seats = {"fix-api": {"cwd": "/acme", "created": "2027-01-01T10:00:00+01:00"},
+                      "parser": {"cwd": "/acme", "created": "2027-01-01T11:00:00+01:00"}}
+        for name, conversation, at, waited in (("fix-api", "c1", 110, 20), ("parser", "c9", 120, 400),
+                                               ("fix-api", "c2", 130, 10), ("fix-api", "c1", 90, 800)):
+            self.harness.current = conversation
+            history.owner_time("answered", at, waited, session=name)
+        # a conversation its harness cannot read now is still that seat's
+        with patch.object(self.harness, "conversation", side_effect=OSError("unreadable")):
+            history.owner_time("answered", 140, 5, session="fix-api")
+        history.done("claude:c2", 200, 100, seat=history.seat_key(self.seats["fix-api"]))
+        self.assertEqual(history.dones(0, 200), [(200, 100, None, 35)])
+
+    def test_an_upgrade_cut_short_between_the_seat_columns_counts_by_the_conversation(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(history.path())) as db:
+            for upgraded in ("owner", "dones"):
+                with self.subTest(upgraded=upgraded):
+                    db.executescript(f"""
+                        DROP TABLE IF EXISTS owner;
+                        DROP TABLE IF EXISTS dones;
+                        CREATE TABLE owner (at REAL, kind TEXT, waited REAL, conversation TEXT);
+                        CREATE TABLE dones (conversation TEXT, at REAL, began REAL, work TEXT);
+                        INSERT INTO owner VALUES (120, 'answered', 20, 'claude:c1');
+                        INSERT INTO dones VALUES ('claude:c1', 200, 100, NULL);
+                        ALTER TABLE {upgraded} ADD COLUMN seat REAL;
+                    """)
+                    self.assertEqual(history.dones(0, 200), [(200, 100, None, 20)])
+
     def test_zero_intent_hours_or_an_older_owner_schema_has_no_answer_share(self):
         history.done("claude:c1", NOW, NOW)
         self.assertIsNone(scoreboard.compute(NOW)["intent"][0]["answer_share"])
