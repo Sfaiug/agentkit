@@ -18,7 +18,7 @@ from test_key_a_refill_resumes_waiting_seats_in_the_same_tick import reading
 
 MODELS = {"claude": "opus", "codex": "astra", "antigravity": "gemini",
           "opencode": "mimo", "muse": "spark", "grokbuild": "grok"}
-ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
+ACCOUNT_LINE = ("Your turn was cut off when its usage ran out or its login ended, and it can go on now. "
                 "Continue that turn and finish it; do not start over.")
 
 
