@@ -164,10 +164,8 @@ def charts(made, found, known, shown, at, lit):
 
 @terminal.clicks_its_own
 def show(read, add):
-    """The page over `read()`'s config, until Esc: ←→ go along the lit row's marks and its word, a
-    key or a click doing one, or along RANGES; `+ add a machine` calls `add` with a field's `draw`
-    (config_page).  A row gone or come alone fades (menu.alone).  What is lit is kept by what it
-    is, so a word going from under the light lights none."""
+    """←→ move along the lit row's marks and word or along RANGES. Keep the selection by name
+    so a disappearing word leaves nothing selected. `+ add a machine` calls `add(draw)`."""
     from . import menu
     here, spot, top, said, was, placed, clock = None, 0, 0, "", None, {}, motion.Clock(page=True)
     # the machine whose history stands, its range, and what the lit row has lit, "" its first word
