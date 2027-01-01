@@ -5216,13 +5216,39 @@ def changed_files(state, directory):
                 return None
             return os.fsdecode(out).strip() or None
 
-        try:
+        def forks(ref):
             try:
                 out = run([*git, "-c", "core.fsmonitor=false", "merge-base", "--all",
-                           base, "HEAD"], env=local_env)
-                bases = list(dict.fromkeys(os.fsdecode(out).split()))
+                           ref, "HEAD"], env=local_env)
             except subprocess.CalledProcessError:
-                bases = []
+                return []
+            return list(dict.fromkeys(os.fsdecode(out).split()))
+
+        def newer_fork():
+            """Where the worktree last took in its target, when that is past the recorded base."""
+            name = run_record.text(state, "base") or ""
+            branch = name.removeprefix("origin/")
+            if branch == name or run_record.text(state, "target") not in (name, branch):
+                return None
+            try:
+                # Only show-ref reads the name as that ref alone, never `main~1` or a lookalike.
+                out = run([*git, "-c", "core.fsmonitor=false", "show-ref", "--verify", "--hash",
+                           f"refs/remotes/origin/{branch}"], env=local_env)
+                tip = os.fsdecode(out).strip()
+                found = bases if tip == base else forks(tip)
+                if len(found) != 1 or found == bases:
+                    return None
+                run([*git, "-c", "core.fsmonitor=false", "merge-base", "--is-ancestor",
+                     base, found[0]], env=local_env)
+            except (subprocess.CalledProcessError, ValueError):  # ValueError: a NUL in the name
+                return None
+            return found[0]
+
+        try:
+            bases = forks(base)
+            # A fork past the recorded base needs HEAD to descend from that base, given in full.
+            if bases == [base] and (fork := newer_fork()) and probe(fork):
+                return worktree_diff(fork)
             head = None
             if len(bases) == 1 and probe(bases[0]):
                 return worktree_diff(bases[0])
