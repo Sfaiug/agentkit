@@ -517,6 +517,48 @@ class HistoryTests(unittest.TestCase):
             history.start_run("r1", log=lambda _: None)
             history.update_run("r1", verdict="FAIL", log=lambda _: None)
 
+    def test_a_current_writer_skips_schema_creation_and_rechecks_after_a_change(self):
+        connect, statements = history.waiter.connect, []
+
+        def traced(*args, **kw):
+            db = connect(*args, **kw)
+            db.set_trace_callback(statements.append)
+            return db
+
+        def created(write):
+            statements.clear()
+            write()
+            self.assertTrue(statements)
+            return [sql for sql in statements if sql.lstrip().startswith("CREATE")]
+
+        def rounds(number):
+            made = created(lambda: history.update_run("r1", rounds_used=number))
+            self.assertEqual(history.get("r1")["rounds_used"], number)
+            return made
+
+        with closing(sqlite3.connect(history.path())) as db, \
+                patch.object(history.waiter, "connect", traced):
+            db.execute("VACUUM")      # an empty history, which a read leaves empty
+            history._ensure_migrated()
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master").fetchall(), [])
+            self.assertTrue(created(lambda: history.start_run("r1")))
+            self.assertEqual(db.execute("SELECT since FROM kept").fetchall(), [(0,)])
+            self.assertEqual(rounds(1), [])
+            for number, (change, restored) in enumerate((
+                    ("DROP INDEX running_runs",
+                     "SELECT 1 FROM sqlite_master WHERE name='running_runs'"),
+                    ("DROP TABLE conflicts", "SELECT 1 FROM sqlite_master WHERE name='conflicts'"),
+                    ("ALTER TABLE owner RENAME COLUMN conversation TO other",
+                     "SELECT 1 FROM pragma_table_info('owner') WHERE name='conversation'"),
+                    ("DELETE FROM kept", "SELECT 1 FROM kept")), 2):
+                with self.subTest(change=change):
+                    with db:
+                        db.execute(change)
+                    self.assertIsNone(db.execute(restored).fetchone())
+                    self.assertTrue(rounds(number))
+                    self.assertEqual(db.execute(restored).fetchall(), [(1,)])
+                    self.assertEqual(rounds(number), [])
+
     def test_current_run_reader_never_queues_behind_a_writer_even_after_a_failed_open(self):
         history.start_run("r1", started_at=42)
         connect = history._connect
