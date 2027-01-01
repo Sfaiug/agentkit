@@ -7015,7 +7015,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 def draw(line, empty=False):      # a resize too, whatever `body` was drawn for
                     size, room = terminal.cells(line), terminal.layout_width()
                     lines, spots = drawn(cells, typed=" " * (wide - size) + line, empty=empty)
-                    lines += [text for text in footer() if terminal.cells(text) <= room]
+                    lines += [text for text in footer()[0] if terminal.cells(text) <= room]
                     first, room = matrix_page(lines, spots, here, top, (), keys)
                     terminal.frame("config · subscriptions", lines[first:first + room], keys)
                     return 3 + lit - first, spots[lit][1][0][1] - size * empty
@@ -7121,18 +7121,20 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             return start
         moves += [(spot, key := ("added", subscription(sub)), True, came(key, body[spot]))
                   for spot, sub in enumerate(subs, 1)]
-        add = "  + add a subscription"
-        adding, spots = (
-            tables.offered("Add", [(acts[act], act) for act in choices], width,
-                           choices.index(on) if at and acts else None) if here == tables.OPEN else
-            ([terminal.highlight(add) if at == ("row", "add") else add],
-             {0: (("row", "add"), [(1, width, None)])}))
 
         def footer():
             lines = ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] if subs else []
-            return [*lines, "", *adding]
-        body += footer()
-        places.update({len(body) - len(adding) + line: spot for line, spot in spots.items()})
+            if here == tables.OPEN:
+                adding, spots = tables.offered("Add", [(acts[act], act) for act in choices], width,
+                                               choices.index(on) if at and acts else None)
+            else:
+                add = "  + add a subscription"
+                adding = [terminal.highlight(add) if at == ("row", "add") else add]
+                spots = {0: (("row", "add"), [(1, width, None)])}
+            return [*lines, "", *adding], spots
+        below, spots = footer()
+        body += below
+        places.update({len(body) - len(spots) + line: spot for line, spot in spots.items()})
         keys = terminal.keys(*["+ add"] * (here[0] == "sub"), "esc back", enter="open"
                              if here[0] == "row" else "add" if here == tables.OPEN and acts else
                              "change the " * (priced and on[0] == "price") + act_word(on)
@@ -7141,7 +7143,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # shows, gliding there. When the choices wrap, let the keys take the frame's spare line.
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
-                                              room_keys="" if len(adding) > 1 else None,
+                                              room_keys="" if len(spots) > 1 else None,
                                               clock=clock, moves=moves, wake=hub.fd,
                                               keyed=next((line for line, (_, words) in spots.items()
                                                           for word in words if word[-1] == on), 0),
