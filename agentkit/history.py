@@ -296,7 +296,8 @@ CREATE TABLE IF NOT EXISTS done_checks (
 """
 # As for a run's roles, keep the harness and model id of both checker and orchestrator.
 # The fingerprint compares only the owner's words and plan, whatever the turn saw beside them.
-# What its turns used is theirs, a row each of `seat_usage` (`seat_tokens.checked`).
+# What its turns used is theirs, a row each of `seat_usage` (`seat_tokens.checked`); a table from
+# before that also holds their sum, in four columns only `_seat_tokens` reads.
 # `asks_once` is 1 where what several models found missing from the same ask on counts as one in
 # `gaps`, NULL on a row from before it, which may count it once for each.
 DONE_CHECK_MIGRATIONS = (("checker", "TEXT"), ("checker_harness", "TEXT"), ("checker_model", "TEXT"),
@@ -2172,17 +2173,28 @@ def _receipt_evidence(connection, since, until):
     return turns, reviews
 
 
-def _seat_tokens(connection, role):
-    """The SQL summing what the turns of a done's seat used from its `began` to its `at`: its own, whose
-    `role` is NULL, or each of its final checks', a check that came to nothing included, which are its
-    reviewing (`seat_tokens.checked`).  NULL for an intent begun before the first done naming a seat, as
-    part of its rows may name none, and where the history lacks what it reads."""
-    if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", pair).fetchone()
-               for pair in (("dones", "seat"), ("seat_usage", "role"))):
-        return "NULL"
-    return (f"(SELECT SUM(tokens) FROM seat_usage AS part WHERE part.seat = dones.seat "
-            f"AND part.role IS {role} AND part.at BETWEEN began AND dones.at "
-            "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))")
+def _seat_tokens(connection):
+    """The SQL summing what a done's seat used from its `began` to its `at`: its own turns, and its final
+    checks', a check that came to nothing included (`seat_tokens.checked`).  Each is NULL for an intent
+    begun before the first done naming a seat, as part of its rows may name none, where the history lacks
+    what it reads, and where the total is past SQLite's integers."""
+    dones, usage, checks = ({row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                            for table in ("dones", "seat_usage", "done_checks"))
+    if "seat" not in dones & usage:
+        return "NULL", "NULL"
+    role = "role" if "role" in usage else "NULL"        # without it no check's turn is filed yet
+    within = "part.seat = dones.seat AND part.at BETWEEN began AND dones.at"
+    own, checked = (f"SELECT tokens FROM seat_usage AS part WHERE {within} AND {role} IS {whose}"
+                    for whose in ("NULL", "'reviewer'"))
+    if {"seat", "output"} <= checks:
+        # a check from before its turns were filed has only the sum it kept itself; later ones had both
+        checked += (" UNION ALL SELECT input + cache_write + cache_read + output FROM done_checks AS part "
+                    f"WHERE {within} AND NOT EXISTS (SELECT 1 FROM seat_usage AS turn "
+                    f"WHERE turn.seat = part.seat AND {role} = 'reviewer' "
+                    "AND turn.at BETWEEN part.at - part.seconds AND part.at)")
+    # summed as reals, as integers past SQLite's would fail every receipt in the range
+    return tuple(f"(SELECT NULLIF(CAST(SUM(tokens + 0.0) AS INTEGER), {2**63 - 1}) FROM ({rows}) "
+                 "WHERE began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))" for rows in (own, checked))
 
 
 def delivery_receipts(since, until):
@@ -2200,7 +2212,7 @@ def delivery_receipts(since, until):
     try:
         with contextlib.closing(_connect(readonly=True)) as connection:
             connection.execute("BEGIN")
-            orchestrator, checker = (_seat_tokens(connection, role) for role in ("NULL", "'reviewer'"))
+            orchestrator, checker = _seat_tokens(connection)
             rows = connection.execute(
                 f"SELECT conversation, began, at, {orchestrator}, {checker} FROM dones "
                 "WHERE at BETWEEN ? AND ? ORDER BY at",
