@@ -1206,6 +1206,31 @@ def check_passed(run_id, kind, tree, command=None):
     return bool(row and row[0] == 0 and row[1] is not None and not row[2])
 
 
+def red_only_there(checked, cmds, place):
+    """The exit of the last go of the whole list `cmds` on the helper `place` in this run, round
+    and kind, where it was red and the next rows are the list green here on its tree, each command
+    once and in order; None for anything else, a command that took a re-run here included."""
+    run_dir, round_no, kind, *_ = checked
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            # Only a helper's go of a list has a split_id: a list of one command reads as its
+            # local row does.
+            rows = db.execute(
+                "SELECT command, tree, place, exit, finished_at IS NOT NULL, split_id IS NOT NULL, narrow "
+                "FROM checks INDEXED BY checks_run_id WHERE run_id=?1 AND round=?2 AND kind=?3 "
+                "AND rowid>=(SELECT MAX(rowid) FROM checks INDEXED BY checks_run_id WHERE run_id=?1 "
+                "AND round=?2 AND kind=?3 AND command=?4 AND place=?5 AND split_id IS NOT NULL) "
+                "ORDER BY rowid LIMIT ?6",
+                (Path(run_dir).name, round_no, kind, "\n".join(cmds), place, len(cmds) + 1)).fetchall()
+    except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
+        return None
+    if not rows:
+        return None
+    (_, tree, _, code, *_), *here = rows
+    return code if code and here == [
+        (cmd, tree, socket.gethostname(), 0, 1, 0, 0) for cmd in cmds] else None
+
+
 def test_reds(checked, confirmed, flaky, known=()):
     """Keep a suite's named outcomes with its check's identity; a run with no row keeps none,
     and a check none of `known`, the target's own red it let fail (`land.red_part`).  A landing's
