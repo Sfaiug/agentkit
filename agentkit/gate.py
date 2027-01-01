@@ -4498,8 +4498,6 @@ def _without_failed_reports(reports, failed):
     """Drop PASS timings contradicted by tests the same invocation named in AK_FAILED."""
     if not reports or not failed:
         return reports
-    if None in failed:    # A lost helper could have contradicted any label in this split.
-        return {}
     bad = list(dict.fromkeys(_norm_test_label(test) for test in failed))
     return {label: seconds for label, seconds in reports.items()
             if not (_in_tests(norm := _norm_test_label(label), bad)
@@ -4675,8 +4673,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     passed what its tree holds (`passes_what_it_holds`), and none otherwise; `lacked`, a list,
     those of `only` it named as not there and not as run, however it ended; `seen`, `missing` and
     `failures`, lists, all tests it named as run (`AK_RAN`), those it named as not there and not
-    as run, and those it named as failed (`AK_FAILED`), whatever its exit. A split collects
-    failures across its shared log, including None for a lost list. `replayed`, a list on
+    as run, and those it named as failed (`AK_FAILED`), whatever its exit. For a split,
+    `failures` collects only labels to exclude from its shared timing log. `replayed`, a list on
     the goes after an interrupted first go (`run_done_when`), what those before named as run or
     showed ran failing (`_shown_run`), and empty on each go of a `night`: a test it names as not
     there that it or they named so, or a part of one so named, was there, and a failure it does not
@@ -5142,9 +5140,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 and not reported and type(code) is int and code != 0
                                 and not _attempt_unclear(code, killed, tests, only, ran)[1]):
                             ended["early_failures"] = list(tests)
+                    rejected = failed if raw_code == 0 and not killed else ()
+                    if failures is not None and there and code in helper.GONE:
+                        # A lost piece can only disqualify times it printed itself.
+                        rejected = suite_times.reported(piece)
                     with writing:   # its siblings' threads add theirs
-                        if failures is not None and not (there and code == helper.FULL):
-                            failures.extend(failed if failed is not None else [None])
+                        if failures is not None and rejected:
+                            failures.extend(rejected)
                         if only and requested is not None:
                             requested.update(only)
                         if used is not None and not there:

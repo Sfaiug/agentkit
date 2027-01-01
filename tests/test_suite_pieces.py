@@ -1518,6 +1518,18 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": 15})
                 (self.root / "once").unlink()
 
+    def test_a_split_piece_that_exits_nonzero_keeps_its_clean_retry_time(self):
+        (self.root / "test_tax.py").touch()
+        cmd = ('[ "$AK_SHARD" != 2/2 ] || exit 0; '
+               'if [ -n "$AK_ONLY" ]; then cp "$AK_ONLY" "$AK_RAN"; '
+               'elif [ ! -e once ]; then touch once; echo test_tax.py >"$AK_FAILED"; exit 1; '
+               'else echo "PASS  test_tax.py (150s)"; fi')
+        timings = {}
+        ok, text = self.check([cmd], timings=timings)
+        self.assertTrue(ok, text)
+        self.assertEqual(timings[cmd], ({"test_tax.py": 150}, 2))
+        self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": 150})
+
     def test_whole_local_command_skips_only_contradicted_pass_timings(self):
         literal = "test_\ufffd.py"
         raw = b"test_\xff.py".decode(errors="surrogateescape")

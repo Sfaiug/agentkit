@@ -33,7 +33,8 @@ from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from test_capacity_reserve_before_slots import descriptors
 from agentkit import (config, delivery_latency, gate, gitcall, helper, history, land, machine_turn,
-                      machines, piece_activity, record, verification_delta, verification_worker, worker)
+                      machines, piece_activity, record, suite_times, verification_delta,
+                      verification_worker, worker)
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
 NEW = f"ak-helper:new-{os.getuid()}-{os.getgid()}"    # the Mac's name for ak's ak-helper:new
@@ -290,7 +291,10 @@ class SuiteHelper(unittest.TestCase):
         run_dir = config.RUNS / "acme"
         run_dir.mkdir()
         history.start_run(run_dir.name, repo=self.repo)
+        for test in ("t_tax", "t_price"):
+            (self.repo / test).touch()
         passes = ('if [ "$AK_SHARD" = 1/6 ] && [ -z "$AK_FAILED" ]; then echo "PASS  t_tax (3s)"; fi; '
+                  'if [ "$AK_SHARD" = 2/6 ]; then echo "PASS  t_price (150s)"; fi; '
                   '[ -z "$AK_ONLY" ] || cp "$AK_ONLY" "$AK_RAN"')
         fails = passes + '; [ -z "$AK_FAILED" ] || echo t_tax >"$AK_FAILED"'
         named = (b"t_tax", b"t_tax", b"", b"")
@@ -315,7 +319,8 @@ class SuiteHelper(unittest.TestCase):
                         checked=(run_dir, name, "landing", "a" * 40))
                 self.assertEqual((ok, flaky), (suite == passes, flakes), text)
                 self.assertCountEqual(raw, [[0]] * 5 + [[0] * len(rows)])
-                self.assertEqual(timings, {suite: ({}, 6)} if ok else {})
+                self.assertEqual(timings, {suite: ({"t_price": 150}, 6)} if ok else {})
+                self.assertEqual(suite_times.read(suite_times.handed(self.repo)), {"t_price": 150})
                 self.assertCountEqual(asked, [f"{index}/6" for index in range(1, 7)])
                 self.assertEqual(separate.call_count, 4 if report is None else 0)
                 with closing(history._connect(readonly=True)) as db:
