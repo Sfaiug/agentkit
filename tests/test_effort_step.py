@@ -1,11 +1,12 @@
-"""An effort step is drawn at once, and MiMo's two efforts reach OpenCode.
+"""An effort step or list is drawn at once, and MiMo's two efforts reach OpenCode.
 
 The step: `menu.show_config` runs in a child process on a pty of its own, through
 tests/test_config_matrix.py's Screen, in a temporary HOME whose config.toml is the shipped
 default.  Claude's adapter is a fake in a directory of its own ($AGENTKIT_ADAPTER_DIR) whose
 `models` sleeps five seconds before it lists Opus at `low high` alone: every step taken while it
 sleeps must be on the screen before it answers, off the catalog in hand, and the one after it
-answers steps along its listing.  No step is timed against the clock: host load at landing
+answers steps along its listing.  A list of efforts opens so too, and then offers that listing.
+No step is timed against the clock: host load at landing
 would break it (AGENTS.md), and a step drawn while the listing still sleeps is the proof.
 
 The run: adapters/opencode.sh with a stub `opencode` first on PATH that records its argv and the
@@ -24,7 +25,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_config_matrix import DOWN, REPO, RIGHT, SPACE, Screen, on_effort
+from test_config_matrix import DOWN, ENTER, ESC, REPO, RIGHT, SPACE, Screen, on_effort
 from agentkit import config, terminal
 
 CHILD = r"""
@@ -67,7 +68,8 @@ def drawn(screen, keys, shown):
 
 
 class EffortStep(unittest.TestCase):
-    def test_a_step_is_drawn_while_the_listing_sleeps_and_the_next_reads_it(self):
+    def slow(self):
+        """`c` on Opus's effort, over Claude's adapter, and that adapter's directory."""
         adapters = Path(tempfile.mkdtemp(prefix="effort-step-"))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(adapters)])
         (adapters / "claude.sh").write_text(SLOW)
@@ -76,6 +78,25 @@ class EffortStep(unittest.TestCase):
             screen = Screen(self, child=CHILD)
         screen.frame()
         screen.press(DOWN + RIGHT, lambda lines: on_effort(lines, "opus"))   # opus's effort
+        return screen, adapters
+
+    def test_a_list_opens_while_the_listing_sleeps_and_then_offers_what_it_lists(self):
+        screen, adapters = self.slow()
+        box = lambda lines: [line.split("│")[1].strip() for line in lines if line.count("│") == 2]
+        shows = lambda *rows: screen.frame(lambda lines: box(lines) == [*rows])
+        os.write(screen.master, ENTER)          # the manifest's table while the listing sleeps
+        shows("□ low", "□ medium", "□ high", "■ xhigh", "□ max")
+        os.write(screen.master, DOWN + SPACE)
+        shows("□ low", "□ medium", "□ high", "■ xhigh", "■ max")
+        self.assertFalse((adapters / "answered").exists(), "the listing is still asleep")
+        # once it answers, the open list offers it, and what is ticked beside it
+        shows("□ low", "□ high", "■ xhigh", "■ max")
+        self.assertTrue((adapters / "answered").exists())
+        screen.through(ESC)
+        screen.leave()
+
+    def test_a_step_is_drawn_while_the_listing_sleeps_and_the_next_reads_it(self):
+        screen, adapters = self.slow()
         # the manifest's table while the listing sleeps: xhigh, max, then round to low
         drawn(screen, SPACE, "■ max")
         self.assertFalse((adapters / "answered").exists(), "the listing is still asleep")

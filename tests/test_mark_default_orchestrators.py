@@ -59,14 +59,15 @@ class MarkDefaultOrchestrators(unittest.TestCase):
         lines = reopened.frame()
         self.assertEqual((mark(lines, "fable"), mark(lines, "opus"), effort(lines, "opus")),
                          ("■", "■", "high"))
-        # A session made after a second tick shows one ●, moves it, and draws its stepped effort.
+        # A session made after a second tick shows one ●, moves it, and draws its picked effort.
         seat_page = Screen(self, text=saved_text)
         on = lambda ls: [n for n in ("fable", "opus", "astra") if mark(ls, n) == "●"]
         self.assertEqual(on(seat_page.frame()), ["opus"])
         self.assertEqual(on(seat_page.press(SPACE, lambda ls: mark(ls, "fable") == "●")), ["fable"])
         self.assertEqual(on(seat_page.press(DOWN + SPACE, lambda ls: mark(ls, "opus") == "●")),
                          ["opus"])
-        seat_page.press(RIGHT + SPACE, lambda ls: effort(ls, "opus") == "xhigh")
+        seat_page.press(RIGHT + SPACE + DOWN + SPACE + ESC, lambda ls: (
+            effort(ls, "opus") == "xhigh" and "│" not in "".join(ls)))
         self.assertEqual(on(seat_page.press(DOWN + SPACE, lambda ls: mark(ls, "astra") == "●")),
                          ["astra"])
         seat_page.leave()

@@ -118,7 +118,7 @@ CATALOG_TTL = 60               # seconds a login's listing is reused before it i
 CATALOG_WAIT = 15              # seconds catalog() waits on a listing before the one it holds
 CATALOG_NOW = 0.05             # seconds catalog_now waits on one before the one it holds
 # What a change may spend, each a top-level key of config.toml (`policy`): ak's default, the
-# floor, what the number means and what 0, off, does.
+# floor and what the number means.
 # Owner, 21 Oct 2026: larger first reviews merged less often and broke landing more often,
 # with no saving in tokens per merged line (14-21 Oct); seats failed all rounds about twice
 # as often as workers from the handoff size up, with mostly unrelated context (14 days).
@@ -150,17 +150,13 @@ CATALOG_NOW = 0.05             # seconds catalog_now waits on one before the one
 # At four it would save 5% and no time.  Tasks of 200-299 lines merge most lines per token.
 POLICY = {
     "review_rounds": (3, 0, "the review rounds a change has before it goes back to its orchestrator "
-                      "to split or re-scope",
-                      "Off: no reviewer, so a change lands when its checks pass."),
-    "executor_lines": (300, 0, "the most added lines a first review reads",
-                       "Off: executors build nothing."),
-    "orchestrator_lines": (50, 0, "the most added lines an orchestrator builds",
-                           "Off: orchestrators build nothing themselves."),
+                      "to split or re-scope"),
+    "executor_lines": (300, 0, "the most added lines a first review reads"),
+    "orchestrator_lines": (50, 0, "the most added lines an orchestrator builds"),
     "extra_rounds": (2, 0, "the further review rounds a change has while its last review left "
-                     "two or fewer blocking findings",
-                     "Off: a change has no further round, however few findings are left."),
+                     "two or fewer blocking findings"),
     "rescope_findings": (6, 0, "the blocking findings in one review that send a change back to "
-                         "be split or re-scoped", "Off: no stop for rescoping."),
+                         "be split or re-scoped"),
 }
 POLICY_RENAMES = {"rounds": "review_rounds", "review_lines": "executor_lines",
                   "seat_lines": "orchestrator_lines"}
@@ -667,7 +663,7 @@ def _policy_in(path, data):
         if old in data:
             raise Error(f"{path}: use {new} instead of {old}")
     numbers = {}
-    for key, (default, floor, meaning, _) in POLICY.items():
+    for key, (default, floor, meaning) in POLICY.items():
         value = numbers[key] = data.get(key, default)
         unlimited = ' or "no limit"' if key.endswith("_lines") and isinstance(value, str) else ""
         if unlimited and value == "no limit":
@@ -1400,7 +1396,7 @@ def catalog_now(harness, cfg=None):
     within CATALOG_NOW seconds, as a cached one does, or before it has.
 
     A listing asks the harness itself and can take half a minute, so it goes on in the
-    background and the next key reads it.  Only a step on the `c` screen reads this way;
+    background and the next key reads it.  Only an effort pressed on `c` reads this way;
     `ak doctor`, a model id's step and `Models` wait for catalog() as before.
     """
     return _asking(harness, cfg, CATALOG_NOW)
@@ -4044,8 +4040,8 @@ def remote_control(cfg):
 def continue_safety_pause(cfg):
     """`continue_safety_pause`, false unless written true (_switch): whether ak answers a seat a
     provider's safety check paused by declining its offer to switch models and telling the seat
-    to continue, or leaves it waiting for its owner.  `c` flips it.  The owner, 21 Dec 2026: "I
-    actually wanted to be off for now"."""
+    to continue, or leaves it waiting for its owner.  `settings_page` sets it.  The owner, 21 Dec
+    2026: "I actually wanted to be off for now"."""
     return _switch(cfg, "continue_safety_pause", False)
 
 

@@ -1054,7 +1054,7 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         self.assertIn("not locally available", saved["merge_note"])
         self.assertEqual(gitcall.git(single, "rev-parse", "--verify", "--quiet",
                                      f"{advanced_tip}^{{commit}}", check=False,
-                                     env=delivery._LOCAL_OBJECT_ENV), "")
+                                     env=gitcall.LOCAL_OBJECTS), "")
 
         # Delete release on origin while single still keeps its stale tracking ref.
         run.git(self.remote, "update-ref", "-d", "refs/heads/release")

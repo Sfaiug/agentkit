@@ -143,7 +143,7 @@ class LastEffort(Sessions):
 
 class SeatsOrchestrator(unittest.TestCase):
     def test_the_effort_of_the_one_a_seat_runs_stays_and_says_so(self):
-        """Its page opens no list there: the rule holds for whatever calls it."""
+        """Its page picks one there (pick_effort): the rule holds for whatever calls it."""
         cfg, seat = _cfg(), {"orchestrator": "acme", "workers": ["acme"]}
         with patch.object(menu, "effort_levels", return_value=["low", "medium"]), \
                 patch.object(menu, "roles_saved", side_effect=AssertionError("saved")):

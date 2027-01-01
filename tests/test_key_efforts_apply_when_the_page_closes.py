@@ -1,4 +1,4 @@
-"""A seat's models page holds each effort stepped on it, with where it began, and applies what it
+"""A seat's models page holds each effort changed on it, with where it began, and applies what it
 holds once, as it closes or before a model is picked on it: the owner (17 Nov 2026), "see the
 closing of the hover menu as kind of like 'apply'".  It holds no mark: one made is in the seat's
 record before the page closes, and the close applies nothing of it.  Black-box: `AK_BIN`, as the
@@ -83,9 +83,11 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         return self.seat.lines()
 
     def step(self, role, *words):
-        """Space on Opus's `role` effort, the keys on it, `words` drawn there in turn."""
+        """Space on Opus's `role` effort, the keys on it, `words` drawn there in turn: the next, up
+        and round, or the orchestrator's list, where each is picked."""
         for word in words:
-            self.term.keys("Space")
+            pick, word = word if isinstance(word, tuple) else (word, word)      # drawn another
+            self.term.tick(pick) if role == "effort" else self.term.keys("Space")
             self.term.wait(lambda screen: drawn(screen)[role] == word)
 
     def picked_and_back(self, role):
@@ -148,7 +150,7 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
                 self.step(role, "max")
                 self.saved(role, "medium")
                 # up and round to xhigh, where it began: the record's own, medium, again
-                self.step(role, "low", "medium", "high", "medium")
+                self.step(role, "low", "medium", "high", ("xhigh", "medium"))
                 self.closed()
                 self.assertEqual(self.says(role), "medium")
                 self.assertEqual(self.typed(), [])
