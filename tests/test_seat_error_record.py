@@ -10,7 +10,7 @@ model, meter, pane or process is reached.
 """
 
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -281,6 +281,44 @@ class SeatErrorRecord(unittest.TestCase):
         name = self.record("codex", failed("codex", *CASES[4][1:4]), "❯")
         self.assertTrue(self.health(name)["status"].startswith("waiting until "))
         self.assertEqual(self.typed, [])
+
+    def test_a_later_turn_on_record_ends_what_ak_gave_up_on(self, shaped=watch.notify.shaped):
+        """Whether a look or only a reader comes first, and whether that turn ends well or on the same error."""
+        def turn(number, ended):
+            at = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
+            with path.open("a") as out:
+                for entry in (started(f"turn-{number}"), ended):
+                    out.write(json.dumps({**entry, "timestamp": at}) + "\n")
+
+        def look(after):
+            self.now += after
+            watch.health(self.cfg, state, False, self.lines.append)
+            return word()
+
+        def word():
+            return watch.session_state(name)["word"]
+
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.enterContext(patch.object(watch, "sync_title"))
+        self.enterContext(patch.object(usage, "collect", return_value={
+            "openai": {"provider": "openai", "meters": [], "resets": 0}}))
+        state = watch.load_state()
+        for kind, _, text, _ in (case[1:] for case in CASES if case[0] == "codex" and case[4] in ("limited", "outage")):
+            with self.subTest(text=text):
+                name = self.record("codex", failed("codex", kind, None, text), "› Ask Codex\n  Astra high · /acme")
+                path, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
+                config.record_hook_fact(name, {"event": "UserPromptSubmit", "at": self.now})
+                refused = completed("turn", error={"message": text, "codex_error_info": kind})
+                self.assertEqual([look(0), look(watch.GIVE_UP)], ["working", "needs you"])
+                self.now += 60
+                turn(2, refused)
+                self.assertEqual([word(), look(0)], ["working", "working"])
+                self.assertIsNone(watch.notify.last(name))
+                self.assertEqual([look(watch.GIVE_UP - 60), look(60)], ["working", "needs you"])
+                self.now += 60
+                turn(3, completed("turn-3", "Done."))
+                config.record_hook_fact(name, {"event": "Stop", "at": self.now})
+                self.assertEqual([look(0), watch.notify.last(name)], ["idle", None])
 
     def test_a_safety_checks_refusal_is_told_by_its_kind_whatever_it_says(self):
         for said in (*(text for *_, text, _ in CASES), "", None):

@@ -150,7 +150,7 @@ class Health(seats.SeatErrorRecord):
             self.hook()
             self.assertEqual([self.row(0), self.row(watch.GIVE_UP), self.row(60)], ["working", "needs you", "needs you"])
             self.assertIn("for an hour", watch.notify.last(self.name)["text"])
-            with patch.object(watch, "recorded_error", return_value=None):      # unread once, it asks on
+            with patch.object(watch, "recorded_error_at", return_value=(None, None)):     # unread once, it asks on
                 self.assertEqual(watch.session_state(self.name)["word"], "needs you")
             self.records(seats.started("turn-2"))       # its goal's, which runs no hook as it begins
             self.assertEqual(self.row(60), "working")
