@@ -118,6 +118,18 @@ class ApplyDraftGrid(Sessions):
         self.term.wait("updated")
         self.assertEqual(self.roles()["acme-api"]["role_choices"], {"executor": {"fable": ["xhigh"]}})
 
+    def test_an_effort_some_sessions_keep_is_off_where_the_draft_runs_at_one(self):
+        self.up(SEATS)                                  # acme-docs builds with astra at low
+        self.asked()
+        self.click("6 Astra ", "−")
+        self.term.wait("■ builds")
+        self.term.keys("w")
+        self.term.wait("[▒]high")
+        self.click("■ builds", "■")                     # its builds left as they are
+        self.term.wait("□ builds")
+        self.click("6 Astra ", "high")
+        self.assertIn("│ ○ low ", self.term.wait("●]high"))
+
     def test_hand_ticked_role_keeps_guess_replaceable_and_edited_draft_freezes_efforts(self):
         self.up(SEATS)
         self.asked()
