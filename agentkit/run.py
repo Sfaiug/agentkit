@@ -103,6 +103,7 @@ def _pr_env(fn):
 def load_repo_env(repo, log=None, *, exclude=gitcall.CHECKOUT_ENV):
     # Workers and done-when commands inherit the project's test secrets via config.seatless_env().
     env = _run_repo_env(repo, exclude=exclude) if repo else {}
+    env.pop(gitcall.PROJECT_ADDOPTS, None)
     gitcall.set_addopts(os.environ, env)
     if env:
         if hasattr(_RUN_CONTEXT, "pr_git"):
