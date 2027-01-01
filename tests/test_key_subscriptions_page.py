@@ -18,7 +18,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.measured import measured_menu
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-PAGE_KEYS = "  ↑↓←→ move   ⏎ {}   esc back"     # Enter's word: the lit act's, or `open`
+PAGE_KEYS = "  ↑↓←→ move   ⏎ {}   + add   esc back"     # Enter's word: the lit act's
 PRICE = PAGE_KEYS.format("change the price")    # a row whose plan is known opens lit on it
 PAGE, ADD = "agentkit · config · subscriptions", "agentkit · config · add a subscription"
 
@@ -104,12 +104,7 @@ class SubscriptionsPage(unittest.TestCase):
         for account, owner in (("default", "owner"), ("two", "two"), (None, "new")):
             self.fakes["claude"].answer("login-end", json.dumps({"email": f"{owner}@acme.test"}),
                                         account=account)
-        self.term.keys("Down", "Down", "Down")
-        self.term.wait(PAGE_KEYS.format("open"))           # on `+ add a subscription`
-        self.term.keys("Enter")
-        offered = self.term.wait(lambda screen: title(screen) == ADD and "Claude III" in screen)
-        rows = [line[2:] for line in lines(offered)[2:] if line[:2] in ("  ", "› ")]  # no heading
-        self.term.keys(*["Down"] * rows.index("Claude III"), "Enter")
+        self.term.add("Claude")
         added = self.term.wait(lambda screen: title(screen) == PAGE and "› Claude III" in screen)
         self.assertIn("  new@acme.test", body(added))
 

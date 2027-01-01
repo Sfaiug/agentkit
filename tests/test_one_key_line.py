@@ -68,7 +68,7 @@ class OneKeyLine(unittest.TestCase):
                           "an effort": NEW_KEYS.replace(marks, "␣ step   ⏎ efforts"),
                           # Enter's word there is its lit act's: none, no login of it ending
                           # nor reset in hand
-                          "Subscriptions' page": "  ↑↓←→ move   esc back"})
+                          "Subscriptions' page": "  ↑↓←→ move   + add   esc back"})
         screen.press(ESC, lambda lines: lines[0].rstrip().endswith("config")
                      or "config " in lines[0])
         screen.leave()

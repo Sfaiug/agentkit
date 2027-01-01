@@ -70,6 +70,8 @@ Screens read single keys.
   either presses main's options. What asks has the highlight.
 - **Lists:** a press on what holds several choices drops their list open there, over the rows
   below (`drop_list`).
+- **Adding:** `+` on Subscriptions turns its last line into what can be added, as a lit row's
+  words: `Add   Claude   ChatGPT` (`table.offered`); Esc or another row turns it back.
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** open that seat.

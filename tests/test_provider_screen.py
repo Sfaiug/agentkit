@@ -151,7 +151,7 @@ def open_row(screen, name):
         # Enter's word is the lit act's, or `open`; none where nothing is lit, a login far from
         # its end offering no `log in again`
         if named(lines) == name:
-            screen.case.assertRegex(lines[-1], r"^  ↑↓←→ move   (⏎ [a-z ]+   )?esc back$")
+            screen.case.assertRegex(lines[-1], "^  ↑↓←→ move   (⏎ [a-z ]+   )?(. add   )?esc back$")
             return lines
         lines = screen.through(key)
     screen.case.fail(f"no row of {name}: {lines}")

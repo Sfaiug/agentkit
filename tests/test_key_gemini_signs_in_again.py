@@ -56,7 +56,7 @@ class GeminiSignsInAgain(unittest.TestCase):
                   and soon.format("default") in lines(screen))
         term.keys("Down")
         term.wait(lambda screen: "› Gemini II " in screen and {
-            soon.format("two"), "  ↑↓←→ move   ⏎ sign in   esc back"} <= set(lines(screen)))
+            soon.format("two"), "  ↑↓←→ move   ⏎ sign in   + add   esc back"} <= set(lines(screen)))
         term.keys("Enter")
         term.wait(lambda screen: PAGE in screen and fakes["antigravity"].calls("login"))
         [call] = fakes["antigravity"].calls("login")
