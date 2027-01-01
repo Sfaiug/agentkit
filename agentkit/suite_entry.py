@@ -75,7 +75,8 @@ NODE_TEST = shlex.join(["npm", "test", "--", "--test-reporter=data:text/javascri
 # reports count as in pytest's own Session, and pytest_sessionfinish gets the original status.
 # A project hook can exit before a hook of ours runs; the plugin manager's monitor still hears it.
 # The shell sees only a status's low byte, so 256, a raw os.system() failure, would read as 0.
-CONFIGURED_PYTEST = """python3 -B -E -P -c $'import os, sys
+# A host's PYTEST_ADDOPTS can silently deselect tests. Keep the project's own addopts.
+CONFIGURED_PYTEST = """PYTEST_ADDOPTS= python3 -B -E -P -c $'import os, sys
 
 class Results:
     passed = failed = stopped = False
@@ -120,7 +121,7 @@ sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
 
 # Without local settings pytest searches parent directories, where even a home
 # pytest.ini can deselect failing tests. Keep discovery inside the checkout.
-PYTEST = ("PYTEST_ADDOPTS= PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTEST
+PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTEST
           + " -c /dev/null --rootdir=. --confcutdir=.")
 
 UNITTEST = "python3 -B -E -P -c 'exec(" + json.dumps("""import os, sys, unittest
