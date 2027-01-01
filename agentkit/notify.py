@@ -488,7 +488,7 @@ def answered(session, at, typed=None, replies=None, asked=()):
 
     The hook owns this fact. Keep it on the notice so a later line of ak's own or a rename
     cannot reopen it. The background look checks the pane and waits for this lock; card
-    delivery stays with the tick. Watcher alerts end through their own recovery rules.
+    delivery stays with the tick. Watcher alerts end by their own recovery rules, or as `typed` past (`watch.typed_past`).
     With no question notice standing, the needs you only the screen said -- a dialog, a
     waiting prompt -- is what was answered, and its card keeps the answer.  An answered
     question lets go of the stall latch it held (`watch.forget`): opening the seat kept it.
@@ -512,6 +512,9 @@ def answered(session, at, typed=None, replies=None, asked=()):
         if replies is None and typed is not None and not previous and not typed > (asked_at(session) or math.inf):
             return
         if previous and previous.get("watcher") is True:
+            if (replies is None and typed and watch.typed_past(previous) and typed > previous["time"]
+                    and watch.seat_write(session, stall_over=typed)):    # what ak gave up on before (`watch.standing`)
+                clear(session, notice=previous["text"])
             return
         notice_ids = set()
 
@@ -629,11 +632,11 @@ def said(notice, question):
 
 
 def asked_at(session):
-    """When the newest standing question was said, or an unanswered screen alone began asking."""
+    """When the newest standing question, or the alert of an error, was said, or an unanswered screen alone began asking."""
     from . import watch
     notice = last(session)
     if notice:
-        return (spoken_at(notice) if watch.owner_question(notice)
+        return (spoken_at(notice) if (watch.owner_question(notice) or watch.typed_past(notice))
                 and isinstance(notice.get("time"), (int, float)) else None)
     card = _card_read(session)
     return (card["since"] if card.get("word") == "needs you" and not _queue_settled(card)
