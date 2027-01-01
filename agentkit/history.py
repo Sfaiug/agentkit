@@ -298,8 +298,8 @@ CREATE TABLE IF NOT EXISTS done_checks (
 # The fingerprint compares only the owner's words and plan, whatever the turn saw beside them.
 # The counts are the checking turn's, its models summed, NULL where it reported none ak can read.
 # `seat` comes after them, so a table that has it has them.
-# `asks_once` is 1 where `gaps` counts a line of the asks once however many models found it missing,
-# NULL on a row from before it, which may count it once for each.
+# `asks_once` is 1 where what several models found missing from the same ask on counts as one in
+# `gaps`, NULL on a row from before it, which may count it once for each.
 DONE_CHECK_MIGRATIONS = (("checker", "TEXT"), ("checker_harness", "TEXT"), ("checker_model", "TEXT"),
                          ("seconds", "REAL"), ("fingerprint", "TEXT"),
                          ("orchestrator_harness", "TEXT"), ("orchestrator_model", "TEXT"),
@@ -2081,8 +2081,8 @@ def done_check(session, at, gaps, *, checker, seconds, fingerprint, seat, asks_o
     """A done check of seat `session` that ended `at`, finding `gaps` of its owner's asks not in
     the work, under the orchestrator and effort the record it leads to names then: read before
     the write waits for the history, so a switch meanwhile goes to the next check.  `seat` is
-    the `seat_key` of the record it checked, `asks_once` whether `gaps` counts an ask once
-    however many models found it."""
+    the `seat_key` of the record it checked, `asks_once` whether what several models found
+    missing from the same ask on counts as one of them."""
     try:
         record = config.resolved_record(session) or {}
     except config.Error:

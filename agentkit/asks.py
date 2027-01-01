@@ -241,11 +241,9 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
     "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, is
     one on each line its turn said goes with it too (`also`), gets a line of its own where it stood on
     none, and a line nobody came to an answer on stays as `before`, the check before, left it.
-    Each of `found` is told whether `before` left its own line open, or one made for a gap that stood
-    on none (`again`), and its `first`, the same for gaps that are one: those on one line, and those on
-    two where each turn with a gap on either said the other goes with it, as two causes can break one
-    more line.  It sorts by the first line that goes with them, then the first they stand on."""
-    lines, on, was, agreed = [*lines], {}, before or {"held": {}, "gaps": {}}, {}
+    Each of `found` is told the `first` of its lines, whichever its turn named it on, and whether
+    `before` left its own line open, or one made for a gap that stood on none (`again`)."""
+    lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
     for row in found:
         n = row["line"]
         if row["path"] != FILE:
@@ -259,19 +257,11 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
                 lines.append(line)
             n = lines.index(line) + 1
         numbers = dict.fromkeys((n, *row.get("also", ())))
-        row["first"] = n
-        agreed[n] = agreed.get(n, numbers.keys()) & numbers.keys()
+        row["first"] = min(numbers)
         # An empty list in `gaps` is an unchecked or dropped line, not a gap the check before named.
         row["again"] = any(was["gaps"].get(lines[m - 1]) for m in numbers if m == n or _mended(lines[m - 1], owner))
         for m in numbers:
             on.setdefault(m, []).append([row["what"], row["why"], commits])
-    one = {}
-    for n, numbers in agreed.items():
-        both = set().union(*(one.get(m, {m}) for m in numbers if n in agreed.get(m, ())))
-        one.update(dict.fromkeys(both, both))
-    for row in found:
-        both = one[row["first"]]
-        row["first"] = min(min(agreed[n]) for n in both), min(both)
     held, gaps = {}, {}
     where = ", ".join(f"{Path(project).name} {commit.split()[0]}" for project, commit in dict(fetched).items())
     for n, line in enumerate(lines, 1):
