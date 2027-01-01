@@ -526,26 +526,31 @@ sys.exit(item.get("rc", 0))
         d.mkdir()
         env = {**gitcall.project_env(d), **gitcall.STAMP}
         gitcall.git(d, "init", "-q", "-b", "ak/test", env=env)
-        gitcall.git(d, "commit", "--allow-empty", "-m", "reviewed", env=env)
+        (d / "AGENTS.md").write_text("---\ntests: none\nhealth: none\n---\n")
+        gitcall.git(d, "add", "AGENTS.md", env=env)
+        gitcall.git(d, "commit", "-m", "reviewed", env=env)
+        gitcall.git(d, "update-ref", "refs/remotes/origin/main", "HEAD", env=env)
+        gitcall.git(d, "symbolic-ref", config.RULES_REF, "refs/remotes/origin/main", env=env)
+        identity = gitcall.commit_identity(d)
+        head = identity["head_sha"]
         (d / "task.md").write_text("---\nrepo: none\n---\n# Test\n\n## Done when\n```bash\ntrue\n```\n")
         state = {**reviewed(), "run_id": "passed", "title": "Test", "state": "pass", "verdict": "PASS",
                  "base": "origin/dev", "target": "release/v4", "base_sha": SHA,
                  "worktree": str(d), "rounds": 1, "round_summaries": [], "findings": "",
                  "executor": "opus", "reviewer": "astra", "branch": "ak/test", "pr": URL,
-                 "delivery_sha": SHA, "merge_method": "squash", "merged": False}
+                 "delivery_sha": head, "merge_method": "squash", "merged": False}
+        state["review"].update(identity)
         run_record.save_state(d, state)
         view = self.stack.enter_context(patch.object(run, "pr_view", return_value={
-            "headRefOid": SHA, "baseRefName": "release/v4", "state": "OPEN"}))
+            "headRefOid": head, "baseRefName": "release/v4", "state": "OPEN"}))
         self.rules([])
-        key = f"pr merge {URL} --squash --match-head-commit {SHA}"
+        key = f"pr merge {URL} --squash --match-head-commit {head}"
         self.reply(key, rc=1, text="approvals missing")
         self.reply(f"pr view {URL} --json mergeStateStatus -q .mergeStateStatus", text="BLOCKED")
         with patch.object(run.worker, "call", side_effect=AssertionError("worker")), patch.object(
                 run, "integrate", return_value=True), patch.object(
                 run, "push", side_effect=AssertionError("push")), patch.object(run, "announce"), patch.object(
-                run, "git", return_value=SHA), patch.object(gitcall, "git", return_value=SHA), \
-                patch.object(gitcall, "commit_identity", return_value=dict(head_sha=SHA, tree_sha=SHA)), \
-                patch.object(transitions, "origin_branch_sha", return_value=SHA), \
+                transitions, "origin_branch_sha", return_value=SHA), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(run.main(["merge", "passed"]), 1)
             lines = (d / "result.md").read_text().splitlines()

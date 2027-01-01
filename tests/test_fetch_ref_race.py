@@ -103,12 +103,15 @@ class FetchRefRace(unittest.TestCase):
         run.git(self.root, "clone", str(remote), str(wt))
         run.git(wt, "config", "user.name", "fixture")
         run.git(wt, "config", "user.email", "fixture@localhost")
+        (wt / "AGENTS.md").write_text("---\ntests: none\nhealth: none\n---\n")
+        run.git(wt, "add", "AGENTS.md")
         for name in ("base.txt", "api.txt"):
             (wt / name).write_text(f"{name}\n")
             run.git(wt, "add", name)
             run.git(wt, "commit", "-m", name)
             if name == "base.txt":
                 run.git(wt, "push", "origin", "main")
+                run.git(wt, "symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
                 run.git(wt, "checkout", "-b", "ak/fix-api")
         run_dir = config.RUNS / "fix-api"
         run_dir.mkdir(parents=True)

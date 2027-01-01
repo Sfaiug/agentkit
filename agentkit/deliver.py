@@ -645,10 +645,21 @@ def _missing_health(lp, tip):
         return None
     env = {**gitcall.project_env(lp.wt), **_LOCAL_OBJECT_ENV, "GIT_NO_REPLACE_OBJECTS": "1"}
     rules = gitcall.ref_tip(lp.wt, config.RULES_REF, check=False, env=env)
-    for sha, ref in {rules: config.RULES_REF, tip: lp.target or "the target"}.items():
-        if (not _COMMIT_OID.fullmatch(sha or "")
-                or gitcall.front_value(gitcall.agents_text(lp.wt, sha, env), "health") is None):
-            return ref
+
+    def declared(sha):
+        return (_COMMIT_OID.fullmatch(sha or "")
+                and gitcall.front_value(gitcall.agents_text(lp.wt, sha, env), "health") is not None)
+
+    if not declared(rules):
+        return config.RULES_REF
+    if tip != rules:
+        # A stale tracking ref cannot vouch for the default's pinned tip. Other
+        # branches inherit the project's health contract, even if they predate it.
+        default = gitcall.git(lp.wt, "symbolic-ref", "-q", config.RULES_REF, check=False, env=env)
+        if default.startswith("refs/remotes/origin/") and default != f"refs/remotes/{lp.upstream}":
+            return None
+        if not declared(tip):
+            return lp.target or "the target"
 
 
 def require_health(lp):

@@ -104,6 +104,28 @@ class ProjectContract(unittest.TestCase):
     def test_broken_first_change_goes_to_the_landing_fixer(self):
         self.first_change("WRITE", broken=True)
 
+    def release(self, permission):
+        rules = "---\ntests: true\nusers: none\n---\nSuite-Passed-Tree\n"
+        rig = self.project(rules)
+        rig.git("push", "origin", "main:release")
+        main = rig.commit({"AGENTS.md": NONE})
+        gh = GitHub(self.home, login="beta")
+        gh.grant(rig.slug, permission)
+        task = taskfile.write(self.home, rig.path, front={"base": "release", "target": "release"})
+        done = self.home.ak("run", str(task), timeout=300)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        state = json.loads((taskfile.only_run(self.home) / "run.json").read_text())
+        self.assertEqual((state["state"], state["merged"]), ("pass", permission == "WRITE"))
+        self.assertEqual(rig.head(), main)
+        self.assertEqual([pr["baseRefName"] for pr in gh.prs()], ["release"])
+        self.assertEqual("retry.txt" in rig.files("release"), permission == "WRITE")
+
+    def test_a_release_predating_the_health_declaration_can_merge(self):
+        self.release("WRITE")
+
+    def test_a_release_predating_the_health_declaration_can_receive_a_fork_pr(self):
+        self.release("READ")
+
     def test_missing_tests_is_refused_even_with_anyway(self):
         rig = self.project("---\nhealth: none\n---\n# widgets\n")
         self.refused(self.launch(rig.path, "--anyway", "--bg"), "tests")

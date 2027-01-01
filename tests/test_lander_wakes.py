@@ -35,7 +35,7 @@ class LanderWakes(Sandbox):
             "AGENTKIT_RUN_DIR": "", "AK_RUN_ROLE": "", "AGENTKIT_DISCORD_WEBHOOK": "off",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
         self.remote, self.owner, self.wt = make_repos(self.root)
-        (self.owner / "AGENTS.md").write_text(f"---\ntests: {SUITE}\n---\n")
+        (self.owner / "AGENTS.md").write_text(f"---\ntests: {SUITE}\nhealth: none\n---\n")
         self.commit(self.owner, "declare suite")
         run.git(self.owner, "push", "origin", "main")
         run.git(self.wt, "fetch", "origin")

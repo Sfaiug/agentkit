@@ -292,7 +292,7 @@ class JoinLine(Sandbox):
         self.assertNotIn("waiting_on", self.saved())
         self.start.assert_not_called()
 
-    def test_the_default_and_the_pinned_target_both_need_health(self):
+    def test_neither_a_release_branch_nor_a_stale_ref_can_supply_the_defaults_health(self):
         self.rights.return_value = ("acme/widget", "READ")
         configured = self.lp.base_sha
         run.git(self.owner, "push", "origin", "main:release")

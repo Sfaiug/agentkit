@@ -19,33 +19,10 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting, scripted
 from fixtures.landing import fork_turn
+from test_merge_step import make_repos
 from agentkit import (config, deliver, gitcall, host, orch, roundloop, run, status, transitions,
                       turns)
 from agentkit import record
-
-
-def make_repos(root):
-    """A bare origin, an owner clone that moves it, and a work clone on ak/test."""
-    remote = root / "origin.git"
-    run.git(root, "init", "--bare", "--initial-branch=main", str(remote))
-    owner = root / "owner"
-    run.git(root, "clone", str(remote), str(owner))
-    for cwd in (owner,):
-        run.git(cwd, "config", "user.name", "fixture")
-        run.git(cwd, "config", "user.email", "fixture@localhost")
-    (owner / "base.txt").write_text("base\n")
-    run.git(owner, "add", ".")
-    run.git(owner, "commit", "-m", "base")
-    run.git(owner, "push", "origin", "main")
-    wt = root / "wt"
-    run.git(root, "clone", str(remote), str(wt))
-    run.git(wt, "config", "user.name", "fixture")
-    run.git(wt, "config", "user.email", "fixture@localhost")
-    run.git(wt, "checkout", "-b", "ak/test")
-    (wt / "work.txt").write_text("work\n")
-    run.git(wt, "add", ".")
-    run.git(wt, "commit", "-m", "work")
-    return remote, owner, wt
 
 
 def make_loop(root, wt, rounds=3):
