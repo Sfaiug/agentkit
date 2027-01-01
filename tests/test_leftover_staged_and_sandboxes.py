@@ -147,7 +147,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         run.git(repo, "rm", "-q", "--cached", "old.json")
         run.git(repo, "add", "-N", "old.json")
         (repo / "old.json").unlink()
-        with gitcall.leftover_tree(repo) as (head, index):
+        with gitcall.leftover_commit(repo) as (head, index):
             self.assertEqual(run.git(repo, "ls-files", env=index), "app.py")
         gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
         self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), run.git(repo, "rev-parse", f"{head}^{{tree}}"))
@@ -192,7 +192,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 if not present:
                     (repo / "app.py").unlink()
                 with self.assertRaises(config.Error):
-                    with gitcall.leftover_tree(repo):
+                    with gitcall.leftover_commit(repo):
                         pass
                 gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
                 self.assertEqual(run.git(repo, "show", "HEAD:app.py"), "value = 1")
@@ -209,7 +209,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         (repo / "front").mkdir()
         (repo / "web").symlink_to("front")
         (repo / "app.py").write_text("value = 2\n")
-        with gitcall.leftover_tree(repo) as (head, _index):
+        with gitcall.leftover_commit(repo) as (head, _index):
             gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
         self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), run.git(repo, "rev-parse", f"{head}^{{tree}}"))
         self.assertEqual(run.git(repo, "show", "HEAD:web"), "front")
@@ -240,7 +240,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         (repo / module).parent.mkdir()
         (repo / module).symlink_to("../app.py")
         (repo / "app.py").write_text("value = 2\n")
-        with gitcall.leftover_tree(repo) as (head, _index):
+        with gitcall.leftover_commit(repo) as (head, _index):
             gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
         self.assertEqual(run.git(repo, "show", "HEAD:app.py"), "value = 2", self.logs)
         self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), run.git(repo, "rev-parse", f"{head}^{{tree}}"))
@@ -255,7 +255,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         (repo / "delivery.lock").touch()
         run.git(repo, "add", "delivery.lock")
         (repo / "app.py").write_text("value = 2\n")
-        with gitcall.leftover_tree(repo) as (head, _index):
+        with gitcall.leftover_commit(repo) as (head, _index):
             self.assertEqual(run.git(repo, "ls-tree", "--name-only", head).splitlines(),
                              ["HEAD", "app.py"])
         gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
@@ -284,7 +284,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     with patch.dict(os.environ, {"GIT_INDEX_FILE": str(other)}):
                         run.git(wt, "read-tree", "HEAD")
                         before = own.read_bytes(), other.read_bytes()
-                        with gitcall.leftover_tree(wt) as (head, index):
+                        with gitcall.leftover_commit(wt) as (head, index):
                             self.assertEqual(run.git(wt, "show", ":note", env=index), "staged")
                             entries = gitcall.git_bytes(wt, "ls-files", "--stage", "-z", env=index)
                         self.assertEqual((own.read_bytes(), other.read_bytes()), before)
@@ -332,7 +332,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         settlement, which only takes what was never staged (`settles`)."""
         artifacts, before = state["artifacts"], self.held(repo, wt)
         with self.assertRaises(config.Error):
-            with gitcall.leftover_tree(wt, artifacts):
+            with gitcall.leftover_commit(wt, artifacts):
                 pass
         gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
         self.assertFalse(self.drop(dict(state), keep_branch=True))
@@ -382,7 +382,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                         self.assertEqual(labels, {"unrelated\n", saved})
                     run.git(wt, "add", "--", output)
                     artifacts = state["artifacts"] = receipt(labels)
-                    with gitcall.leftover_tree(wt, artifacts) as (head, _index):
+                    with gitcall.leftover_commit(wt, artifacts) as (head, _index):
                         self.assertEqual(contents(repo, head), expected)
                     if action == "commit":
                         gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
@@ -421,7 +421,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 before = self.held(repo, wt)
                 files = {p.name: p.read_bytes() for p in wt.iterdir()}
                 with self.assertRaisesRegex(config.Error, "ambiguous"):
-                    with gitcall.leftover_tree(wt, artifacts):
+                    with gitcall.leftover_commit(wt, artifacts):
                         pass
                 with self.assertRaisesRegex(config.Error, "ambiguous"):
                     gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
@@ -480,7 +480,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                             run.git(wt, "clone", "-q", str(repo), vendor)
                             run.git(wt, "add", "-f", "--", vendor)
                         artifacts.append("generated/vendor")
-                    with gitcall.leftover_tree(wt, artifacts) as (head, _index):
+                    with gitcall.leftover_commit(wt, artifacts) as (head, _index):
                         self.assertEqual(run.git(wt, "rev-parse", f"{head}^{{tree}}"), expected)
                     if action == "settle":
                         self.settle(state)
@@ -576,7 +576,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
             if hidden:
                 run.git(wt, "config", "diff.ignoreSubmodules", "all")
             run.git(wt, "add", "app.py")
-            with gitcall.leftover_tree(wt) as (head, _):
+            with gitcall.leftover_commit(wt) as (head, _):
                 self.assertEqual(run.git(wt, "rev-parse", f"{head}^{{tree}}"), run.git(wt, "write-tree"))
             (wt / "guide").symlink_to("manual")
             run.git(wt, "add", "guide")
@@ -654,7 +654,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                          "branch": "ak/save", "title": "fix api", "artifacts": artifacts}
                 merged = {**state, "state": "pass", "merged": True}
                 if case in controls:
-                    with gitcall.leftover_tree(wt, artifacts) as (head, _index):
+                    with gitcall.leftover_commit(wt, artifacts) as (head, _index):
                         gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
                     self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), run.git(wt, "rev-parse", f"{head}^{{tree}}"))
                     self.assertEqual(
@@ -671,7 +671,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 unrelated["GIT_DIR"] = str(repo / ".git")
                 with patch.dict(os.environ, unrelated), patch("agentkit.browser.close_owned"):
                     with self.assertRaises(config.Error):
-                        with gitcall.leftover_tree(wt, artifacts):
+                        with gitcall.leftover_commit(wt, artifacts):
                             pass
                     gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
                     self.assertFalse(self.drop(state, keep_branch=True))
@@ -763,14 +763,14 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     with self.assertRaises(config.Error):
                         gitcall.refuse_undone_deletions(wt, artifacts)
                     with self.assertRaises(config.Error):
-                        with gitcall.leftover_tree(wt, artifacts):
+                        with gitcall.leftover_commit(wt, artifacts):
                             pass
                     gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
                     self.assertEqual(snapshot(), before)
                     self.assertFalse(self.drop(dict(state), keep_branch=True))
                     self.assertEqual(snapshot(), before)
                 elif replacement != "link":
-                    with gitcall.leftover_tree(wt, artifacts) as (head, _index):
+                    with gitcall.leftover_commit(wt, artifacts) as (head, _index):
                         gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
                     self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), run.git(wt, "rev-parse", f"{head}^{{tree}}"))
                     moved = [dest, "guide/other"] if replacement == "directory" else ["guide", dest]
@@ -786,7 +786,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
 
     def assert_commits_staged_tree(self, repo, artifacts=()):
         staged = run.git(repo, "write-tree")
-        with gitcall.leftover_tree(repo, artifacts) as (head, _index):
+        with gitcall.leftover_commit(repo, artifacts) as (head, _index):
             self.assertEqual(run.git(repo, "rev-parse", f"{head}^{{tree}}"), staged)
         gitcall.commit_leftovers(repo, self.logs.append, artifacts, {"title": "fix api"})
         self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), staged, self.logs)
@@ -903,7 +903,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                                              "--name-only", "HEAD", "--"), "")
                     continue
                 with self.assertRaises(config.Error):
-                    with gitcall.leftover_tree(wt, artifacts):
+                    with gitcall.leftover_commit(wt, artifacts):
                         pass
                 gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
                 with patch("agentkit.browser.close_owned"):
@@ -962,7 +962,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     (repo / "app.py").write_text("value = 1\n")
                 (repo / "report.csv").write_text("second\n")
                 artifacts = {"report.csv"}
-                with gitcall.leftover_tree(repo, artifacts) as (head, _index):
+                with gitcall.leftover_commit(repo, artifacts) as (head, _index):
                     gitcall.commit_leftovers(repo, self.logs.append, artifacts, {"title": "fix api"})
                 self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), run.git(repo, "rev-parse", f"{head}^{{tree}}"))
                 if junk:

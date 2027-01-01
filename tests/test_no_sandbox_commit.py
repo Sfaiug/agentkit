@@ -66,7 +66,7 @@ class NoSandboxCommit(unittest.TestCase):
         (self.repo / "output/example.log").write_text("example\n")
         run.git(self.repo, "add", "-f", "output/example.log")
         (self.repo / "app.py").write_text("value = 2\n")
-        with gitcall.leftover_tree(self.repo) as (head, _index):
+        with gitcall.leftover_commit(self.repo) as (head, _index):
             self.assertEqual(run.git(self.repo, "show", f"{head}:output/example.log"), "example")
         gitcall.commit_leftovers(self.repo, self.logs.append, set(), {"title": "fix api"})
         self.assertEqual(self.committed(), ["app.py", "output", "output/example.log"])
@@ -81,7 +81,7 @@ class NoSandboxCommit(unittest.TestCase):
         (self.repo / "web").unlink()
         self.write_sandbox("web", "index.js", "node_modules/a", "delivery.lock", "report.csv")
         artifacts = {"web/report.csv"}
-        with gitcall.leftover_tree(self.repo, artifacts) as (head, _index):
+        with gitcall.leftover_commit(self.repo, artifacts) as (head, _index):
             gitcall.commit_leftovers(self.repo, self.logs.append, artifacts, {"title": "fix api"})
         self.assertEqual(self.committed(), ["web", "web/index.js"])
         self.assertEqual(run.git(self.repo, "rev-parse", "HEAD^{tree}"), run.git(self.repo, "rev-parse", f"{head}^{{tree}}"))
@@ -98,7 +98,7 @@ class NoSandboxCommit(unittest.TestCase):
             if version == 2:
                 run.git(self.repo, "add", "-f", "vendor/lib")
             (self.repo / "app.py").write_text(f"value = {version}\n")
-            with gitcall.leftover_tree(self.repo) as (head, _index):
+            with gitcall.leftover_commit(self.repo) as (head, _index):
                 gitcall.commit_leftovers(self.repo, self.logs.append, set(), {"title": "fix api"})
             self.assertEqual(self.committed(), ["app.py", "vendor/lib"])
             self.assertEqual(run.git(self.repo, "rev-parse", "HEAD^{tree}"), run.git(self.repo, "rev-parse", f"{head}^{{tree}}"))

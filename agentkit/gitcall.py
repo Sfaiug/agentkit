@@ -1481,7 +1481,7 @@ def _stage_work(wt, real, gone, index):
 
 
 @contextmanager
-def leftover_tree(wt, artifacts=(), directory=None):
+def leftover_commit(wt, artifacts=(), directory=None):
     """Borrow the commit `commit_leftovers` will leave at HEAD and the index the loop's reads find."""
     real, sandbox, displaced = _sort_dirty(wt, artifacts)
     deleted = git(wt, "diff", "--cached", "--ignore-submodules=none", "--name-only", "--no-renames",

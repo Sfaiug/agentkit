@@ -709,7 +709,7 @@ def check_workspace(channel, rows):
     if not checks.get("base") or checks.get("scratch"):
         return
     wt, base = turn["workspace"], checks["base"]
-    with gitcall.leftover_tree(wt, checks.get("artifacts", ()), channel.parent) as (head, index):
+    with gitcall.leftover_commit(wt, checks.get("artifacts", ()), channel.parent) as (head, index):
         # A merge the loop will commit moves the base, as `roundloop.follow_target` will.
         base = gitcall.integrated_base(wt, base, checks.get("upstream"), head)
         scope = change_rules.files_scope(wt, base, checks.get("files", ()), head=head)
