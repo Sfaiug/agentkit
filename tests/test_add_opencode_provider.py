@@ -268,6 +268,10 @@ class AddOpenCodeProvider(unittest.TestCase):
         self.assertEqual(named(lines), every[:3])
         lines = narrow.press(b"\x1b[<35;7;6M", lambda lines: "›   Zeta Cloud" in str(lines))
         self.assertEqual((named(lines), hidden(lines)), (every[:3], (0, 3)))
+        # one line for the page, its heading off it: what is typed after `/` shows once two fit
+        found = Screen(self, child=alone, text=ONE, rows=8, cols=40)
+        found.frame(lambda lines: "↓ 5 more" in lines[1])
+        found.press(b"/e", lambda lines: "  model  /e" in lines)
         efforts = ["none", "low", "medium", "high", "xhigh", "max"]
         taken = Screen(self, rows=13, child=alone.replace('["high", "max"]', str(efforts)), text=ONE + (
             '[models.rocket]\nharness = "opencode"\nprovider = "opencode"\n'

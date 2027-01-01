@@ -5777,7 +5777,7 @@ def page_least(body, places):
     return min(len(body), 2 + max(*lines.values(), len(drop_list.hung(body)) + 1)) if listed else 0
 
 
-def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None):
+def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None, hold=True):
     """The page of a matrix screen's rows that fits between `over` and `under` (page_room): (top,
     room), the first line of `body` shown and how many are, a short page's counts (page_least)
     under them, which a line page_room leaves spare holds; one of a single line has them on the
@@ -5786,8 +5786,8 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
     page_said where the page has room for both, as it has for a list's row, else moves the least
     that makes it so, never past the last page; where page_said covers the page, the pointer
-    lighting a row of several lines on it, or leaving it, never turns it: a row of one would take
-    the count's own line, and the list look whole."""
+    lighting a row on it, or leaving rows, never turns it -- but without `hold`, for a page whose
+    `keys` no hover changes: only a press shrinks that, and the row lit must not take a count's line."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
     room = max(2, room - 1) if short and room > 1 else max(1, room)
@@ -5795,7 +5795,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
     drawn = [line for line in places if here in rows_on(places, line)] or [0]
-    if (len(drawn) > 1 and terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
+    if (hold and terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
                  and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn)
@@ -6594,7 +6594,8 @@ def config_add(cfg, keyboard, through):
         if finding is None and len(body) > page_room(said, terminal.keys(*rest, enter=longest)):
             rest.insert(0, "/ find")          # past the screen: find in it
         keys = terminal.keys(*rest, enter=enter)
-        top, room = matrix_page(body, places, here, top, said, terminal.keys(*rest, enter=longest))
+        top, room = matrix_page(body, places, here, top, said, terminal.keys(*rest, enter=longest),
+                                hold=False)
         shown, visible = page_shown(body, places, here, top, room)
         spots = terminal.frame(title, shown + said, keys, said=page_rule(body, places, top, room),
                                places=visible, drawn=lambda: clock.drawn((), None))
@@ -6618,9 +6619,9 @@ def config_add(cfg, keyboard, through):
             # what is typed after `/` finds; Esc lets the whole list back
             finding = (None if act == "esc" else finding[:-1] if act == "backspace"
                        else finding + (key.char or " "))
-            ats[-1] = 0
+            ats[-1] = top = 0         # from its first line, which says what is typed
         elif act == "char" and key.char == "/" or spot.cell == "/":     # the key or `/ find`
-            finding, ats[-1] = "", 0
+            finding, ats[-1], top = "", 0, 0
         elif act == "esc":
             if not picked:
                 raise Back
@@ -6646,7 +6647,7 @@ def config_add(cfg, keyboard, through):
             if not adding:
                 picked.append(choices[at])
                 ats.append(0)
-                finding, clock = None, motion.Clock(page=True)     # the next list comes up
+                finding, top, clock = None, 0, motion.Clock(page=True)     # the next list comes up
                 continue
             (harness, provider), model = values
             effort, taken = choices[at][0], _runs(cfg, harness, model["id"], choices[at][0])
