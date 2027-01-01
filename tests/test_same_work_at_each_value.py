@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, kept_count, ledger, matrix, same_work, settings_page, terminal
+from agentkit import (config, kept_count, ledger, matrix, menu, own, same_work, settings_page,
+                      terminal)
 from agentkit.rates import Usage
 from test_key_models_json_counts_tasks_by_team import FAILED, NOW, raw_history, run
 
@@ -174,6 +175,7 @@ class SameWorkAtEachValue(unittest.TestCase):
         self.assertEqual(same_work.done(sums, 40, 1000)[2], 2)      # all at once, as one takes
         half = at(260, 39, 12, 3120, 78)["executor_lines", 260]
         self.assertEqual(same_work.done(half, 2, 1000)[0], 12.5)
+        self.assertEqual(same_work.done(sums), (1.25, 0.25, 2.5, 0.1, {("acme", "x"): 2.5}))
         self.assertIsNone(same_work.done(same_work.summed(teams, "executor_lines", [60]), 1, 1000))
         self.assertEqual(same_work.counted([]), ([], 1))     # none ran: not tried, yet counted
 
@@ -206,7 +208,7 @@ class TablesAtEveryWidth(Sandbox):
                 with patch.object(terminal, "utf8", return_value=utf8), \
                         patch.object(terminal, "styled", styled), self.subTest(sign, width=width):
                     drawn = {key: settings_page._table(key, tables, held, width, sign)
-                             for key in settings_page.COUNTED}
+                             for key in SETTINGS}
                     rows = {key: [plain(line) for line in lines] for key, (_, lines) in drawn.items()}
                     heads = {" ".join(map(plain, heading)) for heading, _ in drawn.values()}
                     self.assertEqual(len(heads), 1)         # as tall, each column in its place
@@ -231,6 +233,88 @@ class TablesAtEveryWidth(Sandbox):
                     said = settings_page._table("executor_lines", bare, held, width, sign)[0]
                     self.assertLessEqual({"not", "counted", "yet", sign},
                                          {*" ".join(map(plain, said)).split()})
+
+    def test_an_orchestrator_s_changes_lose_bars_money_hours_then_the_builder_s_beside_them(self):
+        took = lambda n, merged, hours: Counter(
+            {("openai", "pro"): 9}, launches=n, merged=merged, lines=9 * merged, hours=hours)
+        team = {**dict.fromkeys(("orchestrator", "executor", "reviewer")), "at": {
+            ("orchestrator_lines", 10): took(21, 10, 10), ("executor_lines", 10): took(20, 0, 10),
+            ("orchestrator_lines", 40): took(30, 24, 60), ("orchestrator_lines", 70): took(19, 9, 9),
+            ("executor_lines", 40): took(20, 15, 18), ("executor_lines", 70): took(20, 10, 15)}}
+        held = {**config.host_policy({}), settings_page.PAUSE: False}       # 50 in force
+        tables, bare = (settings_page._tables(self.cfg, held, kept) for kept in (([team], 2), None))
+        styled = lambda text, kind: text and f"\x1b[{2 if kind == 'dim' else 37}m{text}\x1b[0m"
+        plain = lambda line: re.sub(r"\x1b\[[0-9;]*m", "", line)
+        dim = lambda line: re.findall(r"\d+%", "".join(re.findall(r"\x1b\[2m([^\x1b]*)", line)))
+        for utf8, sign in ((True, "€"), (False, "EUR")):
+            seen, fill = 4, "━" if utf8 else "="
+            for width in range(120, 39, -1):
+                with patch.object(terminal, "utf8", return_value=utf8), \
+                        patch.object(terminal, "styled", styled), self.subTest(sign, width=width):
+                    (heading, rows), (none, _) = (settings_page._beside(
+                        "orchestrator_lines", one, held, width, sign) for one in (tables, bare))
+                    head, said = " ".join(map(plain, heading)).split(), [*map(plain, rows)]
+                    there = [name in head for name in ("builder", "live", sign)] + [fill in said[3]]
+                    if there[3] and utf8:      # 10 of 21 is short of half, even when 48% rounds up
+                        self.assertIn("━━━━━╸──────  48%", said[0])
+                        self.assertTrue(said[0].endswith("too few yet"))
+                    self.assertEqual(there, sorted(there, reverse=True))
+                    self.assertLessEqual(sum(there), seen)      # none comes back
+                    seen = sum(there)
+                    self.assertLessEqual(max(map(terminal.cells, (*heading, *rows, *none))), width)
+                    side = lambda share, hours, money: [share, *[hours, "h"] * there[1],
+                                                        *[money] * there[2]]
+                    self.assertEqual([re.sub("[━╸─=-]", "", said[n]).split()[5:] for n in (3, 4, 6)], [
+                        side("80%", "2.5", "0.17") + side("75%", "1.2", "0.28") * there[0],
+                        ["not", "tried", "yet"] * (1 + there[0]),
+                        ["too", "few", "yet"] + side("50%", "1.5", "0.42") * there[0]])
+                    # who does not do changes of that size now: a builder up to 50 lines
+                    self.assertEqual([dim(rows[3]), dim(rows[6])], [["75%"] * there[0], []])
+                    self.assertLessEqual({"not", "counted", "yet"},
+                                         {*" ".join(map(plain, none)).split()})
+
+    def test_both_sides_count_today_s_marks_or_both_everyone_s(self):
+        now = {role: own.model_row(next(iter(ones))) for role, ones in
+               menu.team_over(self.cfg, self.cfg["defaults"])[1].items()}
+        nobody, held = dict.fromkeys(now), {**config.host_policy({}), settings_page.PAUSE: False}
+        ours = [("done by the orchestrator", "1.0"), ("done by a builder", "1.0")]
+        every = [("done by any orchestrator", "2.0"), ("done by any builder", "2.0")]
+        for limit, sizes, own_changes, tasks, said in (
+                (50, (40, 50), 20, 20, ours), (50, (40, 50), 19, 20, every),
+                (50, (40, 50), 20, 19, every), (45, (40, 50), 20, 20, ours),
+                ("no limit", (230, 240), 20, 20, ours), ("no limit", (220, 250), 20, 20, every)):
+            held["orchestrator_lines"] = limit
+            took = lambda hours, n, *keys: {(f"{key}_lines", size): Counter(
+                launches=n, merged=n, lines=9 * n, hours=hours * n) for key in keys for size in sizes}
+            teams = [{**nobody, "orchestrator": now["orchestrator"],
+                      "at": took(1, own_changes, "orchestrator")},
+                     {**now, "orchestrator": None, "at": took(1, tasks, "executor")},
+                     {**nobody, "at": took(3, 20, "orchestrator", "executor")}]
+            sides = settings_page._tables(self.cfg, held, (teams, 1))["orchestrator_lines"][1]
+            hours = lambda figures: next(row[3] for row in figures if type(row) is tuple)
+            self.assertEqual([(whose, own.fixed(hours(figures), 1)) for whose, figures in sides], said)
+
+    def test_a_typed_limit_cannot_split_a_count_of_ten_lines(self):
+        held = {**config.host_policy({}), settings_page.PAUSE: False,
+                "orchestrator_lines": 45, "executor_lines": 275}
+        team = {**dict.fromkeys(("orchestrator", "executor", "reviewer")), "at": {
+            (key, ledger._upto(size, same_work.LINES)): Counter(
+                launches=30, merged=24, lines=24 * size, hours=60)
+            for key, size in (("orchestrator_lines", 42), ("executor_lines", 272))}}
+        tables = settings_page._tables(self.cfg, held, ([team], 1))
+        for key, draw, name in (("orchestrator_lines", settings_page._beside, "41 to 50 lines"),
+                                ("executor_lines", settings_page._table, "tasks of 251 to 300 lines")):
+            with patch.object(terminal, "colour_depth", return_value=0):
+                lines = draw(key, tables, held, 120, "$")[1]
+            self.assertIn(f"{held[key]} lines", [line[4:] for line in lines])
+            counted, = [line for line in lines if "80%" in line]
+            self.assertIn(name, counted)
+
+    def test_an_orchestrator_s_rows_are_the_sizes_between_its_steps(self):
+        names = lambda now: [name for _, name in settings_page._rows(
+            "orchestrator_lines", {"orchestrator_lines": now})]
+        self.assertEqual(names(0), ["off", "up to 10 lines", "11 to 20 lines", "21 to 30 lines"])
+        self.assertEqual(names(310)[::22], ["101 to 110 lines", "321 to 330 lines"])
 
 
 if __name__ == "__main__":

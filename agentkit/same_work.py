@@ -114,13 +114,14 @@ def summed(teams, setting, values):
     return sums
 
 
-def done(sums, at_once, lines):
-    """What `lines` merged lines take at the rate of `sums`: launches, those not merged, hours
-    until all of it landed with so many running `at_once` or all of them where fewer, the share
-    of them those not merged took, usage by plan; None where no line merged."""
-    if not sums["lines"]:
+def done(sums, at_once=1, lines=None):
+    """What `lines` merged lines, or one merged launch, take at the rate of `sums`: launches, those
+    not merged, hours until all of it landed with so many running `at_once` or all of them where
+    fewer, the share of them those not merged took, usage by plan; None where none merged."""
+    merged = sums["lines" if lines else "merged"]
+    if not merged:
         return None
-    each = Fraction(lines) / sums["lines"]
+    each = Fraction(lines or 1) / merged
     launches = each * sums["launches"]
     return (launches, each * (sums["launches"] - sums["merged"]),
             each * sums["hours"] / min(at_once, launches), sums["lost"] / (sums["hours"] or 1),
