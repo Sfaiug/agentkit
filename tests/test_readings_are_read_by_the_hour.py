@@ -101,11 +101,11 @@ class ReadingsByTheHour(unittest.TestCase):
                 machine = machines.Machine(here, [[at, True]], {**said, "at": at})
                 made = [(("machine", here), ("acme", *machines_page.cells(machine, [])))]
                 drawn = []
-                for now in (at + 1, at + 179):
+                for now in (at + 1, at + 185, at + 285):     # the next check can run late
                     with patch.object(machines_page.time, "time", return_value=now):
                         drawn.append([terminal.plain(line, spaced=True) for line, _ in machines_page.charts(
                             made, [], [machine], here, 0, False)])
-                self.assertEqual(*drawn)
+                self.assertEqual(drawn, drawn[:1] * 3)
                 self.assertTrue(drawn[0][5].endswith(" 10000%"))
                 mark = "▁" if terminal.utf8() else "_"
                 self.assertEqual(drawn[0][-2], "  storage".ljust(109) + f"{mark} 120000 GB")

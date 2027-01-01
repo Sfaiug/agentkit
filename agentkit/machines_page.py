@@ -6,7 +6,7 @@ import json
 import math
 import time
 
-from . import config, machines, motion, readings, standby, table, terminal
+from . import config, machines, motion, readings, standby, table, terminal, watch
 
 TITLE, ADD, ADDING, RANGE = "config · machines", ("row", "add"), "  + add a machine", ("range",)
 RANGES = (("24 hours", 86400, "%a %H:%M"), ("7 days", 7 * 86400, "%a %H:%M"),
@@ -111,10 +111,11 @@ def charts(made, found, known, shown, at, lit):
     width, (_, span, said_as), rows = terminal.layout_width(), RANGES[at], dict(made)
     machine, row = next(one for one in known if one.name == shown), rows["machine", shown]
     said, why = machine.said or {}, idle(machine)
-    # hours excludes its end. Include the last check until the next is due, then advance by ticks.
+    # Checks are stamped at the start but recorded after the replies. Include the last check
+    # (hours excludes its end) and let the clock advance only once watch calls the tick hung.
     now, tick = time.time(), config.WATCH_INTERVAL
     until = now // tick * tick
-    if machine.checks and now - tick < (checked := machine.checks[-1][0]) <= now:
+    if machine.checks and now - watch.TICK_HUNG < (checked := machine.checks[-1][0]) <= now:
         until = math.nextafter(checked, math.inf)
     tabs = [(terminal.selected(terminal.styled(f" {tab} ", "bold"), 1, len(tab) + 2)
              if terminal.colour_depth() else f"[{tab}]") if n == at
