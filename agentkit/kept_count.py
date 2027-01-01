@@ -10,7 +10,7 @@ import fcntl, json, math, os, subprocess, sys, tempfile, time
 from . import config, ledger, owner, rates
 
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
-AGE, VERSION, NICE, _UNSET = 3600, 4, 19, object()
+AGE, VERSION, NICE, _UNSET = 3600, 5, 19, object()
 HOURS = ("build", "review")
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
 _stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_size)

@@ -32,15 +32,21 @@ def clear(rows, words, width):
                                     for said in words)]) <= width
 
 
-def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=None, own=None):
+def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=None, own=None,
+         runs=False):
     """(lines, `matrix_key`'s places) of `rows`, (row, a text a column), under the names `columns`,
     those numbered in `going` going in that order as `width` narrows.  Rows None, the last, are
     nobody's, as a sum is.  `by_row` maps rows to their words, (text, identity) pairs.  Each row
     ends in those that fit beside its name, over other cells, keeping what stood on `was` (the
     previous places) while word `selected` of row `lit` is among them.  With `own`, a column,
-    the first word of the lit row is that cell itself."""
-    kept, rows = list(range(len(columns))), [(None, columns), *rows]
+    the first word of the lit row is that cell itself.  With `runs`, a second cell before an empty
+    third is a text that runs on over the empty cells after it, cut with `…`, and the names take a
+    third at most."""
+    texts = {row: cells[1] for row, cells in rows if runs and not cells[2]}
+    kept, rows = list(range(len(columns))), [(None, columns), *(
+        (row, (cells[0], "", *cells[2:]) if row in texts else cells) for row, cells in rows)]
     wide = [max(terminal.cells(cells[n]) for _, cells in rows) for n in kept]
+    wide[0] = min(wide[0], width // 3 if runs else width)
     most = width - 4 - min(wide[0], width // 3)     # a name keeps its place, a third at most
     for n in going:
         if sum(wide[each] + 2 for each in kept) > width:
@@ -63,8 +69,14 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
         faces = [f"[{words[n][0]}]" if n == on and not terminal.colour_depth() else
                  f" {terminal.styled(words[n][0], 'muted')} " for n in shown]
         room = (start := width - sum(map(terminal.cells, faces))) - bool(shown)
-        line = "  " + terminal.pad(cells[0], min(wide[0], room - 2))
-        for n in kept[1:]:
+        line, rest = "  " + terminal.pad(cells[0], min(wide[0], room - 2)), kept[1:]
+        if row in texts:        # over its empty cells, up to the next that is not or the end
+            then = next((n for n in rest if cells[n]), None)
+            free = (sum(wide[n] + 2 for n in rest if n < then) if then else
+                    room - terminal.cells(line))
+            line += f"  {terminal.pad(texts[row], free - 2)}"[:free]
+            rest = rest[rest.index(then):] if then else []
+        for n in rest:
             if terminal.cells(line + cells[n].rstrip()) + 2 > room:
                 break
             line += gap + cells[n] + " " * (wide[n] - terminal.cells(cells[n]))

@@ -1,6 +1,6 @@
 """`config · machines` gives a machine that is both listed and the stand-in one row: a stand-in
 whose host name is the `name` a listed machine's last reading prints has no row of its own, and
-that machine's row ends ` · stand-in · copy 3m old`, whatever its record says of taking over, and
+that machine's row ends `stand-in · copy 3m old`, whatever its record says of taking over, and
 opens its page on Enter.  Where two listed machines' readings print the name, the first in list
 order takes it; the home's row never does, so a stand-in no listed machine's reading names keeps
 its own row.
@@ -23,6 +23,7 @@ TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
 AT = 1789000000 - 60                       # the tick that last read each machine
 COPY = "stand-in · copy 3m old"
+USED = "━━╸─────── 25% ━━━━━───── 50% 100 GB"
 
 
 def reading(name, system="Linux"):
@@ -66,7 +67,7 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         lines = [" ".join(line.replace("›", "").split()) for line in screen.splitlines()]
         first = next(at for at, line in enumerate(lines) if line.startswith("this one "))
         last = next(at for at, line in enumerate(lines) if line.startswith("+ add a machine"))
-        return lines[first:last + 1]
+        return [line for line in lines[first:last + 1] if line]
 
     def leave(self):
         self.term.keys("Escape", "Escape", "Escape")
@@ -79,10 +80,9 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         self.told()
         rows = self.rows()
         self.assertEqual(len(rows), 4, rows)
-        self.assertTrue(rows[0].startswith("this one ● runs ● tests home"), rows)
-        self.assertTrue(rows[1].startswith("acme-box ● runs ● tests new"), rows)
-        self.assertTrue(rows[1].endswith(f"used · {COPY}"), rows)
-        self.assertTrue(rows[2].startswith("acme-laptop ○ runs ● tests sometimes on"), rows)
+        self.assertEqual(rows[0], f"this one {USED} ■ builds ■ tests")
+        self.assertEqual(rows[1], f"acme-box {USED} ■ builds ■ tests {COPY}")
+        self.assertEqual(rows[2], f"acme-laptop {USED} □ builds ■ tests")
         self.assertEqual(rows[3], "+ add a machine", rows)
         self.assertNotIn("stand-in", " ".join(rows[:1] + rows[2:]))
         self.term.keys("Down")
@@ -99,8 +99,7 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         self.told(takes="back")
         rows = self.rows()
         self.assertEqual(len(rows), 3, rows)
-        self.assertTrue(rows[1].startswith("acme-box ● runs ● tests new")
-                        and rows[1].endswith(f"used · {COPY}"), rows)
+        self.assertEqual(rows[1], f"acme-box {USED} ■ builds ■ tests {COPY}")
         self.leave()
 
     def test_of_two_listed_machines_that_print_its_name_the_first_takes_it(self):
@@ -108,9 +107,8 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         self.told()
         rows = self.rows()
         self.assertEqual(len(rows), 4, rows)
-        self.assertTrue(rows[1].startswith("acme-box ● runs ● tests ") and rows[1].endswith(COPY), rows)
-        self.assertTrue(rows[2].startswith("acme-twin ● runs ● tests ")
-                        and rows[2].endswith("used"), rows)
+        self.assertEqual(rows[1], f"acme-box {USED} ■ builds ■ tests {COPY}")
+        self.assertEqual(rows[2], f"acme-twin {USED} ■ builds ■ tests")
         self.leave()
 
     def test_a_stand_in_no_listed_machine_is_keeps_its_own_row_whatever_the_home_prints(self):

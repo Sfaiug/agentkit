@@ -60,12 +60,12 @@ class YourRunsTime(unittest.TestCase):
         # Each role's live rows carry its time per merged task; echo (0 live) says it in all
         self.assertEqual(
             [line for line in body if line.startswith(("●", "○", "■", "□"))],
-            [f"● {NOVA} high     20    50% 30–70            -     -  -",
+            [f"● {NOVA} high     20    50% 30–70            –     -  -",
              f"■ Bolt 3 max{' ' * 16}20    50% 30–70                35%      2.1  2.0 h  -",
              f"□ gale high{' ' * 17}20  100% 84–100                75%      1.2  0.8 h  -",
-             f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3           -            -   1.2 h"
+             f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3             –            -   1.2 h"
              "         -",
-             f"□ echo medium{' ' * 15}20      0% 0–16     4.0           -            -  12.0 h"
+             f"□ echo medium{' ' * 15}20      0% 0–16     4.0             –            -  12.0 h"
              "  - in all"])
         # Marking gale beside bolt sums both's (36 h of building, 18 h of reviewing / 30 live)
         term.keys("Down", "Down", "Space")
@@ -75,10 +75,10 @@ class YourRunsTime(unittest.TestCase):
             marked[0],
             "Marked together: 30 of 40 tasks merged, 1.8 h per merged task")
         self.assertIn(
-            f"● {NOVA} high     40    75% 60–86            -     -  -",
+            f"● {NOVA} high     40    75% 60–86            –     -  -",
             marked)
         self.assertIn(
-            f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4           -           0%   0.6 h"
+            f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4             –           0%   0.6 h"
             "         -",
             marked)
 
@@ -88,7 +88,7 @@ class YourRunsTime(unittest.TestCase):
         self.assertIn("  time 0.8 h  -", body)
         self.assertEqual(body[-4:], ["□ echo medium",
                                      "  tasks 20  merged 0% 0–16  issues 4.0",
-                                     "  taken back -  broke later -",
+                                     "  false alarms –  broke later -",
                                      "  time 12.0 h  - in all"])
 
 

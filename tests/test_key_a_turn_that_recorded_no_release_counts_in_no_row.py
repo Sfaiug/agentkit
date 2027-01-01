@@ -33,8 +33,8 @@ class UnrecordedRelease(unittest.TestCase):
                                (f"claude:turn-{n}", THEN, seconds))
                     db.execute("INSERT INTO seat_turn_models VALUES (?, ?, ?)",
                                (f"claude:turn-{n}", *ran))
-                    db.execute("INSERT INTO done_checks VALUES "
-                               "('acme', 'nova', 'high', ?, ?, ?, ?)", (THEN, gaps, *ran))
+                    db.execute("INSERT INTO done_checks VALUES (?, 'nova', 'high', ?, ?, ?, ?)",
+                               (f"acme-{n}", THEN, gaps, *ran))     # each a job of its own
             shown = home.ak("models", env={**ENV, "COLUMNS": str(WIDE)})
             done = home.ak("models", "--json", env=ENV)
         self.assertEqual((shown.code, done.code), (0, 0), shown.err + done.err)
