@@ -2,7 +2,7 @@
 
 Set, lower or higher than ak's default, `executor_lines` is what a task's first review takes and
 what its executor's done is held to, and `orchestrator_lines` is the most a seat's own pull request
-adds.  Unset, they read 300 and 50.  Black-box: the program `AK_BIN` names runs from outside
+adds.  test_key_size_gate.py has both unset.  Black-box: the program `AK_BIN` names runs from outside
 through tests/fixtures/akbin.py, on a project from gitrig.py, a config from akconfig.py, a task
 from taskfile.py, scripted harnesses from fakeadapter.py, the seat of akseat.py and the GitHub
 of fakegh.py; this test fails against `/bin/false`.

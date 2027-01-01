@@ -68,7 +68,7 @@ class ReviewOff(unittest.TestCase):
         return home, rig, fakes, done, directory, state
 
     def test_a_project_s_zero_lands_without_a_reviewer_and_its_one_fails_after_one(self):
-        # the host's is the other number; its own zero is what the red landing suite runs under
+        # the host's is the other number; the task with a red landing suite has the host's zero
         for rounds in (0, 1):
             with self.subTest(rounds=rounds):
                 home, rig, fakes, done, directory, state = self.launch(rounds, project=True)
@@ -92,7 +92,7 @@ class ReviewOff(unittest.TestCase):
                     self.assertIn("no review", shown.out)
 
     def test_a_pr_also_lands_without_a_reviewer_or_a_published_review(self):
-        # a seat's own is tests/test_key_a_seat_with_no_reviewer_lands_on_its_checks.py's
+        # a seat's own lands once its red suite is fixed, below
         home, rig, fakes, done, directory, state = self.launch(0, project=True, pr=True)
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual((state["verdict"], state["merged"]), ("PASS", True))
@@ -117,7 +117,7 @@ class ReviewOff(unittest.TestCase):
         for pr in (False, True):
             with self.subTest(pr=pr):
                 _, _, fakes, done, _, state = self.launch(
-                    0, pr=pr, own=pr, work=fix if pr else [bad, fix], files=bad["write"])
+                    0, project=pr, pr=pr, own=pr, work=fix if pr else [bad, fix], files=bad["write"])
                 self.assertEqual(done.code, 0, done.out + done.err)
                 self.assertTrue(state["merged"])
                 self.assertEqual([turn["role"] for turn in fakes["claude"].runs()],
@@ -125,7 +125,7 @@ class ReviewOff(unittest.TestCase):
                 self.assertEqual(fakes["codex"].n, 0)
 
     def test_an_unmerged_pr_fails_on_a_red_suite_without_review(self):
-        # a green one is the PR's whose suite regenerates a tracked file
+        # another's green one is the PR's whose suite regenerates a tracked file
         for own in (False, True):
             with self.subTest(own=own):
                 _, _, fakes, done, directory, state = self.launch(
@@ -135,6 +135,13 @@ class ReviewOff(unittest.TestCase):
                 self.assertEqual((state["state"], state["merged"]), ("fail", False))
                 self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
                 self.assertIn("$ test ! -f bad.txt", (directory / "round-1/donewhen.log").read_text())
+
+    def test_a_seat_s_own_unmerged_pr_passes_its_green_suite_and_stays_open(self):
+        _, _, fakes, done, directory, state = self.launch(0, pr=True, own=True, flags=("--no-merge",))
+        self.assertEqual((done.code, state["verdict"], state["merged"]), (0, "PASS", False),
+                         done.out + done.err)
+        self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
+        self.assertIn("$ test ! -f bad.txt", (directory / "round-1/donewhen.log").read_text())
 
     def test_batches_need_only_the_executor_when_review_is_off(self):
         for project in (False, True):
@@ -163,7 +170,8 @@ class ReviewOff(unittest.TestCase):
                        "--no-merge", timeout=90)
         directory = taskfile.only_run(home)
         state = json.loads((directory / "run.json").read_text())
-        self.assertEqual((done.code, state["verdict"]), (0, "PASS"), done.out + done.err)
+        self.assertEqual((done.code, state["verdict"], state["merged"]), (0, "PASS", False),
+                         done.out + done.err)
         self.assertEqual((fakes["claude"].n, fakes["codex"].n), (0, 0))
         self.assertEqual(Path(state["worktree"], "cache.txt").read_text(), "original\n")
         self.assertIn("+regenerated", (directory / "tests-changes.patch").read_text())
