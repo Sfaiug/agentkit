@@ -822,7 +822,7 @@ def _load(check_defaults=True):
 
     def held(key):      # a top-level setting's error sends the owner to the file that holds it
         return HOME / CONFIG_NAME if key in (home or ()) else path
-    # 9 Dec 2026: [models.*] (via c -> Models) is the single model switch; leftover companies/models_off keys are ignored.
+    # 9 Dec 2026: [models.*] (via `c`) is the single model switch; leftover companies/models_off keys are ignored.
     # checked here rather than importing money, which usage probes do not carry; no error here
     # prints the value, since a newline would span lines and a huge int has no repr
     if not isinstance(cfg.get("money", {}), dict):
@@ -915,7 +915,7 @@ def marked_models(cfg, *, continued=True):
 
 
 def _check_removal(cfg, going, last):
-    """A provider or one row on Models can take several marks with it at once."""
+    """A provider or one line of a harness's list can take several marks with it at once."""
     available = offered(cfg)
     if going.issuperset(available):
         raise Error(f"{last}; add another before removing it")
@@ -1118,7 +1118,7 @@ def drop_bare_free(cfg):
 
 
 def provider_harnesses(cfg, provider):
-    """The harnesses `provider` runs on, for the `c` screen's `Models`: the ones its
+    """The harnesses `provider` runs on, for the `c` screen's harness names: the ones its
     models in `cfg` run on, then the ones the shipped default runs it on, each once.  A
     provider neither names a harness for is offered none, never a guess."""
     return list(dict.fromkeys(harness for named, harness in _runs_on(cfg) if named == provider))
@@ -1397,7 +1397,7 @@ def catalog_now(harness, cfg=None):
 
     A listing asks the harness itself and can take half a minute, so it goes on in the
     background and the next key reads it.  Only an effort pressed on `c` reads this way;
-    `ak doctor`, a model id's step and `Models` wait for catalog() as before.
+    `ak doctor`, a model id's step and a harness's list there ask catalog() as before.
     """
     return _asking(harness, cfg, CATALOG_NOW)
 
@@ -2013,13 +2013,13 @@ def model_id(entry):
 def model_name(cfg, name):
     """The full name every screen shows the configured model `name` by: `Opus 5.5` for one
     running `claude-opus-5-5`, `Nova 7.1` for `claude-nova-7-1` (model_label, off the entry's own
-    `label` where it has one, model_entry, else its id, so no draw waits on a listing).  `name`
-    itself where it names no id of its own (`model_id`).
+    `label` where it has one, model_entry, else its id, so no draw waits on a listing).  Where it
+    names no id of its own (`model_id`), the entry's own `name`, else `name` itself.
     """
     entry = (cfg.get("models") or {}).get(name)
     model = model_id(entry)
     if model is None:
-        return name
+        return isinstance(entry, dict) and _word(entry.get("name")) or name
     label = entry.get("label")
     return model_label(entry.get("harness") or "", model, label if isinstance(label, str) else "")
 
@@ -2028,9 +2028,9 @@ def model_entry(harness, model, label, **fields):
     """The [models.*] entry, `fields` beside, that runs that harness's `model`, which its listing
     names `label`: the listing is at hand only where a model is added, so a label that names it
     (model_label) otherwise than its id, `LongCat 2.5 Free` for `longcat-2.5-free`, is kept in
-    it."""
-    if model_label(harness, model, label) != model_label(harness, model):
-        fields["label"] = label
+    it.  DEFAULT_MODEL's is kept as its `name`: a `label` an older ak kept of one names no row."""
+    if model == DEFAULT_MODEL or model_label(harness, model, label) != model_label(harness, model):
+        fields["name" if model == DEFAULT_MODEL else "label"] = label
     return {"harness": harness, "model": model, **fields}
 
 

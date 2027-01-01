@@ -128,7 +128,6 @@ class AtManyHeights(Sandbox):
                             top = self.moved(*laid, others, here, top, (mine[0], mine[nth]), listed)
 
     def test_a_page_s_open_list_s_row_folded_over_lines_shows_none_without_its_name(self):
-        """As `config · models` lists a model with the newer one its provider has."""
         ids = [("listed", 0, n) for n in range(6)]
         with mock.patch.object(terminal, "layout_width", return_value=24):
             body, places = menu.page_body([(("row", 0), "Acme", "Model 0"), *(

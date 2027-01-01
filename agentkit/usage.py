@@ -2450,7 +2450,7 @@ def unready(cfg, name, providers):
     Read off the `harnesses` a pick's `readiness` asked; a read that carries none withholds
     nothing, as a turn goes ahead on an `auth` verb that said nothing.
     """
-    # 9 Dec 2026: [models.*] (via c -> Models) is the sole runtime on/off switch; models_off/companies no longer block configured models.
+    # 9 Dec 2026: [models.*] (via `c`) is the sole runtime on/off switch; models_off/companies no longer block configured models.
     try:
         entry = config.model(cfg, name)
     except config.Error as error:

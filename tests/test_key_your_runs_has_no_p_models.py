@@ -1,6 +1,6 @@
 """`c` -> `Your runs` is read-only history: its key line offers `␣ mark` and `esc back`, no
 `p models`, and `p` there opens no page, flips no mark and writes no config.toml; Esc then goes
-back to `c`.  `c` -> Models is the one place turning models on or off, so the company list `p`
+back to `c`.  `c` is the one place turning models on or off, so the company list `p`
 opened is gone, and with it `company_add`, `models_listed` and `matrix.company_order`.
 Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_screen.py's
 history, with a dead proxy, the highlight read as tests/test_key_your_runs_highlight.py reads it;

@@ -9,15 +9,16 @@ and the spinner beside what ak waits on turns through the quadrants a terminal d
 `▖▘▝▗`.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) with its
-colours, its harnesses the fakes of tests/fixtures/fakeadapter.py, Claude Code's catalog held
+colours, its harnesses the fakes of tests/fixtures/fakeadapter.py, the config's lock held
 while the test needs it waited on.  Its clock injected: `AK_MOTION_CLOCK` names a file of seconds
 that stands still until the test moves it, so each motion is read off the screen at the moment
 set, however late the host's load makes a frame; every byte the pane is written, from tmux's
 `pipe-pane`, is looked through for a borrowed character.  Fails against `/bin/false`.
 """
 
+import fcntl
+import os
 import re
-import shlex
 import sys
 from pathlib import Path
 import time
@@ -59,11 +60,7 @@ class MotionEveryFontCarries(unittest.TestCase):
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
-        claude = fakeadapter.install(self.home, claude="pass", codex="pass")["claude"]
-        self.held = claude.dir / "models.held"      # its catalog waits while this is there
-        claude.script.write_text(claude.script.read_text().replace("exec ", (
-            f'[ "$1" = models ] && while [ -e {shlex.quote(str(self.held))} ]; do sleep 0.05; '
-            "done\nexec "), 1))
+        fakeadapter.install(self.home, claude="pass", codex="pass")
         akconfig.write(self.home, {"fable": "claude", "astra": "codex"})
         self.clock = self.home.root / "clock"
         self.at(1000)
@@ -125,14 +122,16 @@ class MotionEveryFontCarries(unittest.TestCase):
         self.assertIsNone(BORROWED.search(out), out)
 
     def test_a_wait_turns_its_spinner_through_the_quadrants(self):
-        self.term.keys("c", "j", "j", "j", "Enter")
-        self.term.wait("› Claude Code")
-        self.held.touch()
-        self.addCleanup(self.held.unlink, missing_ok=True)
-        self.term.keys("Enter")         # the wait begins now, on the clock as it stands
+        self.term.open("Settings")
+        self.term.keys("Enter", "Up")
+        self.term.wait("› ○ tasks of 201 to 250 lines")
+        held = os.open(self.home.path / ".agentkit", os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        self.term.keys("Space")         # the wait begins now, on the clock as it stands
         for n, glyph in enumerate(TURN):
             self.at(1000 + (n + 0.5) * SPIN)
-            self.term.wait(f"{glyph} reading the models claude offers")
+            self.term.wait(f"{glyph} saving config")
         self.assertNothingBorrowed()
 
     def test_a_mark_fills_and_empties_through_its_full_shape_in_its_open_ink(self):

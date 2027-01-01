@@ -37,7 +37,7 @@ class MeterGlidesOnSubscriptions(MovingMeters, unittest.TestCase):
         term = measured_menu(self, home, size=size, env=COLOURS)
         term.keys("c")
         term.wait("› Fable")
-        term.keys("Down", "Down")
+        term.keys("Down")
         term.wait("› Subscriptions")
         term.keys("Enter")
         term.wait("› Claude I ")

@@ -12,8 +12,7 @@ and OpenCode's providers faked.
 import tomllib
 import unittest
 
-from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen, highlighted
-from agentkit import menu
+from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen
 
 TO_MAX = ["low", "medium", "high", "xhigh", "max"]
 CATALOGS = {"claude": [("claude-opus-5-5", "Opus 5.5", TO_MAX),
@@ -60,17 +59,6 @@ acme = {mode = "subscription"}
 opencode = {mode = "free", name = "OpenCode", colour = "#123456"}
 """
 ONE = TWO.split("[models.flash]")[0] + '[providers]\nacme = {mode = "subscription"}\n'
-
-
-def models_page(screen):
-    """`c`, the highlight walked down onto `Models`, and Enter: the page it opens."""
-    lines = screen.frame()
-    for _ in range(20):
-        if highlighted(lines).startswith("› Models"):
-            return screen.press(ENTER,
-                                lambda lines: lines[0].startswith("agentkit · config · models"))
-        lines = screen.through(DOWN)        # not a late draw's screen, a row behind
-    screen.case.fail(f"no `Models` row: {lines}")
 
 
 def shown(lines):
@@ -166,17 +154,14 @@ class ModelsPage(unittest.TestCase):
                               "menu.orch.listing = lambda **_kw: []\n"
                               "menu.orch.tmux_out = lambda *_a, **_kw: (0, '')\n# a login")
         last, none = "the config needs one model", "no session to apply them to"
-        for page, keys, own, press, said in (
-                (Screen.frame, UP + ENTER, "Version abc1234", SPACE, last),
-                (models_page, ENTER, menu.TICKS_NOTE, SPACE, last),
-                (Screen.frame, UP, "Version abc1234", b"a", none)):
+        for keys, press, said in ((UP + ENTER, SPACE, last), (UP, b"a", none)):
             screen = Screen(self, child=child, text=ONE, session=None)
-            page(screen)
+            screen.frame()
             screen.through(keys)
-            drawn = screen.frame(lambda lines: f"  {own}" in lines)
+            drawn = screen.frame(lambda lines: "  Version abc1234" in lines)
             lines = screen.press(press, lambda lines: f"  {said}" in lines)
             self.assertEqual(lines[1:], [      # all but its clock
-                line.replace(own, said) for line in drawn[1:]])
+                line.replace("Version abc1234", said) for line in drawn[1:]])
 
 
 if __name__ == "__main__":

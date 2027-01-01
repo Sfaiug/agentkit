@@ -1,7 +1,6 @@
 """No name is drawn in a colour of its own (the owner, 10 and 12 Nov 2026), though config.toml
-still gives a provider a `colour`: `c` names each harness over its models and Subscriptions each
-company over its subscriptions bold, in the colours a seat's name has on the ak screen, and Models
-each harness on its row in them; the usage runs in the order config.toml names its providers; and
+still gives a provider a `colour`: `c` names each harness over its models bold, in the colours a
+seat's name has on the ak screen; the usage runs in the order config.toml names its providers; and
 once nothing moves no cell is in a colour outside the theme's thirteen.
 
 Nor does anything wash into a company's colour under the pointer: the subscription under it is
@@ -117,15 +116,6 @@ class Screens(unittest.TestCase):
         term.keys("Escape")
         cls.rest(lambda text: "esc leave" in text)
         term.keys("c", *["Down"] * (2 * len(MODELS) - 1))   # past the models and harnesses
-        cls.rest(lambda text: "› Models" in text)
-        term.keys("Enter")
-        ready = cls.rest(lambda text: "config · models" in text
-                         and all(name in text for name in HARNESSES))
-        screens["models away"] = cls.away("esc back", ready)
-        for back in ("Your runs", "esc leave"):        # onto `c`, then the ak screen
-            term.keys("Escape")
-            cls.rest(lambda text: back in text)
-        term.keys("c", *["Down"] * 2 * len(MODELS))         # and `Models`
         cls.rest(lambda text: "› Subscriptions" in text)
         term.keys("Enter")
         ready = cls.rest(lambda text: "config · subscriptions" in text and "40%" in text)
@@ -194,26 +184,12 @@ class NoNameHasAColour(Screens):
         [shown] = {shown for _, shown in lines[at][first:first + len(SEATS[0])]}
         return shown
 
-    def assert_named(self, screen, name, bold):
-        """`name` leads a line of `screen` -- a heading flush left, or two in a row's label -- each
-        of its cells in a seat's name's look, bold too where `bold`."""
-        lines, lead = self.screens[screen], "" if bold else "  "
-        at = row(lines, lambda line: line.rstrip() == name if bold
-                 else f"{line.rstrip()}  ".startswith(f"  {name}  "))
-        for column in range(len(lead), len(lead) + len(name)):
-            self.assertEqual(lines[at][column][1], self.named() | ({"1"} if bold else set()),
-                             (screen, name, column))
-
     def test_c_names_each_harness_bold_in_no_colour(self):
-        for screen, names in (("c away", HARNESSES),):
-            for name in names:
-                with self.subTest(screen=screen, name=name):
-                    self.assert_named(screen, name, bold=True)
-
-    def test_models_names_each_harness_on_its_row_as_the_ak_screen_names_a_seat(self):
+        lines = self.screens["c away"]
         for name in HARNESSES:
             with self.subTest(name):
-                self.assert_named("models away", name, bold=False)
+                at = row(lines, lambda line: line.rstrip() == name)
+                self.assertEqual({look for _, look in lines[at][:len(name)]}, {self.named() | {"1"}})
 
     def test_the_usage_names_the_subscriptions_in_the_order_config_toml_does(self):
         grid = " ".join(plain(line) for line in self.screens["ak away"] if "% left" in plain(line))

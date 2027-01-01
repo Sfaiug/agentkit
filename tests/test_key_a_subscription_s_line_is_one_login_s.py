@@ -63,7 +63,7 @@ class OneLoginsLine(unittest.TestCase):
         self.lasting = logins("second@acme.test", "max 5x")
         self.path = self.home.write(".agentkit/state/logins.json", self.ending)
         self.term = measured_menu(self, self.home, size=(120, 30), env={"NO_COLOR": "1"})
-        self.term.keys("c", "Down", "Down")
+        self.term.keys("c", "Down")
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
         self.term.wait("login first@acme.test ends")

@@ -17,7 +17,7 @@ from agentkit import config, menu, terminal  # noqa: E402
 
 def cfg():
     """Claude Code's second model added after every other harness's, and a ChatGPT model run
-    on OpenCode beside the one Codex runs, as `Models` leaves them."""
+    on OpenCode beside the one Codex runs, as a harness's list leaves them."""
     return {
         "providers": {"anthropic": {}, "openai": {}, "meta": {}},
         "models": {

@@ -8,7 +8,7 @@ the lock is let go, the save lands as it always has, what the press changed flas
 The owner (24 Nov 2026): every wait shows the header rule's light.  Black-box: Space on a
 reviewer mark on the seat's page of
 tests/test_key_saving_a_seats_held_efforts_waits_with_the_rule.py, the seat's record lock held,
-and Space on `6 Astra` on `config · models`, the config lock (the directory config.toml is in)
+and Space on a limit on `config · settings`, the config lock (the directory config.toml is in)
 held, each held by this test until ak waits on it and judged as that test judges the efforts'
 wait.  Fails against `/bin/false`.
 """
@@ -63,19 +63,20 @@ class SavingTheConfigWaitsWithTheRule(unittest.TestCase):
         self.at(1000.0)
         self.term = Terminal(self.home, env={
             "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
-        self.term.open("Models")
-        self.term.keys("Down", "Enter")
-        self.term.wait("›   ■ 6 Astra")
+        self.term.open("Settings")
+        self.term.keys("Enter", "Up")
+        self.term.wait("› ○ tasks of 201 to 250 lines")
 
-    def test_a_model_taken_out_on_a_page_waits_with_the_rule_then_is_written(self):
+    def test_a_limit_chosen_on_a_page_waits_with_the_rule_then_is_written(self):
         self.at(1001.0)
         with self.held(self.home.path / ".agentkit", "Space"):
-            self.judged("saving config", "config · models · saving")
+            self.judged("saving config", "config · settings · saving")
 
         # its flash stands on the held clock: moved on at each look till it has passed
         moments = count(1003)
-        self.term.wait(lambda screen: self.at(float(next(moments))) or "›   □ 6 Astra" in screen)
-        self.assertNotIn("astra", akconfig.read(self.home)["models"])
+        self.term.wait(lambda screen: self.at(float(next(moments)))
+                       or "› ● tasks of 201 to 250" in screen)
+        self.assertEqual(akconfig.read(self.home)["executor_lines"], 250)
 
 
 if __name__ == "__main__":
