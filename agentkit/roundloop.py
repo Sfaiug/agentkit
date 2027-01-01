@@ -1846,6 +1846,14 @@ def execute(lp, role, text, name):
         base = None if lp.scratch else ((getattr(lp, "integration_tip", None) or lp.base_sha)
                                         if integrating else lp.base_sha)
         upstream = "" if integrating and not lp.scratch else getattr(lp, "upstream", None)
+        landing = integrating or (lp.state.get("review_pending") or {}).get("record") is False
+        # until the first review every turn is told the ceiling and what the branch already adds
+        lines, adds = (run_record.policy_of(lp.state)["executor_lines"]
+                       if first_review_due(lp) and not landing else "no limit"), None
+        if lines != "no limit" and base and (branch := lp.state.get("branch")):
+            with suppress(config.Error, OSError):    # by name, as HEAD is on no branch amid a rebase
+                adds, _ = transitions.seat_lines(lp.wt, gitcall.integrated_base(lp.wt, base, upstream),
+                                                 f"refs/heads/{branch}", lines)
         try:
             code, summary, lp.exec_sid, dead = turns.call_retrying(lp.cfg, lp.executor, body, lp.wt,
                                                              out, lp.role(role), lp.exec_sid,
@@ -1858,10 +1866,7 @@ def execute(lp, role, text, name):
                                                                      "files": getattr(lp, "files", ()),
                                                                      "scratch": lp.scratch,
                                                                      "artifacts": sorted(getattr(lp, "artifacts", ())),
-                                                                     # done counts a first build as the gate after it will
-                                                                     "lines": (run_record.policy_of(lp.state)["executor_lines"]
-                                                                               if role == "executor" and first_review_due(lp)
-                                                                               else "no limit"),
+                                                                     "lines": lines, "adds": adds,
                                                                      "limit": lp.done_when_limit,
                                                                      "silence": lp.turn_limit},
                                                              handover=handover,
