@@ -193,6 +193,16 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.records("finding"), [])
         self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 0)
 
+    def test_a_fault_two_commands_show_on_one_line_counts_once(self):
+        other = probe('api.flag == "fixed"')
+        self.assertEqual(self.review(finding("api.py:2", "setting is wrong", self.flag_fixed),
+                                     finding("api.py:2", "setting is wrong", other),
+                                     finding("api.py:2", "flag is odd", self.never),
+                                     finding("api.py:1", "setting is wrong", self.mode_fixed)), "FAIL")
+        self.assertEqual(len(self.records("finding")), 4)
+        row = self.lp.state["round_summaries"][-1]
+        self.assertEqual((row["finding_count"], row["files"]), (3, {"api.py": 3}))
+
     def test_a_new_finding_blocks_only_inside_the_fix_delta_and_everything_fixed_passes(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode, badly")

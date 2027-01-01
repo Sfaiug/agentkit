@@ -2609,17 +2609,19 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         if not getattr(lp, "once", ()) or (record and not lp.state.get("landing")):
             passed_head = validation.get("head_sha")
     passed = {"passed_head_sha": passed_head} if passed_head else {}
+    # each fault once, however many commands show it: one line, the same words.  Those words at
+    # another line are another place to mend
+    faults = dict.fromkeys((row["path"], row["line"], row["what"]) for row in submitted.findings)
     if record:
-        findings = submitted.findings
         transitions.record_round(lp, {
             "round": lp.rnd, "verdict": verdict, "done_when": ok,
-            "finding_count": len(findings),
-            "files": dict(Counter(row["path"] for row in findings)),
+            "finding_count": len(faults),
+            "files": dict(Counter(path for path, *_ in faults)),
             "summary": summary.strip(), **validation, **passed,
             **({"target_red": target_red} if target_red else {})})
     else:
         # no round of its own, but the last review after round `rnd`: `extra_round` counts it
-        lp.state["landing_review"] = {"round": lp.rnd, "finding_count": len(submitted.findings)}
+        lp.state["landing_review"] = {"round": lp.rnd, "finding_count": len(faults)}
     lp.log(f"round {lp.rnd} verdict: {verdict}")
     lp.state["verdict"] = verdict
     if verdict == "FAIL":
