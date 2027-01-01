@@ -200,6 +200,19 @@ class DoneCheckSeat(Seats):
                 1, f"{SEAT}: 2 things its owner asked not in its work\n"
                    f'- still no archive\n  the owner: "{quotes[2]}", open since an earlier check\n'
                    f'- no email\n  the owner: "{quotes[1]}"'))
+            # Gaps sharing a line are one: where only one turn links it on, where the line shared is
+            # neither's own, and where a later gap joins two.
+            for opus, astra, said in (
+                    (([gap(2, "no email")], "1 | gap at line 2\n"), ([gap(2, "no email")], "1 | ran it\n"),
+                     f'- no email\n  the owner: "{quotes[1]}"'),
+                    (([gap(1, "no print")], "3 | gap at line 1\n"), ([gap(2, "no email")], "3 | gap at line 2\n"),
+                     f'- no print\n  no email\n  the owner: "{quotes[0]}"'),
+                    (([gap(1, "no print"), gap(2, "no email")], ""),
+                     ([gap(3, "all blank")], "1 | gap at line 3\n2 | gap at line 3\n"),
+                     f'- no print\n  no email\n  all blank\n  the owner: "{quotes[0]}", open since an earlier check')):
+                by_model.update(opus=opus, astra=astra)
+                self.assertEqual(done_check.check(*config.followed_session(SEAT)),
+                                 (1, f"{SEAT}: 1 thing its owner asked not in its work\n{said}"))
 
 
 class ManualSeat(Seats):

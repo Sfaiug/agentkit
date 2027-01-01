@@ -60,13 +60,16 @@ class ModelsJsonCountsTurnsAndDoneChecks(WeekMeters):
                             )["runs"]["seats"]
         return seat["checks"], seat["gaps"]
 
-    def test_a_job_several_models_checked_first_counts_only_where_an_ask_counts_once(self):
-        # a name's comma; the last of each says whether it counts an ask once, None from before that
-        one, two = ("opus, fast", "claude", None), ("opus, astra", "claude, codex")
-        self.assertEqual(self.told("checker, checker_harness, asks_once", [
-            ("fix-api", 3, *one), ("fix-web", 40, *two, None), ("fix-web", 5, *one),
-            ("fix-web", 0, *one), ("fix-web", 7, *one), ("fix-app", 20, *two, 1),
-            ("fix-app", 1, *two, 1)]), (3, 30))
+    def test_a_job_several_models_checked_first_counts_in_none(self):
+        one, two = ("opus, fast", "claude"), ("opus, astra", "claude, codex")    # a name's comma
+        self.assertEqual(self.told("checker, checker_harness", [
+            ("fix-api", 3, *one), ("fix-web", 40, *two), ("fix-web", 5, *one),
+            ("fix-web", 0, *one), ("fix-web", 7, *one)]), (2, 10))
+
+    def test_a_job_several_models_checked_first_counts_where_marked_to_count_an_ask_once(self):
+        self.assertEqual(self.told("checker_harness, asks_once", [
+            ("fix-web", 40, "claude, codex", None), ("fix-app", 20, "claude, codex", 1),
+            ("fix-app", 1, "claude, codex", 1)]), (1, 20))
 
     def test_another_seat_of_the_same_name_starts_a_job_of_its_own(self):
         # a seat ended on a gap, two checks from before ak kept their seat; then one of its name;

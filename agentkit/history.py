@@ -298,8 +298,8 @@ CREATE TABLE IF NOT EXISTS done_checks (
 # The fingerprint compares only the owner's words and plan, whatever the turn saw beside them.
 # The counts are the checking turn's, its models summed, NULL where it reported none ak can read.
 # `seat` comes after them, so a table that has it has them.
-# `asks_once` is 1 where `gaps` counts an ask once however many models found it missing, NULL on a
-# row from before it, which may count it once for each.
+# `asks_once` is 1 where `gaps` counts a line of the asks once however many models found it missing,
+# NULL on a row from before it, which may count it once for each.
 DONE_CHECK_MIGRATIONS = (("checker", "TEXT"), ("checker_harness", "TEXT"), ("checker_model", "TEXT"),
                          ("seconds", "REAL"), ("fingerprint", "TEXT"),
                          ("orchestrator_harness", "TEXT"), ("orchestrator_model", "TEXT"),
