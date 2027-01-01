@@ -314,12 +314,16 @@ class LanderWakes(Sandbox):
     def test_a_repair_that_passed_the_line_leaves_no_red_check_in_the_result(self):
         self.park(broken=True)
         self.assertEqual(run.cmd_resume([self.directory.name]), 0)
-        land.check_line(self.turn)
-        state = record.read_state(self.directory)
-        self.assertIn("land", state["waiting_on"])
-        for ended in ("waiting", "fail"):       # from the pass on, whatever the delivery comes to
-            self.assertEqual(handback.final_check_line({**state, "state": ended}, [SUITE + "  # once"]),
-                             "final check: not run")
+        repaired = record.read_state(self.directory)
+        for lost in ("landing_red", "landing_reds", None):      # an older ak's, one past its fourth red, and both
+            record.save_state(self.directory, {key: value for key, value in repaired.items() if key != lost})
+            land.check_line(self.turn)
+            state = record.read_state(self.directory)
+            self.assertIn("land", state["waiting_on"])
+            self.assertEqual(state.get("landing_reds"), None if lost == "landing_reds" else 1)
+            for ended in ("waiting", "fail"):       # from the pass on, whatever the delivery comes to
+                self.assertEqual(handback.final_check_line({**state, "state": ended}, [SUITE + "  # once"]),
+                                 "final check: not run", lost)
         run.git(self.wt, "push", "origin", "HEAD:main")     # its tree lands before its own delivery
         run.cmd_resume([self.directory.name])
         self.assertTrue(record.read_state(self.directory)["on_target"])
