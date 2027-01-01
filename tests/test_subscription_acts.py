@@ -133,44 +133,59 @@ class SubscriptionActs(Sandbox):
         run.assert_not_called()
 
     def test_the_page_is_drawn_while_the_runs_are_being_read_and_says_what_they_say_after(self):
-        (config.STATE / "logins.json").write_text(json.dumps(
-            {"openai": {"default": {"plan": "pro", "checked_at": 10000}}}))
         wait = {"state": "waiting_login", "waiting_for": "codex", "login_wait": {
             "provider": "openai", "account": "default", "after": time.time_ns()}}
-        # what the request lights is sign-in, as on a page opened after it, but for a pick by hand
-        for press, lit in (None, ["200", "200", "200", "sign in"]), (
-                "right", ["200", "200", "remove", "remove"]):
-            read, full = threading.Event(), [RuntimeError("can't start new thread")]
+
+        def login(days):
+            (config.STATE / "logins.json").write_text(json.dumps({"openai": {"default": {
+                "plan": "pro", "checked_at": 10000, "ends": 10000 + days * 86400}}}))
+        # A request lights sign-in over what the page lit itself, however late it is read or made,
+        # but over no pick by hand, and an act gone meanwhile lights nothing in its place.
+        for days, steps, lit in (
+                (60, [None, "ask"], ["200", "200", "sign in"]),
+                (60, [None, "right", "ask"], ["200", "200", "remove", "remove"]),
+                (60, [None, "left", "ask"], ["200", "200", None, None]),
+                (60, [None, "read", "ask"], ["200", "200", "200", "sign in"]),
+                (2, [None, "renew", "ask"], ["sign in", "sign in", None, "sign in"])):
+            read, runs, full = threading.Event(), [], [RuntimeError("can't start new thread")]
 
             class Starved(menu.Fetch):        # no thread to be had for the first draw
                 def start(self):
                     if full:
                         raise full.pop()
                     super().start()
+                    if read.is_set():
+                        self.join()
 
             def run_records(**_kw):
                 self.assertTrue(read.wait(20), "the page waited for the runs")
-                return [(config.RUNS / "fix-api", wait)]
+                return list(runs)
 
             def keys():
-                yield None, None
-                yield press, None
-                read.set()
-                for thread in threading.enumerate():
-                    if isinstance(thread, menu.Fetch):
-                        thread.join()
-                yield None, None
+                for step in steps:
+                    if step == "renew":
+                        login(60)
+                    if step == "ask":
+                        runs.append((config.RUNS / "fix-api", wait))
+                    if step in ("read", "ask"):
+                        read.set()
+                    if read.is_set():
+                        for thread in threading.enumerate():
+                            if isinstance(thread, menu.Fetch):
+                                thread.join()
+                    yield step if step in ("left", "right") else None, None
                 yield "back", None
-            with self.subTest(press=press), patch.object(menu, "run_records", run_records), \
+            login(days)
+            with self.subTest(steps=steps), patch.object(menu, "run_records", run_records), \
                     patch.object(menu, "Fetch", Starved), \
                     patch.object(terminal, "width", return_value=120):
                 frames = ["\n".join(frame) for frame in self.keyed(
                     lambda: menu.config_subscriptions(
                         self.cfg, None, ("openai", config.DEFAULT_ACCOUNT)), keys())]
-                self.assertEqual(["physical security key" in frame for frame in frames],
-                                 [False, False, False, True])
                 self.assertEqual([re.findall(r"\[(.+?)\]", frame) for frame in frames],
-                                 [[act] for act in lit])
+                                 [[act] if act else [] for act in lit])
+                self.assertEqual(["physical security key" in frame for frame in frames],
+                                 [False] * (len(frames) - 1) + [True])
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""

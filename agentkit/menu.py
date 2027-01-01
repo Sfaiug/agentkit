@@ -6972,8 +6972,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
     opened, on, top, said, seen, places, flash = None, None, 0, "", None, None, None
     fresh = None                      # the login just added, until its question is answered
-    runs, fetch = None, None          # those a worker waits for a login in (_login_waits), if read
-    early = False                     # `on` lit by the page before they were, so lit anew till then
+    runs, fetch = [], None            # those a worker waits for a login in (_login_waits)
+    picked = False                    # whether `on` is as a key or the pointer left it
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -7008,7 +7008,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             # its acts, email and plan from the one read of the logins its meter was drawn by
             ends, email, raw_plan = ending[number - 1]
             was_plan = money.plan_before(cfg, name, sub[3], raw_plan, prov)
-            waits = key_harness(login, runs or ())
+            waits = key_harness(login, runs)
             plan = terminal.plain(plan_name(cfg, name, raw_plan) if raw_plan else none)
             month = bool(week and (usage._number(week.get("window_secs")) or 0) > week_meters.WEEK)
             named.append((terminal.cut(label, 12), plan, prices[number]))
@@ -7073,13 +7073,16 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
                     if priced or asked or act[0] != "price"}
             line = whose, here in visible     # the question and the usual acts each open once
-            if early or not opened or line != opened[0]:
+            if line != opened:
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
-                early = runs is None
-            elif (on and on[0] == "login") or (on is None and key and key != opened[1]):
-                on = ("login", key)     # a new key request lights sign-in only once
-            opened = line, key
-            on = on if on in acts else None
+                picked = False
+            # the runs are read late, so a key request there as the line opened comes as a new one
+            # does: it lights sign-in over what the page lit itself, never over a pick by hand
+            elif (on and on[0] == "login") or (key and not picked and ("login", key) in acts):
+                on = ("login", key)
+            opened = line
+            if on and on not in acts:
+                on, picked = None, False
             if lit:
                 visible[at] = acts
         elif here == tables.OPEN:
@@ -7178,14 +7181,13 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             clock.touched = {key: lights.get(key, since) for key, since in clock.touched.items()
                              if (key[0] != "spent" or key in lights)
                              and (key[0] != "added" or key in coming)}
-        early = early and clicked is None and act not in ("left", "right", "enter")
         if clicked is not None:
             if moved != at and moved in visible:    # a standing answer, pressed from another row
                 at, lit, acts = moved, moved[1], visible[moved]
                 visible = {at: acts}
                 choices = list(acts)
-                opened = (fresh, True), None
-            on = choices[clicked]
+                opened = fresh, True
+            on, picked = choices[clicked], True
         here, flash = moved, None
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken
@@ -7199,9 +7201,10 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             here, on = tables.OPEN, None
         elif act in ("left", "right") and acts:
             step = 1 if act == "right" else -1
-            on = terminal.moved(on, [None, *choices], (), step)     # None, the login itself, first
+            # None, the login itself, first
+            on, picked = terminal.moved(on, [None, *choices], (), step), True
         elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):
-            before, seen = list(map(subscription, subs)), clock.seen
+            before, seen, picked = list(map(subscription, subs)), clock.seen, True
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
             said = (acts[on]() if here[0] == "sub" else config_add_provider(cfg, keyboard)
                     if here[0] == "row" else _add_picked(cfg, keyboard, *on, acts[on]))
