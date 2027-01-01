@@ -81,7 +81,7 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
                           (lambda: term.keys("C-b", "x"), lambda: self.click(term, None, border)),
                           (lambda: self.click(term, "stop"), lambda: self.click(term, None)),
                           (lambda: self.click(term, "stop"),
-                           lambda: self.click(term, "1 other seat", 23)),
+                           lambda: self.click(term, "1 other needs", 23)),
                           (lambda: term.keys("C-b", "x"), lambda: self.click(term, " [keep going]")),
                           (lambda: self.click(term, "stop"),
                            lambda: self.click(term, "keep going"))):

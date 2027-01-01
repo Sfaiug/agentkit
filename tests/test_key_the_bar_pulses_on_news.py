@@ -1,6 +1,6 @@
 """A seat whose word turns `needs you` lights every other bar's right end twice.
 
-The owner, 24 Nov 2026: the count at line one's right end, `! 2 other seats need you`, rose in
+The owner, 24 Nov 2026: the count at line one's right end, `! 2 others need you`, rose in
 silence under the pane the owner reads.  At the one moment a seat's word turns `needs you`, one
 tmux call on ak's server sets `@ak_news` globally and queues three changes, at half, one and one
 and a half `motion.PULSE`: every other bar's right end is lit -- the tone a cell turning `needs
@@ -121,12 +121,12 @@ class TheBarPulsesOnNews(Bars):
         for command, pulses in zip(changes, (0.5, 1, 1.5), strict=True):
             self.assertAlmostEqual(float(command[3]), pulses * PULSE)
         self.settle()
-        for name, count in (("acme", "2 other seats need"), ("gamma", "1 other seat needs")):
+        for name, count in (("acme", "2 others need"), ("gamma", "1 other needs")):
             end = f"! {count} you"
             self.assertEqual(self.noted(name), [(flag, LIT, end), ("", YELLOW, end)] * 2, name)
             said = self.home.tmux("display-message", "-p", "-t", f"={name}:", f"#{{E:{LINE}}}")
             self.assertIn(f"#[align=right]#[range=right]#[fg=#{YELLOW},bold]", said.out, name)
-        one = "! 1 other seat needs you"
+        one = "! 1 other needs you"
         self.assertEqual(self.noted("beta"), [(flag, YELLOW, one), ("", YELLOW, one)] * 2)
         said = self.home.tmux("display-message", "-p", "-t", "=beta:", f"#{{E:{LINE}}}")
         self.assertIn(f"#[range=right]#[fg=#{YELLOW},bold]{one}", said.out)
@@ -136,7 +136,7 @@ class TheBarPulsesOnNews(Bars):
         self.turn("beta", "claude-working-pane.txt")
         self.settle()
         self.assertEqual(self.queued(), [])
-        self.assertIn("1 other seat needs you", self.option("-t", "=acme:", "@ak_need"))
+        self.assertIn("1 other needs you", self.option("-t", "=acme:", "@ak_need"))
         for name in SEATS:
             self.assertEqual(self.noted(name), [], name)
 
@@ -150,9 +150,9 @@ class TheBarPulsesOnNews(Bars):
         flag = call[0][3]
         self.settle()
         # noted lit as it was renamed, and drawn in its own yellow since
-        self.assertEqual(self.noted("acme-two")[:1], [(flag, LIT, "! 2 other seats need you")])
+        self.assertEqual(self.noted("acme-two")[:1], [(flag, LIT, "! 2 others need you")])
         said = self.home.tmux("display-message", "-p", "-t", "=acme-two:", f"#{{E:{LINE}}}")
-        self.assertIn(f"#[range=right]#[fg=#{YELLOW},bold]! 2 other seats need you", said.out)
+        self.assertIn(f"#[range=right]#[fg=#{YELLOW},bold]! 2 others need you", said.out)
 
 
 if __name__ == "__main__":

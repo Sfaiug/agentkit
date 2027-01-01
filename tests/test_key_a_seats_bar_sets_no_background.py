@@ -31,8 +31,8 @@ WIDTHS = (120, 25)     # the whole bar, and one whose chip is cut beside the cou
 DARK = {"accent": "4da3ff", "warning": "d79200", "on-accent": "000000"}
 LIGHT = {"accent": "0067c6", "warning": "8e5e00", "on-accent": "ffffff"}
 # seat: its chip, the chip's role, and line one's right end, in the warning's colour, and folded
-SEATS = {"acme": ("● working", "accent", "! 2 other seats need you", "! 2 need you"),
-         "beta": ("! needs you", "warning", "! 1 other seat needs you", "! 1 needs you")}
+SEATS = {"acme": ("● working", "accent", "! 2 others need you", "! 2 need you"),
+         "beta": ("! needs you", "warning", "! 1 other needs you", "! 1 needs you")}
 STYLES = ("status-style", "message-style", "message-command-style")
 # what stands a cell on a colour: a background in any of SGR's forms, or reverse video
 GROUNDS = {"7", *(str(code) for code in (*range(40, 48), *range(100, 108)))}

@@ -74,7 +74,7 @@ class ToldOnlyWhatChanged(unittest.TestCase):
         self.seats["beta"].show("claude-question-pane.txt")
         self.wait(lambda: "needs you" in self.option("beta", "@ak_top"))
         for name in ("acme", "gamma"):
-            self.wait(lambda name=name: "1 other seat needs you" in self.option(name, "@ak_need"))
+            self.wait(lambda name=name: "1 other needs you" in self.option(name, "@ak_need"))
         self.assertNotIn("need", self.option("beta", "@ak_need"))
 
     def test_d_a_session_given_a_seats_name_again_has_its_bar_told(self):
