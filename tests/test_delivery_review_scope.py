@@ -136,6 +136,18 @@ class FixerReport(unittest.TestCase):
         tried = prompts.proof_before(self.lp, "python3 bin/export", self.directory / "proof.log", *commits)
         self.assertEqual(tried["returncode"], 0)
 
+    def test_base_keeps_a_program_folder_where_the_change_has_one_file_a_check_names(self):
+        tool, commits = self.wt / "bin/export", []
+        for path, said in (tool / "__main__.py", "no export yet"), (tool, "export broke"):
+            shutil.rmtree(tool, ignore_errors=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"raise SystemExit({said!r})\n")
+            self.commit(said)
+            commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
+        self.lp.cmds = ["python3 bin/export"]
+        tried = prompts.proof_before(self.lp, "python3 bin/export", self.directory / "proof.log", *commits)
+        self.assertEqual(tried["output"], "no export yet\n")
+
     def test_a_folder_named_as_a_commit_is_no_path_to_compare(self):
         (self.wt / self.base).mkdir()
         (self.wt / self.base / "kept.txt").write_text("kept")

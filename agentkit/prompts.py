@@ -580,26 +580,14 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
     asked = time.time()
     run_record.stop_check(lp.run_dir)
     if laid is None:
-        laid = changed_test_paths(lp, tests_from) if tests_from and not lp.scratch else []
-    paths, first = laid, None
+        laid = (changed_test_paths(lp, changed=changed_paths(lp, tests_from, since=revision))
+                if tests_from and not lp.scratch else [])
+    first = None if lp.scratch else at_commit(revision, tests_from, laid)
     lp.log(f"--- review proof: checking {revision or 'workspace'}")
     env = {key: value for key, value in {**gate.suite_env(), **(env or {})}.items()
            if value is not None and key not in (hand_in.ENV, hand_in.CONTINUE)}
     try:
         with run_record.scratch(lp.run_dir) as cache, log_path.open("w+b") as progress:
-            if paths:
-                # git refuses the whole restore for a path that matches nothing in the index nor
-                # the head, as a test an earlier round removed on the commit the last review
-                # judged: there is nothing to lay over.  A name git lists matches; whether any
-                # other does (a folder there, git's pathspec settings) git alone says.
-                index = {"GIT_INDEX_FILE": str(Path(cache) / "index")}
-                gitcall.git(lp.wt, "read-tree", revision, env=index)
-                listing = ("ls-files", "-z", f"--with-tree={tests_from}", "--")
-                listed = set(gitcall.git_bytes(lp.wt, *listing, env=index).split("\0"))
-                paths = [p for p in paths if p in listed
-                         or gitcall.git_bytes(lp.wt, *listing, f":(literal){p}", env=index)]
-            if not lp.scratch:
-                first = at_commit(revision, tests_from, paths)
             # Same-size revisions can share a timestamp, making ignored bytecode look valid.
             env["PYTHONPYCACHEPREFIX"] = cache
             progress.write(f"$ {command} (on {revision or 'workspace'})\n".encode())
@@ -619,7 +607,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
             progress.write(f"\n[{'did not finish' if killed or code < 0 else f'exit {code}'}]\n".encode())
         turns.memory_cap_note(lp.run_dir, lp.log)
         return {"returncode": code, "output": output, "killed": killed,
-                **({} if cited is None else {"cited_path_restored": cited in paths})}
+                **({} if cited is None else {"cited_path_restored": cited in laid})}
     finally:
         worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log, exact=True)
 
@@ -633,9 +621,11 @@ def proof_before(lp, command, log_path, revision, head, cited=None):
     # `since`: a test the last fix restored to base's is changed from that review's commit alone
     changed = changed_paths(lp, head, since=revision)
     named, tests = changed_test_paths(lp, changed=changed), changed_test_paths(lp, named=False, changed=changed)
-    old = set(gitcall.git_bytes(lp.wt, "ls-tree", "-r", "-z", "--name-only", revision).split("\0")) - set(tests)
+    # a folder on one side and a file on the other are one place
+    own = [f"{path}/" for path in {*changed_paths(lp, head, "--diff-filter=a", since=revision)} - {*tests}]
+    kept = tuple(path for path in named
+                 if not any(f"{path}/".startswith(had) or had.startswith(f"{path}/") for had in own))
     proofs = []
-    kept = tuple(path for path in named if old.isdisjoint((path, *map(str, Path(path).parents))))
     for laid in dict.fromkeys((kept, tuple(named), tuple(tests))):
         proofs.append(proof_on(lp, command, log_path.with_stem(f"{log_path.stem}{len(proofs) or ''}"),
                                revision, head, cited=cited, laid=laid))

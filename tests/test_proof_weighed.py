@@ -247,6 +247,11 @@ out = pathlib.Path(sys.argv[6])
         self.assertIn("proof on branch", self.lp.findings)
         self.assertNotIn("proof on unchecked edit", self.lp.findings)
 
+    def test_the_next_fix_is_measured_from_the_commit_the_reviewer_was_given(self):
+        self.lp.validation = {**self.lp.validation, "head_sha": self.base}      # the checkout moved after ak's check
+        self.assertEqual(self.review(), "FAIL")
+        self.assertEqual([self.lp.state[key] for key in ("delta_from", "reviewed_sha")], [self.head] * 2)
+
     def test_a_checkout_changed_while_a_pass_chooses_its_tests_fails_it_though_none_is_chosen(self):
         def chosen(lp):
             (self.wt / "api.py").write_text('mode = "unchecked edit"\n')
