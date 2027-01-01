@@ -402,6 +402,11 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         one = git(self.clone, "rev-parse", "HEAD")
         self.mac_move("two", final=False)
         kept, read, failed = versions.kept(), Path.read_text, []
+        with patch.object(sys, "platform", "darwin"), \
+                patch.object(gc, "tmp_processes", return_value=(None, None)), \
+                patch.object(versions, "exchange", side_effect=OSError(errno.EIO, "no swap")):
+            self.assertIn("could not be swapped in", versions.switch(self.clone, one, rollback=True))
+        self.assertEqual((versions.kept(), self.left()[kept.name]), (kept, (one, "")))
 
         def unread(path, *args, **kw):
             """The way back's record not read at first, where its name still tells it."""

@@ -552,7 +552,7 @@ def switch(live, commit, *, rollback=False, cleanup=None):
     if not intermediate:
         tidy(live)
     new = Path(tempfile.mkdtemp(prefix=f"{commit[:12]}.", dir=config.HOME / VERSIONS))
-    reused = _reuse(live, new, commit, intermediate)
+    reused = _reuse(live, new, commit, kept())
     code, said = (0, "") if reused else git(repository(), "worktree", "add", "--quiet", "--detach",
                                             "--lock", "--reason", LOCKED, str(new), commit)
     if code:
