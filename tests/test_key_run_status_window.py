@@ -99,6 +99,46 @@ class SevenDayWindow(unittest.TestCase):
         self.assertEqual({line.split()[0] for line in lines if RUN_ID.match(line)},
                          self.current)
 
+    def test_pending_lists_waiting_handbacks_older_than_seven_days(self):
+        reason = "session closed by the owner"
+        with Home() as home:
+            old_wait = ended(home, "old-wait", 8, merged=True, handback_pending=True,
+                             handback_wait_reason=reason)
+            old_done = ended(home, "old-done", 8, no_merge=True)
+            stale_end = time.time() - 15 * DAY
+            old_delivered = ended(home, "old-delivered", 15, merged=True,
+                                  started_at=stale_end - 300, finished_at=stale_end,
+                                  handback_pending=True, handback_wait_reason=reason,
+                                  handed_back=stale_end + 180, reported=True)
+            resumed_end = time.time() - 10 * DAY
+            old_resumed = ended(home, "old-resumed", 10, merged=True,
+                                started_at=resumed_end - 300, finished_at=resumed_end,
+                                handback_pending=True, handback_wait_reason=reason,
+                                handed_back=resumed_end - 180)
+            new_wait = ended(home, "new-wait", 1, merged=True, handback_pending=True,
+                             handback_wait_reason=reason)
+            new_done = ended(home, "new-done", 1, no_merge=True)
+            expected = {new_wait, old_wait, old_resumed}
+            excluded = {new_done, old_done, old_delivered}
+            for args in (("--pending",), ("--pending", "--plain")):
+                done = home.ak("run", "status", *args)
+                self.assertEqual(done.code, 0, done.err)
+                for run_id in expected:
+                    row(done.out, run_id)
+                for run_id in excluded:
+                    self.assertNotIn(run_id, done.out)
+                self.assertEqual(done.out.count(f"hand-back waiting: {reason}"), len(expected))
+                self.assertEqual(done.out.splitlines()[-1], HIDDEN.format(0))
+            done = home.ak("run", "status", "--pending", "--json")
+            self.assertEqual(done.code, 0, done.err)
+            self.assertEqual({entry["run_id"] for entry in json.loads(done.out)}, expected)
+            # Without --pending the seven-day window still hides all older runs.
+            plain = home.ak("run", "status")
+            self.assertEqual(plain.code, 0, plain.err)
+            for run_id in (old_wait, old_done, old_delivered, old_resumed):
+                self.assertNotIn(run_id, plain.out)
+            self.assertEqual(plain.out.splitlines()[-1], HIDDEN.format(4))
+
 
 class OldTimeBudgets(unittest.TestCase):
     def test_a_record_with_the_old_budgets_runs_under_todays_limits(self):
