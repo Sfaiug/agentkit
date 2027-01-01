@@ -70,22 +70,25 @@ def _tables(cfg, held, kept):
 
 def _figures(key, held, teams, mine, at_once, price):
     """Limit `key`'s, a row's figures or why it has none: over all `teams`, or `mine`, the
-    team's now, once the value in force, or the last tried before it (so choosing one nobody
-    tried moves no figure), and one beside it have FEW launches of its own."""
+    team's now, once the last tried at or below the limit (the first tried if none) and
+    one beside it have FEW launches of its own."""
     tried = {value for team in teams for one, value in team["at"] if one == key}
     rows, step = _rows(key, held, tried), STEPS.get(key, 1)
-    # The last tried and its neighbour still count below the twenty shown.
-    before = rows[0][0] - step
-    last = _up(max((size for size in tried if size <= before), default=before), step)
-    edges = sorted({last - 2 * step, last - step, last, before, *(_rank(value) for value, _ in rows)})
-    groups = [[size for size in tried if lo < size <= hi] for lo, hi in itertools.pairwise(edges)]
-    enough = lambda n: n in range(len(groups)) and same_work.summed(
-        mine, key, groups[n])["launches"] >= own.FEW
-    at = max((n for n, group in enumerate(groups)
-              if group and edges[n + 1] <= _rank(held[key])), default=-1)
-    ours, table = enough(at) and (enough(at - 1) or enough(at + 1)), []
-    for row, group in zip(rows, groups[-len(rows):]):
-        sums = same_work.summed(mine if ours else teams, key, group)
+    now = _rank(held[key])
+    tried_at = max((size for size in tried if size <= now), default=min(tried, default=0))
+    edges = {rows[0][0] - step, *(_rank(value) for value, _ in rows)}
+    # The tried step and its neighbours count even outside the rows shown.
+    if now != math.inf:
+        end = _up(tried_at, step)
+        edges.update((end - 2 * step, end - step, end, end + step))
+    groups = {hi: [size for size in tried if lo < size <= hi]
+              for lo, hi in itertools.pairwise(sorted(edges))}
+    enough = lambda group: same_work.summed(mine, key, group)["launches"] >= own.FEW
+    ours = any((tried_at in left or tried_at in right) and enough(left) and enough(right)
+               for left, right in itertools.pairwise(groups.values()))
+    table = []
+    for row in rows:
+        sums = same_work.summed(mine if ours else teams, key, groups[_rank(row[0])])
         got = sums["launches"] >= own.FEW and same_work.done(sums, at_once, 1000)
         if got:
             launches, held_up, hours, lost, used = got

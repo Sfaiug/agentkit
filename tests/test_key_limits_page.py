@@ -80,6 +80,7 @@ class FourSentencesOverOneTable(unittest.TestCase):
         at = [["executor_lines", 300, took(20, 10, 2500, 60)],
               ["executor_lines", 250, took(20, 16, 3200, 32)],
               ["review_rounds", 3, took(20, 16, 3200, 32)]]
+        other = [["executor_lines", 300, took(20, 18, 5000, 30)]]
         role = lambda name, harness, effort: {"name": name, "model": name, "harness": harness,
                                               "effort": effort, "reviewed": True}
         state, term = self.home.path / ".agentkit/state", Terminal(self.home)
@@ -91,7 +92,7 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.home.write(".agentkit/state/same-work.json", {**at_once, "version": version, "teams": [
             {"orchestrator": None, "executor": role(name, "claude", "max"),
              "reviewer": role("crux", "codex", "medium"), "at": took_at}
-            for name, took_at in (("bolt", at), ("gale", at[:1]))]})
+            for name, took_at in (("bolt", at), ("gale", other))]})
 
     def test_sentences_over_the_lit_one_s_rows(self):
         _, shown = self.c()
@@ -159,9 +160,10 @@ class FourSentencesOverOneTable(unittest.TestCase):
             + " " * 6 + "1.66"])
         term.keys("Down")       # 3 reviews but none beside them have 20 of the team's launches
         term.wait("1,000 finished lines by every team")
-        _, shown = self.c({"executor_lines": 350}, size=(60, 30))     # nobody tried it: as before
-        self.assertIn("  by your team ", " ".join(shown))
-        self.assertEqual(rows(shown)[5].split()[-4:], ["50%", "12.0", "h", "1.66"])
+        for limit in (50, 350):      # nobody tried it, below or above both tried values
+            _, shown = self.c({"executor_lines": limit}, size=(60, 30))
+            self.assertIn("  by your team ", " ".join(shown))
+            self.assertEqual(rows(shown)[5].split()[-4:], ["50%", "12.0", "h", "1.66"])
         _, shown = self.c({"executor_lines": 1300})      # 250 is now just above the first row
         self.assertIn("by your team", " ".join(shown))
         self.assertIn("50%", rows(shown)[0])
