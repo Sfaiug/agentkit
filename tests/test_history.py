@@ -795,7 +795,8 @@ class HistoryTests(unittest.TestCase):
                            "VALUES (?, ?, ?, ?, ?)", (
                 ("acme", piece, 0, 10, 40), ("acme", piece, 1, 19, 69), ("mac", piece, 0, 12, 18),
                 ("acme", piece, 0, 9, 19), ("acme", piece, 0, 20, 21),      # begun outside it
-                ("acme", piece, None, 10, None), ("acme", "pytest", 0, 10, 11),
+                ("acme", piece, None, 10, None), ("acme", piece, 0, 10, 9),
+                ("acme", "pytest", 0, 10, 11),
                 ("acme", piece, 252, 10, 11), ("acme", piece, 255, 10, 11)))    # the helper's own
         self.assertEqual(history.piece_lengths(10, 20), {"acme": 40, "mac": 6})
 

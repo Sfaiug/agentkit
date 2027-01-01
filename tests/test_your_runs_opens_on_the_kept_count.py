@@ -131,7 +131,8 @@ class KeptCountAndOpen(Sandbox):
             kept_count.build(self.cfg, until=10_000)
         self.assertEqual((asked.call_args.args, kept_count.tests()),
                          ((10_000 - 7 * 86400, 10_000), {"acme": 420.5}))
-        for damaged in ('{"at": 1}', '{"tests": [4]}', '{"', '{"tests": {"mac": 6, "b": "7"}}'):
+        for damaged in ('{"at": 1}', '{"tests": [4]}', '{"',
+                        json.dumps({"tests": {"mac": 6, "b": "7", "c": 10 ** 400}})):
             kept_count.path().write_text(damaged)       # one before the key, or broken
             self.assertEqual(kept_count.tests(), {"mac": 6} if "mac" in damaged else {}, damaged)
 

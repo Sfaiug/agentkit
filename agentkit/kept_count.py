@@ -6,7 +6,7 @@ counting once themselves (`build`) when none can be read."""
 from contextlib import suppress
 from fractions import Fraction
 from pathlib import Path
-import fcntl, json, math, os, subprocess, sys, tempfile, time
+import fcntl, json, os, subprocess, sys, tempfile, time
 
 from . import config, history, ledger, owner, parsed, rates
 
@@ -15,7 +15,7 @@ AGE, VERSION, NICE, _UNSET = 3600, 6, 19, object()
 HOURS = ("build", "review")
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
 _stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_size)
-_finite = lambda v: type(v) in (int, float) and math.isfinite(v)
+_finite = lambda v: type(v) in (int, float) and abs(v) <= sys.float_info.max
 _fresh = lambda at, now: _finite(at) and now - AGE < at <= now
 _num = lambda v: None if v is None else round(float(v), 9)
 # Exact, as text, for `Fraction` to read: parts rounded here could sum to another tenth or cent.

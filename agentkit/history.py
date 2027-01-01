@@ -3100,10 +3100,7 @@ def piece_lengths(since, until):
                     for who, started, finished in connection.execute(
                         "SELECT place, started_at, finished_at FROM checks "
                         "WHERE typeof(place) = 'text' AND place <> '' "
-                        "AND command GLOB 'AK_SHARD=*' "
-                        "AND typeof(started_at) IN ('integer', 'real') "
-                        "AND typeof(finished_at) IN ('integer', 'real') "
-                        "AND started_at >= ? AND started_at < ? "
+                        f"AND {_TIMED_SHARDS} AND started_at >= ? AND started_at < ? "
                         f"AND typeof(exit) = 'integer' AND exit NOT IN ({marks})",
                         (since, until, *failed)):
                         if math.isfinite(length := finished - started):
