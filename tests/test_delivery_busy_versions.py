@@ -259,7 +259,7 @@ class BusyVersionsTidy(unittest.TestCase):
         # folder of the versions, no file it was refused is one of theirs
         files = "\n".join([seen, "p7", "fcwd", r"n/Users/j\xc3\xb6rg/ACME\\alex/v-open/agentkit",
                            "nvnode: FD unavailable", "nlocalhost:22", *refused])
-        args = f"python3 /Users/acme/v-started/bin/ak tick\npython3 {link} tick --bg"
+        args = f"python3 versions/v-started/bin/ak tick\npython3 {link} tick --bg"
         self.assertEqual(left(files, args), every - {"v-idle"})
         self.assertEqual(left(files, args, root=False), every - {"v-idle", "v-theirs"})
 
