@@ -135,7 +135,7 @@ class TwoWriters(unittest.TestCase):
 
     def test_only_the_watchdog_s_completed_put_back_on_a_home_is_kept(self):
         def put_back(argv=("--when-broken",), age=back.WAIT + 60, server=False, broken=False,
-                     lstat=os.lstat, exchange=versions.exchange, connect=history._connect):
+                     unknown=False, exchange=versions.exchange, connect=history._connect):
             """A real move and `ak back`: its exit code, whether it went back, what was kept.
             No read of a `server` record answers, as where its disk fails."""
             move = switches.InstallSwitchesInOneStep()
@@ -150,7 +150,7 @@ class TwoWriters(unittest.TestCase):
                 (move.root / "broken").touch()
             with patch.dict(os.environ, {"AK_NOTIFY_SINK": "dry-run"}), \
                     patch.object(config, "server_alias", return_value=None), \
-                    patch.object(os, "lstat", lstat), \
+                    patch.object(os, "lstat", unsure if unknown else os.lstat), \
                     patch.object(versions, "exchange", exchange), \
                     patch.object(history, "_connect", connect), \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
@@ -160,6 +160,8 @@ class TwoWriters(unittest.TestCase):
             self.assertNotIn("WARN history:", err.getvalue())
             kept = [(run, type(at), sha == move.old, *rest) for run, at, sha, *rest in self.rollbacks()]
             went = switches.git(move.clone, "rev-parse", "HEAD") == move.old
+            self.assertEqual((config.TMP / update.PUT_BACK / "handed").exists(),
+                             went and not (server or unknown))
             move.doCleanups()
             return code, went, kept
 
@@ -171,7 +173,7 @@ class TwoWriters(unittest.TestCase):
         self.assertEqual(put_back(), (0, True, [("mine", float, True, 25, "tip")]))
         for name, case, code, went in (
                 ("by hand", {"argv": ()}, 0, True), ("client or standby", {"server": True}, 0, True),
-                ("role unknown", {"lstat": unsure}, 0, True),
+                ("role unknown", {"unknown": True}, 0, True),
                 ("too early", {"age": 0}, 0, False), ("failed install", {"broken": True}, 1, True),
                 ("failed exchange", {"exchange": Mock(side_effect=OSError("cut"))}, 1, False)):
             with self.subTest(name):
