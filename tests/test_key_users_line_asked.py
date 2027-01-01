@@ -54,6 +54,15 @@ class UsersLineAsked(unittest.TestCase):
         rig = Rig(self.home, "widgets", files={"AGENTS.md": UNANSWERED})
         self.assertLaunched(self.launch(rig, constraints=("Add `users: real` to AGENTS.md.",)))
 
+    def test_discovery_keeps_the_owner_question_and_no_merge_skips_the_suite(self):
+        rig = Rig(self.home, "widgets")
+        rig.commit({"AGENTS.md": None, "test.sh": "#!/bin/sh\nexit 1\n"})
+        done = self.launch(rig)
+        self.assertEqual(done.code, 2)
+        self.assertIn("Does widgets have real users?", done.err)
+        self.assertEqual(taskfile.runs(self.home), [])
+        self.assertLaunched(self.launch(rig, constraints=("Add `users: real` to AGENTS.md.",)))
+
     def test_users_none_is_read_on_a_clone_with_no_origin_head(self):
         rig = Rig(self.home, "widgets",
                   files={"AGENTS.md": "---\ntests: true\nhealth: none\nusers: none\n---\n"})

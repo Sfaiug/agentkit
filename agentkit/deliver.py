@@ -638,6 +638,26 @@ def require_review_pass(lp):
                         "resume the run to obtain review")
 
 
+def _missing_health(lp, tip):
+    """A task needs the project's contract even when it targets another branch.
+    A PR review can itself repair that contract."""
+    if lp.state.get("review_pr"):
+        return None
+    env = {**gitcall.project_env(lp.wt), **_LOCAL_OBJECT_ENV, "GIT_NO_REPLACE_OBJECTS": "1"}
+    rules = gitcall.ref_tip(lp.wt, config.RULES_REF, check=False, env=env)
+    for sha, ref in {rules: config.RULES_REF, tip: lp.target or "the target"}.items():
+        if (not _COMMIT_OID.fullmatch(sha or "")
+                or gitcall.front_value(gitcall.agents_text(lp.wt, sha, env), "health") is None):
+            return ref
+
+
+def require_health(lp):
+    if ref := _missing_health(lp, lp.state.get("target_sha")):
+        why = (f"AGENTS.md on {ref} needs a health: line before delivery. "
+               "Set the command that checks the live product, or health: none where nothing is live.")
+        raise turns.Blocked(why, f"## Blocked\n\n{why}")
+
+
 def gh_json(cwd, *args, timeout=None, once=False):
     """The parsed JSON a gh command prints, or None with the reason why not.
 
@@ -1178,6 +1198,13 @@ def do_merge(lp, url, upstream):
     """
     method = lp.state["merge_method"]
     observe = observe_delivery(lp)
+
+    def reintegrate():
+        if not roundloop.integrate(lp, upstream):
+            return False
+        require_health(lp)
+        return True
+
     raced = 0
     retried_clean = reintegrated = False
     while True:
@@ -1234,7 +1261,7 @@ def do_merge(lp, url, upstream):
             if (lp.state.get("waiting_on") or {}).get("line"):
                 if not _line_target_ready(lp, upstream, fetch=False):
                     return False
-            elif not roundloop.integrate(lp, upstream):
+            elif not reintegrate():
                 return False
             if gitcall.git(lp.wt, "rev-parse", "HEAD") != head:
                 if not roundloop.final_check(lp, upstream) or not push(lp) or not wait_checks(lp, url):
@@ -1285,8 +1312,7 @@ def do_merge(lp, url, upstream):
         # the retry pushes a new head, so its checks are a new run: wait them out again rather
         # than merging on the strength of the ones that passed for the commit just replaced --
         # and its `# once` commands too, which have only ever run on that commit
-        if (not roundloop.integrate(lp, upstream) or not roundloop.final_check(lp, upstream) or not push(lp)
-                or not wait_checks(lp, url)):
+        if not (reintegrate() and roundloop.final_check(lp, upstream) and push(lp) and wait_checks(lp, url)):
             return False
         if not refresh_pr_body(lp):
             return False
@@ -1424,7 +1450,7 @@ def _merges_ahead(lp, tip, line, *, checked=False):
 
     try:
         users = worker.users_declared(lp.wt, tip)
-        if users not in ("real", "none"):
+        if users not in ("real", "none") or _missing_health(lp, tip):
             return False, ""
         # A host running the old release kit would never take these merges.
         if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
@@ -1682,6 +1708,8 @@ def _line_target_ready(lp, upstream, *, fetch):
         return False
     if not roundloop.integrated(lp.wt, tip):
         return rejoin_line(lp, upstream, "the PR's target moved", checked_turn=turn)
+    if tip != lp.state.get("target_sha") and _missing_health(lp, tip):
+        return rejoin_line(lp, upstream, "the PR's target lost its health declaration", checked_turn=turn)
     return True
 
 
@@ -2151,18 +2179,22 @@ def merge(lp):
                         "into, so there is no PR to open", failed=True)
 
     upstream_repo, permission = rights(lp)
-    if upstream_repo and permission not in PUSH_RIGHTS:
-        return land(lp, upstream, lambda: roundloop.integrate(lp, upstream) and roundloop.final_check(lp, upstream),
-                    lambda: fork_and_pr(lp, target_branch, upstream_repo, permission))
+    fork = upstream_repo and permission not in PUSH_RIGHTS
 
     def deliver():
-        require_review_pass(lp)
+        require_health(lp)
+        if fork:
+            return fork_and_pr(lp, target_branch, upstream_repo, permission)
         if not push(lp):
             return False
         url = open_pr(lp, target_branch)
         if not url or not wait_checks(lp, url):
             return False
         return do_merge(lp, url, upstream)
+
+    if fork:
+        return land(lp, upstream, lambda: roundloop.integrate(lp, upstream) and roundloop.final_check(lp, upstream),
+                    deliver)
     return join_line(lp, upstream, deliver)
 
 

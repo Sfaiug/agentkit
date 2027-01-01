@@ -23,7 +23,8 @@ def opened(source, sha=SHA, *, ref=BRANCH, base=None):
 
 class OriginalSource(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.multiple(deliver, join_line=lambda lp, upstream, work: work(),
+        self.enterContext(patch.multiple(deliver, require_health=lambda lp: None,
+                                         join_line=lambda lp, upstream, work: work(),
                                          wait_checks=lambda lp, url: True, require_review_pass=lambda lp: None,
                                          merge_body=lambda *args: [], remote_tip=self.remote_tip,
                                          git_push=self.push))

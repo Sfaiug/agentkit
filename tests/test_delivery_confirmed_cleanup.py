@@ -216,7 +216,8 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
                             return (1, errors.pop(0)) if errors else (0, "")
                         return 0, json.dumps(reads.pop(0))
 
-                    with patch.multiple(deliver, join_line=lambda _lp, _u, fn: fn(), wait_checks=lambda *_a: True,
+                    with patch.multiple(deliver, require_health=lambda lp: None,
+                                        join_line=lambda _lp, _u, fn: fn(), wait_checks=lambda *_a: True,
                                         require_review_pass=lambda *_a: None, merge_body=lambda *_a: [],
                                         remote_tip=lambda *_a, **_kw: (0, DELIVERY, ""), git_push=lambda *_a: (0, "")), \
                             patch.multiple(gitcall, git=fake_git, fetch=lambda *_a: (0, ""), gh=fake_gh), \

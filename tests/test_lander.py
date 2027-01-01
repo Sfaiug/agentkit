@@ -81,9 +81,10 @@ class LanderFixture:
         run.git(self.repo, "config", "user.name", "fixture")
         run.git(self.repo, "config", "user.email", "fixture@localhost")
         (self.repo / "base.txt").write_text("base\n")
-        (self.repo / "AGENTS.md").write_text(f"---\ntests: {SUITE}\n---\n")
+        (self.repo / "AGENTS.md").write_text(f"---\ntests: {SUITE}\nhealth: none\n---\n")
         self.commit("base")
         run.git(self.repo, "push", "origin", "main")
+        run.git(self.repo, "symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
         self.base = run.git(self.repo, "rev-parse", "HEAD")
         self.turn = deliver.merge_lock_path(str(self.remote), "origin/main")
         self.checks = []
