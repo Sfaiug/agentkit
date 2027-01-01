@@ -108,6 +108,15 @@ class ApplyDraftGrid(Sessions):
     def test_an_effort_some_sessions_keep_is_partly_on_and_taken_out_of_them_all(self):
         self.up(SEATS)                                  # acme-api builds with fable at max
         self.asked()
+        self.click("6 Astra ", "−")     # acme-docs builds with it at low, off where the draft runs at one
+        self.term.wait("■ builds")
+        self.term.keys("w")
+        self.term.wait("[▒]high")
+        self.click("■ builds", "■")                     # its builds left as they are
+        self.term.wait("□ builds")
+        self.click("6 Astra ", "high")
+        self.assertIn("│ ○ low ", self.term.wait("●]high"))
+        self.term.keys("Escape")
         self.click("Fable 5.1 ", "xhigh", 1)
         self.term.wait("− max")
         self.click("− max", "−")

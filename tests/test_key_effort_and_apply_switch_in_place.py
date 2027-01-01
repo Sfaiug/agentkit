@@ -64,7 +64,9 @@ class SwitchInPlace(unittest.TestCase):
         pid = self.pid(seat)
         term = models_page(self, self.home, "acme-fix", env={"NO_COLOR": "1", **OFFLINE})
         term.wait(lambda screen: "› Opus 5.5" in screen and "esc back" in key_line(screen))
-        term.keys("Right", "Space", "Escape")   # its effort up from xhigh, applied as it closes
+        term.keys("Right")
+        term.tick("max")
+        term.keys("Escape")             # its effort, applied as the page closes
         self.assertEqual(seat.wait_lines(1), ["/effort max"])
         screen = term.wait("esc leave")
         self.assertNotIn("  Restart acme-fix on Opus 5.5 at max?", rows(screen))

@@ -402,8 +402,10 @@ class Screens(Sandbox):
         row = next(number for number, line in enumerate(lines, 1) if "Opus 5.5" in line)
         line = lines[row - 1]
         word = line.index("xhigh") + 1                  # the orchestrator's, beside its mark
-        # a click on the word's last letter steps it up, to a word that ends before it
-        screen.click(word + 4, row, lambda lines: lines[row - 1][word - 1:].startswith("max "))
+        # the pointer on the word's last letter, another window saves one that ends before it
+        screen.press(move(word + 4, row), lambda lines: lines.lit)
+        screen.runs_at("max")
+        screen.frame(lambda lines: lines[row - 1][word - 1:].startswith("max "))
         mark = len(screen.text())
         screen.press(move(word, row))
 

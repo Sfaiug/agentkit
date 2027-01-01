@@ -52,7 +52,7 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.opened(["fable"], ["astra"])
         self.term.keys("Down", "w")         # Opus 5.5's orchestrator cell
         screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[▒]"])
-        self.assertEqual(key_line(screen), KEYS)
+        self.assertEqual(key_line(screen), KEYS.replace("main   ", "main   ⏎ efforts   "))
         record = self.saved(lambda record: "continue_with" in record)
         self.assertEqual(record["continue_with"], {"orchestrator": ["opus"]})
         self.assertEqual(record["orchestrator"], "fable")

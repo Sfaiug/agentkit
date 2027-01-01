@@ -1396,7 +1396,7 @@ def catalog_now(harness, cfg=None):
     within CATALOG_NOW seconds, as a cached one does, or before it has.
 
     A listing asks the harness itself and can take half a minute, so it goes on in the
-    background and the next key reads it.  Only a step on the `c` screen reads this way;
+    background and the next key reads it.  Only an effort pressed on `c` reads this way;
     `ak doctor`, a model id's step and `Models` wait for catalog() as before.
     """
     return _asking(harness, cfg, CATALOG_NOW)
