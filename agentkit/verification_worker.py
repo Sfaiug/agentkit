@@ -67,10 +67,11 @@ REPORTS = (("AK_RAN", RAN), ("AK_FAILED", "ak-failed"),
 HISTORY = ["git", "rev-list", "--objects", "--quiet", "HEAD", "--"]
 
 
-def check(repo, commit, target, env):
+def check(repo, commit, target, env, *, unsharded=False):
     """{kind, rules, commit, tree, command_sha256, seconds, box_cpu_seconds, peak_mb, outcome} of
     one whole run of `commit`'s suite, on that commit as `target`, or None
     where it cannot run there.  `env` is `gate.suite_env()` of a caller holding a heavy turn.
+    A split-capable command gets share 1/1 unless `unsharded` leaves AK_SHARD unset.
 
     "pass" is exit 0 naming no failed test, "fail" another exit that is the suite's own ending
     (`gate.ran_to_end`); anything else is "unknown": a kill at the ceiling or for silence, a busy
@@ -80,7 +81,7 @@ def check(repo, commit, target, env):
     process short, or a failure naming no test after which Git there no longer reads the whole
     history (`HISTORY`).  A background sample, it never runs past the slowest delivery target.
     """
-    return _run(repo, commit, target, env)
+    return _run(repo, commit, target, env, share=None if unsharded else "1/1")
 
 
 def selected(repo, commit, target, env, only):
@@ -214,7 +215,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
     env = {key: value for key, value in env.items()
            if not key.startswith("GIT_") and key not in DROPPED} | OWN
     # Match the landing invocation: a plain script may skip tests just because a share is set.
-    if gate.names_shard(suite):
+    if share is not None and gate.names_shard(suite):
         env["AK_SHARD"] = share
     failed, flaky, absent, used = [], [], [], {}
     with verification_checkout.opened(repo, commit, target) as wd:

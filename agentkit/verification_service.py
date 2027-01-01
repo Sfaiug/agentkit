@@ -481,7 +481,7 @@ def poll(registered):
     def check(repo, commit, target, slot):
         env, files = slot
         if files is None:
-            return verification_worker.check(repo, commit, target, env)
+            return verification_worker.check(repo, commit, target, env, unsharded=True)
         return verification_worker.all_reported(repo, commit, target, env, files)
 
     while eligible:

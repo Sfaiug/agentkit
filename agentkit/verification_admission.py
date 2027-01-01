@@ -70,13 +70,22 @@ def _store(repo):
         yield held, own_fd, fd, digest, identity
 
 
+def _unsharded(command, price):
+    # A split round can replace both turn costs without writing a new green. Even at the
+    # memory floor the gate distinguishes measured memory from an estimate.
+    return ["unsharded", command, *price, gate._measured(price)]
+
+
 def source(repo, command, seconds, cpus):
     try:
         checkout = Path(p) if isinstance(p := os.fspath(repo), str) and p else None
         exact = (_exact(seconds), _exact(cpus))
-        if not checkout or type(command) is not str or not command or None in exact:
+        unsharded = type(command) is gate.Unsharded and gate.names_shard(str(command))
+        if not checkout or not (type(command) is str or unsharded) or not command or None in exact:
             return None
         with _store(checkout) as (_, _, _, digest, _):
+            if unsharded:
+                command = _unsharded(command, gate.suite_cost(command, checkout, None)[1:])
             return digest(command, exact)
     except gitcall.Stopped:
         raise
@@ -162,16 +171,29 @@ def _split_files(checkout, env, target, tree, command, wall, cpu):
     return sorted(kept["single"])
 
 
+def _whole_fits(checkout, path, digest, command, wall, cpu):
+    cost = gate.read_suite_cost(path)
+    seconds, cpus = _exact(cost.get("green_seconds")), _exact(cost.get("green_cpus"))
+    if None in (seconds, cpus) or seconds > wall or seconds * cpus > cpu:
+        return False
+    if type(command) is gate.Unsharded:
+        current, *price = gate.suite_cost(command, checkout, None)
+        if current != path or cpus > _exact(price[0]):
+            return False
+        command = _unsharded(command, price)
+    return cost.get("green_source") == digest(command, (seconds, cpus))
+
+
 def measured(repo, target, tip, wall_seconds, cpu_seconds):
     """`tip`'s `tests:` command when the current fetched default is `(target, tip)` and its
-    measured cost fits both `wall_seconds` and `cpu_seconds`: this store's last green whole
-    measurement, or for a split-capable suite what `_split_files` asks."""
+    measured cost fits both `wall_seconds` and `cpu_seconds` for a run with AK_SHARD unset
+    or a split meeting the requirements of `_split_files`."""
     priced = _priced(repo, target, tip, wall_seconds, cpu_seconds)
     return priced and priced[0]
 
 
 def _priced(repo, target, tip, wall_seconds, cpu_seconds):
-    """(`measured`'s command, its `_split_files` or None for an unsplit suite), or None."""
+    """Command, required split reports and any price file that must survive acquisition, or None."""
     try:
         checkout = Path(p) if isinstance(p := os.fspath(repo), str) and p else None
         wall, cpu = _exact(wall_seconds), _exact(cpu_seconds)
@@ -181,23 +203,23 @@ def _priced(repo, target, tip, wall_seconds, cpu_seconds):
         tree, _, command = rule
         files = None
         with _store(checkout) as (held, own_fd, store_fd, digest, before):
-            if gate.names_shard(command):
-                if not (files := _split_files(checkout, held, target, tree, command, wall, cpu)):
+            main = gitcall._repository_paths(checkout, held)[0].resolve()
+            path = gate._suite_cost_path(command, main)
+            split = gate.names_shard(command)
+            whole = gate.Unsharded(command) if split else command
+            # A split price could last only long enough to buy the turn. Each cost write
+            # replaces the file, even one restoring the original price before the recheck.
+            version = _snap(path) if split else None
+            if not _whole_fits(checkout, path, digest, whole, wall, cpu):
+                if not split or not (files := _split_files(checkout, held, target, tree, command, wall, cpu)):
                     return None
-            else:
-                main = gitcall._repository_paths(checkout, held)[0].resolve()
-                key = hashlib.sha256(f"{main}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
-                cost = gate.read_suite_cost(config.STATE / f"suite-{key}.json")
-                seconds, cpus = _exact(cost.get("green_seconds")), _exact(cost.get("green_cpus"))
-                if (None in (seconds, cpus) or seconds > wall or seconds * cpus > cpu
-                        or cost.get("green_source") != digest(command, (seconds, cpus))):
-                    return None
+                version = None
             with _pinned_dir(checkout, held, own_fd, store_fd) as (pin_env, unchanged):
                 request = verification._request(checkout, pin_env, None)
                 if not request or (request["target"], request["tip"]) != (target, tip) or not unchanged(target):
                     return None
         with _store(checkout) as (_, _, _, _, after):
-            return (command, files) if after == before else None
+            return (command, files, version) if after == before else None
     except gitcall.Stopped:
         raise
     except (config.Error, OSError, TypeError, ValueError, RecursionError):
@@ -206,7 +228,7 @@ def _priced(repo, target, tip, wall_seconds, cpu_seconds):
 
 @contextmanager
 def turn(repo, row, log_path, wall, cpu):
-    """(held spare-turn environment, files its split suite must report or None) while `row`'s
+    """(held spare-turn environment, files to report or None for AK_SHARD unset) while `row`'s
     fetched default keeps one affordable measured command and those same files before and under
     `gate.spare_turn`, else None."""
     target = row.get("target") if isinstance(row, Mapping) else None
@@ -214,7 +236,7 @@ def turn(repo, row, log_path, wall, cpu):
     priced = (_priced(repo, target, tip, wall, cpu)
               if type(target) is str and target and type(tip) is str and tip else None)
     if priced:
-        command, files = priced
+        command, files, _ = priced
         with gate.spare_turn(repo, log_path, command) as env:
             if env is not None and _priced(repo, target, tip, wall, cpu) == priced:
                 yield env, files
