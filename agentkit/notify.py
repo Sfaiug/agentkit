@@ -886,14 +886,13 @@ def clear(session, *, notice=None, prefix=None, wait=True):
             return
         if notice is None:
             from . import watch    # here, not at the top: watch imports this module
-            if prefix is None:
-                # its harness draws the cards of those still open on, until the turn ends or the owner puts them away
+            with watch.seat_lock(session):
                 data = watch.seat_read(session)
-                back = [q for key in ("taken_back", "unasked") for q in watch._turn_questions(session, {"unasked": data.get(key)})]
-                watch.seat_write(session, unasked=None, taken_back=watch._kept(back))
-            else:
-                with watch.seat_lock(session):
-                    data = watch.seat_read(session)
+                if prefix is None:
+                    # its harness draws their cards on, until the turn ends or the owner puts them away
+                    back = [q for key in ("taken_back", "unasked") for q in watch._of_turn(session, data.get(key))]
+                    watch._seat_put(session, data, {"unasked": None, "taken_back": watch._kept(back)})
+                else:
                     kept = watch.questions_kept(data.get("unasked"))
                     remaining = [q for q in kept if not q["text"].startswith(prefix)]
                     if remaining != kept:
@@ -1541,7 +1540,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         return unconfirmed
     if (state, rule) != ("asking", QUEUED_RULE):
         return unconfirmed
-    if not pane or not before:
+    if not pane:
         return [], [], 0
     after = _pending_question_ids(session)
     if prior and prior.isdisjoint(after):
@@ -1549,8 +1548,12 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     if after != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence)
-    if visible and watch._turn_questions(session, {"unasked": before.record.get("taken_back")}):
-        visible = min(visible, len(_pending_question_ids(session, skipped=False)))      # beside the cards of those taken back
+    if back := watch._turn_questions(session, {"unasked": before.record.get("taken_back")}):
+        # Their cards are drawn on: alone they get no alert, which would stand for the next one asked.
+        standing = len(_pending_question_ids(session, skipped=False))
+        if not standing and (visible or 0) <= len(back):
+            return unconfirmed
+        visible = visible and min(visible, standing)
     if not visible or visible > len(before):
         return [], [], 0
     ids = list(before)

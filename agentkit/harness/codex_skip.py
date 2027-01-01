@@ -171,11 +171,15 @@ def observer(seat, capture, receipt=None):
                 return None
         except (OSError, config.Error):
             return None
-        unasked = (state := watch.seat_read(name)).get("unasked")
-        kept = [q for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]]
+        state = watch.seat_read(name)
+        taken, asked = ([q for q in watch.questions_kept(state.get(key)) if isinstance(q.get("id"), str) and q["id"]]
+                        for key in ("taken_back", "unasked"))
+        # The cards of those the seat took back this turn are drawn on, ahead of those asked since.
+        kept = [*watch._unanswered(name, watch._of_turn(name, {"questions": taken})), *asked]
         if not kept:
             return None
-        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
+        unasked = {"questions": [*taken, *asked]}
+        kept_ids, launch = {q["id"] for q in unasked["questions"]}, record["codex_launch"]
         def save(qid):
             with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
                 with codex._locked_receipt(receipt_path, blocking=False) as data:
@@ -184,21 +188,17 @@ def observer(seat, capture, receipt=None):
                         data[KEY] = list(dict.fromkeys([*seen, qid]))
         done = skipped(record, unasked, blocking=False)
         drawn = [q for q in kept if q["id"] not in done]
-        # those taken back in the same turn, whose cards are drawn on
-        turn = lambda q: q.get("native_turn", q.get("prompted_at"))
-        back = [q for q in watch.questions_kept(state.get("taken_back")) if turn(q) in map(turn, kept)]
         # A side chat queues cards of its own: beside one no skip is read, and its question stands meanwhile.
         if watch.side_chat("codex", (pane := capture()) or ""):
             return None
         (at, of), first, asks = _card(pane) or ((0, 0), None, None)
-        if asks and of:
-            fits = [asks(q["text"]) for q in kept]
-            # the most rows, as the title of one can begin with the whole of another
-            same = [q for q, fit in zip(kept, fits) if fit and fit == max(fits)]
+        fits = [asks(q["text"]) for q in kept] if asks else []
+        # the most rows, as the title of one can begin with the whole of another
+        same = [q for q, fit in zip(kept, fits) if fit and fit == max(fits)]
+        if of:
             found = [q for q in same if q in drawn]
-            # One the seat keeps no more, as it took it back, is drawn still, ahead of those asked since.  So where
-            # as many cards are drawn, or more, the place of this one, counted from the last, has to fit too: it
-            # alone tells apart those that read alike.
+            # Where as many cards are drawn, or more, the place of this one, counted from the last, has to fit too:
+            # it alone tells apart those that read alike.
             place = lambda cards: cards[::-1][of - at:][:1]
             one = found if of < len(drawn) else [q for q in place(drawn) if q in found]
             # More drawn than are left may be those before the last skip, and this the one skipped.
@@ -217,13 +217,13 @@ def observer(seat, capture, receipt=None):
                    for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
         # one skipped is drawn no more once a look names it no more
-        # nothing but its choices tells one taken back from that title asked again
-        matched = [q for q in [*kept, *back] if (q in [*drawn, *back] or q["id"] in allowed) and _matches_title(q["text"], title)]
+        matched = [q for q in same or kept if (q in drawn or q["id"] in allowed) and _matches_title(q["text"], title)]
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and option:
             matches = _match_option(matched, title, option)
-        if len(matches) != 1 or (qid := matches.pop()) not in kept_ids:
+        if len(matches) != 1:
             return None
+        qid = matches.pop()
         if qid not in allowed:
             if not clipped:
                 return None

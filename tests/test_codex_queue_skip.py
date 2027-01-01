@@ -198,10 +198,11 @@ class CodexQueueSkip(Sandbox):
                     continue
                 # those taken back stay drawn, ahead of the same one asked since
                 watch.seat_write(SEAT, unasked=None)
-                keep(near[0], asked), notify.settled()
+                old = keep(near[0], asked)[1]
+                notify.settled()
                 new = keep(asked, *near)[0]
                 self.assertEqual(skip(placed(2, len(near) + 3))[1], [asked, *near])
-                self.assertEqual(skip(placed(3, len(near) + 3)), ([new], near))
+                self.assertEqual(skip(placed(3, len(near) + 3)), ([old, new], near))
         shape, color = line("Which shape?", "Circle", "Square"), line("Which color?", "Red", "Blue")
         alone = [FULL[0], *FULL[2:8], FULL[8].split("   \x1b[1mshift+←")[0]]
         for texts, pane, gone in (
@@ -216,18 +217,30 @@ class CodexQueueSkip(Sandbox):
         self.assertEqual(skip(alone)[1], [])
 
     def test_one_taken_back_is_skipped_for_itself(self):
-        """Codex draws its card on, ahead of the same question asked again.  Nothing but the place or the choices tells the two apart."""
+        """Codex draws its card on, ahead of the same question asked again.  Nothing but the place or the choices tells
+        the two apart, and no place does once another card is gone unrecorded."""
         shape, oval, low = "Which shape? Options: 1. Circle · 2. Square", "Which shape? Options: 1. Round · 2. Oval", [FULL[0], *FULL[2:]]
+        prev = [*low[:-2], FULL[8].split("   \x1b[1mshift+←")[0].replace("main prompt", "prev question"), "  "]
+        narrow = [FULL[2].rstrip(), FULL[4].rstrip(), "  enter…", "  ^] skip", "  option…", "  shift+→…", "  shift+←…"]
         last, its, native = [row.replace("1 of 2", "2 of 2") for row in FULL], [row.replace("Circle", "Round") for row in CLIP_SPLIT], ["acme", "now"]
         config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 2, "native_turn": native})
-        for text, turn, pane, counts in ((shape, "now", FULL, False), (shape, "now", last, True), (shape, "now", low, False), (shape, "now", CLIP_SPLIT, False),
-                                         (oval, "now", CLIP_SPLIT, True), (oval, "now", its, False), (shape, "over", low, True)):
+        for text, turn, pane, more, gone in (
+                (shape, "now", FULL, [], Q_SHAPE), (shape, "now", last, [], Q_COLOR), (shape, "now", low, [], None), (shape, "now", CLIP_SPLIT, [], None),
+                (shape, "now", narrow, [], None), (shape, "now", FULL, [("Which size?", Q_OTHER)], None), (oval, "now", prev, [], Q_COLOR),
+                (oval, "now", CLIP_SPLIT, [], Q_COLOR), (oval, "now", its, [], Q_SHAPE), (shape, "over", low, [], Q_COLOR)):
             self.receipt = codex.prepare(SEAT, self.root, None)
             self.seat(taken_back={"questions": [{"text": text, "id": Q_SHAPE, "at": 1, "native_turn": ["acme", turn]}]})
-            self.assertTrue(watch.keep_questions(SEAT, [(shape, Q_COLOR)], ask_origin=(native, True)))
+            self.assertTrue(watch.keep_questions(SEAT, [(shape, Q_COLOR), *more], ask_origin=(native, True)))
             watch.seat_write(SEAT, queued_questions=[Q_SHAPE, Q_COLOR])
             self.observe(pane)
-            self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), [Q_COLOR] if counts else None, (text, turn, pane))
+            self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), [gone] if gone else None, (text, turn, pane))
+        # a message the owner typed since put its card away
+        self.receipt = codex.prepare(SEAT, self.root, None)
+        self.seat(taken_back={"questions": [{"text": shape, "id": Q_SHAPE, "at": 1, "native_turn": native}]})
+        watch.keep_questions(SEAT, [(shape, Q_COLOR)], ask_origin=(native, True))
+        with patch.object(notify, "owner_messages", return_value=[{"at": 2, "text": "Continue"}]):
+            self.observe(CLIP_SPLIT)
+        self.assertEqual(codex.read(config.session_record(SEAT)).get("skipped_questions"), [Q_COLOR])
 
     def test_stop_skip(self):
         shape, color, size = (q["text"] for q in UNASKED["questions"])

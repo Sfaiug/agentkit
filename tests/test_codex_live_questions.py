@@ -955,6 +955,9 @@ class CodexLiveQuestions(Sandbox):
             if skips:       # one between the two, put away
                 watch.keep(SEAT, "Which hue?", question_id=ids[1])
                 config._write_json(launch, {**config._read_json(launch), "skipped_questions": ids[1:2]})
+            # seen alone, past its minute, the one taken back gets no alert; nor does it hold up the next one's
+            self.looked("counting")
+            self.assertEqual(len(self.posts), went)
             watch.keep(SEAT, "Which port?", question_id=ids[2])
             for advance, posts in ((1, went), (notify.CARD_WAIT, went + 1)):
                 self.looked("queued", advance=advance)
