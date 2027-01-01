@@ -3,6 +3,7 @@
 Offline: the real gate (`verify_work`, `settled_gate`) on the fixture of `test_fix_run_regression`.
 """
 
+import os
 import unittest
 from unittest.mock import patch
 
@@ -139,18 +140,24 @@ class RegressionEvidence(unittest.TestCase):
                 self.assertFalse(ok, "an older ak's record stood for a test that never ran")
                 self.assertIn("ends with exit 2 on base", text)
 
-    def test_a_new_test_the_script_names_runs_on_base_wherever_it_lies(self):
-        (self.wt / "broken.py").write_text(FIXED)
+    def test_a_new_test_runs_on_base_wherever_it_lies(self):
+        (self.wt / "tests/check.py").write_text("LOADS = 'qa.verify'\n")
+        (self.wt / "broken.py").write_text(f"# Always verify input before indexing\n{FIXED}")
         (self.wt / "qa").mkdir()
-        for runs in "qa.verify", "qa/verify.py", "discover -s qa -p verify.py":
-            self.script.write_text(f"PYTHONPATH=. python3 -m unittest {runs}\n")
-            for items, shown in ([1], False), ([], True):
-                (self.wt / "qa/verify.py").write_text(f"import broken, unittest\nclass Verify("
-                    f"unittest.TestCase):\n    def test_it(self):\n        broken.first({items})\n")
-                self.commit("Handle empty input")
-                ok, text = self.gate()
-                self.assertEqual(ok, shown, text)
-                self.assertEqual("(qa/verify.py laid over base)" in text, not shown)
+        (self.wt / "qa/wrapper.py").write_text("import unittest\nfrom qa.verify import *\n")
+        case = ("import broken, unittest\nclass Verify(unittest.TestCase):\n"
+                "    def test_it(self):\n        broken.first({})\n")
+        for runs, says in (("-m unittest qa.verify qa.wrapper", case),
+                           ("-m unittest discover -s qa -p verify.py", case),
+                           ("qa/verify.py", "from broken import first\nassert not first({})\n")):
+            self.script.write_text(f"PYTHONPATH=. python3 {runs}\n")
+            for items, shown in ([0], False), ([], True):
+                with self.subTest(runs, items=items):
+                    (self.wt / "qa/verify.py").write_text(says.format(items))
+                    self.commit("Handle empty input")
+                    ok, text = self.gate()
+                    self.assertEqual(ok, shown, text)
+                    self.assertEqual("qa/verify.py, qa/wrapper.py" in text, not shown)
 
     def test_a_fix_in_a_new_file_is_not_laid_over_base(self):
         for name, says, code in (("first_of", "tested by hand", "from first_of import first\n"),
@@ -160,6 +167,16 @@ class RegressionEvidence(unittest.TestCase):
             self.script.write_text(f"python3 -c 'from {name} import first; first([])'\n")
             self.commit("Handle empty input")
             self.assertTrue(self.gate()[0], name)
+
+    def test_a_new_file_that_is_no_test_keeps_the_changed_tests_on_base(self):
+        (self.wt / "check.py").write_text("# A command, tested by hand\n")
+        (self.wt / "tests/check.py").write_text("import broken\nbroken.first([1])\n")
+        (self.wt / "tests" / os.fsdecode(b"caf\xe9.py")).write_text("")
+        self.script.write_text("PYTHONPATH=. python3 -c 'import tests.check as c; c.broken'\n")
+        self.commit("Add a command")
+        ok, text = self.gate()
+        self.assertFalse(ok, text)
+        self.assertIn(r"(tests/caf\xe9.py, tests/check.py laid over base)", text)
 
     def test_a_script_that_is_gone_passes_no_gate(self):
         self.fix()

@@ -549,10 +549,18 @@ def replay_checkout(lp, head=None, paths=(), *, base=None):
             worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
 
 
-def regression_tests(lp, script):
-    """The changed checks laid over base for that script, each with its modes and blobs, and with
-    them a test the change adds elsewhere: a new file that says test, named by the script and by no
-    file but those checks.  Base lacking it ends `python3 -m unittest` with 1, yet shows no defect.
+# A line only a test's own code starts with: a framework brought in, a case declared, or an assertion
+# the file makes as it loads. The word alone, as in "tested by hand", says nothing.
+TEST_CODE = (r"^(assert[ (.]|(describe|it|test)(\.[a-z]+)?\(|@test |"
+             r"(import|from|use|using|require|const|#include)[ (].*"
+             r"(unittest|pytest|TestCase|junit|minitest|rspec|gtest|vitest|jest|node:test))")
+
+
+def regression_tests(lp):
+    """The changed checks laid over base for regression.sh, each with its modes and blobs, and with
+    them every file the change adds elsewhere that holds `TEST_CODE`: base lacking it ends
+    `python3 -m unittest` with 1, yet shows no defect. Any other new file may be the fix itself,
+    whose absence is the defect, and stays off base.
 
     A branch that changes only checks fixes a defect in a check itself; overlaying them
     would make base the branch, so its regression runs on base as it is.
@@ -560,16 +568,9 @@ def regression_tests(lp, script):
     raw = gitcall.git_bytes(lp.wt, "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
                             f"{lp.base_sha}...HEAD").split("\0")
     changed = dict(zip(raw[1::2], raw[::2]))        # each path's modes and blobs, listed before it
-    tests = prompts.changed_test_paths(lp, changed=changed)
-    said = script.read_text(errors="replace")
-    grep = lambda *args: gitcall.git_out(lp.wt, "grep", "-q", *args)[0]
-    for path in [path for path, was in changed.items() if was.endswith("A") and path not in tests]:
-        if (re.search(rf"(?<!\w){re.escape(name := Path(path).stem)}(?!\w)", said)
-                and grep("-iE", "(^|[^a-z]|unit|py|vi|mini)test", "HEAD", "--", f":(literal){path}") == 0
-                and grep("-wF", "-e", name, "HEAD", "--",
-                         *(f":(exclude,literal){own}" for own in (path, *tests))) == 1):
-            tests.append(path)
-    return [(path, changed[path]) for path in tests] if len(tests) < len(changed) else []
+    tests = {*prompts.changed_test_paths(lp, changed=changed),
+             *prompts.changed_paths(lp, "HEAD", "--diff-filter=A", f"-G{TEST_CODE}")}
+    return [(path, was) for path, was in changed.items() if path in tests] if len(tests) < len(changed) else []
 
 
 def regression_reads(lp):
@@ -582,7 +583,7 @@ def regression_reads(lp):
     script = turns.regression_script(lp.run_dir)
     if lp.scratch or not script.is_file():
         return None
-    overlaid = regression_tests(lp, script)
+    overlaid = regression_tests(lp)
     beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
     files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
              if path.is_file() and "__pycache__" not in path.parts]
@@ -606,7 +607,7 @@ def regression_fails_before(lp):
     reads = regression_reads(lp)
     if lp.state.get("regression_checked") == reads:
         return ""
-    laid = [path for path, _ in regression_tests(lp, script)] if reads else []
+    laid = [path for path, _ in regression_tests(lp)] if reads else []
     head = gitcall.git(lp.wt, "rev-parse", "HEAD") if reads and reads["tests_sha256"] else None
     log = lp.run_dir / "regression-base.log"
     proof = prompts.proof_on(lp, f"bash {shlex.quote(str(script))}", log, base, tests_from=head, laid=laid)
@@ -615,8 +616,10 @@ def regression_fails_before(lp):
         return (f"regression.sh did not finish on base {base} "
                 f"({'killed' if code is None else f'exit {code}'}): it does not show the defect")
     if code == 0:
+        # a name that is not UTF-8 is shown escaped, as the log is written in it
+        names = os.fsencode(", ".join(laid)).decode(errors="backslashreplace")
         return (f"regression.sh passes on base {base}: it does not show the defect"
-                + (f" ({', '.join(laid)} laid over base)" if laid else ""))
+                + (f" ({names} laid over base)" if laid else ""))
     if code != 1:
         return f"regression.sh ends with exit {code} on base {base}: only exit 1 there shows the defect"
     lp.state["regression_checked"] = {**reads, "ended": turns.tail(log, 4000).strip()}
