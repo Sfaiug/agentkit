@@ -423,7 +423,7 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
         way = _way_on(state, run_dir, gone)
         if gone and relaunch:
             parts += [f"relaunch: {relaunch}", ""]
-        elif way and not _at_budget(state):
+        elif way and state.get("state") != "fail":      # a FAIL's opening names it, and alone is kept current
             parts += [way, ""]
         save_result(run_dir, result_opening(run_dir, state, cfg, way) + "\n" + "\n".join(parts))
 
@@ -1791,9 +1791,9 @@ def decision_line(state, run_dir, outcome=None, save=True, report=False, way=...
     if way is ...:
         way = _way_on(state, run_dir)
     move = next_move(state, way)
-    # A sibling can spend rounds. On refresh even a split can supersede an old resume footer.
+    # A sibling can spend a FAIL's reviews. On refresh even a split can supersede an old resume.
     current = ""
-    if _at_budget(state) and (way or not report):
+    if state.get("state") == "fail" and (way or not report):
         current = f"{move[0]}\n{way}" if way else "".join(move)
     return decision(run_dir, state, word, handback_reason(state, outcome, whole=True), move, save, report, current)
 

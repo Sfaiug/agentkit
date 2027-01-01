@@ -227,15 +227,16 @@ def ways_out(state, run_dir):
     `ak run status` marks an ending looked at (`mark_looked_at`), `ak run stop` ends what is
     `stoppable`, and `ak run resume` carries on what `resume_run` would: a FAIL at its round
     budget only with the `--rounds` its `continue_line` names, and nothing whose checkout is
-    gone.
+    gone or whose change has no review left.
     """
     run_id = Path(run_dir).name
     ways = [f"ak run status {run_id}"] if state.get("state") in run_record.ENDED else []
-    if transitions.failed_at_budget(state):
-        onward = transitions.continue_line(state, run_dir)
-        ways += [onward.removeprefix("continue: ")] if onward else []
-    elif not state.get("worktree") or Path(state["worktree"]).is_dir():
-        ways.append(f"ak run resume {run_id}")
+    if not state.get("worktree") or Path(state["worktree"]).is_dir():
+        if onward := transitions.continue_line(state, run_dir):
+            ways.append(onward.removeprefix("continue: "))
+        elif not (transitions.failed_at_budget(state)
+                  or state.get("state") == "fail" and transitions.change_spent(state)):
+            ways.append(f"ak run resume {run_id}")
     if stoppable(state):
         ways.append(f"ak run stop {run_id}")
     return ways
