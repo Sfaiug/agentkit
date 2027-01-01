@@ -8,9 +8,9 @@ key line does what its key does.  The owner (10 Nov 2026), of this page: "depend
 the provider, it either says add or open. Fix this. And this screen does not look astheitcally
 pleasing."
 
-`+` on `Subscriptions` turns the line itself into those choices, nothing over it moving: ←/→ go
-along them, Enter or a click adds one, a sign-in that fails comes back to it open on its choice,
-Esc or another row closes it.
+`+` on `Subscriptions` turns the line itself into those choices, nothing over it moving: an arrow
+goes to the one it points at, Enter or a click adds one, a sign-in that fails comes back to it
+open on its choice, Esc or another row closes it.
 
 Black-box: `AK_BIN`'s menu in a terminal of 24-bit colour (tests/fixtures/akterm.py) over two
 Claude subscriptions and a ChatGPT one, its harnesses faked (tests/fixtures/fakeadapter.py), the
@@ -232,11 +232,16 @@ class AddedInItsLine(unittest.TestCase):
         [call] = self.fakes["codex"].calls("login")
         self.assertNotIn(call["env"].get("AGENTKIT_ACCOUNT"), (None, "default"))
 
-    def test_the_keys_go_along_every_choice_on_a_terminal_of_any_size_and_enter_logs_in(self):
+    def test_an_arrow_goes_to_the_choice_it_points_at_on_any_terminal_and_enter_logs_in(self):
         self.assertEqual(self.term.offers(), CHOICES)
-        for size in ((100, 12), (40, 7), (40, 6)):     # down to their two lines on a page of one
-            self.term.resize(*size)
-            for way, choices in (("Right", CHOICES), ("Left", CHOICES[::-1])):
+        claude, chatgpt, muse, grok, gemini, other = CHOICES
+        along = (("Right", CHOICES), ("Left", CHOICES[::-1]))
+        wrapped = (("Right", CHOICES[:4]), ("Left", CHOICES[3::-1]), ("Down", (claude, gemini)),
+                   ("Right", (gemini, other)), ("Up", (other,)), ("Right", (chatgpt, muse)),
+                   ("Down", (grok,)), ("Left", (other, gemini)), ("Up", (gemini,)))
+        for size, walk in (((100, 12), along), ((40, 7), wrapped), ((40, 6), wrapped)):
+            self.term.resize(*size)     # down to their two lines on a page of one
+            for way, choices in walk:
                 for choice in choices:
                     self.term.wait(lambda screen: title(screen) == PAGE and KEYS in lines(screen)
                                    and f"[{choice}]" in screen)
@@ -247,6 +252,18 @@ class AddedInItsLine(unittest.TestCase):
         [call] = self.fakes["claude"].calls("login")
         self.assertEqual(call["argv"], [])
         self.assertNotIn(call["env"].get("AGENTKIT_ACCOUNT"), (None, "default", "two"))
+
+    def test_a_name_wider_than_a_line_is_cut_and_a_swipe_goes_line_by_line(self):
+        akconfig.write(self.home, {"fable": "claude", "astra": "codex"}, providers={
+            "openai": {"mode": "subscription", "name": "Acme Cloud Services International"}})
+        self.term.resize(40, 20)
+        self.term.wait("Acme Cloud…")
+        self.term.keys("+", "Down")
+        self.term.wait("[Acme Cloud Services Internatio…]\n        Muse   Grok   Gemini\n")
+        self.term.keys("Down", "Down")
+        self.term.wait("[another provider]")
+        self.term.type("\x1b[<64;10;9M" * 5)      # past the first choice, to the first login
+        self.term.wait("› Claude ")
 
     def test_a_click_beside_its_choices_adds_nothing(self):
         self.term.offers()
@@ -292,6 +309,8 @@ class AddedInItsLine(unittest.TestCase):
             self.term.resize(width, 40)
             shown = lines(self.term.wait(lambda screen: second in lines(screen)))
             self.assertEqual(shown[shown.index(second) - 1], first)
+        self.term.resize(40, 7)     # a page of two lines: both are on it
+        self.term.wait(f"─\n{first}\n{second}\n")
 
 
 if __name__ == "__main__":

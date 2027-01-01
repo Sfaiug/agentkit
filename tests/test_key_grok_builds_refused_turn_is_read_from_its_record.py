@@ -155,6 +155,8 @@ class GrokBuildsRefusedTurnIsReadFromItsRecord(unittest.TestCase):
         # Refused turn -> agent_result, verbatim (trailing whitespace preserved).
         write_updates(self.home, cwd, SESSION, refused_rows())
         self.assertEqual(self.plugin_error(cwd), REFUSAL_402)
+        done = self.home.run(sys.executable, "-c", ASK_ERROR.replace("plugin.error(", "plugin.error_at("), str(REPO), str(cwd), SESSION)
+        self.assertEqual(json.loads(done.out), [REFUSAL_402, 1795726461])
         verbatim = "API error (status 400 Bad Request): malformed request  \n"
         write_updates(self.home, cwd, SESSION, refused_rows(verbatim, http_status=400))
         self.assertEqual(self.plugin_error(cwd), verbatim)

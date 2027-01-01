@@ -516,19 +516,24 @@ def _answered(entry, content, cards):
     return said
 
 
-def error(record, cwd, conversation, kind=True):
-    """The API error Claude Code recorded as that conversation's last message, "" where none
-    ends it, or None where it has no transcript.
+def error(record, cwd, conversation):
+    """The error `error_at` reads, without its moment."""
+    return error_at(record, cwd, conversation)[0]
+
+
+def error_at(record, cwd, conversation, kind=True):
+    """(error, moment): the API error Claude Code recorded as that conversation's last message, "" where none
+    ends it, or None where it has no transcript, and that entry's own `timestamp`.
 
     A request that failed ends in an entry of its own, `isApiErrorMessage`, holding the text
     the seat showed and, on a line of its own after it unless `kind` is False, the typed kind
     it records apart from those words (`apiError` or `apiErrorCode`), as they change. A later
     prompt, answer or owner interruption in this conversation supersedes the failure.
     """
-    from . import last_entry
+    from . import last_entry, moment
     path = transcript(record, cwd, conversation)
     if not path:
-        return None
+        return None, None
 
     def message_here(entry):
         if entry.get("type") == "assistant":
@@ -538,7 +543,7 @@ def error(record, cwd, conversation, kind=True):
 
     entry = last_entry(path, message_here)
     if not entry or entry.get("type") != "assistant" or entry.get("isApiErrorMessage") is not True:
-        return ""
+        return "", None
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     parts = content if isinstance(content, list) else [{"text": content}]
@@ -548,12 +553,12 @@ def error(record, cwd, conversation, kind=True):
         typed = entry.get("apiError") or entry.get("apiErrorCode")
         if isinstance(typed, str):
             words.append(typed)
-    return "\n".join(words).strip()
+    return "\n".join(words).strip(), moment(entry.get("timestamp"))
 
 
 def error_words(record, cwd, conversation):
     """`error`'s words alone, without the kind it typed apart from them."""
-    return error(record, cwd, conversation, kind=False)
+    return error_at(record, cwd, conversation, kind=False)[0]
 
 
 def _interrupt(entry):

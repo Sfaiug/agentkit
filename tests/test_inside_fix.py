@@ -43,6 +43,9 @@ class InsideFix(unittest.TestCase):
                 for line in lines]
 
     def test_a_changed_line_is_inside_and_the_rest_outside(self):
+        reports = self.root / self.reviewed
+        reports.mkdir()
+        (reports / "report").write_text("ok\n")
         (self.root / "words.txt").write_text("alpha\nBeta\ngamma\ndelta\n")
         self.assertEqual(self.inside("words.txt", (1, 2, 3), self.commit("fix")), [0, 1, 0])
 

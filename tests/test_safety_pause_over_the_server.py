@@ -145,22 +145,37 @@ class Health(seats.SeatErrorRecord):
     def test_once_asked_about_a_refusal_it_needs_its_owner(self, shaped=watch.notify.shaped):
         self.enterContext(patch.object(watch.notify, "shaped", shaped))
         self.answer = "unsent"
-        for kind, asked in ("cyber_policy", "needs you"), ("server_overloaded", "working"):
+        for kind in "cyber_policy", "server_overloaded":
             self.seat_refused(kind=kind)
             self.hook()
-            self.assertEqual([self.row(0), self.row(watch.GIVE_UP), self.row(60)], ["working", asked, asked])
+            self.assertEqual([self.row(0), self.row(watch.GIVE_UP), self.row(60)], ["working", "needs you", "needs you"])
             self.assertIn("for an hour", watch.notify.last(self.name)["text"])
+            with patch.object(watch, "recorded_error_at", return_value=(None, None)):     # unread once, it asks on
+                self.assertEqual(watch.session_state(self.name)["word"], "needs you")
             self.records(seats.started("turn-2"))       # its goal's, which runs no hook as it begins
             self.assertEqual(self.row(60), "working")
+
+    def test_once_asked_about_any_other_error_a_turn_of_theirs_has_an_hour_of_its_own(self, shaped=watch.notify.shaped):
+        """They type there, and it fails on the same error."""
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.answer = "unsent"
+        self.seat_refused(kind="server_overloaded")
+        for turn in "turn-2", "turn-3":
+            self.hook()
+            with patch.object(watch.notify, "owner_messages", return_value=[{"at": self.now, "text": "go on"}]):
+                watch.notify.answer_typed(self.lines.append)
+            self.state = watch.load_state()     # as each tick reads it
+            self.records(seats.started(turn), *self.refused(kind="server_overloaded")[-1:])
+            self.assertEqual([self.row(0), self.row(watch.GIVE_UP), self.row(60)], ["working", "needs you", "needs you"])
 
     def test_it_is_asked_once_while_they_only_look_in_and_later_turns_are_refused(self, shaped=watch.notify.shaped):
         def looked_into():
             orch.seen_by_user(self.name, self.seat)
 
         def tried():        # ak's next try: its line's hook looks, and the cards are read, as it runs
-            self.records(seats.started("turn-2"))
             self.hook()
             self.assertEqual(watch.announce_state(self.seat, look=True)["word"], "working")
+            self.records(seats.started("turn-2"))
             episode()
             self.refuse_again()
             self.pane = "■ Declined twice.\n› half a line"
