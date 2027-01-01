@@ -8458,10 +8458,10 @@ def dismiss(session, harness):
         return took
 
 
-def put_away(name, unasked, taken):
+def put_away(name, unasked, taken=None):
     """Have its harness put away the questions it draws queued over that seat's composer which the
-    seat has just taken back, those in the words `taken`: drawn on, they would ask until its turn
-    ends.  `unasked` is what its record held before, in the order asked.
+    seat has just taken back, all or those in the words `taken`. Drawn on, they would ask until
+    its turn ends. `unasked` is what its record held before, in the order asked.
 
     Their owner's own keys for it (`[screen] queue_skip`) go in one go to the pane its launch made,
     and only while a read there finds no more of them drawn than can still be, each of which gets
@@ -8472,11 +8472,13 @@ def put_away(name, unasked, taken):
     One that is open stays, as its owner may be halfway to an answer.  They can open it at any
     moment, or answer it, so tmux itself looks as it sends (`queue_shut`), and whether it would
     hand the keys on to other panes."""
+    gone = [taken is None or q["text"] in taken for q in questions.unskipped(name, questions_kept(unasked)) if q["id"]]
+    if not any(gone):
+        return
     harness = seat_model(config.load(), name)[0]
     block = screen(harness) if harness else {}
-    gone = [q["text"] in taken for q in questions.unskipped(name, questions_kept(unasked)) if q["id"]]
     server = os.environ.get(orch.SOCKET_ENV, orch.home_socket())   # empty names the owner's server
-    if not any(gone) or not server or not block.get("queue_skip") or not block.get("queue_shut"):
+    if not server or not block.get("queue_skip") or not block.get("queue_shut"):
         return
     pane = orch.running_pane(name, server)
     if not pane:
@@ -8485,12 +8487,15 @@ def put_away(name, unasked, taken):
     text = pane_text(seat)
     _, rule, evidence = screen_state(harness, text)
     drawn = notify.shut_count(evidence) if rule == notify.QUEUED_RULE else 0
-    if not (0 < drawn <= len(gone) if all(gone) else drawn == len(gone)) or side_chat(harness, text):
+    if not (0 < drawn <= len(gone) if taken is None else drawn == len(gone)) or side_chat(harness, text):
         return
     there, skip, back = block["queue_skip"]
-    home = [back] * len(gone)       # from any card, as it opens at the one its owner left it at
-    last = len(gone) - gone[::-1].index(True)
-    send = [there, *home, there, *(skip if each else there for each in gone[:last]), *home]
+    if all(gone):
+        send = [there] + [skip] * len(gone)
+    else:
+        home = [back] * len(gone)       # from any card, as it opens at the one its owner left it at
+        last = len(gone) - gone[::-1].index(True)
+        send = [there, *home, there, *(skip if each else there for each in gone[:last]), *home]
     with seat_lock(name):
         record = seat_read(name)        # one that cannot be read may hold a new one
         now, before = ({(q["id"], q.get("at"), q["text"]) for q in questions_kept(held)} for held in (record.get("unasked"), unasked))

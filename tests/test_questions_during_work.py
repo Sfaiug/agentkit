@@ -191,7 +191,8 @@ class QuestionsDuringWork(Sandbox):
         does = {"+": lambda q: notify.main(["needs", q]), "=": lambda q: watch.keep(SEAT, q), "-": back, "~": meanwhile, "?": down,
                 "s": lambda _q: self.looked("prompt", self.fact("at_prompt")), "!": lambda _q: config.card_path(SEAT).write_text("{")}
         for alerts, asked, steps in (      # the alerts so far, and what is asked still
-                (1, "cb", "+a +c -a =b 60"), (1, "cb", "stop 60"), (1, "b", "-c 60"), (1, "ba", "+a"), (2, "a", "+d -b -d 60"), (4, "b", "- +a =b 60 -a stop 60"), (4, "", "- -a"),
+                (1, "cb", "+a +c -a =b 60"), (1, "cb", "stop 60"), (1, "b", "-c 60"), (1, "ba", "+a"), (2, "a", "+d -b -d 60"),
+                (4, "b", "- +a =b 60 -a stop 60"), (4, "", "-"),
                 (4, "c", "+a 50 -a +c 50"), (5, "bc", "- +b +c 60"), (5, "c", "+c -b 60 60"), (7, "d", "- +a 60 60 +d -a 60"), (7, "a", "+a -d"),
                 (8, "e", "- +c +e 60 +e -c 60 60"), (8, "b", "- +a ? +b -a"), (9, "b", "60"), (9, "bd", "=a ~a"), (9, "", "- =b ! -b")):
             for step in steps.split():
@@ -199,7 +200,20 @@ class QuestionsDuringWork(Sandbox):
                     does.get(step[0], lambda _q: notify.transition(SEAT))(says.get(step[-1]))
             self.assertEqual((len(self.posts), watch.questions.pending(SEAT)), (alerts, [says[each] for each in asked]), steps)
             self.assertNotIn('"pending"', "".join(f.read_text() for f in notify.outbox().glob("*.json")), steps)
-            [self.assertRaises(config.Error, notify.main, ["settled", words]) for words in ("",) + ("--session", "Who", "Ship v2", "ship v2 to whom?") * ({*asked} > {"c"})]
+            self.assertRaises(config.Error, notify.main, ["settled", ""])
+            for words in ("--session", "Who", "Ship v2", "ship v2 to whom?") if {*asked} > {"c"} else ("Who",):
+                with self.assertRaises(config.Error) as refused:
+                    notify.main(["settled", words])
+                for each in asked:
+                    self.assertIn(says[each], str(refused.exception))
+        watch.keep(SEAT, FIRST)
+        watch.keep(SEAT, SECOND)
+        with self.assertRaises(config.Error):
+            notify.main(["settled", "Which schema"])
+        self.assertEqual(watch.questions.pending(SEAT), [FIRST, SECOND])
+        config.card_path(SEAT).unlink()
+        back("Which schema")
+        self.assertEqual(watch.questions.pending(SEAT), [SECOND])
         self.assertNotIn("answered", [kind for _, kind, _ in history.owner(0, 1e12)])       # by nobody
 
     def test_a_dialog_s_alert_stands_for_its_question_and_no_other(self):

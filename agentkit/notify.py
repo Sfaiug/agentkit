@@ -429,9 +429,10 @@ def _answered_kept(name, replies, at, renewed, renewed_at, left=(), *, after=Non
     with watch.seat_lock(name):
         data = watch.seat_read(name)
         kept = watch.questions_kept(data.get("unasked"))
-        found, first, lead, answers = _kept_answers(kept, replies, at, renewed, renewed_at, left)
         if withdrawn:
             found = [q for q in kept if q["text"] in replies]
+        else:
+            found, first, lead, answers = _kept_answers(kept, replies, at, renewed, renewed_at, left)
         if not found:
             return []
         watch._seat_put(name, data, {"unasked": watch._kept([q for q in kept if q not in found])})
@@ -889,6 +890,11 @@ def progress(session, capture, seat_harness):
             return True
 
 
+def _uncleared(session):
+    previous = last(session, include_seen=True)
+    return previous if previous and not previous.get("seen") else None
+
+
 def clear(session, *, notice=None, prefix=None, wait=True):
     """Retire a conversation's notice and the question it kept back for its turn's end, or
     retract only the watcher's matching alert. With `prefix`, retire only those questions,
@@ -914,8 +920,8 @@ def clear(session, *, notice=None, prefix=None, wait=True):
                     remaining = [q for q in kept if not q["text"].startswith(prefix)]
                     if remaining != kept:
                         watch._seat_put(session, data, {"unasked": watch._kept(remaining)})
-        previous = dict(last(session, include_seen=True) or {})
-        if not previous or previous.get("seen"):
+        previous = dict(_uncleared(session) or {})
+        if not previous:
             return cleared
         if notice is not None and previous["text"] != notice:
             return
@@ -960,23 +966,39 @@ def settled(words=""):
                            "run it inside that seat")
     with session_lock(name) as name:
         unasked = watch.seat_read(name).get("unasked")      # before the rest: one asked meanwhile is none of them
-        asked, key = questions.pending(name), question_key(words)
-        taken = [q for q in asked if question_key(q) == key] or [q for q in asked if question_key(q).startswith(key)]
-        if words and asked and len({question_key(q) for q in taken}) != 1:
-            raise config.Error(f"name one question of this seat's: {ALSO.join(asked)}")
-        if taken:
-            if taken != asked:
-                answered(name, time.time(), replies=taken, withdrawn=True)
-            elif clear(name) != unasked:      # one not drawn yet has joined them
-                unasked = None
-            with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
-                watch.put_away(name, unasked, taken)
-            plan._redress(name)     # its word and its bar with it, as asking showed them
+        asked = questions.pending(name)
+        if not asked:
+            message = f"{name}: asks no question"
+            if words:
+                raise config.Error(message)
+            print(message)
+            return 0
+        taken = asked
+        if words:
+            key = question_key(words)
+            taken = [q for q in asked if question_key(q) == key] or [q for q in asked if question_key(q).startswith(key)]
+            if len({question_key(q) for q in taken}) != 1:
+                raise config.Error(f"name one question of this seat's: {ALSO.join(asked)}")
+        one = taken if taken != asked else None
+        # Both paths remove kept questions before reading the alert. Leave them in place if it cannot be read.
+        if unasked and (one or _uncleared(name)):
+            try:
+                card = _card_read(name)
+                if card.get("word") == "needs you":
+                    _read_event(_card_key(card["episode"]))
+            except (OSError, ValueError, RecursionError, KeyError) as exc:
+                raise config.Error(f"cannot read the alert for {name}: {exc}") from exc
+        if one:
+            answered(name, time.time(), replies=one, withdrawn=True)
+        elif clear(name) != unasked:      # one not drawn yet has joined them
+            unasked = None
+        with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
+            watch.put_away(name, unasked, one)
+        plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")
-    if not taken:
-        print(f"{name}: asks no question")
     return 0
+
 
 def outbox():
     return config.STATE / "notification-outbox"

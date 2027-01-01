@@ -979,7 +979,7 @@ class CodexLiveQuestions(Sandbox):
 
     def test_questions_taken_back_are_put_away_with_their_owners_own_keys(self):
         """Each row: the cards drawn (`>` the first is open, `_` at its text field or opens there, `!` with no room for its
-        hints, `^` its owner left the queue at that one), the questions on record (`B` is skipped), the one taken back or all,
+        hints, `^` its owner left the queue at that one), the questions on record (`B` skipped, `x` has no card), the one taken back or all,
         the rows drawn above, what happens, mostly once the pane is read, and the cards left."""
         drawing, played, told, pending = self.root / "drawing.json", self.root / "queue.py", [0], watch.questions.pending
         played.write_text(QUEUE)
@@ -997,7 +997,8 @@ class CodexLiveQuestions(Sandbox):
 
         def ask(*titles):
             for at, title in enumerate(titles):
-                watch.keep(SEAT, f"Which {title}?", question_id=codex.question_id(f"call-{title}-{at}", 0))
+                qid = codex.question_id(f"call-{title}-{at}", 0) if title != "x" else None
+                watch.keep(SEAT, f"Which {title}?", question_id=qid)
         self.addCleanup(TMUX_OUT, "kill-server")
         rc, pane = TMUX_OUT("-f", "/dev/null", "new-session", "-dP", "-F", "#{pane_id}", "-s", SEAT, "-x", "100", "-y", "40",
                             shlex.join([sys.executable, str(played), str(drawing)]))
@@ -1018,6 +1019,7 @@ class CodexLiveQuestions(Sandbox):
                 ("a b c", "a b c", "a", [], None, "b c"), ("a b c", "a b c", "b", [], None, "a c"), ("a b c", "a b c", "c", [], None, "a b"),
                 ("a ^b c", "a b c", "a", [], None, "b c"), ("a b ^c", "a b c", "b", [], None, "a c"), ("^a b c", "a b c", "c", [], None, "a b"),
                 ("a b a", "a b a", "a", [], None, "b"), ("a c", "a B c", "a", [], None, "c"),
+                ("a", "a a x", "a", [], None, "a"), ("a a", "a a x", "a", [], None, ""),
                 # more than its record asks; fewer, and one stays; an open one; no queue to be seen; none
                 ("a b", "a B", "", [], None, "a b"), ("a b", "a b c", "b", [], None, "a b"), ("> a b", "a b", "", [], None, "> a b"),
                 (">_ a b", "a b", "", quoted, None, "> a b"), ("> a b", "a b", "a", [], None, "> a b"),
