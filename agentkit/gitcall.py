@@ -2737,28 +2737,29 @@ def _check_branch_lock(wt, common, ref):
             raise config.Error(f"branch is locked at {wt}")
 
 
-def _operation_to_abort(wt):
-    try:
-        own = git_dir(wt)
-        stop = _operation(own)
-        if stop and stop[0] == "rebase":
-            _check_branch_lock(wt, common_dir(wt), stop[2][2].strip())
-        return own, stop
-    except (OSError, ValueError) as exc:
-        raise config.Error(f"cannot verify Git operation at {wt}: {exc}") from exc
-
-
 def abort_in_progress(wt, how):
     if not in_progress(wt, how):
         return 0, ""
     if how == "rebase":
-        _operation_to_abort(wt)
+        # A fixer can leave a revert inside the rebase. Git aborts both.
+        own = git_dir(wt)
+        try:
+            for name in STOPS[how]:
+                if os.path.lexists(own / name):
+                    ref = _metadata_input(own / name / "head-name")[2].strip()
+                    _check_branch_lock(wt, common_dir(wt), ref)
+        except (OSError, ValueError) as exc:
+            raise config.Error(f"cannot verify Git operation at {wt}: {exc}") from exc
     return git_out(wt, how, "--abort")
 
 
 def abort_interrupted(wt, how, tip, branch, head, action):
     """Abort only the recorded integration. A rebase abort resets the original branch."""
-    own, stop = _operation_to_abort(wt)
+    try:
+        own = git_dir(wt)
+        stop = _operation(own)
+    except (OSError, ValueError) as exc:
+        raise config.Error(f"cannot verify Git operation at {wt}: {exc}") from exc
     if not stop:
         return
     # Git updates the branch before running post-merge or post-rewrite and clearing the operation.
@@ -2774,6 +2775,7 @@ def abort_interrupted(wt, how, tip, branch, head, action):
     with ExitStack() as stack:
         if how == "rebase":
             try:
+                _check_branch_lock(wt, common_dir(wt), os.fsencode(branch))
                 _recover_pick(wt, own, stop, tip, head, action, attached, stack)
             except (OSError, ValueError) as exc:
                 raise config.Error(f"cannot recover the interrupted rebase at {wt}: {exc}") from exc
