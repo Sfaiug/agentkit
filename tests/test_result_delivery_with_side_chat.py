@@ -114,6 +114,13 @@ class SideChat(MainResult):
         lines = lambda: watch.seat_read("acme").get("owed_lines")
         return lambda: watch.tell_owed("acme", QUIET), lambda: lines()[0].get("typed"), lambda: not lines()
 
+    def parked(self):
+        directory = self.ended("20260101-0900-ui", "acme", state="running", finished_at=None, stalls=[{"step": "review"}] * 2)
+        self.enterContext(patch.object(watch, "stall_clock", return_value=1))    # its first pass parks it
+        state = lambda: record.read_state(directory)
+        return (lambda: watch.recover_runs(self.cfg, log=QUIET), lambda: state().get("handback_typed"),
+                lambda: bool(state().get("stalled_notified")))
+
     def told_once(self, send, mark, told, thread="main"):
         before = mark()
         for self.status, done in ("active", False), ("idle", True), ("idle", True):
@@ -193,12 +200,37 @@ class SideChat(MainResult):
     def test_a_look_that_takes_all_its_time_leaves_a_standing_line_its_own_to_begin(self):
         self.escaped, self.whole = True, 5.1
         self.after_list = lambda: setattr(self, "now", self.now + 1.6)      # three reads begin it: 4.8 s
-        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked:
             send, _mark, told = caller()
             for standing, done in (1, False), (0, False), (0, True):    # queued, begun, seen
                 send()
                 self.assertEqual((len(self.standing), told(), self.queued), (standing, done, ["main"]))
             self.queued.clear()
+
+    def test_a_parked_run_s_notice_begins_after_its_owner_s_escape_too(self):
+        card, self.escaped = self.enterContext(patch.object(notify, "shaped", return_value=0)), True
+        self.told_once(*self.parked())
+        said = "run 20260101-0900-ui stalled three times at loop gone; parked: ak run resume 20260101-0900-ui"
+        heard = [turn["items"][0]["content"][0]["text"] for turn in self.turns]
+        self.assertEqual((heard, self.standing, card.call_count), ([said], [], 0))
+
+    def test_a_parked_run_s_notice_waiting_as_its_seat_moves_is_not_told_twice(self):
+        (send, _mark, _told), self.status = self.parked(), "active"
+        send()
+        with patch.object(orch, "seat_plugin", return_value=orch.harness_plugin("claude")), \
+                patch.object(watch, "type_into", side_effect=AssertionError("told a second way")):
+            send()
+
+    def test_no_key_goes_to_a_seat_whose_server_opens_as_a_line_is_typed(self):
+        self.pane = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
+        opens = lambda *_a, **_kw: bool(self.connection.write_text(json.dumps(
+            {"socket": self.sock, "launch": codex.read(config.session_record("acme"))["launch"]})))
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked:
+            (send, mark, told), _receipt = caller(), codex.prepare("acme", self.root, "main")
+            with patch.object(watch, "takes_line", opens):
+                send()
+            self.assertEqual((mark(), self.queued), (None, []))
+            self.told_once(send, mark, told)
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True
@@ -223,7 +255,7 @@ class SideChat(MainResult):
             self.told_once(send, mark, told)
 
     def test_a_line_main_never_got_is_sent_once_more(self):
-        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked:
             watch.time.time.return_value, self.lost, self.starts = 10000, True, False
             send, _mark, told = caller()
             for watch.time.time.return_value, sent in (10000, 1), (10300, 1), (10301, 2), (10302, 2):
@@ -486,8 +518,6 @@ class SideChat(MainResult):
                            QUIET, lambda: "nudged_at" in stall)
         self.assertTrue(watch.type_into(self.seats[0], "/goal resume", QUIET))      # its composer's command
         self.assertEqual((unframe(self.sent[-1])["method"], self.queued), ("thread/goal/set", []))
-        for self.status, told in ("active", False), ("idle", True):     # not yet, and no card
-            self.assertIs(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET), told)
 
     def test_pausing_during_a_safety_server_retry_waits_for_resume(self):
         self.pane = "■ Declined.\n\n› Ask Codex\n  Astra high · /acme"
