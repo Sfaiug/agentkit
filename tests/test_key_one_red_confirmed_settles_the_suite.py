@@ -21,16 +21,18 @@ SSH = f"""#!{sys.executable}
 import shlex, sys
 words = shlex.split(sys.argv[-1])
 verb = words.index('mac.sh') + 1
+reds = 4
 if words[verb] == 'probe':
     print('cpus 4\\nload 0\\nroom_mb 65536')
 elif words[verb] == 'prepare':
     sys.stdin.buffer.read()
 elif words[verb] == 'run':
     print('HELPER RED ' + words[verb + 7])
-    sys.exit(1)
+    sys.exit(int(words[verb + 7].split('/')[0]) <= reds)
 elif words[verb] == 'failed' and words[-1] == 'failed':
     k = int(words[-2].rsplit('-', 2)[-2])
-    print(chr(96 + k) + '.sh')
+    if k <= reds:
+        print(chr(96 + k) + '.sh')
 """
 NAMES = ['a.sh', 'b.sh', 'c.sh', 'd.sh']
 RUNNER = ('if [ -n "${AK_ONLY:-}" ]; then\n'
@@ -106,9 +108,7 @@ class OneRedConfirmedSettlesTheSuite(unittest.TestCase):
 
     def test_the_verdict_quotes_the_confirmed_piece_where_no_line_starts_with_fail(self):
         with patch.dict(globals(), RUNNER=RUNNER.replace('FAIL $t', 'test $t ... broken'),
-                        SSH=SSH.replace("    sys.exit(1)\n",
-                                        "    sys.exit(words[verb + 7] in ('1/4', '2/4'))\n")
-                        .replace("    print(chr(96 + k)", "    k > 2 or print(chr(96 + k)")):
+                        SSH=SSH.replace("reds = 4", "reds = 2")):
             line, _ = self.land(NAMES[1:2], whole_red=True)
         self.assertEqual(self.pieces(line), [])
         self.assertTrue(line.verdict(1)['fix']['line'].endswith('test b.sh ... broken'))

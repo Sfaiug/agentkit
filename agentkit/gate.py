@@ -4649,9 +4649,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     each one as run (`AK_RAN`) and shows none failed (`_selection_failures`), its own exit
     kept in `raw`. `chosen`, a list on a quick set's every go (None on any other), those of
     them it hands as its own, not as named failed before, names the go in the log (`go_label`).
-    `pieces`, a dict, gets each piece's exit as the runner saw it, by share -- None for one
-    killed at the limit, `OUT_OF_MEMORY` for one the kernel killed for memory -- so a caller
-    decides from codes, never from what a piece printed.
+    `pieces`, a dict, gets each piece's result by share, including named failures, None for
+    one killed at the limit and `OUT_OF_MEMORY` for one the kernel killed for memory.
     A piece its first go's silence stopped goes again, alone, after its siblings, which run on:
     a hang costs its piece, never the pieces that pass.  A later go silence stops is red in
     what it had begun and not ended (`unfinished`): a whole piece's, of those it named as run
@@ -4676,7 +4675,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     passed what its tree holds (`passes_what_it_holds`), and none otherwise; `lacked`, a list,
     those of `only` it named as not there and not as run, however it ended; `seen`, `missing` and
     `failures`, lists, all tests it named as run (`AK_RAN`), those it named as not there and not
-    as run, and those it named as failed (`AK_FAILED`), whatever its exit.  `replayed`, a list on
+    as run, and those it named as failed (`AK_FAILED`), whatever its exit. A split collects
+    failures across its shared log, including None for a lost list. `replayed`, a list on
     the goes after an interrupted first go (`run_done_when`), what those before named as run or
     showed ran failing (`_shown_run`), and empty on each go of a `night`: a test it names as not
     there that it or they named so, or a part of one so named, was there, and a failure it does not
@@ -4708,11 +4708,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     starts at, where it exited 0 naming those tests cleanly (`suite_times.selected_ran`) and none as
     failed, flaky or not there.
     """
-    def outcome(share, result, failed, stream, start=None):
-        """Only raw retains a zero exit contradicted by the runner's failure list."""
-        code, text, killed = result
+    def observed(share, code, killed):
         if raw is not None and (code != SUITE_BUSY or killed):
             raw.setdefault(share, []).append(None if killed else code)
+
+    def outcome(result, failed, stream, start=None):
+        """Only raw retains a zero exit contradicted by the runner's failure list."""
+        code, text, killed = result
         if code != 0 or killed or failed == []:
             return result
         if failed is None:
@@ -4758,7 +4760,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             ["bash", "-c", command], limit, cwd=str(cwd), activity=activity, output=output,
             env={**env, "AK_SHARD": share}, times=times, only=only, ran=ran, failed=failed,
             absent=gone, flaky=flaky, used=used, on_timeout=stopped, **prepare, **kwargs)
-        code, text, killed = outcome(shard, result, failed if only is None else [], output, start)
+        observed(shard, result[0], result[2])
+        code, text, killed = outcome(result, failed if only is None else [], output, start)
         both = only is not None and not killed and code == 0 and _selection_failures(
             only, ran, failed, gone, chosen=chosen is not None)
         if both:
@@ -4826,7 +4829,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                               cpu=measured.cpu if measured else None,
                               quiet=measured.quiet if measured else None, failed=failed,
                               flaky=flaky, used=used, **prepare, **kwargs)
-        result = outcome("", result, failed, output, start)
+        observed("", result[0], result[2])
+        result = outcome(result, failed, output, start)
         if failures is not None:
             failures[:] = failed
         confirmed["1/1"] = failed if result[0] > 0 else []
@@ -5123,14 +5127,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 with writing:
                                     shards = parcels.setdefault((there.alias, there.key), {})
                                     shards[shard] = (None if shard in shards else ended, there.memory_mb)
-                        failed = tests
+                        raw_code, failed = code, tests
                         if there:
                             reports = helper_reports(there, shard, code, killed)
                             failed = reports.get("failed")
                             if not killed and ran_to_end(code):
                                 tests.extend(failed or [])
-                        if not there or code not in (*helper.GONE, helper.FULL):
-                            code, _, killed = outcome(shard, (code, "", killed), failed, stream)
+                        code, _, killed = outcome((code, "", killed), failed, stream)
                         ended.update(exit=None if killed else code, repository_id=project,
                                      split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
@@ -5162,6 +5165,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             # Naming no test it had not ended, the suite is red whole
                             # (`land.red_part`): what its siblings end in changes nothing.
                             cancel.set()
+                    if not there or raw_code not in (*helper.GONE, helper.FULL):
+                        observed(shard, raw_code, killed)
                     bad_failed, unclear = _attempt_unclear(code, killed, tests, only, ran)
                     if split_attempts is not None and there and (killed or code != helper.FULL):
                         if killed or code in helper.GONE or over():
@@ -6150,7 +6155,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     for turns. A heavy command that exits `SUITE_BUSY` never ran: it is no failure and no
     re-run, it gives its turn back for a poll (`busy_turn`) and runs again.
 
-    `marks`, a list, gets each command's exit as the runner saw it, in order -- None for one
+    `marks`, a list, gets each command's result after validation, in order -- None for one
     killed at the limit or never run, and none for those after a kill: what decides a proof,
     never the text, which a command can print anything into. `exits` keeps each piece's attempt
     exits as a list (None for a kill), before coverage validation, so names cannot hide a flake.
