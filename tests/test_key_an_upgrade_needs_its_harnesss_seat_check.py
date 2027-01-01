@@ -75,20 +75,19 @@ class UpgradeNeedsItsSeatCheck(unittest.TestCase):
         return json.loads(path.read_text()) if path.exists() else None
 
     def test_failing_own_seat_check_on_both_releases_keeps_the_old_release(self):
-        for check in SEAT:
-            with self.subTest(check):
+        for label in [f"{check} claude" for check in SEAT] + ["6h"]:
+            with self.subTest(label):
                 (self.home.path / ".agentkit/state/harness-gates/claude/handed").unlink(
                     missing_ok=True)
                 for _ in range(2):
                     self.gates.reset()
-                    self.gates.exit("live", 1, [f"{check} claude"], run=1)
-                    self.gates.exit("live", 1, [f"{check} claude"], run=2)
+                    self.gates.exit("live", 1, [label])
                     code, out, err = self.update()
                     self.assertEqual(code, 1, out + err)
                     self.assertEqual(self.release("claude"), OLD)
                     self.assertNotIn("e2e-fresh", self.gates.ran())
-                    self.assertIn(f"({check} claude) -- see ", err)
-                self.assertIn(f"twice in a row (live): {check} claude. Log:", self.handed()["line"])
+                    self.assertIn(f"({label}) -- see ", err)
+                self.assertIn(f"twice in a row (live): {label}. Log:", self.handed()["line"])
                 self.assertIsNone(self.handed("codex"))
 
     def test_spent_own_seat_check_keeps_the_old_release(self):
