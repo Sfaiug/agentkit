@@ -1307,7 +1307,7 @@ def landing_count(failure):
 
 def count_landing(lp, failure):
     """Count a landing failure, and keep what a red check said for the run's result
-    (`handback.final_check_line`) until the lander's pass is recorded."""
+    (`handback.final_check_line`) until a lander's pass, or a merge its suite follows, sets it None."""
     count = landing_count(failure)
     lp.state[count] = lp.state.get(count, 0) + 1
     if count == "landing_reds":
@@ -1757,8 +1757,7 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 }
                 if not on_checked_line(lp, upstream, turn):
                     return False
-                lp.state["final_check"] = final_check
-                lp.state.pop("landing_red", None)
+                lp.state.update(final_check=final_check, landing_red=None)
                 lp.write()
                 result = deliver()
                 if "fix" in lp.state.get("waiting_on", {}):

@@ -311,6 +311,20 @@ class LanderWakes(Sandbox):
         self.assertEqual(record.read_state(self.directory)["state"], "blocked")
         self.assertIn(f"\nfinal check: failed at landing: {red}\n", (self.directory / "result.md").read_text())
 
+    def test_a_repair_that_passed_the_line_leaves_no_red_check_in_the_result(self):
+        self.park(broken=True)
+        self.assertEqual(run.cmd_resume([self.directory.name]), 0)
+        land.check_line(self.turn)
+        state = record.read_state(self.directory)
+        self.assertIn("land", state["waiting_on"])
+        for ended in ("waiting", "fail"):       # from the pass on, whatever the delivery comes to
+            self.assertEqual(handback.final_check_line({**state, "state": ended}, [SUITE + "  # once"]),
+                             "final check: not run")
+        run.git(self.wt, "push", "origin", "HEAD:main")     # its tree lands before its own delivery
+        run.cmd_resume([self.directory.name])
+        self.assertTrue(record.read_state(self.directory)["on_target"])
+        self.assertIn("\nfinal check: not run\n", (self.directory / "result.md").read_text())
+
     def test_required_pr_check_failure_is_red(self):
         self.check_result = (False, "required checks failed: unit")
         self.park()
@@ -339,7 +353,7 @@ class LanderWakes(Sandbox):
         land.check_line(self.turn)
         self.assertEqual(run.cmd_resume([self.directory.name]), 0)      # the suite passes, `unit` is red
         state = record.read_state(self.directory)
-        self.assertNotIn("landing_red", state)
+        self.assertIsNone(state["landing_red"])
         land.check_line(self.turn)
         self.assertEqual(run.cmd_resume([self.directory.name]), 1)
         self.assertIn(f"\nfinal check: passed at landing on {state['final_check']['sha']}; "

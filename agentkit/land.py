@@ -1332,6 +1332,8 @@ def check_line(turn, log=lambda _: None):
                     for member, answer in sorted(fresh.items(), key=lambda item: "land" in item[1]):
                         with record.record(member) as current:
                             current["waiting_on"] = {**current["waiting_on"], **answer}
+                            if "land" in answer and "landing_red" in current:
+                                current["landing_red"] = None   # got past it (`deliver.count_landing`)
                         # Later answers still compare against this pass's own writes.
                         snapshots[member]["waiting_on"] = dict(current["waiting_on"])
                         # A landing's reds, once, as the verdict blaming them is written: a

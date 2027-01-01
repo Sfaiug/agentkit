@@ -188,8 +188,8 @@ def final_check_line(state, cmds):
             return f"final check: {record['outcome']} at landing{sha}"
         if record.get("sha"):
             return f"final check: {record['outcome']} on {record['sha']}"
-    if state.get("landing_reds") and state.get("state") == "fail":     # the line's, its repair failed too
-        return "final check: failed at landing"     # by an ak that kept no `landing_red`
+    if state.get("landing_reds") and state.get("state") == "fail" and "landing_red" not in state:
+        return "final check: failed at landing"     # the line's, its repair failed too, by an ak that kept no name
     if not taskfile.group_commands(cmds)[1]:
         return "final check: none (no once-commands)"
     return "final check: not run"
