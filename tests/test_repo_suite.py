@@ -11,6 +11,7 @@ tests/test_merge_train.py and tests/test_gate_landers.py.
 """
 
 from contextlib import ExitStack, nullcontext
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -816,6 +817,9 @@ process.exitCode = 0;
             for kind in ("blob:none", "tree:0"):
                 clone = self.root / f"{number}-{kind[:4]}"
                 self.git("clone", "-qn", f"--filter={kind}", self.repo.as_uri(), str(clone))
+                (clone / "AGENTS.md").write_text("---\ntests: sh other.sh\n---\n")
+                reads = [partial(gitcall.declared_suite, clone, ref=ref, env=env)
+                         for ref in ("HEAD", "HEAD^{tree}", "HEAD:")] + [partial(run.require_project_contract, clone)]
 
                 def missing():
                     listed = self.git("-C", str(clone), "rev-list", "--objects", "--no-walk", "--missing=print", "HEAD")
@@ -824,15 +828,14 @@ process.exitCode = 0;
                 self.assertTrue(missing())
                 while absent := missing():
                     with self.subTest(files=list(files), kind=kind, absent=len(absent)):
-                        for read in (lambda: gitcall.declared_suite(clone, ref="HEAD", env=env),
-                                     lambda: run.require_project_contract(clone)):
+                        for read in reads:
                             with self.assertRaises(config.Error) as failed:
                                 read()
                             self.assertNotIsInstance(failed.exception, run.Refused)
                             self.assertEqual(missing(), absent)
                     self.git("-C", str(clone), "cat-file", "-p", absent[0])     # an ordinary read still fetches
                 self.git("-C", str(clone), "remote", "set-head", "origin", "--delete")
-                self.assertEqual(gitcall.declared_suite(clone, ref="HEAD", env=env), suite)
+                self.assertEqual(gitcall.declared_at(clone, "HEAD", "tests", env), suite)
                 with nullcontext() if suite else self.assertRaisesRegex(run.Refused, "missing tests:"):
                     run.require_project_contract(clone)     # asks origin for its default branch
         self.assertEqual(env, {"GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "0"})

@@ -66,10 +66,19 @@ class FinalCheckFromTarget(RepoSuiteFixture, unittest.TestCase):
         self.git("commit", "--allow-empty", "-qm", "no file")
         self.commit("---\nusers: none\n---\n")
         (self.repo / "AGENTS.md").write_text("---\ntests: echo local\n---\n")
-        for ref in ("missing", "HEAD^", "HEAD"):
+        for ref in ("missing", "missing^{tree}", "HEAD^", "HEAD~9", "HEAD:missing", "HEAD"):
             with self.subTest(ref=ref):
                 self.assertIsNone(gitcall.declared_at(self.repo, ref, "tests"))
                 self.assertEqual(gitcall.declared_suite(self.repo, ref=ref), "echo local")
+
+    def test_a_missing_object_is_not_a_missing_ref(self):
+        for suite in ("true", "false", "echo local"):
+            self.commit(f"---\ntests: {suite}\n---\n")
+        for name, ref in (("HEAD^^{tree}", "HEAD^^{tree}"), ("HEAD^", "HEAD~2")):
+            oid = self.git("rev-parse", name)
+            (self.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+            with self.subTest(ref=ref), self.assertRaises(config.Error):
+                gitcall.declared_suite(self.repo, ref=ref)
 
     def test_a_fetch_during_the_read_only_changes_the_next_suite(self):
         self.commit("---\ntests: none\n---\n")
