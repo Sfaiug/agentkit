@@ -5905,7 +5905,7 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     A model's label takes no click: only its marks and efforts do.  Enter or a
     click on `Models` opens its page (models_page), on `Subscriptions` its page
     (config_subscriptions), on `Settings` its page (config_settings), and on `Your runs` the
-    tables of your own runs (your_runs_screen).
+    tables of your own runs (your_runs_page.show).
     ↑ past the first model, and the pointer, reach, and ←/→ go along,
     the meters over the page: one is lit as the main screen lights it, and Enter or a click
     opens its row on `Subscriptions` (config_subscriptions); `Notifications` opens

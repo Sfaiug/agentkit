@@ -3,8 +3,8 @@ body lines, where the first row opens under its heading with the team line above
 each row with its heading, and ↑ on the first row and ↓ on the last change nothing, as on a pane
 that holds the whole page, the row staying lit, as the row a key after them moves to or marks says.
 On a pane short of three lines ↓ to the last row takes the team line off it and ↑ to the first
-brings it back; the pointer onto the first row lights it on a page that stands still under it, and
-onto no row leaves it lit, the next key moving on from there.
+brings it back, as ↑ on it does; the pointer onto the first row lights it on a page that stands
+still under it, and onto no row leaves it lit, the next key moving on from there.
 Black-box: `AK_BIN` in a terminal in every colour over a home with no run, with a dead proxy, the
 highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
@@ -83,6 +83,9 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, page[3:4], page[3:], KEYS, head=HEAD)
         self.term.type(point(5, shown.index("", 3) + 1))
         settled(self.term, page[4:5], page[3:], ORCH_KEYS, "Down", head=HEAD)
+        settled(self.term, page[3:4], page[:10], KEYS, "Up", head=HEAD)
+        settled(self.term, page[12:], page[3:], KEYS, *["Down"] * 5, head=HEAD)
+        self.term.type(point(5, shown.index(page[3]) + 1))      # the first row, ↑ then on it
         settled(self.term, page[3:4], page[:10], KEYS, "Up", head=HEAD)
 
 

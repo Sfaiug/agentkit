@@ -65,8 +65,8 @@ def _show(cfg, hub):
         # feels like you can press it, but you cant"
         places = {line: (row, [(1, width, None, None)] if inert[row] else cells)
                   for line, (row, cells) in places.items()}
-        # a key to the first row brings the team's line with it, to the last what is said under it;
-        # the pointer turns no page from under itself
+        # a key to the first row, or ↑ on it, brings the team's line with it, to the last what is
+        # said under it; the pointer turns no page from under itself
         if drawn != (drawn := (here, width, terminal.height())) and not terminal.pointer():
             top = 0 if here in rows[:1] else len(lines) if here in rows[-1:] else top
         act, here, _, top = menu.matrix_key(
@@ -76,6 +76,7 @@ def _show(cfg, hub):
             timeout=menu.STIR if hub.fd is None else None, wake=hub.fd, clock=clock, keyed=0)
         if act == "back":
             return
+        drawn = None if terminal.step(terminal.Key(act, act)) else drawn
         if act in ("space", "enter") and here:
             _, role, one = here
             after = own.flip(marked, role, one)
