@@ -45,6 +45,7 @@ class ApplySaysWhatItWillChange(Sessions):
         self.says("3 sessions  + Fable 5.1 xhigh")
         self.term.keys("Enter")
         self.term.wait("3 sessions updated")
+        self.says("Up to date except reviews; builds and reviews marked in acme-a, acme-b, acme-c")
         self.click("Fable 5.1 ", "■", 1)
         self.says("3 sessions  − Fable 5.1 xhigh")
 
@@ -96,6 +97,15 @@ class ApplySaysWhatItWillChange(Sessions):
         self.assertEqual(fewer.index(key_line("\n".join(fewer))), shown.index(key_line("\n".join(shown))))
         self.assertLessEqual(max(map(terminal.cells, shown + fewer)), 40)
 
+    def test_names_without_room_leave_the_controls_in_view(self):
+        given = {"workers": ["fable", "opus"], "reviewers": ["astra"]}
+        for height, names, last in ((30, NAMES, "acme-a, acme-b, acme-c"),
+                                    (10, ["acme-d"], "Up to date except builds marked in…")):
+            self.up({name: seat(**given) for name in names}, size=(40, height))
+            self.term.keys("a")
+            shown = lines(self.says(last))
+            self.assertIn("  › ■ orchestrates   □ builds", shown)
+
     def test_two_releases_with_one_name_are_counted(self):
         akconfig.write(self.home, {**MODELS, "opus": {"harness": "claude", "label": "Fable 5.1"}},
                        workers=["fable"], reviewers=["astra"])
@@ -109,7 +119,7 @@ class ApplySaysWhatItWillChange(Sessions):
                  "acme-b": seat(workers=["fable"], reviewers=["astra", "opus"]), "acme-c": seat(**same),
                  "acme-d": seat(workers=["fable"], reviewers=[])})
         self.asked()
-        self.says("Up to date except reviews; builds marked in acme-a")     # reviews would change
+        self.says("Up to date except reviews; builds marked in acme-a; reviews marked in acme-b")
         self.click("■ acme-d", "acme-d")
         self.says("Up to date except builds marked in acme-a; reviews marked in acme-b")
         self.click("■ acme-a", "acme-a")
@@ -121,7 +131,7 @@ class ApplySaysWhatItWillChange(Sessions):
         self.up({"acme-a": {"model": "fable", "record": CALM}})
         self.term.keys("Right", "Right", "a")       # only the highlight moved: orchestrators
         self.term.wait("■ orchestrates   □ builds   □ reviews")
-        self.says("Up to date except builds and reviews")   # never up to date while a session has others
+        self.says("Up to date except builds and reviews; builds and reviews marked in acme-a")
         self.term.keys("Escape")
         self.term.wait("a apply to current sessions")
         self.opus("□", 2, 1)

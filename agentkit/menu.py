@@ -8861,7 +8861,8 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
         sheet.kept = {(m, n): e for n, role in enumerate(config.ROLE_EFFORTS) if n
                       for m, e in current_roles.kept(cfg, checked_records, proposed, role).items()}
         rest = () if proposed else current_roles.unticked(cfg, checked_records, original, draft, included)
-        sheet.rest = rest, {} if proposed else current_roles.own_marks(cfg, checked_records, draft, rest)
+        sheet.rest = rest, {} if proposed else current_roles.own_marks(
+            cfg, checked_records, original, draft, rest)
         if not proposed:
             question, work, restarted = None, {}, frozenset()
             return None
@@ -8960,9 +8961,9 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
                 cfg, included, seats, selection.checked, len(moving), expanded=opened,
                 labels=labels, what=what, at=None if terminal.away() else here)
             width = terminal.layout_width() - 2
-            n = len(terminal.wrap(apply_panel._status(
-                included, len(selection.checked), len(moving), what, width), width))
-            panel, status = panel[:-n], panel[-n:]
+            said_now = terminal.wrap(apply_panel._status(
+                included, len(selection.checked), len(moving), what, width), width)
+            panel, status = panel[:-len(said_now)], panel[-len(said_now):]
             sheet.targets, listed_here = targets, here[0] not in GRID
             if listed_here and here not in targets:
                 here = targets[0]
@@ -8977,15 +8978,26 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
                 # Cut and escaped only as drawn: the live recheck compares `asked` as it is.  One
                 # line of names at most, as every line here is taken from the models above.
                 names, what = asked[1]
-                lead = apply_panel.first_names(names, lambda lead: terminal.cells(lead) <= width)
+                lead = first_names(names, lambda lead: terminal.cells(lead) <= width)
                 meaning = session_rosters._display(terminal.plain(f"{lead} {what}"))
                 status.extend(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))
-            under, confirmed = [*status, *note_lines(note)], True
+            under, confirmed = note_lines(note), True
             if outcome is not None:
                 updated, refused, seen_pool, seen_runs, seen_restarts = outcome
                 done = f"{terminal.glyph('done')} {updated} session{'s' * (updated != 1)} updated" if updated else ""
                 under = ["  " + terminal.styled(part, "done")
                          for part in (terminal.wrap(done, width) if done else ())]
+            if not asked:       # every session it names may take more lines than the controls leave it
+                total = page_room(under, keys, over)
+                most = max(1, total - max(LEAST, total // 2))
+                if len(said_now) > most:
+                    status[most - 1:] = ["  " + terminal.styled(
+                        terminal.cut(" ".join(said_now[most - 1:]), width), "muted")]
+            if outcome is None:
+                under = [*status, *under]
+            else:
+                if sheet.rest[1] and not refused:       # what the sessions just updated keep
+                    under.extend(status)
                 if refused:
                     total = page_room((), keys, over) - len(under)
                     budget = (total - len(body) if total > len(body) else
@@ -9044,6 +9056,15 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
     return said
 
 
+def first_names(names, fits):
+    """Every one of `names` where that `fits`, else the first ones, at least one, and how many more."""
+    for count in range(len(names), 0, -1):
+        lead = ", ".join(names[:count]) + (f" and {len(names) - count} more"
+                                           if count < len(names) else "")
+        if count == 1 or fits(lead):
+            return lead
+
+
 def said_once(told, held, room):
     """`told`, then what `a` said (apply_defaults), `held`, in the `room` lines the rows leave a
     note (note_lines) and no more, at this draw's width: each reason once, led by the seats it
@@ -9057,7 +9078,7 @@ def said_once(told, held, room):
     width = terminal.layout_width() - 2       # a note's line (note_lines)
 
     def led(why, names, lines=None):
-        lead = apply_panel.first_names(names, lambda lead: terminal.cells(lead) < width and (     # and its colon
+        lead = first_names(names, lambda lead: terminal.cells(lead) < width and (     # and its colon
             lines is None or len(terminal.wrap(f"{lead}: {why}", width)) <= lines))
         return f"{lead}: {why}" if lead else why
 

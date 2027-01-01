@@ -148,28 +148,17 @@ def _selection(checked, total, groups, labels, room):
     return summary
 
 
-def first_names(names, fits):
-    """Every one of `names` where that `fits`, else the first ones, at least one, and how many more."""
-    for count in range(len(names), 0, -1):
-        lead = ", ".join(names[:count]) + (f" and {len(names) - count} more"
-                                           if count < len(names) else "")
-        if count == 1 or fits(lead):
-            return lead
-
-
 def change(proposed, labels, rest=(), own=None):
     """The one change all of `proposed` (current_roles.SessionChanges) make, in the roster's words;
     "" where two differ, one does more than its marks say or what goes reads as what comes.
     Where no ticked role changes a session, `rest` are the others that would, and `own` the
-    sessions that differ in another (current_roles.own_marks)."""
+    sessions that would still differ then (current_roles.own_marks)."""
     heads = lambda roles: " and ".join(
         head for role, head in zip(config.ROLE_EFFORTS, orch.ROLE_HEADS) if role in roles)
     parts = [heads(rest)] if rest else []
     for roles, names in (own or {}).items():
         what = f"{heads(roles)} marked in " if roles else "unreadable record in "
-        parts.append(what + first_names(
-            [terminal.plain(name, spaced=True).strip() for name in names],
-            lambda lead: terminal.cells(what + lead) <= terminal.layout_width() - 2))
+        parts.append(what + ", ".join(terminal.plain(name, spaced=True).strip() for name in names))
     if parts:
         return "Up to date except " + "; ".join(parts)
     moves = [(role == "orchestrator", *marks) for one in proposed for role, marks in one.marks.items()]

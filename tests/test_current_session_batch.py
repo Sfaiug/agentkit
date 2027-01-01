@@ -62,10 +62,15 @@ class CurrentSessionBatch(Sandbox):
             "pool": {**draft, "role_choices": {"orchestrator": {"opus": ["xhigh"], "astra": ["high"]}}},
             "moved": {**draft, "orchestrator": "astra", "back_to": "opus"},
             "behind": {**draft, "workers": ["opus", "gemini"], "reviewers": []},
+            "both": {**draft, "reviewers": ["gemini"]},     # takes the draft's and keeps its own
             "damaged": {**draft, "efforts": 7}}
-        self.assertEqual(current_roles.own_marks(self.cfg, records, draft, ["reviewer"]), {
+        self.assertEqual(current_roles.own_marks(self.cfg, records, draft, draft, ["reviewer"]), {
             ("orchestrator", "executor"): ["fallbacks"], ("orchestrator",): ["pool", "moved"],
-            ("executor",): ["behind"], (): ["damaged"]})
+            ("executor",): ["behind"], ("reviewer",): ["both"], (): ["damaged"]})
+
+        draft = {**draft, "continue_with": {"workers": ["gemini"]}, "efforts": {"gemini": {"effort": "high"}}}
+        records = {word: {**draft, "efforts": {"gemini": {"effort": word}}} for word in ("low", "high")}
+        self.assertEqual(current_roles.own_marks(self.cfg, records, draft, draft, []), {("executor",): ["low"]})
 
     def test_only_running_fable_includes_a_fallback(self):
         original = {"orchestrator": "astra", "workers": ["opus"]}

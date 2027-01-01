@@ -29,7 +29,7 @@ class ApplyStaysOpen(Sessions):
         self.term.keys("Enter")
         shown = lines(self.term.wait("✓ 2 sessions updated"))
         self.assertEqual(key_line("\n".join(shown)), "  ↑↓←→ move   ␣ mark   esc back")
-        self.assertEqual(shown[shown.index(key_line("\n".join(shown))) - 2], "  ✓ 2 sessions updated")
+        self.assertEqual(shown[shown.index(key_line("\n".join(shown))) - 3], "  ✓ 2 sessions updated")
         updated_at = shown.index("    builds: Opus 5.5 xhigh, Fable 5.1 xhigh · reviews: Opus 5.5 xhigh")
         kept_at = shown.index("    builds: Opus 5.5 xhigh · reviews: Opus 5.5 xhigh")
         self.assertEqual((shown[updated_at + 1], shown[kept_at + 1]),
@@ -40,7 +40,7 @@ class ApplyStaysOpen(Sessions):
                          ([["opus", "fable"]] * 2, [self.before[n] for n in ("acme-c", "acme-d")]))
 
         self.term.keys("Left")
-        self.assertNotIn("✓ 2 sessions updated", self.term.wait("Up to date except reviews"))
+        self.term.wait(lambda s: "Up to date except reviews" in s and "✓ 2 sessions updated" not in s)
 
         self.click("□ reviews", "reviews")
         self.term.wait(lambda s: "■ reviews" in s and "\n  2 sessions  + 6 Astra medium" in s

@@ -272,19 +272,22 @@ def unticked(cfg, records, original, draft, selected):
             and batch(cfg, records, records, original, draft, {role})[0]]
 
 
-def own_marks(cfg, records, draft, rest):
-    """{roles: names} of the `records`, by the roles in which they show marks `draft` does not, which stay:
-    none of the `rest`, said to change already.  Under () those whose record cannot be read."""
-    own, given = {}, roles_shown(cfg, draft)
+def own_marks(cfg, records, original, draft, rest):
+    """{roles: names} of the `records`, by the roles in which they would still show what `draft` does not
+    once the `rest` are applied too, and under () those whose record cannot be read."""
+    def shown(one):     # a model continued with at the effort beside its mark
+        return {role: {mark if isinstance(mark, tuple) else (mark, role_choices.scalar_effort(cfg, one, role, mark), None)
+                       for mark in marks} for role, marks in roles_shown(cfg, one).items()}
+    own, given = {}, shown(draft)
     for name, one in config.session_selections(cfg, records).items():
         roles = ()
         if session_rosters._group_key(cfg, one)[0] == "model":
-            shown = roles_shown(cfg, one)
+            one = changes(cfg, one, original, draft, rest).with_workers(cfg, one)
+            held = shown(one)
             # its main orchestrator is no mark of its own: outside the pool it would change
-            shown["orchestrator"].discard(
+            held["orchestrator"].discard(
                 _running_orchestrator(cfg, one, "back_to" if one.get("back_to") else "orchestrator"))
-            roles = tuple(role for role in shown if role not in rest and shown[role] - given[role])
-            if not roles:
+            if not (roles := tuple(role for role in held if held[role] - given[role])):
                 continue
         own.setdefault(roles, []).append(name)
     return own
