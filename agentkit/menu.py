@@ -7493,6 +7493,31 @@ def _config_page(name, page, hub):
 AUDIT_NOTE = "Once a week ak opens a seat named audit with the week's largest loss."
 
 
+def _list_tags(peers, budget, plain):
+    """Distinct tags for same-named model ids `peers`, each at most `budget` cells."""
+    tags = [plain(key) for key in peers]
+    if all(terminal.cells(tag) <= budget for tag in tags):
+        return dict(zip(peers, tags))
+    parts = [re.split(r"[/-]+", tag) for tag in tags]
+    common = set.intersection(*map(set, parts))
+    short = [" ".join(part for part in row if part not in common) for row in parts]
+    tags = short if len(set(short)) == len(peers) else tags
+    if any(terminal.cells(tag) > budget for tag in tags) and (pre := os.path.commonprefix(tags)):
+        tags = [tag[len(pre):] for tag in tags]
+    mark = "…" if terminal.utf8() else "."
+
+    def fit(index, tag):
+        if terminal.cells(tag) <= budget:
+            return tag
+        if max((len(os.path.commonprefix([tag, o])) for n, o in enumerate(tags) if n != index),
+               default=0) < max(1, budget - 1):
+            return terminal.cut(tag, budget)
+        while tag and terminal.cells(mark + tag) > budget:
+            tag = tag[1:]
+        return mark + tag
+    return {key: fit(n, tag) for n, (key, tag) in enumerate(zip(peers, tags))}
+
+
 def model_lists(cfg, keyboard):
     """`listed(harness, got)`, that harness's models on `c` and what a press on a row of theirs
     does, saying why not or "", and `harnesses(stood)`, those that stand there
@@ -7528,6 +7553,9 @@ def model_lists(cfg, keyboard):
     def on(harness, model=None):      # the names the config runs on that harness, `model`'s
         return [name for name in config.offered(cfg) if cfg["models"][name]["harness"] == harness
                 and model in (None, cfg["models"][name]["model"])]
+
+    def row_name(harness, model):     # the name(s) `model`'s row(s) show on `c` while it runs
+        return ", ".join(dict.fromkeys(config.model_name(cfg, name) for name in on(harness, model)))
 
     def tick(harness, model, row=None):     # `row`: the provider it is listed under
         key, names, before = (harness, model["id"]), on(harness, model["id"]), copy.deepcopy(cfg)
@@ -7567,8 +7595,9 @@ def model_lists(cfg, keyboard):
         return _saved(cfg, cfg, before)
 
     def listing(harness, got):      # (model, provider it is under) each, (None, one to log in)
-        ran.setdefault(harness, {}).update((cfg["models"][name]["model"],
-                                            config.model_name(cfg, name)) for name in on(harness))
+        ran.setdefault(harness, {}).update(
+            (model, row_name(harness, model)) for model in dict.fromkeys(
+                cfg["models"][name]["model"] for name in on(harness)))
         try:
             if harness not in config.provider_hosts():
                 rows = [(model, None) for model in _offered(
@@ -7588,7 +7617,7 @@ def model_lists(cfg, keyboard):
                          if not mode and provider in cfg["providers"]]
         except config.Error:    # what the config runs there comes out with no listing
             rows = []
-        rows = [(model and {**model, "label": ran[harness].get(model["id"], model["label"])}, by)
+        rows = [(model and {**model, "label": row_name(harness, model["id"]) or model["label"]}, by)
                 for model, by in rows]      # one it runs by the name its row has
         ids = {model["id"] for model, _ in rows if model}
         if any(model not in ids for model in ran[harness]):
@@ -7608,14 +7637,19 @@ def model_lists(cfg, keyboard):
         found = {("listed", model["id"]) if model else ("login", row[0]): (model, row)
                  for model, row in listing(harness, got)
                  if not model or on(harness, model["id"]) or not model.get("older")}
-        names = [model["label"] for model, _ in found.values() if model]
+        plain = lambda s: s if terminal.utf8() else s.encode("ascii", "backslashreplace").decode()
+        room, groups, tags = max(0, terminal.layout_width() - 5), {}, {}
+        for (_, key), (model, _) in found.items():
+            model and groups.setdefault(model["label"], []).append(key)
+        for label, peers in groups.items():
+            if len(peers) > 1:
+                tags |= _list_tags(peers, max(1, room - 2 - min(terminal.cells(plain(label)), 5)),
+                                   plain)
         rows, marks = [], effort_row.MARKS[not terminal.utf8()]
         for (kind, key), (model, row) in found.items():
             name, kept = (model["label"], bool(on(harness, key))) if model else (row[1], False)
-            end = f"  {key}" * (names.count(name) > 1) if model else f"  {_logs_in(row[3])}"
-            if not terminal.utf8():     # one cell a letter there, as the box counts them
-                name = name.encode("ascii", "backslashreplace").decode()
-            name = terminal.cut(name, terminal.layout_width() - 5 - terminal.cells(end)) + end
+            end = (f"  {tags[key]}" if tags.get(key) else "") if model else f"  {_logs_in(row[3])}"
+            name = terminal.cut(plain(name), room - terminal.cells(end)) + end
             rows.append(((kind, key), marks[not kept] if model else "", name.strip(), kept))
 
         def press(identity):

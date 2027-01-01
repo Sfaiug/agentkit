@@ -72,6 +72,24 @@ class DropsItsModels(unittest.TestCase):
         screen.leave()
         kept = {"own": {"model": "default", "label": "Its own model"}}      # by an older ak
         self.assertEqual(config.model_name({"models": kept}, "own"), "own")
+        cfg, data = config.shipped(), (config.catalog_table("codex"), None)
+        for name, effort in (("quick", "low"), ("deep", "high")):
+            cfg["models"][name] = dict(harness="codex", provider="openai", model="default", effort=effort)
+        listed = menu.model_lists(cfg, None)[0]
+        rows, press = listed("codex", data)
+        self.assertEqual([t for k, _, t, on in rows if k == ("listed", "default") and on], ["quick, deep"])
+        with patch.object(menu, "_saved", return_value=""):
+            self.assertEqual(press(("listed", "default")), "")
+        self.assertEqual([t for k, _, t, on in listed("codex", data)[0]
+                          if k == ("listed", "default") and not on], ["Codex's own model"])
+        catalog = [dict(id=f"anthropic/claude-sonnet-4-5-{d}", label=f"Sonnet {d}", efforts=["high"])
+                   for d in ("20250929", "20251121")]
+        for m in catalog:
+            cfg["models"][m["id"][-8:]] = dict(harness="opencode", model=m["id"], provider="anthropic", effort="high")
+        with patch.object(terminal, "layout_width", return_value=32):
+            rows = menu.model_lists(cfg, None)[0]("opencode", (catalog, [("anthropic", "Anthropic", "subscription", "")]))[0]
+        self.assertEqual([t for k, _, t, _ in rows if k[1].startswith("anthropic/")],
+                         ["Sonnet 4.5  20250929", "Sonnet 4.5  20251121"])
 
     def test_a_seat_s_page_keeps_the_names_as_headings(self):
         seat = Screen(self)
