@@ -805,9 +805,9 @@ def replay_section(replayed, since):
     return (f"## Earlier findings, re-proven by ak on this commit\n"
             + ("\n".join(lines) if lines else "(none)")
             + "\nA proof still failing as proven blocks. A passing proof is a note. "
-            + (f"A new finding blocks only inside the fix delta since {since[:12]}, or with a "
-               "proof that passes on that commit or on base: the change broke it. Any other is "
-               "a follow-up." if since else
+            + (f"A new finding blocks only inside the fix delta since {since[:12]}, on the line "
+               "of an earlier blocking finding, or with a proof that passes on that commit or on "
+               "base: the change broke it. Any other is a follow-up." if since else
                "A new finding blocks wherever it is in the change."))
 
 

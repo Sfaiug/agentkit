@@ -300,10 +300,12 @@ class BlockingGate(unittest.TestCase):
         self.assertNotIn("## Fix delta", prompt)
         self.assertEqual(prompt.count("## Diff ("), 1)
 
-    def test_a_fix_reaches_its_reviewer_though_a_folder_is_named_like_the_commit_before(self):
+    def test_a_fix_reaches_its_reviewer_whatever_the_checkout_holds_or_sets(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
-        (self.wt / self.head).mkdir()
+        (self.wt / self.head).mkdir()       # a folder named like the commit before
         (self.wt / self.head / "report").write_text("kept\n")
+        (self.wt / ".git/info/attributes").write_text("*.py diff=py\n")
+        run.git(self.wt, "config", "diff.py.textconv", "missing-pretty-printer")
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
         self.assertEqual(self.review(), "PASS")
         self.assertIn('+mode = "fixed"', self.prompt().split("## Fix delta", 1)[1])
@@ -318,6 +320,13 @@ class BlockingGate(unittest.TestCase):
         self.assertIn("A new finding blocks only inside the fix delta since", prompt)
         self.assertEqual(self.records("finding"), [("api.py", 1, "still failing; it blocks until its proof passes")])
         self.assertEqual([row[:2] for row in self.records("follow-up")], [("api.py", 2)])
+        # the line of an earlier finding stays open to another, its own one conceded
+        self.setUp()
+        self.disputed()
+        self.assertEqual(self.review(["concede", "api.py:2", "branch is right"],
+                                     finding("api.py:2", "flag is misnamed", self.never)), "FAIL")
+        self.assertEqual(self.records("finding"), [("api.py", 2, "")])
+        self.assertIn("on the line of an earlier blocking finding", self.prompt())
 
     def disputed(self, *others):
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed), *others), "FAIL")

@@ -2131,8 +2131,11 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         # brought it here is nobody's fix round), the whole change is judged again
         delta = delta_from if record and earlier else None
         if delta:
-            changed = (prompts.capped(lp, gitcall.git(lp.wt, "diff", delta, head, "--", check=False))
-                       or "(nothing changed)")
+            # checked, and past what a repository's settings hide or convert: an empty diff is then
+            # no change, never one git could not show
+            changed = prompts.capped(lp, gitcall.git(
+                lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                delta, head, "--")) or "(nothing changed)"
             work = (f"## Fix delta ({delta[:12]}...HEAD in {lp.wt}; what changed since the "
                     f"last review)\n```diff\n{changed}\n```")
         paths = prompts.changed_test_paths(lp, head)
