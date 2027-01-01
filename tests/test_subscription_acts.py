@@ -136,18 +136,30 @@ class SubscriptionActs(Sandbox):
         wait = {"state": "waiting_login", "waiting_for": "codex", "login_wait": {
             "provider": "openai", "account": "default", "after": time.time_ns()}}
 
-        def login(days):
+        def login(days, plan="pro"):
             (config.STATE / "logins.json").write_text(json.dumps({"openai": {"default": {
-                "plan": "pro", "checked_at": 10000, "ends": 10000 + days * 86400}}}))
-        # A request lights sign-in over what the page lit itself, however late it is read or made,
-        # but over no pick by hand, and an act gone meanwhile lights nothing in its place.
-        for days, steps, lit in (
-                (60, [None, "ask"], ["200", "200", "sign in"]),
-                (60, [None, "right", "ask"], ["200", "200", "remove", "remove"]),
-                (60, [None, "left", "ask"], ["200", "200", None, None]),
-                (60, [None, "read", "ask"], ["200", "200", "200", "sign in"]),
-                (2, [None, "renew", "ask"], ["sign in", "sign in", None, "sign in"])):
+                "plan": plan, "checked_at": 10000, "ends": 10000 + days * 86400}}}))
+        # The line lit opens on what the runs say, however late they are read, unless an act was
+        # picked by hand first; then a request lights sign-in once, and only where nothing is lit.
+        for days, stands, steps, lit in (
+                (60, True, [None, "read"], ["200", "200", "sign in"]),
+                (60, True, [None, "right", "read"], ["200", "200", "remove", "remove"]),
+                (60, True, [None, "left", "read", "end", "ask"],
+                 ["200", "200", None, None, None, "sign in"]),
+                (60, True, [None, "right", "left", "unplan", "read"],
+                 ["200", "200", "remove", "200", None, None]),
+                (60, True, [None, "read", "left", "unplan", None],
+                 ["200", "200", "sign in", "200", None, None]),
+                (2, True, [None, "renew", "read"], ["sign in", "sign in", None, "sign in"]),
+                (60, False, [None, "read", "ask"], ["200", "200", "200", "200"]),
+                # read for another line, as the request was made or ended
+                (60, False, [None, "up", "ask", "down", "read", None],
+                 ["200", "200", None, None, "200", "200", "sign in"]),
+                (60, True, [None, "read", "up", "end", "down"],
+                 ["200", "200", "sign in", None, None, "200"])):
             read, runs, full = threading.Event(), [], [RuntimeError("can't start new thread")]
+            if stands:
+                runs.append((config.RUNS / "fix-api", wait))
 
             class Starved(menu.Fetch):        # no thread to be had for the first draw
                 def start(self):
@@ -158,22 +170,25 @@ class SubscriptionActs(Sandbox):
                         self.join()
 
             def run_records(**_kw):
+                said = list(runs)
                 self.assertTrue(read.wait(20), "the page waited for the runs")
-                return list(runs)
+                return said
 
             def keys():
                 for step in steps:
-                    if step == "renew":
-                        login(60)
-                    if step == "ask":
+                    if step in ("renew", "unplan"):
+                        login(60, "pro" if step == "renew" else None)
+                    elif step == "ask":
                         runs.append((config.RUNS / "fix-api", wait))
-                    if step in ("read", "ask"):
+                    elif step == "end":
+                        runs.clear()
+                    elif step == "read":
                         read.set()
-                    if read.is_set():
                         for thread in threading.enumerate():
                             if isinstance(thread, menu.Fetch):
                                 thread.join()
-                    yield step if step in ("left", "right") else None, None
+                    yield (step if step in ("left", "right") else None,
+                           {"up": ("sub", 1), "down": ("sub", 2)}.get(step))
                 yield "back", None
             login(days)
             with self.subTest(steps=steps), patch.object(menu, "run_records", run_records), \
@@ -184,8 +199,8 @@ class SubscriptionActs(Sandbox):
                         self.cfg, None, ("openai", config.DEFAULT_ACCOUNT)), keys())]
                 self.assertEqual([re.findall(r"\[(.+?)\]", frame) for frame in frames],
                                  [[act] if act else [] for act in lit])
-                self.assertEqual(["physical security key" in frame for frame in frames],
-                                 [False] * (len(frames) - 1) + [True])
+                asked = ["physical security key" in frame for frame in frames]
+                self.assertEqual((asked[:2], asked[-1]), ([False, False], bool(runs)))
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""

@@ -6972,8 +6972,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
     opened, on, top, said, seen, places, flash = None, None, 0, "", None, None, None
     fresh = None                      # the login just added, until its question is answered
-    runs, fetch = [], None            # those a worker waits for a login in (_login_waits)
-    picked = False                    # whether `on` is as a key or the pointer left it
+    # those a worker waits for a login in (_login_waits), and when that was asked
+    runs, fetch, as_of = [], None, -math.inf
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6987,10 +6987,11 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
+        drew = motion.moment()
         with suppress(RuntimeError):  # no thread to be had on a full host: asked at the next draw
             fetch = fetch or Fetch(_login_waits)
         if fetch and not fetch.is_alive():
-            runs, fetch = fetch.answer(), None
+            runs, as_of, fetch = fetch.answer(), fetch.began, None
         if here[0] != "sub":
             opened, on = None, on if here == tables.OPEN else None
         at = None if terminal.away() else here
@@ -7073,16 +7074,17 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
                     if priced or asked or act[0] != "price"}
             line = whose, here in visible     # the question and the usual acts each open once
-            if line != opened:
+            if not opened or line != opened[0]:
+                opened, since, picked = (line, "", -math.inf), drew, False
+            # it opens on what runs read since say, however late, unless a hand picked first
+            late = opened[2] < since
+            if late and not picked and key != opened[1]:
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
-                picked = False
-            # the runs are read late, so a key request there as the line opened comes as a new one
-            # does: it lights sign-in over what the page lit itself, never over a pick by hand
-            elif (on and on[0] == "login") or (key and not picked and ("login", key) in acts):
-                on = ("login", key)
-            opened = line
-            if on and on not in acts:
-                on, picked = None, False
+            elif (on and on[0] == "login") or (
+                    on is None and key and key != opened[1] and not late):
+                on = ("login", key)     # a new key request lights sign-in only once
+            opened = line, key, as_of
+            on = on if on in acts else None
             if lit:
                 visible[at] = acts
         elif here == tables.OPEN:
@@ -7186,7 +7188,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 at, lit, acts = moved, moved[1], visible[moved]
                 visible = {at: acts}
                 choices = list(acts)
-                opened = fresh, True
+                opened = (fresh, True), None, as_of
             on, picked = choices[clicked], True
         here, flash = moved, None
         if act is None:
