@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import (config, gate, gitcall, host, machines, orch, owner, record, run, verification,
+from agentkit import (config, gate, gitcall, host, machines, orch, owner, record, run, suite_entry, verification,
                       verification_admission, verification_history, verification_service,
                       verification_worker, watch, worker)
 
@@ -716,9 +716,16 @@ class ProjectFetch(Sandbox):
         (repo / "scripts").mkdir(exist_ok=True); (repo / "scripts/test.sh").write_text("checkout\n")
         (repo / "package.json").write_text("checkout\n")
         expect(repo, nested, "sh scripts/test.sh")
-        expect(repo, npm, "npm test")
+        (repo / ".npmrc").write_text("workspaces=true\n")
+        expect(repo, npm, suite_entry.NODE_TEST)
         self.assertEqual((gitcall.declared_suite(repo, ref=nested), gitcall.declared_suite(repo, ref=npm)),
-                         ("sh scripts/test.sh", "npm test"))
+                         ("sh scripts/test.sh", suite_entry.NODE_TEST))
+        (repo / ".npmrc").unlink()
+        for oid in (commit({"package.json": npm_body, ".npmrc": "workspaces=true\n"}),
+                    commit({"package.json": npm_body, ".npmrc": ("link", "settings")}),
+                    commit({"package.json": npm_body}, agents="---\ntests: npm test\n---\n")):
+            expect(repo, oid, "npm test")
+            self.assertEqual(gitcall.declared_suite(repo, ref=oid), "npm test")
         # Non-regular siblings (symlink, file-as-parent, dir) are ignored without blocking one regular script.
         mixed = commit({"test.sh": sh_body, "package.json": ("link", "other"), "scripts": "file", "tests/run.sh": "dir"})
         expect(repo, mixed, "sh test.sh")
@@ -726,10 +733,14 @@ class ProjectFetch(Sandbox):
         sha256 = self.root / "sha256-infer"
         self.git(self.root, "init", "-q", "--object-format=sha256", str(sha256))
         (sha256 / "AGENTS.md").write_text(rules); (sha256 / "scripts").mkdir()
-        (sha256 / "scripts/test.sh").write_text("#!/usr/bin/env bash\necho ok\n")
+        (sha256 / "scripts/test.sh").write_text("#!/usr/bin/env bash\ntest -f AGENTS.md\n")
         self.git(sha256, "add", "."); self.git(sha256, "commit", "-qm", "s256")
         expect(sha256, self.git(sha256, "rev-parse", "HEAD"), "bash scripts/test.sh")
-        # Explicit declarations, duplicates, ambiguity and absent/invalid/malformed AGENTS.md are never overridden.
+        self.git(sha256, "rm", "-q", "AGENTS.md")
+        self.git(sha256, "commit", "-qm", "script alone")
+        head, tree = self.git(sha256, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+        self.assertEqual(verification_history.subject(sha256, head), (tree, f"tree:{tree}", "bash scripts/test.sh"))
+        # Explicit declarations, duplicates, ambiguity and malformed AGENTS.md are never overridden.
         expect(repo, commit({"test.sh": sh_body, "tests/run.sh": sh_body}, agents="---\ntests: sh check.sh\n---\n"), "sh check.sh")
         refused = [commit({"test.sh": sh_body}, agents=a) for a in (
             "---\ntests: none\n---\n", "---\ntests: a\ntests: b\n---\n",
@@ -740,10 +751,10 @@ class ProjectFetch(Sandbox):
             "---\nusers: none\ntests:\n---\n", "---\nusers: none\nhealth: none\ntests\n---\n",
             "---\nusers: none\nhealth: none\ntests = none\n---\n",
             "---\nusers: none\nhealth: none\ntests none\n---\n",
-            "---\nusers: none\nhealth: none\ntest: none\n---\n", "# acme\n", None, ("link", "test.sh"),
+            "---\nusers: none\nhealth: none\ntest: none\n---\n", "# acme\n", ("link", "test.sh"),
             b"---\nusers: none\n---\n\xff", b"---\nusers: none\n---\n\0")]
-        refused += [commit(f) for f in ({"test.sh": sh_body, "tests/run.sh": sh_body},
-                                        {"test.sh": ("link", "other")}, {"scripts": ("link", "other")})]
+        refused += [commit({"test.sh": sh_body, "tests/run.sh": sh_body}, agents=a) for a in (rules, None)]
+        refused += [commit({"test.sh": ("link", "other")}), commit({"scripts": ("link", "other")})]
         # Crafted objects: tag-as-blob, tag/commit-as-subtree, slash entries, and adjacent or out-of-order duplicates.
         mkblob = lambda data: write_obj("hash-object", "-w", "--stdin", data=data)
         rblob, rnone, sblob, bblob = map(mkblob, (rules.encode(), b"---\ntests: none\n---\n", sh_body.encode(), b"#!/bin/bash\nexit 1\n"))
@@ -753,6 +764,9 @@ class ProjectFetch(Sandbox):
         mktag = lambda oid, kind: write_obj("mktag", data=f"object {oid}\ntype {kind}\ntag t\ntagger A <a@a> 1700000000 +0000\n\nt\n".encode())
         btag, ttag, csub = mktag(sblob, "blob"), mktag(sub, "tree"), self.git(repo, "commit-tree", sub, "-m", "sub")
         base_entry, z = ent("AGENTS.md", rblob), ent("z", sblob)
+        refused += [self.git(repo, "commit-tree", mktree(ent("test.sh", sblob) + extra), "-m", "crafted")
+                    for extra in (z + z, ent("AGENTS.md", sub, "40000"), ent("AGENTS.md", "f" * len(sblob)),
+                                  z + ent("AGENTS.md", rnone), ent("AGENTS.md", sblob, "120000"))]
         refused += [self.git(repo, "commit-tree", mktree(base_entry + extra), "-m", "crafted") for extra in (
             ent("test.sh", btag), ent("scripts", ttag, "40000"), ent("scripts", csub, "40000"),
             ent("test.sh", sblob) + ent("test.sh", sblob, "100755"), ent("test.sh", sblob) + z + ent("test.sh", bblob),

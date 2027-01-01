@@ -375,7 +375,7 @@ _AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat
 _SCHEMA_INDEXES = frozenset((
     "finished_runs_by_repo", "checks_run_id", "checks_repository_id", "turn_usage_run_id",
     "checks_split_times", "checks_split_runs", "suite_keys_by_repo", "measured_peaks",
-    "findings_run_round", "running_runs",
+    "findings_run_round", "running_runs", "meter_readings_at",
 ))
 
 
@@ -438,6 +438,9 @@ def _connect(*, readonly=False):
     # Keep whole-history reports from following this index back to every row.
     connection.execute("CREATE INDEX IF NOT EXISTS findings_run_round "
                        "ON findings(run_id, round) WHERE run_id IS NOT NULL")
+    # Expire readings under the writer lock without scanning five weeks of other logins.
+    connection.execute("CREATE INDEX IF NOT EXISTS meter_readings_at "
+                       "ON meter_readings(at) WHERE at IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
                        "WHERE repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_split_times "

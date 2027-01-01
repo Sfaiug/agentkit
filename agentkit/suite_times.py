@@ -8,6 +8,7 @@ every piece of a suite gets one copy, taken as the suite starts, in the file AK_
 all of them cut the same shares (tests/every_file.py)."""
 
 from bisect import bisect_left
+import io
 import json
 import math
 from pathlib import Path
@@ -142,9 +143,9 @@ def read(text):
 
 
 def _lines(log, offset=0):
-    """Yield each raw line. One too long to read whole is None where it can hide a report, as it
-    begins like one or never ends, and b"" where it is only noise."""
-    with open(log, "rb") as lines:
+    """Yield each raw line of a log's path or bytes. One too long to read whole is None where it
+    can hide a report, as it begins like one or never ends, and b"" where it is only noise."""
+    with io.BytesIO(log) if isinstance(log, bytes) else open(log, "rb") as lines:
         lines.seek(offset)
         while part := lines.readline(LINE):
             if not part.endswith(b"\n") and len(part) == LINE:
@@ -172,8 +173,16 @@ def measured(log, offset=0):
     return resolve_labels(reported(log, offset))
 
 
+def add(times, later):
+    """Add the `later` times to `times`. One its own go contradicts is None and replaces none:
+    the label alone still tells `resolve_labels` what was reported."""
+    times.update((name, seconds) for name, seconds in later.items()
+                 if seconds is not None or name not in times)
+
+
 def resolve_labels(found):
-    """Use a replacement spelling in place only when it names a single reported label."""
+    """The times in `found`, with a replacement spelling in place only when it names a single
+    reported label."""
     fallback = {}
     for name in found:
         if not runner_path(name):
@@ -183,7 +192,7 @@ def resolve_labels(found):
         if label not in found and len(names) == 1:
             name, = names
             found[label] = found.pop(name)
-    return found
+    return {name: seconds for name, seconds in found.items() if seconds is not None}
 
 
 def _reports(path, offset=0, noise=False):
@@ -290,6 +299,16 @@ def shown(name):
     return gitcall.shown(name.replace("\\", "\\\\"))
 
 
+def _comparison_times(times):
+    """Count each file once without letting a faster spelling hide an overrun."""
+    found = {}
+    for name, seconds in times.items():
+        # Path drops dot segments without following links or collapsing '..'.
+        path = str(Path(name))
+        found[path] = max(found.get(path, 0), seconds)
+    return found
+
+
 def refusal(cwd, base, command, timings):
     """A test file the change adds owes each declared suite's own passing piece target, never
     earlier times, where that pass took it over the target.  So does one it edits -- a move or a
@@ -307,13 +326,14 @@ def refusal(cwd, base, command, timings):
             if callable(base):
                 base = base()
             changed = origins(cwd, base)
+        times = _comparison_times(times)
         # Many pieces must not turn an ordinary file of less than a minute into a refusal.
         target = max(60, sum(times.values()) / pieces)
         over = {name: seconds for name, seconds in sorted(times.items())
                 if name in changed and seconds > target}
         edited = {name: changed[name] for name in over if changed[name]}
-        then, now = (timed(cwd, ((base, edited.values()), ("HEAD", edited)), command)
-                     if edited else ({}, {}))
+        versions = (base, edited.values()), ("HEAD", edited)
+        then, now = map(_comparison_times, timed(cwd, versions, command)) if edited else ({}, {})
         slow = []
         for name, seconds in over.items():
             old = changed[name]

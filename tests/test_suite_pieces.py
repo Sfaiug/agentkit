@@ -1518,17 +1518,69 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": 15})
                 (self.root / "once").unlink()
 
-    def test_a_split_piece_that_exits_nonzero_keeps_its_clean_retry_time(self):
+    def test_a_pinned_go_of_some_tests_keeps_no_time_of_one_it_named_failed(self):
+        for name in ("test_tax.py", "test_ok.py"):
+            (self.root / name).touch()
+        whole = 'echo "PASS  test_tax.py (60s)"'
+        narrowed = ('cp "$AK_ONLY" "$AK_RAN"; head -n 1 "$AK_ONLY" >"$AK_FAILED"; '
+                    'echo "PASS  test_tax.py (2s)"; echo "PASS  test_ok.py (3s)"')
+        for failed in ("test_tax.py", "test_tax.py::case"):
+            for end in ("", "; exit 1"):
+                with self.subTest(failed=failed, end=end):
+                    # The whole file's time, from another command of the same check, stays.
+                    ok, text = self.check([whole, narrowed + end], shard="1/2",
+                                          only=[failed, "test_ok.py"])
+                    self.assertFalse(ok, text)
+                    self.assertEqual(suite_times.read(suite_times.handed(self.root)),
+                                     {"test_tax.py": 60, "test_ok.py": 3})
+
+    def test_a_split_piece_that_exits_nonzero_keeps_only_its_clean_retry_time(self):
         (self.root / "test_tax.py").touch()
-        cmd = ('[ "$AK_SHARD" != 2/2 ] || exit 0; '
-               'if [ -n "$AK_ONLY" ]; then cp "$AK_ONLY" "$AK_RAN"; '
-               'elif [ ! -e once ]; then touch once; echo test_tax.py >"$AK_FAILED"; exit 1; '
-               'else echo "PASS  test_tax.py (150s)"; fi')
-        timings = {}
-        ok, text = self.check([cmd], timings=timings)
-        self.assertTrue(ok, text)
-        self.assertEqual(timings[cmd], ({"test_tax.py": 150}, 2))
-        self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": 150})
+        self.check(['echo "PASS  test_tax.py (60s)"'])
+        red = 'echo "PASS  test_tax.py (2s)"; echo test_tax.py >"$AK_FAILED"; exit 1'
+        for alone, whole, timed, kept in ((red, red, None, 60), ("exit 0", "exit 0", {}, 60), (
+                "exit 0", 'echo "PASS  test_tax.py (150s)"', {"test_tax.py": 150}, 150)):
+            with self.subTest(alone=alone, whole=whole):
+                cmd = ('[ "$AK_SHARD" != 2/2 ] || exit 0; '
+                       f'if [ -n "$AK_ONLY" ]; then cp "$AK_ONLY" "$AK_RAN"; {alone}; fi; '
+                       f'if [ ! -e once ]; then touch once; {red}; fi; {whole}')
+                timings = {}
+                ok, text = self.check([cmd], timings=timings)
+                self.assertEqual(ok, timed is not None, text)
+                self.assertEqual(timings, {cmd: (timed, 2)} if ok else {})
+                self.assertEqual(suite_times.read(suite_times.handed(self.root)),
+                                 {"test_tax.py": kept})
+                (self.root / "once").unlink()
+
+    def test_a_test_two_pieces_time_keeps_the_last_time_printed_by_a_go_that_passed_it(self):
+        (self.root / "test_shared.py").touch()
+        for red, kept in ((False, 130), (True, 5)):
+            with self.subTest(red=red):
+                printed, ended = threading.Event(), threading.Event()
+
+                def piece(*_args, env, only, ran, failed, output, **_kw):
+                    if env["AK_SHARD"] == "1/2":
+                        output.write(b"PASS  test_shared.py (5s)\n")
+                        printed.set()
+                        self.assertTrue(ended.wait(10))     # the last to end printed first
+                    elif only:
+                        ran.extend(only)
+                    elif not ended.is_set():
+                        self.assertTrue(printed.wait(10))
+                        output.write(b"PASS  test_shared.py (130s)\n")
+                        failed.extend(["test_shared.py"] * red)
+                        finish = output.finish
+                        output.finish = lambda: (finish(), ended.set())
+                        return int(red), "", False
+                    return 0, "", False
+
+                timings = {}
+                with patch.object(worker, "boxed", side_effect=piece):
+                    ok, text = self.check(timings=timings)
+                self.assertTrue(ok, text)
+                self.assertEqual(timings, {SUITE: ({"test_shared.py": kept}, 2)})
+                self.assertEqual(suite_times.read(suite_times.handed(self.root)),
+                                 {"test_shared.py": kept})
 
     def test_whole_local_command_skips_only_contradicted_pass_timings(self):
         literal = "test_\ufffd.py"
