@@ -115,11 +115,20 @@ def rerun_boxed(box=_BOX):
     """Run this test file again in one box, of `home.tick()`'s kind unless `box` names bwrap's
     words, every Home and ak of it inside, and exit with its status; inside one, or where bwrap
     cannot build one, return."""
-    if BOXED or not boxable():
+    if BOXED or not shutil.which("bwrap"):
         return
-    sys.exit(subprocess.call([*box, *_binds(REPO, Path(AK).resolve().parent), "--setenv",
-                              "AKBIN_BOXED", "1", "--", sys.executable,
-                              os.path.abspath(sys.argv[0]), *sys.argv[1:]]))
+    # The launch is its own probe: a box built only to ask waits a second time for the host's
+    # network lock, which a busy host holds for over a minute.
+    with tempfile.TemporaryFile() as status:
+        code = subprocess.call(
+            [*box, *_binds(REPO, Path(AK).resolve().parent), "--json-status-fd",
+             str(status.fileno()), "--setenv", "AKBIN_BOXED", "1", "--", sys.executable,
+             os.path.abspath(sys.argv[0]), *sys.argv[1:]], pass_fds=[status.fileno()])
+        status.seek(0)
+        # bwrap exits 1 for a box it cannot build, and names an exit code only for what it ran
+        if code == 1 and b'"exit-code"' not in status.read():
+            return
+    sys.exit(code)
 
 
 def rerun_on_tmpfs(at=None):

@@ -92,6 +92,29 @@ class Runner(unittest.TestCase):
             self.assertEqual(_strays(self.home.root, self.home.tmux_dir), [7])
 
     @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
+    def test_a_file_run_in_one_box_waits_for_one_network_and_keeps_its_exit(self):
+        built = self.home.log("built")
+        bwrap = f'#!/bin/sh\necho box >>"{built}"\nexec {shutil.which("bwrap")} "$@"\n'
+        case = self.home.path / "case.py"
+        case.write_text(f"""import sys
+sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+from fixtures.akbin import BOXED, rerun_boxed
+rerun_boxed()
+print("boxed" if BOXED else "unboxed")
+sys.exit(int(sys.argv[1]))
+""")
+        for script, code, said, boxes in ((bwrap, 0, "boxed\n", 1), (bwrap, 1, "boxed\n", 1),
+                                          (bwrap, 3, "boxed\n", 1),
+                                          ("#!/bin/sh\nexit 1\n", 0, "unboxed\n", 0)):
+            with self.subTest(code=code, said=said):
+                built.write_text("")
+                self.home.fake("bwrap", script)
+                # the box holds the folder of the program AK_BIN names, so the case is there
+                done = self.home.run(sys.executable, case, str(code), env={"AK_BIN": str(case)})
+                self.assertEqual((done.code, done.out), (code, said), done.err)
+                self.assertEqual(built.read_text().count("box"), boxes)
+
+    @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
     def test_a_tick_waits_out_what_it_detached_however_long_it_runs(self):
         # as a run the tick resumes goes on in its box, past a minute on a loaded host
         slow = self.home.path / "slow-ak"
