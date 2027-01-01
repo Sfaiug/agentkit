@@ -187,7 +187,8 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
     def test_shell_placeholders_do_not_declare_or_compete_with_a_suite(self):
         (self.repo / "scripts").mkdir()
         (self.repo / "scripts/test.sh").write_text("#!/bin/sh\nexit 0\n")
-        self.git("add", "scripts/test.sh")
+        (self.repo / "Makefile").write_text("test:\n\tsh scripts/test.sh\n")
+        self.git("add", "scripts/test.sh", "Makefile")
         for line, expected in (("", None), ("tests: sh scripts/test.sh\n", "sh scripts/test.sh"),
                                ("tests: none\n", None)):
             self.commit(f"---\nusers: none\nhealth: none\n{line}---\n")
@@ -659,13 +660,15 @@ class Pending(unittest.TestCase):
                                 ({"pyproject_toml": b"[tool.poe.tasks]\ntest = 'x'\n"}, None),
                                 ({"GNUmakefile": b""}, None), ({"tox_ini": b"[testenv]\n"}, None)):
             self.assertEqual(discover(plain, **other), expected, other)
+        self.assertEqual(discover("test:\n\tsh test.sh\n", test_sh=b"#!/bin/sh\ntest -f AGENTS.md\n"), "sh test.sh")
         for recipe in ("python3 -B -m unittest discover -s tests", "python -m pytest", "go test ./...", "@pytest -q",
-                       "sh check.sh", "./run-tests", "test ! -e broken", "echo start\n\tcargo test\n\t@echo done"):
+                       "test ! -e broken", "echo start\n\tcargo test\n\t@echo done"):
             text = f"# It's $(fine)\n\n.PHONY: test\ntest:\n\t{recipe}"
             self.assertEqual(discover(text), suite_entry.MAKE_TEST, recipe)
         for recipe in ("echo tested", "echo pytest >proof", "true", "# pytest", "-pytest", "@-pytest", "pytest || true",
                        "pytest; true", "pytest &", "pytest $(ARGS)", "pytest 'tests'", "pytest tests\\", "A=1 pytest",
-                       "pytest --help", "pytest --collect-only", "go test -c", "sh -n check.sh", "./build", "test word",
+                       "pytest --help", "pytest --collect-only", "pytest --version", "go test -c", "go test -list .",
+                       "sh check.sh", "bash tests/run.sh", "./run-tests", "sh -n check.sh", "./build", "test word",
                        "pip install acme\n\tpytest", "if true\n\tpytest", "pytest `x`", "pytest | cat", "pytest\r",
                        "pytest" + " -s a" * 99 + " $"):  # An ambiguous grammar backtracks forever here.
             self.assertIsNone(discover(f"test:\n\t{recipe}\n"), recipe)

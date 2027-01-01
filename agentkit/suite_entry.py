@@ -172,9 +172,7 @@ _SHELL_PLACEHOLDER = re.compile(
 # Runner options are listed because one like --help or --collect-only passes without testing.
 _MAKE_WORD = r"[\w./:,][\w./:,-]*"
 _MAKE_ARGS = rf"(?: +(?:-[vqxsfbtp]+|-race|-count=1|{_MAKE_WORD}))*"
-_MAKE_RUNNER = (r"(?:(?:python(?:3(?:\.\d+)?)? +(?:-B +)?-m +)?pytest|python(?:3(?:\.\d+)?)? +(?:-B +)?-m +unittest"
-                r"|(?:go|cargo) +test|(?:(?:ba)?sh +(?:\./)?|\./)(?:[\w.-]+/)*"
-                r"(?:[\w.-]*[_.-])?(?:run)?(?:tests?|checks?|specs?)(?:[_.-][\w.-]*)?)")
+_MAKE_RUNNER = r"(?:pytest|python(?:3(?:\.\d+)?)? +(?:-B +)?-m +(?:pytest|unittest)|(?:go|cargo) +test)"
 _MAKE_CHECK = rf"\t@?(?:{_MAKE_RUNNER}{_MAKE_ARGS}|test +(?:! +)?-[defrsx] +{_MAKE_WORD}) *\n"
 _MAKE_ECHO = rf"\t@?echo(?: +{_MAKE_WORD})*(?: +> *{_MAKE_WORD})? *\n"
 _MAKE_OTHER = r"(?: *(?:#[^\\\r\0\n]*)?\n|\.PHONY: *test *\n)*"
