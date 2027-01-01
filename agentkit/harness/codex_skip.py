@@ -213,8 +213,9 @@ def observer(seat, capture, receipt=None):
         allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
                    for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
-        # one skipped is drawn no more once a look names it no more
-        matched = [q for q in kept if (q in drawn or q["id"] in allowed) and _matches_title(q["text"], title)]
+        # one skipped is drawn no more once a look names it no more; one the seat took back is drawn still
+        matched = [q for q in [*watch.questions_kept(state.get("taken_back")), *(q for q in kept if q in drawn or q["id"] in allowed)]
+                   if _matches_title(q["text"], title)]
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and option:
             matches = _match_option(matched, title, option)

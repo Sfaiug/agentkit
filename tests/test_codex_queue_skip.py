@@ -75,6 +75,10 @@ class CodexQueueSkip(Sandbox):
                                ("queued_group", {"question_ids": [Q_SHAPE], "drawn": 1}, CLIP_INLINE)):
             self.seat(unasked=UNASKED, **{key: val})
             self.assertIsNotNone(self.observe(rows))
+        # one of that title taken back is drawn still, and the card may be its own
+        self.seat(unasked=UNASKED, queued_questions=[Q_SHAPE], taken_back={"text": "Which shape? Options: 1. Diamond · 2. Hexagon", "id": codex.question_id("call-0", 0)})
+        for rows in (FULL, CLIP_SPLIT, CLIP_INLINE):
+            self.assertIsNone(self.observe([row.replace("Circle", "Diamond").replace("Square", "Hexagon") for row in rows]))
         self.seat(unasked=UNASKED)    # group lost, no origin: 4 rows allows only a same-[tool, call] sibling
         for bad in ([*FULL[:2], "  \x1b[38;5;75mWhich color?\x1b[39m   ", *FULL[3:]],
                     [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small ", "\x1b[0m "],

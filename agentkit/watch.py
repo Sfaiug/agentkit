@@ -2957,10 +2957,11 @@ def _prompt_turn(name):
     return turn, config.native_turn(data.get("native_turn"))
 
 
-def _turn_questions(name, data=None):
+def _turn_questions(name, data=None, skipped=None):
     """Kept native questions owned by the current turn (native id when available, else `prompted_at`),
     not yet answered, by a reply to its card or any message the owner typed since (`notify.AGAIN`),
-    nor explicitly skipped.  A goal's own next turn has the last prompt's stamp."""
+    nor explicitly skipped (`skipped`, or as the launch says now).  A goal's own next turn has the
+    last prompt's stamp."""
     turn, native = _prompt_turn(name)
     current = native if native is not None else turn
     unasked = (seat_read(name) if data is None else data).get("unasked")
@@ -2969,8 +2970,9 @@ def _turn_questions(name, data=None):
             and (q.get("native_turn", q.get("prompted_at")) == current or q.get("native_turn")
                  and q.get("prompted_at") == turn and (not native or q["native_turn"][0] == native[0]))]
     if kept:
-        record = config.session_record(name)
-        skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
+        if skipped is None:
+            record = config.session_record(name)
+            skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
         kept = [q for q in kept if q["id"] not in skipped]
     if not kept:
         return []
@@ -2984,8 +2986,20 @@ def _turn_questions(name, data=None):
 
 
 def queue_waits(name, seat):
-    """The ids of that record's questions that wait in its harness's queue, and how many more cards it draws of those the seat took back."""
-    return [q["id"] for q in _turn_questions(name, seat)], len(_turn_questions(name, {"unasked": seat.get("taken_back")}))
+    """(the ids of that record's questions that wait in its harness's queue, how many more cards it draws of
+    those the seat took back), ([], 0) where it took none back, or None while a skip is being written."""
+    back, asked = (questions_kept(seat.get(key)) for key in ("taken_back", "unasked"))
+    if not back:
+        return [], 0
+    both = _kept([*back, *asked])
+    try:
+        skipped = notify._skipped(config.session_record(name), both)
+    except BlockingIOError:
+        return None     # no look or card pass waits for its writer
+    except (OSError, ValueError, RecursionError, config.Error):
+        skipped = ()    # a damaged receipt names none
+    live = _turn_questions(name, {"unasked": both}, skipped)
+    return list(dict.fromkeys(q["id"] for q in asked if q in live)), len({q["id"] for q in back if q in live})
 
 
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
@@ -3406,7 +3420,7 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
         return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
     # A queue that draws none but cards of questions the seat took back asks nothing: its turn runs.
     seat = seat_read(name) if drawn["rule"] == notify.QUEUED_RULE and not side else {}
-    waits, back = queue_waits(name, seat) if seat.get("taken_back") else ((), 0)
+    waits, back = queue_waits(name, seat) or ([], 0)
     over = not waits and 0 < (notify._visible_queued(pane, drawn["evidence"]) or 0) <= back
     if side or over or stopped and main == "at_prompt":
         found = {**classify(harness, "", *facts, "working" if over else main), "screen_working": drawn["screen_working"]}
@@ -3748,10 +3762,12 @@ def ask_kept_back(name, harness, found, held=False):
     nothing.  The end goes on record first (`turn_ended`): a look that finds the notice lock
     taken leaves the asking to whoever next holds it -- a typer, the owner's prompt
     (`notify.answered`) or the next look.  A Stop already superseded by a newer user prompt
-    neither marks nor promotes unended questions, leaving already-ended ones eligible.
+    neither marks nor promotes unended questions, leaving already-ended ones eligible.  What
+    the seat took back (`queue_waits`) is over with that turn too, unless the look read nothing.
     """
-    kept = seat_read(name).get("unasked") if harness and found else None
-    if (not isinstance(kept, dict) or found.get("state") == "asking"
+    seat = seat_read(name) if harness and found else {}
+    kept = seat.get("unasked")
+    if (not (kept or seat.get("taken_back") and found.get("authority")) or found.get("state") == "asking"
             or not _composer_open(harness, found)):
         return
     superseded = _stop_superseded(name, harness, found)

@@ -932,7 +932,7 @@ def settled():
     kept back for its turn's end, as the owner's stop ends them (`clear`); a watcher's alert
     is no question of the seat's, and with none asked it stays.  Only the seat's own word: a
     question over without the owner is the asker's to know."""
-    from . import plan, questions
+    from . import plan, questions, watch
     if worker_blocked("settled"):
         return 0
     name = config.current_session()
@@ -943,6 +943,8 @@ def settled():
         taken = questions.pending(name)
         if taken:
             clear(name, taken=taken)
+            if watch.seat_read(name).get("rule") == QUEUED_RULE:       # read of theirs: where no look reads it anew, the turn
+                watch.seat_write(name, state="working", rule="none", evidence="")       # that runs this command goes on
             plan._redress(name, look=True, held=True)     # its word and its bar with it, as asking showed them
             transition(name, wait=math.inf)     # and their alert is over, so that the next question gets its own
     for question in taken:
@@ -1532,6 +1534,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     target = ({**decided_seat, "name": session, "pane": pane} if pane
               else {**decided_seat, "name": session} if recheck and not prior else None)
     single = before.single_from(session) if len(before) > 1 else None
+    queue = watch.queue_waits(session, before.record)
     captured = watch.pane_text(target) if target else ""
     if not watch.strip_sgr(captured or "").strip():
         return unconfirmed
@@ -1542,12 +1545,14 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     if (state, rule) != ("asking", QUEUED_RULE):
         return unconfirmed
     visible = _visible_queued(captured, evidence)
-    waits, back = watch.queue_waits(session, before.record) if visible and before.record.get("taken_back") else ((), 0)
+    after = _pending_question_ids(session)
+    if visible and (queue is None or queue != watch.queue_waits(session, after.record)):
+        return None if recheck else ([], list(before), visible)     # a skip during the capture, or one being written
+    waits, back = queue if visible else ([], 0)
     if back and (not waits and visible <= back or prior and prior.isdisjoint(waits)):
         return unconfirmed      # the seat took back each of them, or what this alert is of is over
     if not pane or not before:
         return [], [], 0
-    after = _pending_question_ids(session)
     if prior and prior.isdisjoint(after):
         return None
     if after != before:
