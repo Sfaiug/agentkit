@@ -943,22 +943,38 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(notify._pending_question_ids(SEAT), [first])
 
     def test_questions_taken_back_are_put_away_with_their_owners_own_keys(self):
-        """Each row: the pane, how many questions the seat keeps, what else holds there, and the keys it gets."""
-        self.status, sent, shut, aside = "delivered", [], ("S-Left", "C-]", "C-]"), " Aside ×                 +  ›"
+        """Each row: the pane, how many questions the seat keeps, what comes true as that pane is read, and the
+        keys its launch pane gets: %9, a window its owner selected, gets none."""
+        self.status, sent, shut, aside = "delivered", [], "S-Left C-] C-]", " Aside ×                 +  ›"
         ask = lambda *titles: [watch.keep(SEAT, f"Which {t}?", question_id=codex.question_id(t, 0)) for t in titles]
-        self.stack.enter_context(patch.object(orch, "tmux_out", lambda *args, **_kw: args[0] == "send-keys" and sent.append(
-            (*args[2:], *notify._pending_question_ids(SEAT))) or (0, "%7\t42")))       # off its record first: no skip of its owner's
+        holds, nobody = {}, "#{==:#{session_attached},0}"
+
+        def tmux(*args, **_kw):
+            if args[0] == "if-shell" and (args[4] == "1" or args[4] == nobody and "attached" not in holds):
+                # off its record first: no skip of its owner's
+                sent.append((args[3], args[5], *notify._pending_question_ids(SEAT)))
+            if args[0] == "show-options":
+                return (124, "") if "unnamed" in holds else (0, "%7")
+            return 0, {"#{session_name}": SEAT, "#{pane_dead}": "01"["exited" in holds], "#{pane_id}": "%9",
+                       "#{pane_id}\t#{pane_pid}": "%9\t42"}.get(args[-1], "")
+        self.stack.enter_context(patch.object(orch, "tmux_out", tmux))
         for pane, kept, how, keys in (
-                (PANES["queued"], 2, {}, shut), (PANES["queued"], 3, {}, shut), (PANES["queued"], 1, {}, ()),
-                (PANES["queued"], 2, {"unread": True}, ()), ([aside, *PANES["queued"]], 2, {}, ()),
-                (PANES["queued"], 2, {"exited": True}, ()), (None, 2, {}, ()), (PANES["worked-on"], 1, {}, ()), (SECOND["last"], 2, {}, ()),
-                (SECOND["last"], 2, {"attached": False}, shut[1:]), (PANES["open-last"], 1, {"attached": False}, shut[1:2])):
-            with self.subTest(pane=pane, kept=kept, **how), patch.object(watch, "pane_unread", lambda _seat: "unread" in how), \
-                    patch.object(watch, "pane_text", lambda _seat: "\n".join(pane)), patch.object(
-                        orch, "own_seat", lambda name: {"name": name, "attached": True, "exited": False, **how}):
+                (PANES["queued"], 2, {"attached": True}, shut), (PANES["queued"], 3, {}, shut), (PANES["queued"], 1, {}, ""),
+                (PANES["queued"], 2, {"unread": True}, ""), ([aside, *PANES["queued"]], 2, {}, ""),
+                (PANES["queued"], 2, {"exited": True}, ""), (PANES["queued"], 2, {"unnamed": True}, ""),
+                (PANES["queued"], 2, {"asked": ["size"]}, ""), ([], 2, {}, ""), (PANES["worked-on"], 1, {}, ""),
+                (SECOND["last"], 2, {"attached": True}, ""), (SECOND["last"], 2, {}, "C-] C-]"), (PANES["open-last"], 1, {}, "C-]")):
+            def read(_seat):
+                holds.update(how), ask(*how.get("asked", ()))
+                return "\n".join(pane)
+            holds.clear(), holds.update({k: v for k, v in how.items() if k in ("exited", "unnamed")})
+            with self.subTest(pane=pane, kept=kept, **how), patch.object(watch, "pane_text", read), \
+                    patch.object(watch, "pane_unread", lambda _seat: "unread" in holds):
                 ask(*range(kept)), sent.clear(), notify.settled()
-                self.assertEqual((sent, notify._pending_question_ids(SEAT)), ([("%7", *keys)] if keys else [], []))
-        ask("size"), self.looked("counting"), self.looked("counting"), notify.settled()
+                self.assertEqual((sent, notify._pending_question_ids(SEAT)), (
+                    [("%7", f"send-keys -t %7 {keys}")] if keys else [], [codex.question_id(t, 0) for t in how.get("asked", ())]))
+            notify.clear(SEAT)
+        holds.clear(), ask("size"), self.looked("counting"), self.looked("counting"), notify.settled()
         self.assertEqual((self.looked("worked-on")[0], len(self.posts)), ("working", 1))       # as Codex draws then
         ask("color")
         self.assertEqual(([self.looked("counting")[0] for _ in "ab"][-1], len(self.posts)), ("needs you", 2))

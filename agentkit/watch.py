@@ -8414,20 +8414,28 @@ def dismiss(session, harness):
 def put_away(name, kept):
     """Have its harness put away the questions it draws queued over that seat's composer, as the
     seat takes back all it asks: drawn on, they would ask until its turn ends.  Their owner's own
-    keys for it (`[screen] queue_skip`) go there in one go, guarded as `dismiss` guards its key,
-    and only while a read there finds no more of them than the `kept` its record held.  One open on
-    its owner's terminal stays: they may be halfway to an answer."""
+    keys for it (`[screen] queue_skip`) go in one go to the pane its launch made, never another,
+    guarded as `dismiss` guards its key, and only while a read there finds no more of them than the
+    `kept` its record held, and it has kept none since: one is on record before it is drawn
+    (`keep_questions`), and waits for that record's lock while the keys go.  One open on its owner's
+    terminal stays, as they may be halfway to an answer: tmux looks for one as it sends."""
     harness = seat_model(config.load(), name)[0]
     keys = screen(harness)["queue_skip"] if harness else ()
-    seat = orch.own_seat(name) if keys and kept else None
-    if not seat or seat["exited"] or not (seat := pinned(seat)).get("pane"):
+    server = orch.socket_name()
+    pane = orch.running_pane(name, server) if keys and kept else None
+    if not pane:
         return
-    pane = pane_text(seat)
-    _, rule, evidence = screen_state(harness, pane)
-    drawn, shut = rule == notify.QUEUED_RULE and notify._visible_queued(pane, evidence) or 0, evidence.startswith("?")
-    if 0 < drawn <= kept and (shut or not seat["attached"]) and not side_chat(harness, pane) and not pane_unread(seat):
-        orch.tmux_out("send-keys", "-t", seat["pane"], *(keys[:1] if shut else ()), *keys[1:] * drawn,
-                      socket=orch.seat_socket(seat))
+    seat = {"name": name, "pane": pane}
+    text = pane_text(seat)
+    _, rule, evidence = screen_state(harness, text)
+    drawn, shut = rule == notify.QUEUED_RULE and notify._visible_queued(text, evidence) or 0, evidence.startswith("?")
+    if not 0 < drawn <= kept or side_chat(harness, text):
+        return
+    with seat_lock(name):
+        if not notify._pending_question_ids(name) and not pane_unread(seat):
+            orch.tmux_out("if-shell", "-F", "-t", pane, "1" if shut else "#{==:#{session_attached},0}",
+                          " ".join(("send-keys -t", pane, *(keys[:1] if shut else ()), *keys[1:] * drawn)),
+                          socket=server)
 
 
 def settle_account(cfg, session, log, records=None):
