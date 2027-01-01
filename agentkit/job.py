@@ -543,8 +543,13 @@ def _hand_back_pending(job_dir, job, line, log, busy=None):
         except (config.Error, OSError) as exc:      # it waits, and holds up no other seat's line
             log(f"WARN job {job_dir.name}: its seat could not be told: {exc}")
         answer = {"orchestrator": "sent", "nobody": "gone"}.get(told, "busy")
-    elif answer == "busy" and job.get("handback_wait_reason"):      # why it waited for a seat now back
-        mark_job_delivery(job_dir, job, handback_wait_reason=None)
+    elif answer == "busy" and job.get("handback_wait_reason"):
+        # why it waited goes once its seat is back, which `busy` alone does not say: one unread is
+        # busy too.  Kept for the next pass where that, or its receipt, cannot be read or written
+        with suppress(config.Error, OSError):
+            seat = config.resolve_session(job["seat"])
+            if handback.launcher_watched(seat) and not watch.seat_closed_by_owner(seat):
+                mark_job_delivery(job_dir, job, handback_wait_reason=None)
     if answer != "busy":
         how, off = ("handback", LINE_SAID) if answer == "sent" else ("needs", LINE_STRUCK)
         mark_job_delivery(job_dir, job, **off, card_sent=dict(kind=how, at=job.get("finished_at")))

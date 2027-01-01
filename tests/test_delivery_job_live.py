@@ -9,6 +9,7 @@ A line needing a decision, or a seat with an open line, is typed at once, whatev
 
 from contextlib import nullcontext, redirect_stdout
 import io
+import shutil
 import unittest
 from unittest.mock import patch
 
@@ -127,8 +128,22 @@ class DeliveryJobLive(Sandbox):
             job = self.end(task)
             self.tick()
         self.assertEqual(pending(), ["hand-back waiting: session closed by the owner"])
-        watch.seat_write(SEAT, closed_by_owner=None)
+        with patch.object(jobs, "job_hand_back", return_value="busy"):
+            self.tick()         # its session stands, still marked closed
+            watch.seat_write(SEAT, closed_by_owner=None)
+            with patch.object(orch, "watching", return_value=False):
+                self.tick()     # busy as a seat that could not be read is: nobody saw it open
+        self.assertEqual(pending(), ["hand-back waiting: session closed by the owner"])
+        (later := config.JOBS / "job-later").mkdir()
+        jobs.save_job(later, {"seat": "later", "finished_at": 9990, "handback_pending": "done"})
         with patch.object(watch, "pane_text", return_value="\u276f half a thought\n"):
+            with patch.object(jobs, "save_job", side_effect=OSError("full")), \
+                    patch.object(watch, "tell_gone", return_value=None) as next_seat:
+                self.tick()     # a reason that cannot be taken off holds up no other seat's line
+            self.assertEqual(next_seat.call_args.args[3], "later")
+            self.assertEqual(jobs.read_job(self.job_dir)["handback_wait_reason"],
+                             watch.OWNER_CLOSED_REASON)
+            shutil.rmtree(later)
             self.tick()     # opened again, and its composer holds its owner's text
         self.assertEqual(pending(), ["hand-back waiting"])
         self.tick()
