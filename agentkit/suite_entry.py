@@ -145,6 +145,15 @@ _PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
                ("tox.ini", "pytest"), ("setup.cfg", "tool:pytest"))
 _TASK_SETTING = re.compile(r"\b(tox|nox|testenv|scripts|tasks)\b", re.I)
 
+# Even a print can run tests through command substitution. Only discount
+# whole lines of known successes with simple literal arguments.
+_STATUS_TEXT = r"(?:[\w .,:!?+/-]|%[s%]|\\[nrt])*"
+_STATUS_WORD = rf"""(?:[\w.,:!+/-]+|%s|'{_STATUS_TEXT}'|"{_STATUS_TEXT}")"""
+_SHELL_NOOP = (r"(?:true|:|exit[ \t]+0|set[ \t]+-(?:eu?|ue?)"
+               rf"""|(?:echo|printf[ \t]+(?!['"]?-){_STATUS_WORD})(?:[ \t]+{_STATUS_WORD})*)""")
+_SHELL_PLACEHOLDER = re.compile(
+    rf"{_SHELL_NOOP}(?:[ \t]*(?:;|&&)[ \t]*{_SHELL_NOOP})*(?:[ \t]*;)?(?:[ \t]+#.*)?")
+
 
 def discover(read, fallback=None, *, exists=None):
     shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh")
@@ -157,7 +166,7 @@ def discover(read, fallback=None, *, exists=None):
     for path in shell:
         first, _, body = files.get(path, b"").decode(errors="replace").partition("\n")
         match = re.fullmatch(r"#!\s*(?:/(?:usr/)?bin/|/usr/bin/env\s+)(bash|sh)\s*", first)
-        if match and "\0" not in body and any(_commands(body)):
+        if match and "\0" not in body and any(not _SHELL_PLACEHOLDER.fullmatch(line) for line in _commands(body)):
             commands.append(f"{match[1]} {path}")
     # The native Node runner cannot collect pytest tests. Other scripts may already run both.
     if commands == [NODE_TEST] and _python_suite(files) == PYTEST:

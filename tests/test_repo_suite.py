@@ -153,6 +153,34 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                     self.assertEqual(self.finals(), [["true"], [suite]])
                 self.git("rm", "-f", name)
 
+    def test_shell_placeholders_do_not_declare_or_compete_with_a_suite(self):
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts/test.sh").write_text("#!/bin/sh\nexit 0\n")
+        self.git("add", "scripts/test.sh")
+        for line, expected in (("", None), ("tests: sh scripts/test.sh\n", "sh scripts/test.sh"),
+                               ("tests: none\n", None)):
+            self.commit(f"---\nusers: none\nhealth: none\n{line}---\n")
+            head = self.git("rev-parse", "HEAD")
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=head), expected)
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(subject and subject[2], expected)
+
+        def discover(body, other=None):
+            script = f"#!/usr/bin/env bash\n{body}\n".encode()
+            return suite_entry.discover(lambda *paths: {"tests/run.sh": script, **(other or {})})
+
+        for body in ("true", ":", "set -eu", "echo ok", "true;  # no tests", "echo pending && exit 0",
+                     "set -eu\n\n  # pending\n  echo \"no tests yet\"\nexit 0",
+                     "printf 'nothing\\n'\nexit 0", "printf '%s\\n' 'no tests'"):
+            self.assertIsNone(discover(body), body)
+        for body in ("exit 1", "false", "set -eu\ntest -f AGENTS.md", "echo ready; false",
+                     "printf '%s\\n' result\nsh check.sh", 'echo "$(sh test-api.sh)"',
+                     'printf "%s\\n" "$(sh check.sh)"', "echo ok && exit 1",
+                     "echo `sh check.sh`", "echo ok > result", "echo ok | grep ok"):
+            self.assertEqual(discover(body), "bash tests/run.sh", body)
+        self.assertEqual(discover("true", {"test.sh": b"#!/bin/sh\nexit 1\n"}), "sh test.sh")
+        self.assertEqual(discover("echo ok", {"pytest.ini": b"[pytest]\n"}), suite_entry.PYTEST)
+
     def test_only_tracked_root_pytest_settings_declare_pytest(self):
         rules = "---\nusers: none\nhealth: none\n---\n"
         (self.repo / "nested").mkdir()
@@ -267,10 +295,10 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                          suite_entry.PYTEST)
         self.assertEqual(suite_entry.discover(lambda *p: {**cfg, "package.json": b'{"scripts":{"test":"node t.js"}}'}),
                          "npm test")
-        self.assertEqual(suite_entry.discover(lambda *p: {**cfg, "test.sh": b"#!/bin/sh\nexit 0\n"}),
-                         "sh test.sh")
+        cfg["test.sh"] = b"#!/bin/sh\ntest -f AGENTS.md\n"
+        self.assertEqual(suite_entry.discover(lambda *p: cfg), "sh test.sh")
         self.assertIsNone(suite_entry.discover(lambda *p: {
-            **cfg, "package.json": b'{"scripts":{"test":"node t.js"}}', "test.sh": b"#!/bin/sh\nexit 0\n"}))
+            **cfg, "package.json": b'{"scripts":{"test":"node t.js"}}'}))
 
     def test_inferred_pytest_loads_the_installation_before_project_imports(self):
         self.assertNotIn("\n", suite_entry.PYTEST)
@@ -605,7 +633,7 @@ process.exitCode = 0;
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
         self.git("checkout", "-q", "fix-api")
-        (self.repo / "test.sh").write_text("#!/bin/sh\nexit 0\n")
+        (self.repo / "test.sh").write_text("#!/bin/sh\ntest -f AGENTS.md\n")
         self.git("add", "test.sh")
         self.commit(rules)
         self.assertEqual(gitcall.declared_suite(self.repo), "sh test.sh")
