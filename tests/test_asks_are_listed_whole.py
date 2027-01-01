@@ -160,8 +160,9 @@ class AsksAreListedWhole(unittest.TestCase):
             ended(2)
             self.assertIn("Update it from owner/3.md.", p2.read_text())
             self.assertEqual(was.read_text().splitlines(), [l1, l2])
-            self.assertRegex(ak("acme", "plan"), r"in \S+/asks-acme\.md \(written \d{4}-\d\d-\d\d \d\d:\d\d\): "
-                                                 r"plan each, or have your owner drop it\.$")
+            self.assertRegex(ak("acme", "plan"), r"in \S+/asks-acme\.md \(written \d{4}-\d\d-\d\d \d\d:\d\d; what came "
+                                                 r"since follows\): plan each, or have your owner drop it\.$")
+            ended(2)
 
             # one from before pictures counted; nothing new starts no turn
             kept = state / "asks-acme.md"
@@ -204,7 +205,7 @@ class AsksAreListedWhole(unittest.TestCase):
             self.assertEqual([r["role"] for r in fake.runs()[-2:]], ["asks", "reviewer"])
 
             # one that failed is tried again by the next add; with nothing said, or no model, there is none
-            seat("beta", PIPE)
+            beta = seat("beta", PIPE)
             fake.behave("silent", asks=True)
             add("beta", "a")
             ended(6)
@@ -212,7 +213,13 @@ class AsksAreListedWhole(unittest.TestCase):
             fake.behave(list_step([l1]), asks=True)
             add("beta", "b")
             ended(7)
+            # said with no new plan line: a look at the plan brings the list up to date too
+            say(beta, PIPE, EXPORT)
+            l2 = f"owner/2.md | {EXPORT} | export button"
+            fake.behave(list_step([l1, l2]), asks=True)
             self.assertIn("asks-beta.md", ak("beta", "plan"))
+            ended(8)
+            self.assertIn(l2, (state / "asks-beta.md").read_text())
             (state / "session-beta.json").unlink()      # the list of a seat that is gone is no one's
             self.assertNotIn("your owner asked", ak("beta", "plan"))
             seat("gamma")
@@ -220,8 +227,8 @@ class AsksAreListedWhole(unittest.TestCase):
             seat("delta", PIPE)
             fake.answer("auth", "signed out", code=1)
             add("delta", "a")
-            ended(7)
-            self.assertNotIn("your owner asked", ak("delta", "plan"))
+            self.assertTrue(ak("delta", "plan").endswith("names the list of them once a model has written it."))
+            ended(8)
 
 
 if __name__ == "__main__":
