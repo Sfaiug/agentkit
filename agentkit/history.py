@@ -2173,28 +2173,40 @@ def _receipt_evidence(connection, since, until):
     return turns, reviews
 
 
-def _seat_tokens(connection):
-    """The SQL summing what a done's seat used from its `began` to its `at`: its own turns, and its final
-    checks', a check that came to nothing included (`seat_tokens.checked`).  Each is NULL for an intent
-    begun before the first done naming a seat, as part of its rows may name none, where the history lacks
-    what it reads, and where the total is past SQLite's integers."""
-    dones, usage, checks = ({row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-                            for table in ("dones", "seat_usage", "done_checks"))
-    if "seat" not in dones & usage:
-        return "NULL", "NULL"
-    role = "role" if "role" in usage else "NULL"        # without it no check's turn is filed yet
-    within = "part.seat = dones.seat AND part.at BETWEEN began AND dones.at"
-    own, checked = (f"SELECT tokens FROM seat_usage AS part WHERE {within} AND {role} IS {whose}"
-                    for whose in ("NULL", "'reviewer'"))
-    if {"seat", "output"} <= checks:
-        # a check from before its turns were filed has only the sum it kept itself; later ones had both
-        checked += (" UNION ALL SELECT input + cache_write + cache_read + output FROM done_checks AS part "
-                    f"WHERE {within} AND NOT EXISTS (SELECT 1 FROM seat_usage AS turn "
-                    f"WHERE turn.seat = part.seat AND {role} = 'reviewer' "
-                    "AND turn.at BETWEEN part.at - part.seconds AND part.at)")
-    # summed as reals, as integers past SQLite's would fail every receipt in the range
-    return tuple(f"(SELECT NULLIF(CAST(SUM(tokens + 0.0) AS INTEGER), {2**63 - 1}) FROM ({rows}) "
-                 "WHERE began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))" for rows in (own, checked))
+def _seat_tokens(connection, since, until):
+    """Each done in the range as (conversation, began, at, own, checker): the tokens its seat's own turns
+    and its final checks (`seat_tokens.checked`) used from `began` to `at`.  Both are None for an intent
+    begun before the first done naming a seat, as part of its rows may name none, and each where the
+    history holds none."""
+    def table(name, *fields):
+        """That table with each of `fields`, NULL where it lacks one, as a read connection adds none."""
+        have = {row[1] for row in connection.execute(f"PRAGMA table_info({name})")}
+        read = ", ".join(field if field in have else f"NULL AS {field}" for field in fields)
+        return f"(SELECT {read} FROM {name})" if have else f"(SELECT {read})"
+
+    usage = table("seat_usage", "seat", "at", "tokens", "role")
+    checks = table("done_checks", "seat", "at", "input", "cache_write", "cache_read", "output")
+    named = ("CASE WHEN began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL) THEN seat END" if connection.execute(
+        "SELECT 1 FROM pragma_table_info('dones') WHERE name = 'seat'").fetchone() else "NULL")
+    rows = []
+    for conversation, began, at, seat in connection.execute(
+            f"SELECT conversation, began, at, {named} FROM dones WHERE at BETWEEN ? AND ? ORDER BY at",
+            (since, until)).fetchall():
+        ended = connection.execute(f"SELECT at, input + cache_write + cache_read + output FROM {checks} "
+                                   "WHERE seat = ? AND at >= ? ORDER BY at", (seat, began)).fetchall()
+        # A check that kept its turns' sum itself counts that, as not each of them may be filed; the turns
+        # up to it, since the check before, are its own.  Any other check counts its turns.
+        own, checker = [], [kept for end, kept in ended if end <= at and kept is not None]
+        for end, tokens, role in connection.execute(
+                f"SELECT at, tokens, role FROM {usage} WHERE seat = ? AND at BETWEEN ? AND ? "
+                "AND tokens NOTNULL", (seat, began, at)):
+            if role is None:
+                own.append(tokens)
+            elif next((kept for check, kept in ended if check >= end), None) is None:
+                checker.append(tokens)
+        # summed here, as a total past SQLite's integers would fail every done in the range
+        rows.append((conversation, began, at, sum(own) if own else None, sum(checker) if checker else None))
+    return rows
 
 
 def delivery_receipts(since, until):
@@ -2212,11 +2224,7 @@ def delivery_receipts(since, until):
     try:
         with contextlib.closing(_connect(readonly=True)) as connection:
             connection.execute("BEGIN")
-            orchestrator, checker = _seat_tokens(connection)
-            rows = connection.execute(
-                f"SELECT conversation, began, at, {orchestrator}, {checker} FROM dones "
-                "WHERE at BETWEEN ? AND ? ORDER BY at",
-                (since, until)).fetchall()
+            rows = _seat_tokens(connection, since, until)
             if rows and connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone():
                 turns, reviews = _receipt_evidence(connection, since, until)
                 attempts = connection.execute(

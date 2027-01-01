@@ -102,11 +102,18 @@ class DeliveryIntentUsage(SeatUsage):
             for kind, count in zip(("input", "cache_write", "cache_read", "output"), (10, 20, 30, 40)):
                 db.execute(f"ALTER TABLE done_checks ADD COLUMN {kind} INTEGER")
                 db.execute(f"UPDATE done_checks SET {kind} = {count}")
+            db.execute("ALTER TABLE seat_usage RENAME TO later")     # no transcript read yet
+        self.assertEqual(self.usage(), [(None, None), (None, 100)])
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("ALTER TABLE later RENAME TO seat_usage")
         self.assertEqual(self.usage(), [(None, None), (300, 100)])
         self.check("fix-api", 160, {"lead": (0, 0, 0, 7)}, gap=True)
-        with closing(sqlite3.connect(history.path())) as db, db:     # one that kept its turns' sum beside them
-            db.execute("UPDATE done_checks SET input = 0, cache_write = 0, cache_read = 0, output = 14 WHERE at = 160")
-        self.assertEqual(self.usage(), [(None, None), (300, 114)])
+        with closing(sqlite3.connect(history.path())) as db, db:
+            # one that kept a sum too, with a turn that could not be filed, and slept before it ended
+            db.execute("UPDATE done_checks SET input = 0, cache_write = 0, cache_read = 0, output = 20 WHERE at = 160")
+            db.execute("UPDATE seat_usage SET at = 130 WHERE role = 'reviewer'")
+        self.check("fix-api", 170, {"lead": (0, 0, 0, 5)})
+        self.assertEqual(self.usage(), [(None, None), (300, 125)])
 
     def test_a_total_past_sqlites_integers_hides_no_other(self):
         self.said("a", 10)
@@ -116,7 +123,7 @@ class DeliveryIntentUsage(SeatUsage):
         self.check("fix-api", 35, {"lead": (2 ** 63 - 1, 0, 0, 0), "helper": (10, 0, 0, 0)})
         self.ended("built", owner="fix-api", started_at=30, merged=True)
         self.done(40)
-        self.assertEqual(self.usage(), [(None, None), (120, None)])
+        self.assertEqual(self.usage(), [(None, None), (120, 2 ** 63 + 9)])
 
     def test_a_usage_row_that_grows_keeps_the_seat_it_was_first_filed_under(self):
         self.used("a", 15, 200)
