@@ -650,6 +650,11 @@ def verify_work(lp, cmds=None):
         if failure:
             ok = False
             text += f"\n\n$ {turns.FAILS_BEFORE}\n[exit 1]\n{failure}"
+        elif lp.state.get("regression_checked"):
+            # a test base lacks can end with 1 too: its reviewer reads there whether it ran, each
+            # line indented, as no record of this gate
+            ended = turns.tail(lp.run_dir / "regression-base.log", 4000).strip().splitlines()
+            text += "\n  ".join(["\n\nregression.sh on base, where its test has to run and fail, ended so:", *ended])
     if lp.validation:
         text = (f"Commit: {lp.validation['head_sha']}\nTree: {lp.validation['tree_sha']}\n\n"
                 + text)
