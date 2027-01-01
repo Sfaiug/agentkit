@@ -5416,8 +5416,9 @@ def tell_stall(name, entry, text, log):
     with suppress(config.Error, OSError, ValueError), notify.session_lock(name):
         if not standing(name, entry):
             return False
+        source = "stuck" if entry.get("kind") == "quiet" else "stall"
         since = entry.get("since", entry.get("at"))
-        if notify.shaped("needs", text, session=name, event_id=f"stall:{name}:{since}") == 0:
+        if notify.shaped("needs", text, session=name, event_id=f"{source}:{name}:{since}") == 0:
             return True
     log(f"WARN {name}: notification was not accepted; retry required")
     return False
@@ -9222,8 +9223,8 @@ def health(cfg, state, dry_run, log, names=None):
                     entry = stalls[name] = {"kind": "quiet", "pane": pane, "since": now}
                 if now - entry["since"] >= GIVE_UP:
                     with nullcontext() if dry_run else state_lock():
-                        if (name in sync_seen(state, load_state()) or not _same_pane(session) or
-                                stalls.get(name, {}).get("told") or pane_text(session) != pane):
+                        if (not _same_pane(session) or pane_text(session) != pane
+                                or name in sync_seen(state, load_state()) or stalls.get(name, {}).get("told")):
                             continue
                         text = stuck_notice(name, harness)
                         if at_prompt:
@@ -9235,12 +9236,9 @@ def health(cfg, state, dry_run, log, names=None):
                                 "the user is not asked")
                         elif dry_run:
                             log(f"would notify needs: {text}")
-                        elif notify.shaped("needs", text, session=name,
-                                           event_id=f"stuck:{name}:{entry['since']}") == 0:
+                        elif tell_stall(name, entry, text, log):
                             entry["told"], entry["notice"] = now, text
                             log(f"{name}: no progress for an hour; asked the user")
-                        else:
-                            log(f"WARN {name}: notification was not accepted; retry required")
                 continue
             if done_unprompted(name, records, cfg=cfg, harness=harness, found=live):
                 continue

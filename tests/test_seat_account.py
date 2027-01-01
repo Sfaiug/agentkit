@@ -28,6 +28,7 @@ READ = watch.recorded_error
 # Refusals over the empty input field their harness keeps drawn: a move waits for one empty.
 LIMIT = "Usage limit reached\n❯"
 CODEX_LIMIT = "You've hit your usage limit\n›"
+QUIET = "Error: unable to continue; the connection was lost"
 
 
 class SeatAccount(unittest.TestCase):
@@ -983,15 +984,19 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         self.assertEqual((self.commands, config.session_records()[NAME]["account"]), ([], "default"))
 
     def test_a_tick_under_way_as_its_owner_types_alerts_of_no_older_error(self):
-        for read in 1, 2, "lock":
-            self.setUp()
-            self.meters(20, 20)
-            self.pane = "API Error: 500"
-            self.tick()
-            self.gives_up("API Error: 429 rate limit")
-            self.pane = "API Error: 500"
-            self.types_at(read)
-            self.assertIsNone(notify.last(NAME), read)
+        for error in "API Error: 500", QUIET:
+            for read in 1, 2, "lock":
+                with self.subTest(error=error, read=read):
+                    self.setUp()
+                    if error == QUIET:    # only a seat in a turn alerts on no progress
+                        config.record_hook_fact(NAME, {"session": NAME, "event": "UserPromptSubmit", "at": self.now})
+                    self.meters(20, 20)
+                    self.pane = error
+                    self.tick()
+                    self.gives_up("API Error: 429 rate limit")
+                    self.pane = error
+                    self.types_at(read)
+                    self.assertIsNone(notify.last(NAME))
 
     def test_a_refusal_an_hour_old_as_its_owner_types_past_an_older_error_is_retried_anew(self):
         for read in 1, 2, "lock":
@@ -1007,8 +1012,8 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
             self.assertEqual((notify.last(NAME), self.typed), (None, ["continue"]), read)
 
     def test_a_quiet_stall_from_before_its_owner_typed_hides_no_retry(self):
-        quiet, limit = "Error: unable to continue; the connection was lost", "API Error: 429 rate limit"
-        for errors in (quiet, limit), (limit, quiet):
+        limit = "API Error: 429 rate limit"
+        for errors in (QUIET, limit), (limit, QUIET):
             self.setUp()
             self.gives_up(*errors)
             self.owner_types()
