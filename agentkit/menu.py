@@ -5919,7 +5919,8 @@ def note_lines(note):
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
                over_places=None, lead=None, keyed=None, placed=None, doing="",
-               room_keys=None, flash=None, wake=None, ticks=False, decorate=None, beside=None):
+               room_keys=None, flash=None, wake=None, ticks=False, decorate=None, beside=None,
+               hold=True):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -5951,7 +5952,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     given, it holds the screen's spots from that draw.  `flash`, (row, *cells), blinks (`blink`,
     `held_cells`), the read then ending None so it is drawn again.  `decorate` may change the
     displayed text given the lines and their places once the page is known.  A click on nothing
-    else is Enter on `beside`, where given.
+    else is Enter on `beside`, where given.  `hold` is matrix_page's,
+    false on the draw a new note shrinks the page.
     """
     # the key line the room is sized by, one a hover does not change, so hover never scrolls
     # rows; the drawn one longer by more than the line page_room leaves spare sizes it, as the
@@ -5963,7 +5965,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
                           len(terminal.key_line(sized, first=lead)))
     said = [*said, *waits]
     below = [*under, *said]
-    top, room = matrix_page(body, places, here, top, below, sized, over, lead, keyed)
+    top, room = matrix_page(body, places, here, top, below, sized, over, lead, keyed, hold)
     shown, visible = page_shown(body, places, here, top, room, len(over))
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
@@ -6130,7 +6132,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     presses = _Presses()
     if under:
         _presses = presses
-    refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
+    heard = ""        # the note as last drawn: a new one may turn the page (matrix_page's `hold`)
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
             clock.forget()
@@ -6259,10 +6261,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                         < page_least(body, places) else "Version" if going else
                         f"Version {build.answer() or '?'}")
         shown_note = (note.fit(terminal.layout_width() - 2,
-                               max(1, page_room(note_lines(version_line) or [""], keys) - 2))
+                               max(1, page_room([""], keys) - 2))
                       if isinstance(note, orch.RoleRefusal) else said)
-        told = said_once("\n".join(filter(None, (version_line, shown_note))),
-                         refused, page_room((), keys, over) - len(body))
+        told = "\n".join(filter(None, (version_line, shown_note)))
         if sheet:
             if (laid := sheet.lay((over, meters, body, places, moves), here, top, make_keys, note)) is None:
                 return cfg
@@ -6282,10 +6283,10 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             # what moves on a line it covers would be drawn over it
             moves = [move for move in moves if move[0] < 0 or body[move[0]] == before[move[0]]]
         keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
-        first = top
+        first, hold, heard = top, not note or note == heard, note
         if on_model:
             first, room = matrix_page(body, places, here, top, [*below, *note_lines(told)], keys,
-                                      over, keyed=keyed)
+                                      over, keyed=keyed, hold=hold)
             _, visible = page_shown(body, places, here, first, room)
             if not (on_page := any(row == here and part == (keyed[0] if isinstance(keyed, tuple) else keyed)
                                    for row, _, part in visible.values())):
@@ -6300,14 +6301,15 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                             keyed=keyed,
                                             room_keys=room_keys,
                                             decorate=keep_in_use if in_use else None,
-                                            wake=hub.fd, beside=listed and drop_list.BESIDE)
+                                            wake=hub.fd, beside=listed and drop_list.BESIDE,
+                                            hold=hold)
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
         here, column, top = _role_lined(places, shows, was, here, column, act, top, first, on_page)
         if act is None:
             here = was if here == drop_list.BESIDE else here    # the pointer off an open list
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a tick, a resize or the pointer: drawn again
-        note, refused = "", {}
+        note = heard = ""
         if listed and act != "space":     # Enter, Esc or a click beside it closes it, no more
             if act in ("enter", "back"):
                 here, column = (("model", opened[0]), opened[1]) if opened else (
@@ -6340,7 +6342,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         try:
             if act == "a" and under:
                 clock.forget()            # what moved ends as the sessions open
-                refused = apply_defaults(cfg, grid, clock, presses.worked, presses.changed())
+                note = apply_defaults(cfg, grid, clock, presses.worked, presses.changed())
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -7560,6 +7562,7 @@ def config_page(name, page, move=True):
 def _config_page(name, page, move, hub):
     """config_page's page, drawn again, its rows asked anew, on `hub`'s word."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
+    heard = ""                        # `said` as last drawn: a new one may turn the page
     flash = None                      # row identity (`who`) whose field just saved a new value
     rows, listed, placed = [], [], {}  # the page and open list's choices, and the last draw's spots
     sized = None                       # the key line the page's room is sized by (matrix_key)
@@ -7674,7 +7677,8 @@ def _config_page(name, page, move, hub):
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
                                         clock=clock, moves=moves, under=below, room_keys=sized,
                                         flash=flashing, placed=None if opened else placed,
-                                        wake=hub.fd)
+                                        wake=hub.fd, hold=not said or said == heard)
+        heard = said
         came_in_view(clock)
         # the pointer on a row off-list, unless it clicked it, which closes an open list
         here = moved if moved in ids or act in ("enter", "space") else here
@@ -7682,7 +7686,7 @@ def _config_page(name, page, move, hub):
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a resize or the pointer: drawn again
-        said, (space, enter) = "", does(here)
+        said, heard, (space, enter) = "", "", does(here)
         if act == "back":
             if not opened:
                 return
@@ -8847,15 +8851,15 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
     # owner, 14 Dec 2026, on a list that took the page over: "I liked it before where it was sort
     # of like a dropdown menu".
     opened, turn, outcome, asked, confirmed, laid = False, True, None, None, True, ()
-    said, sheet = {}, SimpleNamespace(clock=clock, save=save, follow=look, targets=[],
+    said, sheet = "", SimpleNamespace(clock=clock, save=save, follow=look, targets=[],
                                       here=("role", *[*roles, *changed][:1]))
 
     def lay(page, here, top, make_keys, note):
         """Lay the panel under the models' page; None once no session is left."""
-        nonlocal turn, asked, confirmed, laid
+        nonlocal turn, asked, confirmed, laid, said
         while True:
             if not (seats := selection.seats):
-                said["no session to apply them to"] = []
+                said = "no session to apply them to"
                 return None
             moving = [m for m in work.values() if not isinstance(m, str)]
             what = sheet.rest or apply_panel.change(moving, labels)
@@ -8894,7 +8898,7 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
                     budget = (total - len(body) if total > len(body) else
                               total - len(panel) if total > len(panel) else
                               max(1, total - max(LEAST, total // 2)))
-                    text = said_once("", refused, budget + 1)
+                    text = said_once(refused, budget + 1)
                     under.extend("  " + terminal.styled(part, "dim")
                                  for line in text.splitlines() for part in terminal.wrap(line, width))
                 confirmed = not restarted or (
@@ -8956,16 +8960,14 @@ def first_names(names, fits):
             return lead
 
 
-def said_once(told, held, room):
-    """`told`, then what `a` said (apply_defaults), `held`, in the `room` lines the rows leave a
+def said_once(held, room):
+    """What an apply could not do (apply_defaults), `held`, in the `room` lines the rows leave a
     note (note_lines) and no more, at this draw's width: each reason once, led by the seats it
     held, every name where they fit its line, else the first ones and how many more; where the
     reasons do not fit, the most of the first that do, at least the first, and a last line saying
-    how many more there are, before which `told`'s own lines give way, and then that count; a
-    first reason taller than the lines left names fewer seats until it fits them, so what was
-    refused is read whole, and one no fewer names fit is cut to them, ending in `…`."""
-    if not held:
-        return told
+    how many more there are, which gives way last; a first reason taller than the lines left
+    names fewer seats until it fits them, so what was refused is read whole, and one no fewer
+    names fit is cut to them, ending in `…`."""
     width = terminal.layout_width() - 2       # a note's line (note_lines)
 
     def led(why, names, lines=None):
@@ -8976,23 +8978,20 @@ def said_once(told, held, room):
     def tall(lines):
         return sum(len(terminal.wrap(line, width)) for line in lines)
 
-    head = told.splitlines()
     reasons = [led(why, names) for why, names in held.items()]
     shown = len(reasons)
-    while shown > 1 and tall(head + reasons[:shown]) + (shown < len(reasons)) >= room:
+    while shown > 1 and tall(reasons[:shown]) + (shown < len(reasons)) >= room:
         shown -= 1
     if tall(reasons[shown:]) == 1:
         shown = len(reasons)        # its count would take its line and say less
     more = len(reasons) - shown
     said = [*reasons[:shown], *([f"{more} more reason{'s' * (more > 1)}"] if more else [])]
-    while head and tall(head + said) >= room:
-        head.pop()
     if tall(said) >= room:      # no line for more: the first reason, under the note's blank line
         keep = max(1, room - 1)
         lines = terminal.wrap(led(*next(iter(held.items())), keep), width)
         said = lines if len(lines) <= keep else [
             *lines[:keep - 1], terminal.cut(" ".join(lines[keep - 1:]), width)]
-    return "\n".join(head + said)
+    return "\n".join(said)
 
 
 def born_mark(cfg, selected, model, column, providers):

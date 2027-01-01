@@ -101,7 +101,7 @@ class ApplyLive(Sandbox):
         self.assertEqual(drawn[:2], [
             [f"Only {old}", "■ alpha", f"■ {self.old}", "■ gamma"],
             [f"Only {new}", f"›■ {self.old}", "■ delta", f"Only {old}", "■ gamma"]])
-        self.assertEqual((said, taken), ({}, {self.old, "delta", "gamma"}))
+        self.assertEqual((said, taken), ("", {self.old, "delta", "gamma"}))
         self.assertEqual([call.args[1:3] for call in self.switch.call_args_list],
                          [(self.old, self.old), ("delta", self.old)])
 
@@ -198,7 +198,7 @@ class ApplyLive(Sandbox):
             (meanwhile(other, model="acme-outside"), "enter"))    # no session is given this one
         updated = config.session_records()["alpha"]
         self.assertEqual((len(drawn), said, updated["workers"], updated["reviewers"],
-                          updated["continue_with"]), (7, {}, [lead, builder], [lead, reviewer], continue_with))
+                          updated["continue_with"]), (7, "", [lead, builder], [lead, reviewer], continue_with))
         self.switch.assert_not_called()
 
     def test_an_unticked_seat_stays_so_renamed_and_one_made_under_its_name_is_ticked(self):
@@ -257,7 +257,7 @@ class ApplyLive(Sandbox):
 
     def test_the_page_closes_saying_why_once_no_seat_is_left(self):
         drawn, said, _ = self.apply((lambda: self.closed.update(config.session_records()), None))
-        self.assertEqual((len(drawn), said), (1, {"no session to apply them to": []}))
+        self.assertEqual((len(drawn), said), (1, "no session to apply them to"))
 
     def test_malformed_effort_record_opens_lets_healthy_seats_apply_and_refuses_if_ticked(self):
         lead = self.new
@@ -276,7 +276,7 @@ class ApplyLive(Sandbox):
                 drawn, said, taken = self.apply((None, "space", "fix-cache"), (None, "enter"))
                 self.assertIn("Only Unreadable record", drawn[0])
                 self.assertIn("■ fix-cache", drawn[0])
-                self.assertEqual((said, taken), ({}, {"alpha", "beta", "gamma", "fix-api"}))
+                self.assertEqual((said, taken), ("", {"alpha", "beta", "gamma", "fix-api"}))
                 self.assertEqual(json.loads(config.session_path("fix-cache").read_text()), raw)
         # Leaving the malformed seat ticked neither promises a restart for it nor moves it,
         # refuses it cleanly, and still applies to both moving and non-moving healthy seats.
@@ -304,7 +304,7 @@ class ApplyLive(Sandbox):
         self.assertNotIn("fix-cache", over_seen[0][-1])
         self.assertEqual([call.args[1:3] for call in self.switch.call_args_list],
                          [("alpha", lead), ("beta", lead), ("gamma", lead)])
-        self.assertEqual(said, {})
+        self.assertEqual(said, "")
         self.assertIn("fix-cache:", " ".join(over_seen[1]))
         self.assertIn("efforts must give each model its effort", " ".join(over_seen[1]))
         self.assertEqual(json.loads(config.session_path("fix-cache").read_text()), bad)
@@ -326,7 +326,7 @@ class ApplyLive(Sandbox):
 
         with patch.object(terminal, "counting", repair_before_bad):
             _, said, taken = self.apply((None, "enter"))
-        self.assertEqual((said, taken), ({}, {"fix-api"}))
+        self.assertEqual((said, taken), ("", {"fix-api"}))
         self.assertIn("fix-cache:", self.prompts[-1])
         self.assertIn("efforts must give each model its effort", self.prompts[-1])
         self.assertEqual(json.loads(path.read_text()), valid)
@@ -358,7 +358,7 @@ class ApplyLive(Sandbox):
         self.assertIn("fix-cache:", " ".join(over_seen[1]))
         self.assertIn("workers must be a non-empty list of model names", " ".join(over_seen[1]))
         self.assertEqual((said, over_seen[0], self.switch.call_args_list),
-                         ({}, ["1 of 2 sessions + Fable 5.1 xhigh"], []))
+                         ("", ["1 of 2 sessions + Fable 5.1 xhigh"], []))
         self.assertEqual((config.load_session(self.cfg, "fix-api")["reviewers"],
                           damaged["workers"], damaged.get("back_to")), ([lead, self.old], "damaged", self.old))
 

@@ -162,13 +162,50 @@ class ModelsPage(unittest.TestCase):
         screen.leave()
 
     def test_what_a_press_says_takes_the_place_of_the_line_under_the_page(self):
-        for page, keys, own in ((Screen.frame, UP + ENTER, "Version abc1234"),
-                                (models_page, ENTER, menu.TICKS_NOTE)):
-            screen = Screen(self, child=CHILD, text=ONE, session=None)
-            page(screen)
-            drawn = screen.press(keys, lambda lines: "■ Opus 5.5" in str(lines) and f"  {own}" in lines)
-            lines = screen.press(SPACE, lambda lines: "  the config needs one model" in lines)
-            self.assertEqual(lines, [line.replace(own, "the config needs one model") for line in drawn])
+        no_seat = CHILD.replace("with closing(", "menu.orch.listing = lambda **_kw: []\n"
+                                "menu.orch.tmux_out = lambda *_a, **_kw: (0, '')\nwith closing(")
+        # the harness's own listing landed, not the one held from before
+        landed = lambda lines: any("□ Haiku 5 " in f"{line} " for line in lines)
+        for page, keys, ready, own, press, said, child in (
+                (Screen.frame, UP + ENTER, landed, "Version abc1234", SPACE,
+                 "the config needs one model", CHILD),
+                (models_page, ENTER, landed, menu.TICKS_NOTE, SPACE,
+                 "the config needs one model", CHILD),
+                (Screen.frame, UP, lambda lines: "Claude Code ›" in lines, "Version abc1234", b"a",
+                 "no session to apply them to", no_seat)):
+            with self.subTest(own=own, said=said):
+                screen = Screen(self, child=child, text=ONE, session=None)
+                page(screen)
+                drawn = screen.press(keys, lambda lines: ready(lines) and f"  {own}" in lines)
+                lines = screen.press(press, lambda lines: f"  {said}" in lines)
+                # the header's clock aside
+                self.assertEqual(lines[1:], [line.replace(own, said) for line in drawn[1:]])
+
+    def test_a_refused_click_s_word_leaves_the_count_of_the_rows_below(self):
+        models = [(name, name, ["high"]) for name in ("Nova", "Lyra", "Astra", "Vega")]
+        longer = CHILD.replace(repr(CATALOGS), repr(
+            {**CATALOGS, "claude": models + CATALOGS["claude"]}))
+        audit = CHILD.replace("menu.show_config(False, keyboard)",
+                              "keyboard.take() and menu.config_audit(config.load())")
+        three = TWO + """[models.extra]
+harness = "claude"
+model = "claude-sonnet-5-5"
+provider = "acme"
+"""
+        for page, keys, child, text, rows, cols, said in (
+                (Screen.frame, UP + ENTER, longer, TWO, 16, 60, "mark another"),
+                (models_page, ENTER, longer, TWO, 15, 70, "another first"),
+                (Screen.frame, DOWN * 3 + ENTER, audit, three, 14, 72, "must name a")):
+            with self.subTest(cols=cols):
+                screen = Screen(self, child=child, text=text, session=None, rows=rows, cols=cols,
+                                metered=False)
+                page(screen)
+                lines = screen.press(keys, lambda lines: "■ Opus 5.5" in str(lines)
+                                     and "  ↓ 2 more" in lines)
+                at = next(n for n, line in enumerate(lines, 1) if "■ Opus 5.5" in line)
+                lines = screen.click(6, at, lambda lines: said in str(lines))
+                self.assertIn("■ Opus 5.5", str(lines))
+                self.assertIn("  ↓ 2 more", lines)
 
 
 if __name__ == "__main__":
