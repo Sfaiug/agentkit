@@ -4,7 +4,7 @@ A task relaunched `from:` a branch of an earlier run continues that run's change
 only the rounds the change has left, counted from the moment each round starts; a run that
 still has rounds of its own ends blocked rather than spend one another run of its change took;
 and once three are spent, no launch from any branch of it and no resume asking for more starts
-another turn.  So has a seat's own pull request (tests/test_key_replacement_pr_rounds.py).
+another turn.  A seat's own pull request has the same three (tests/test_key_replacement_pr_rounds.py).
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a
 project from gitrig.py, with scripted harnesses from fakeadapter.py
 whose reviewer files a finding every round.
