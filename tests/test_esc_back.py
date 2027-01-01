@@ -87,7 +87,7 @@ def mark_return(module, name):
 for module, name in ((menu, "config_matrix"), (menu, "models_page"),
                      (menu, "config_subscriptions"), (menu, "config_add_provider"),
                      (menu.notifications_page, "show"), (menu, "config_discord"), (menu, "config_audit"),
-                     (menu, "config_machines"), (menu, "config_settings"),
+                     (menu, "config_machines"), (menu.settings_page, "show"),
                      (menu, "show_features"),
                      (menu, "new_session"),
                      (menu, "pause"), (terminal, "choose")):
@@ -319,7 +319,7 @@ class EscBack(unittest.TestCase):
         menu_.press(DOWN + ENTER, title("config · machines"))
         menu_.back("config_machines", title("config · machines"))
         menu_.press(DOWN + ENTER, title("config · settings"))
-        menu_.back("config_settings", title("config · settings"))
+        menu_.back("show", title("config · settings"))
         self.assertEqual(list(menu_.home.rglob("config.toml")), [])   # nor a number
         menu_.back("config_matrix", config_)
         menu_.leave()

@@ -1,5 +1,5 @@
-"""On `config · settings`, moving the pointer off every row leaves the lit limit and its lines under
-the rows on the screen, and ← or → typed then steps that limit at once, saved to config.toml; the
+"""On `config · settings`, moving the pointer off every setting and row leaves the lit one and the
+setting's rows on the screen, and a key typed then acts on it at once; the
 key line's item under the pointer still lights and takes its click, and leaving the page restores
 normal pointer behaviour on `c`.
 
@@ -25,14 +25,6 @@ from test_key_one_highlight import click, lit_rows, point, starts
 
 COLOUR = {"COLORTERM": "truecolor"}
 MODELS = limits_key.MODELS
-NAMES = limits_key.NAMES
-REVIEW_MEANING = limits_key.LIMITS["review_rounds"][2]
-EXECUTOR_MEANING = limits_key.LIMITS["executor_lines"][2]
-
-
-def flat(shown):
-    """The screen's words, each run of spaces and line ends one space: wrapped words read on."""
-    return " ".join(" ".join(plain(line) for line in shown).split())
 
 
 def lines(shown):
@@ -51,70 +43,49 @@ class LimitsKeepsALimitLit(unittest.TestCase):
         cls.addClassCleanup(cls.home.close)
         fakeadapter.install(cls.home, claude="pass", codex="pass")
 
-    def limits(self, settings=None):
+    def settings(self):
         """`config · settings` opened from `c`, in a true-colour terminal."""
-        akconfig.write(self.home, MODELS, settings=settings)
+        akconfig.write(self.home, MODELS)
         self.term = Terminal(self.home, size=(100, 40), env=COLOUR)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.open("Settings")
-        return self.calm(lambda shown: any("←→ value" in plain(line) for line in shown)
-                         and REVIEW_MEANING in flat(shown))
+        return self.calm(lambda shown: any("␣ choose" in plain(line) for line in shown))
 
     def off_to_header(self, shown):
         """Move onto `esc back` so it lights, then onto the header until that light goes out:
         proves the move onto the header was read and drawn."""
         back = self.row(shown, "esc back")
         self.term.type(point(*back))
-        on_back = self.calm(lambda s: list(lit_rows(s)) == [back[1]])
+        on_back = self.calm(lambda s: back[1] in lit_rows(s))
         self.term.type(point(8, 1))
-        on_header = self.calm(lambda s: not lit_rows(s))
-        return on_back, on_header, back
+        on_header = self.calm(lambda s: back[1] not in lit_rows(s))
+        for state in (on_back, on_header):          # all over the key line as it was, lit too
+            self.assertEqual(lines(state)[1:back[1] - 1], lines(shown)[1:back[1] - 1])
+            self.assertEqual({**lit_rows(state), back[1]: 0}, {**lit_rows(shown), back[1]: 0})
+        return back
 
-    def test_pointer_on_header_keeps_lit_limit_and_meaning_and_arrows_step_at_once(self):
-        shown = self.limits()
-        on_back, on_header, back = self.off_to_header(shown)
-        for state in (on_back, on_header):
-            self.assertIn(limits_key.row(NAMES[0], "◂ 3 ▸", on=True), lines(state))
-            self.assertIn(REVIEW_MEANING, flat(state))
+    def test_pointer_off_a_lit_row_keeps_it_lit_and_space_chooses_it_at_once(self):
+        self.settings()
+        self.term.keys("Space", "Up")
+        back = self.off_to_header(self.calm(lambda s: "› ○ tasks of 250 lines" in lines(s)))
+        self.term.type(point(1, back[1] - 1))       # onto blank space above the key line
+        self.term.keys("Space")
+        self.calm(lambda s: "› ● tasks of 250 lines" in lines(s))
+        self.assertEqual(akconfig.read(self.home)["executor_lines"], 250)
 
-        self.term.keys("Right")
-        stepped = self.calm(lambda s: limits_key.row(
-            NAMES[0], "◂ 4 ▸ default 3", on=True) in lines(s))
-        self.assertEqual(akconfig.read(self.home)["review_rounds"], 4)
-        self.assertIn(REVIEW_MEANING, flat(stepped))
-
-        # off rows onto blank space above the key line, then ← steps back at once
-        self.term.type(point(*back))
-        self.calm(lambda s: list(lit_rows(s)) == [back[1]])
-        self.term.type(point(1, back[1] - 1))
-        on_blank = self.calm(lambda s: not lit_rows(s))
-        self.assertIn(limits_key.row(NAMES[0], "◂ 4 ▸ default 3", on=True), lines(on_blank))
-        self.assertIn(REVIEW_MEANING, flat(on_blank))
-
-        self.term.keys("Left")
-        self.calm(lambda s: limits_key.row(NAMES[0], "◂ 3 ▸", on=True) in lines(s))
-        self.assertEqual(akconfig.read(self.home)["review_rounds"], 3)
-
-    def test_pointer_leaving_another_limit_keeps_that_limit_lit_and_esc_click_leaves(self):
-        shown = self.limits()
-        executor = self.row(shown, NAMES[1])
-        self.term.type(point(*executor))
-        moved = self.calm(lambda s: limits_key.row(NAMES[1], "◂ 300 ▸", on=True) in lines(s)
-                          and EXECUTOR_MEANING in flat(s))
-
-        on_back, on_header, back = self.off_to_header(moved)
-        for state in (on_back, on_header):
-            self.assertIn(limits_key.row(NAMES[1], "◂ 300 ▸", on=True), lines(state))
-            self.assertIn(EXECUTOR_MEANING, flat(state))
-
-        self.term.keys("Right")
-        self.calm(lambda s: limits_key.row(NAMES[1], "◂ 400 ▸ default 300", on=True) in lines(s))
-        self.assertEqual(akconfig.read(self.home)["executor_lines"], 400)
+    def test_pointer_leaving_another_setting_keeps_it_lit_and_esc_click_leaves(self):
+        column, row = self.row(self.settings(), "gets  3 ")
+        self.term.type(point(column + 6, row))      # lights it, and a press would bring its table
+        shown = self.calm(lambda s: row in lit_rows(s) and "  ● tasks of 300 lines" in lines(s))
+        self.term.keys("z")            # an ignored key leaves the rows alone too
+        back = self.off_to_header(shown)
+        self.term.keys("Down")          # at once: to the setting under it, not back to this one
+        self.calm(lambda s: "  ● 6 findings" in lines(s))
 
         # clicking `esc back` returns to `c`, where the header still puts the highlight out
         self.term.type(point(*back))
-        self.calm(lambda s: list(lit_rows(s)) == [back[1]])
+        self.calm(lambda s: back[1] in lit_rows(s))
         self.term.type(click(*back))
         self.calm(lambda s: any("Your runs" in plain(line) for line in s) and starts(s, "›"))
         self.term.type(point(8, 1))
