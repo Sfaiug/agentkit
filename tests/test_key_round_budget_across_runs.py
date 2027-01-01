@@ -4,9 +4,10 @@ A task relaunched `from:` a branch of an earlier run continues that run's change
 only the rounds the change has left, counted from the moment each round starts; a run that
 still has rounds of its own ends blocked rather than spend one another run of its change took;
 and once three are spent, no launch from any branch of it and no resume asking for more starts
-another turn.  A seat's own pull request has the same three across every review run of it.
+another turn.  A seat's own pull request has the same three across every review run of it
+(tests/test_key_replacement_pr_rounds.py).
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a
-project from gitrig.py and the GitHub of fakegh.py, with scripted harnesses from fakeadapter.py
+project from gitrig.py, with scripted harnesses from fakeadapter.py
 whose reviewer files a finding every round.
 """
 
@@ -20,8 +21,6 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
-from fixtures.akseat import Seat
-from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
 REVIEW = {"final": "Found one.", "hand_in": [
@@ -109,46 +108,6 @@ class FromABranch(unittest.TestCase):
         self.assertEqual(self.resumed.code, 2, self.resumed.out + self.resumed.err)
         self.assertIn(SPENT.format("this change"), self.resumed.err)
         self.assertEqual(self.fakes["claude"].n + self.fakes["codex"].n, self.turns)
-
-
-class OwnPullRequest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.home = home = Home()
-        cls.addClassCleanup(home.close)
-        rig, cls.gh = Rig(home, "widgets"), GitHub(home)
-        # no extra round for the one finding its third review leaves
-        akconfig.write(home, ["opus", "astra"], settings={"extra_rounds": 0})
-        cls.fakes = fakeadapter.install(home, claude="pass", codex=REVIEW)
-        Seat(home, "acme", cwd=rig.path, alive=False, planned=True,
-             record={"workers": ["opus", "astra"], "asleep": time.time()})
-        rig.branch("fix-api", {"retry.txt": "one\n"})
-        cls.url = cls.gh.open_pr(rig, "fix-api", title="Add retry file")
-        cls.done = cls.review(rig)
-        cls.state = json.loads((taskfile.only_run(home) / "run.json").read_text())
-        cls.turns = cls.fakes["claude"].n + cls.fakes["codex"].n
-        cls.reviews = cls.gh.pr(1)["reviews"]
-        # the seat fixes it by hand and asks again
-        rig.git("checkout", "-q", "fix-api")
-        rig.commit({"retry.txt": "two\n"}, "retry two")
-        cls.again = cls.review(rig)
-
-    @classmethod
-    def review(cls, rig):
-        return cls.home.ak("run", "--review-pr", cls.url, env={"AGENTKIT_SESSION": "acme"},
-                           cwd=rig.path, timeout=300)
-
-    def test_its_review_spends_three_rounds_and_fails(self):
-        self.assertEqual(self.done.code, 1, self.done.out + self.done.err)
-        self.assertEqual([summary["verdict"] for summary in self.state["round_summaries"]],
-                         ["FAIL"] * 3)
-
-    def test_a_second_review_run_of_it_is_refused_before_any_turn(self):
-        self.assertEqual(self.again.code, 2, self.again.out + self.again.err)
-        self.assertIn("3 review rounds spent on PR #1 across 1 run: ", self.again.err)
-        self.assertEqual(self.fakes["claude"].n + self.fakes["codex"].n, self.turns)
-        self.assertEqual((self.gh.pr(1)["state"], self.gh.pr(1)["reviews"]),
-                         ("OPEN", self.reviews))
 
 
 if __name__ == "__main__":

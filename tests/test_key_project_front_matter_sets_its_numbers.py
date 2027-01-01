@@ -114,7 +114,7 @@ class Lines(unittest.TestCase):
         self.assertIn("a first review takes at most 120; split it", state["error"])
         self.assertIn("a first review takes at most 120", self.fakes["claude"].runs()[0]["hand_ins"][0]["err"])
         gh = GitHub(self.home)
-        Seat(self.home, "acme", model="opus", cwd=rig.path, alive=False, planned=True)
+        Seat(self.home, "acme", model="opus", cwd=rig.path, asleep=True, planned=True)
         rig.branch("big", {"contrib.txt": "line\n" * 25})
         done = self.home.ak("run", "--review-pr", gh.open_pr(rig, "big", title="big"), "--no-merge",
                             cwd=rig.path, env={"AGENTKIT_SESSION": "acme"}, timeout=300)
@@ -127,7 +127,7 @@ class ReviewWithNoCheckout(unittest.TestCase):
         rig = host(self, "widgets", review_rounds=2)
         gh = GitHub(self.home)
         away = self.home.path / "elsewhere"
-        Seat(self.home, "acme", model="opus", cwd=away, alive=False, planned=True)
+        Seat(self.home, "acme", model="opus", cwd=away, asleep=True, planned=True)
         rig.branch("first", {"first.txt": "first\n"})
         rig.branch("second", {"second.txt": "second\n"})
         rig.path.rename(away)

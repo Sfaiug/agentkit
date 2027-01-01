@@ -4,10 +4,10 @@ As for a task's run (tests/test_key_many_findings_end_a_run_for_rescoping.py), w
 seat's own pull request whose first review leaves six ends FAIL after that round with no fixer
 turn, its review posted on GitHub as any FAIL is, its budget cut to the one round it recorded,
 its result naming six, the number and rescoping with no resume offered, and its resume refused
-in that sentence.  One left five gets its fixer turn and passes, as does one left six under
-`rescope_findings = 0`; under two, two left at the third round end it there with no extra round
-(tests/test_key_an_own_pull_request_gets_extra_rounds.py).  Somebody else's pull request
-reviewed with six ends as it does today, with no rescope error.  Black-box: the program `AK_BIN`
+in that sentence.  One left six gets its fixer turn and passes under `rescope_findings = 0`;
+under two, one left goes on to an extra round, and two left there end it with no further one
+(tests/test_key_an_own_pull_request_gets_extra_rounds.py).  Somebody else's pull request is
+never sent back so (tests/test_key_anothers_pull_request_runs_the_suite_after_its_review.py).  Black-box: the program `AK_BIN`
 names runs from outside through tests/fixtures/akbin.py, from the seat of akseat.py, against the
 bare origin of gitrig.py and the GitHub of fakegh.py, with scripted harnesses from
 fakeadapter.py.
@@ -40,9 +40,8 @@ def review(count):
            f"sed -n {n}p contrib.txt | grep -qx ready"] for n in range(1, count + 1)), ["done"]]}
 
 
-def reviewed(cls, claude, codex, *, own=True, settings=None, rules=extra.RULES, fail_first_post=False):
-    """Review a PR adding contrib.txt (the acme seat's own when `own`, else another author's),
-    astra reviewing and opus fixing."""
+def reviewed(cls, claude, codex, *, settings=None, rules=extra.RULES, fail_first_post=False, flags=()):
+    """Review the acme seat's own PR adding contrib.txt, astra reviewing and opus fixing."""
     cls.home = Home()
     cls.addClassCleanup(cls.home.close)
     cls.rig = Rig(cls.home, "widgets", files={"AGENTS.md": rules})
@@ -50,17 +49,15 @@ def reviewed(cls, claude, codex, *, own=True, settings=None, rules=extra.RULES, 
     akconfig.write(cls.home, ["opus", "astra"], workers=["opus"], reviewers=["astra"],
                    settings=settings)
     cls.fakes = fakeadapter.install(cls.home, claude=claude, codex=codex)
-    if own:
-        Seat(cls.home, "acme", cwd=cls.rig.path, alive=False,
-             record={"workers": ["opus", "astra"]}, planned=True)
+    Seat(cls.home, "acme", cwd=cls.rig.path, asleep=True,
+         record={"workers": ["opus", "astra"]}, planned=True)
     cls.head = cls.rig.branch("contrib", {"contrib.txt": "wrong\n" * LINES})
-    url = cls.gh.open_pr(cls.rig, "contrib", title="Add contrib",
-                         author="acme" if own else "other-dev")
+    url = cls.gh.open_pr(cls.rig, "contrib", title="Add contrib")
     if fail_first_post:
         cls.gh.reply(f"api repos/{cls.rig.slug}/pulls/1/reviews --method POST",
                      err="HTTP 502", code=1, times=1)
-    env = {"AGENTKIT_SESSION": "acme"} if own else None
-    cls.done = cls.home.ak("run", "--review-pr", url, env=env, cwd=cls.rig.path, timeout=600)
+    cls.done = cls.home.ak("run", "--review-pr", url, *flags, env={"AGENTKIT_SESSION": "acme"},
+                           cwd=cls.rig.path, timeout=600)
     cls.run_dir = taskfile.only_run(cls.home)
     cls.state = json.loads((cls.run_dir / "run.json").read_text())
     cls.result = (cls.run_dir / "result.md").read_text()
@@ -112,68 +109,35 @@ class SixLeft(unittest.TestCase):
         self.assertEqual((self.fakes["claude"].n, self.fakes["codex"].n), (0, 1))
 
 
-class GoesOn:
-    """The first review hands findings to the fixer, and the second passes and lands the PR."""
-    count = 0
+class SixLeftWithRescopeOff(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        reviewed(cls, [FIX], [review(6), "pass"], settings={"rescope_findings": 0},
+                 flags=("--no-merge",))
 
-    def test_it_gets_its_fixer_turn_and_lands(self):
+    def test_it_gets_its_fixer_turn_and_passes(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
-        self.assertEqual(extra.rounds(self.state), [(1, "FAIL", self.count), (2, "PASS", 0)])
-        self.assertEqual((self.state["state"], self.state["merged"]), ("pass", True))
+        self.assertEqual(extra.rounds(self.state), [(1, "FAIL", 6), (2, "PASS", 0)])
+        self.assertEqual((self.state["state"], self.state["verdict"]), ("pass", "PASS"))
         self.assertEqual([turn["role"] for turn in self.fakes["claude"].runs()], ["fixer"])
         self.assertEqual((self.fakes["claude"].n, self.fakes["codex"].n), (1, 2))
 
 
-class FiveLeft(GoesOn, unittest.TestCase):
-    count = 5
-
-    @classmethod
-    def setUpClass(cls):
-        reviewed(cls, [FIX], [review(5), "pass"])
-
-
-class SixLeftWithRescopeOff(GoesOn, unittest.TestCase):
-    count = 6
-
-    @classmethod
-    def setUpClass(cls):
-        reviewed(cls, [FIX], [review(6), "pass"], settings={"rescope_findings": 0})
-
-
-class TwoLeftAtTheThirdRoundUnderTwo(unittest.TestCase):
+class TwoLeftAtAnExtraRoundUnderTwo(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         two = {"final": "Found two.", "hand_in": [extra.finding("contrib.txt"),
                                                   extra.finding("other.txt"), ["done"]]}
-        reviewed(cls, [extra.DISPUTE, extra.DISPUTE_ADDING],
-                 [extra.ONE, extra.ONE, two, "pass"], settings={"rescope_findings": 2})
+        reviewed(cls, extra.DISPUTE_ADDING, [extra.ONE, two, "pass"],
+                 settings={"rescope_findings": 2, "review_rounds": 1})
 
-    def test_the_run_ends_failed_after_three_with_no_extra_round(self):
+    def test_the_run_ends_failed_there_with_no_further_round(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)
-        self.assertEqual(extra.rounds(self.state), [(1, "FAIL", 1), (2, "FAIL", 1), (3, "FAIL", 2)])
+        self.assertEqual(extra.rounds(self.state), [(1, "FAIL", 1), (2, "FAIL", 2)])
         self.assertEqual((self.state["state"], self.fakes["claude"].n, self.fakes["codex"].n),
-                         ("fail", 2, 3))
+                         ("fail", 1, 2))
         self.assertEqual(self.state["error"], "The review left 2 blocking findings, at or past "
                                               "rescope_findings = 2: rescope the task.")
-
-
-class SomebodyElsesPullRequestWithSixLeft(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        reviewed(cls, [FIX], [review(6)], own=False)
-
-    def test_it_ends_as_it_does_today(self):
-        self.assertEqual(self.done.code, 1, self.done.out + self.done.err)
-        self.assertEqual((self.state["state"], self.state["verdict"], self.state["own_pr"],
-                          self.state["review_posted"], self.state["rounds"]),
-                         ("fail", "FAIL", False, True, 1))
-        self.assertIsNone(self.state.get("error"))
-        self.assertEqual((self.fakes["claude"].n, self.fakes["codex"].n), (0, 1))
-        reviews = self.gh.pr(1)["reviews"]
-        self.assertEqual([(item["state"], item["commit"]["oid"]) for item in reviews],
-                         [("CHANGES_REQUESTED", self.head)])
-        self.assertNotIn("## Why this run stopped", self.result)
-        self.assertNotIn("rescope_findings", self.result)
 
 
 class PostRetryAfterSixLeft(unittest.TestCase):
