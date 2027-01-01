@@ -2554,62 +2554,200 @@ def recorded_update(wt, branch, before, after, action):
             and git(wt, "rev-parse", "--verify", branch + "@{1}", check=False) == before)
 
 
-def _unlock_index(wt, own):
-    """Remove the index.lock a killed git left; whether there was one.
+def _pick_files(wt, listing):
+    # Compare bytes, including files Git would ignore or pass through a clean filter.
+    files, directories = {}, {wt: {".git"}}
+    for line in filter(None, listing.split("\0")):
+        entry, name = line.split("\t", 1)
+        _, mode, oid, _ = entry.split()
+        if any(part in ("", ".", "..", ".git") for part in name.split("/")):
+            raise ValueError("invalid pick path")
+        path = wt / name
+        files[path] = int(mode, 8), bytes.fromhex(oid)
+        while path != wt:
+            directories.setdefault(path.parent, set()).add(path.name)
+            path = path.parent
+    seen = {}
+    for directory, expected in directories.items():
+        seen[directory] = retention.fingerprint(directory)
+        with retention.reading(directory, directory=True) as fd:
+            if set(os.listdir(fd)) != expected:
+                raise ValueError(f"unexpected files in {directory}")
+    for path, (mode, oid) in files.items():
+        info = path.lstat()
+        seen[path] = retention._stat_fingerprint(info)
+        if not retention.matches_blob(path, info, mode, oid):
+            raise ValueError(f"changed file at {path}")
+    return seen
 
-    Git works from the checkout's root while it holds the lock, through its hooks and editor too,
-    and no other git can take a lock that stands.  So one that stood throughout a look that found
-    no git there is a dead git's.  Without that proof it stays, and this raises."""
-    lock = own / "index.lock"
-    try:
-        made = lock.lstat()
-    except FileNotFoundError:
-        return False
-    live = made.st_uid != os.getuid()       # another user's git, whose directory /proc may hide
+
+def _idle_pick(wt):
+    # Git can close a lock before waiting for a hook. A lease alone misses that Git.
+    seen = False
     for proc in retention.process_dirs():
-        with suppress(FileNotFoundError, ProcessLookupError):       # it has exited
-            live |= (proc.name.isdigit() and proc.stat().st_uid == os.getuid()
-                     and (proc / "comm").read_bytes().startswith(b"git")
-                     and os.path.samefile(proc / "cwd", wt))
-    now = lock.lstat()
-    if live or not os.path.samestat(now, made) or now.st_ctime_ns != made.st_ctime_ns:
-        raise ValueError(f"a git may still hold {lock}")
-    # Git writes AUTO_MERGE while it holds the index.  The index's lock goes last: a resume cut
-    # off in between still finds it.
-    (own / "AUTO_MERGE.lock").unlink(missing_ok=True)
-    lock.unlink()
-    return True
+        if not proc.name.isdigit():
+            continue
+        seen |= int(proc.name) == os.getpid()
+        with suppress(FileNotFoundError, ProcessLookupError):
+            if (proc.stat().st_uid == os.getuid() and (proc / "comm").read_bytes().startswith(b"git")
+                    and os.path.samefile(proc / "cwd", wt)):
+                raise ValueError(f"a git may still hold the index at {wt}")
+    if not seen:
+        raise ValueError("cannot verify running Git processes")
+
+
+def _pick_index(wt, tmp, tree, tip, retry, both_locks):
+    # Compare every entry, including stage and flags, without refreshing the real index.
+    def entries(oid):
+        return _listing(wt, "ls-tree", "-r", "-z", "--format=H %(objectmode) %(objectname) 0\t%(path)",
+                        oid, check=True)
+
+    def staged(env=None):
+        return _listing(wt, "ls-files", "-v", "--stage", "-z", check=True, env=env)
+
+    candidate, actual = entries(tree), staged()
+    if retry and actual == candidate:
+        return None, candidate
+    if not both_locks or actual != entries(tip):
+        raise ValueError("changed Git index")
+    fresh = tmp / "index"
+    env = {"GIT_INDEX_FILE": str(fresh)}
+    git(wt, "-c", "core.splitIndex=false", "read-tree", tree, env=env)
+    if staged(env) != candidate:
+        raise ValueError("cannot build the pick index")
+    return fresh, candidate
+
+
+def _recover_pick(wt, own, stop, tip, head, action, stack):
+    """Finish only the index write of the recorded pick, never edit the worktree."""
+    pick = own / "rebase-merge"
+    index, lock, auto = (own / name for name in ("index", "index.lock", "AUTO_MERGE.lock"))
+    receipt = pick / "ak-recovery"
+    names = set(os.listdir(own))
+    commands = set(os.listdir(pick)) if pick.name in names else set()
+    retry = receipt.name in commands
+    if not retry and lock.name not in names and auto.name not in names:
+        return
+    if ((REDIRECTS - {"GIT_NO_REPLACE_OBJECTS"}) & tool_env().keys()
+            or not re.fullmatch("ak-[0-9a-f]{32}", action)
+            or not retention.safe(pick) or not pick.is_dir()):
+        raise ValueError("cannot identify the interrupted pick")
+    # Abort deletes rebase-merge wholesale. Only Git's single pick and our own
+    # interrupted preparations belong there.
+    known = {"done", "git-rebase-todo", "git-rebase-todo.backup", "head-name", "onto", "orig-head",
+             "author-script", "msgnum", "end", "interactive", "no-reschedule-failed-exec",
+             "drop_redundant_commits", receipt.name}
+    if any(not name.startswith(action + ".") or not (pick / name).is_dir() for name in commands - known):
+        raise ValueError("unexpected rebase files")
+    inputs = [pick / name for name in commands & known]
+    inputs.extend((index, own / "logs/HEAD", own / "ORIG_HEAD"))
+    inputs.extend(path for path in (lock, auto) if path.name in names)
+    if not all(retention.safe(path) and path.is_file() for path in inputs):
+        raise ValueError("unsafe rebase input")
+    seen = {path: retention.fingerprint(path) for path in inputs}
+    stack.enter_context(integration_checkout(wt, writing=True, stop=stop))
+    if (integration.get().identity[1] != own or check_integration() != tip.encode()
+            or not recorded_update(wt, "HEAD", head, tip, f"{action} (start): checkout {tip}")):
+        raise ValueError("changed rebase start")
+    done = _metadata_input(pick / "done")[2]
+    if (not re.fullmatch(rb"pick " + head.encode() + rb"( [^\n]*)?\n", done)
+            or _metadata_input(pick / "git-rebase-todo")[2]
+            or _metadata_input(own / "ORIG_HEAD")[2] != head.encode() + b"\n"
+            or {"CHERRY_PICK_HEAD", "AUTO_MERGE"} & names
+            or any(name.endswith(".lock") for name in names - {auto.name, lock.name})):
+        raise ValueError("unexpected rebase commands")
+
+    with ExitStack() as held:
+        retention._lease(held.enter_context(retention.reading(index)), fcntl.F_RDLCK)
+        locks = {}
+        for path in (lock, auto):
+            if path.name in names:
+                fd = held.enter_context(retention.reading(path))
+                retention._lease(fd, fcntl.F_WRLCK)
+                locks[path] = fd
+                if retention._stat_fingerprint(os.fstat(fd)) != seen[path]:
+                    raise ValueError(f"changed lock at {path}")
+        tree = git(wt, "merge-tree", "--write-tree", tip, head)
+        if (not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", tree)
+                or (lock in locks and os.read(locks[lock], 1))
+                or (auto in locks and os.read(locks[auto], 66) != tree.encode() + b"\n")):
+            raise ValueError("unexpected unfinished tree")
+
+        # Keep the identities of both locks through a second interruption. Git removes
+        # this receipt with rebase-merge on abort. Never claim a new lock on a retry.
+        if retry:
+            saved = _metadata_input(receipt)[2].splitlines()
+            if (len(saved) != 4 or saved[:2] != [action.encode(), tree.encode()]
+                    or any(path in locks and saved[n] != str(seen[path]).encode()
+                           for n, path in enumerate((lock, auto), 2))):
+                raise ValueError("changed recovery locks")
+        elif len(locks) != 2 or lock.lstat().st_ctime_ns > auto.lstat().st_ctime_ns:
+            raise ValueError("missing or changed Git locks")
+
+        tmp = Path(held.enter_context(tempfile.TemporaryDirectory(dir=pick, prefix=action + ".")))
+        fresh, candidate = _pick_index(wt, tmp, tree, tip, retry, len(locks) == 2)
+        if fresh:
+            if not retention.safe(fresh) or not fresh.is_file():
+                raise ValueError("unsafe temporary index")
+            seen[fresh] = retention.fingerprint(fresh)
+        seen.update(_pick_files(wt, candidate))
+        _idle_pick(wt)
+
+        def unchanged():
+            check_integration()
+            if (set(os.listdir(pick)) != commands | {tmp.name}
+                    or any((path in seen) != os.path.lexists(path) for path in (auto, lock))
+                    or any(retention.fingerprint(path) != value for path, value in seen.items())):
+                raise ValueError("changed checkout")
+
+        unchanged()
+        if any(not retention._write_leased(fd) for fd in locks.values()):
+            raise ValueError("active Git lock writer")
+        if not retry:
+            proof = tmp / "proof"
+            proof.write_text(f"{action}\n{tree}\n{seen[lock]}\n{seen[auto]}\n")
+            proof.rename(receipt)
+            commands.add(receipt.name)
+            seen[receipt] = retention.fingerprint(receipt)
+        if fresh:
+            fresh.replace(index)
+            del seen[fresh]
+            seen[index] = retention.fingerprint(index)
+        for path in (auto, lock):
+            if path in locks:
+                def leased(matches=lambda: True, fd=locks[path]):
+                    return retention._write_leased(fd) and matches()
+
+                if not retention.remove_tmp_file(path, seen.pop(path), guard=leased):
+                    raise ValueError(f"changed lock at {path}")
+        unchanged()
 
 
 def abort_interrupted(wt, how, tip, branch, head, action):
-    """Abort only the recorded rewrite. A rebase abort resets the original branch."""
+    """Abort only the recorded integration. A rebase abort resets the original branch."""
     try:
         own = git_dir(wt)
         stop = _operation(own)
     except (OSError, ValueError) as exc:
         raise config.Error(f"cannot verify Git operation at {wt}: {exc}") from exc
-    if stop:
-        # Git updates the branch before running post-merge or post-rewrite and clearing the operation.
-        current = git(wt, "rev-parse", "--verify", branch)
-        attached = head_branch(wt)
-        if (stop[:2] != (how, os.fsencode(tip or ""))
-                or (how == "merge" and attached != branch)
-                or (how == "rebase" and (attached not in ("", branch)
-                                         or stop[2][2].strip() != os.fsencode(branch)
-                                         or stop[3][2].strip() != os.fsencode(head)))
-                or (current != head and not recorded_update(wt, branch, head, current, action))):
-            raise config.Error(f"unexpected or changed Git operation at {wt}")
-    try:
-        unlocked = _unlock_index(wt, own)
-    except (OSError, ValueError) as exc:
-        raise config.Error(f"cannot recover the interrupted {how} at {wt}: {exc}") from exc
-    if unlocked and tip:
-        # What the dead git had written is in no index yet: untracked, it would stop the abort and
-        # the next try. The index takes `tip` for the reset to remove its files.
-        git(wt, "read-tree", "--reset", tip)
-        git(wt, "reset", "--quiet", "--hard", head if stop else "HEAD")
-        stop = stop and _operation(own)     # the reset ends a merge
-    if stop:
+    if not stop:
+        return
+    # Git updates the branch before running post-merge or post-rewrite and clearing the operation.
+    current = git(wt, "rev-parse", "--verify", branch)
+    attached = head_branch(wt)
+    if (stop[:2] != (how, os.fsencode(tip))
+            or (how == "merge" and attached != branch)
+            or (how == "rebase" and (attached not in ("", branch)
+                                     or stop[2][2].strip() != os.fsencode(branch)
+                                     or stop[3][2].strip() != os.fsencode(head)))
+            or (current != head and not recorded_update(wt, branch, head, current, action))):
+        raise config.Error(f"unexpected or changed Git operation at {wt}")
+    with ExitStack() as stack:
+        if how == "rebase":
+            try:
+                _recover_pick(wt, own, stop, tip, head, action, stack)
+            except (OSError, ValueError) as exc:
+                raise config.Error(f"cannot recover the interrupted rebase at {wt}: {exc}") from exc
         git(wt, how, "--abort")
 
 
@@ -2730,11 +2868,11 @@ def moving_head(git=(), args=(), env=None):
 
 
 @contextmanager
-def integration_checkout(wt, *, writing=False, failed=None):
+def integration_checkout(wt, *, writing=False, failed=None, stop=()):
     """Require Git discovery to keep finding this registration, including in child commands."""
     wt = Path(wt).absolute()
     identity = _integration_identity(wt, writing)[0]
-    token = integration.set(_Integration(wt, identity, writing))
+    token = integration.set(_Integration(wt, identity, writing, stop=stop))
     try:
         check_integration(hold_head=True)
         _refuse_enclosing(wt, identity[1], {})

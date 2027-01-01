@@ -1,10 +1,9 @@
 """Approval with passing chosen tests can deliver now, even after a conflict or an interruption."""
 
-from contextlib import closing
+from contextlib import closing, suppress
 import fcntl
 import json
 import os
-import signal
 import subprocess
 import time
 import unittest
@@ -330,12 +329,16 @@ class Join(JoinBench):
         self.assertEqual(lp.base_sha, run.git(self.owner, "rev-parse", "HEAD"))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
-    def interrupted_integration(self, how, hook=None):
+    def waiting_integration(self):
         lp = self.passed()
         with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             deliver.join_line(lp, lp.upstream, self.fail)
         (self.owner / "other").write_text("another change")
         self.advance()
+        return lp
+
+    def interrupted_integration(self, how, hook=None, *, pause=False):
+        lp = self.waiting_integration()
         lp.state["merge_method"] = how
         integrate = getattr(gitcall, how)
 
@@ -345,9 +348,16 @@ class Join(JoinBench):
                 path = wt / ".git/hooks" / hook
                 path.parent.mkdir(exist_ok=True)
                 holding = "[ -e .git/index.lock ] || exit 0\n" if hook == "reference-transaction" else ""
-                path.write_text(f"#!/bin/sh\n{holding}kill -9 $PPID\n")
+                signal = "STOP" if pause else "KILL"
+                path.write_text(f"#!/bin/sh\n{holding}kill -{signal} $PPID\n")
                 path.chmod(0o755)
-                integrate(wt, tip)
+                if pause:
+                    self.git = subprocess.Popen(["git", "-C", wt, *gitcall.REBASE, tip], env=gitcall.tool_env())
+                    self.addCleanup(self.git.wait)
+                    self.addCleanup(self.git.kill)
+                    self.assertTrue(os.WIFSTOPPED(os.waitpid(self.git.pid, os.WUNTRACED)[1]))
+                else:
+                    integrate(wt, tip)
                 path.unlink()
             else:
                 run.git(wt, "rebase", "-x", "false", tip, check=False)
@@ -374,36 +384,103 @@ class Join(JoinBench):
     def test_an_interruption_after_committing_a_rebase_pick_resumes(self):
         self.resumes_integration("rebase", "post-commit")
 
-    def test_an_interruption_holding_the_index_during_a_rebase_pick_resumes(self):
-        self.resumes_integration("rebase", "reference-transaction")
+    def test_a_waiting_rewrite_alone_cannot_take_a_lock_or_discard_edits(self):
+        lp = self.waiting_integration()
+        with patch.object(gitcall, "rebase", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        path, lock = lp.wt / "work.txt", lp.wt / ".git/index.lock"
+        path.write_text("local work")
+        lp.state = record.read_state(lp.run_dir)
+        with lock.open("xb") as writer:
+            writer.write(b"other writer")
+            writer.flush()
+            with suppress(config.Error, deliver.turns.Exhausted):
+                deliver.join_line(lp, lp.upstream, self.fail)
+            self.assertTrue(os.path.samestat(lock.stat(), os.fstat(writer.fileno())))
+            self.assertEqual(lock.read_bytes(), b"other writer")
+        self.assertEqual(path.read_text(), "local work")
 
-    def test_a_half_written_merge_resumes_once_the_git_holding_its_index_is_dead(self):
-        lp = self.passed()
-        with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            deliver.join_line(lp, lp.upstream, self.fail)
-        (self.owner / "other").write_text("another change")
-        self.advance()
-        lp.state["merge_method"] = "merge"
-        with patch.object(gitcall, "merge", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            deliver.join_line(lp, lp.upstream, self.fail)
-        (lp.wt / "other").write_text("anoth")
-        # `commit -a` holds the index while its editor is open.
-        with subprocess.Popen(["git", "-C", lp.wt, "commit", "-a", "--allow-empty"], stdout=subprocess.PIPE,
-                              env={**os.environ, "GIT_EDITOR": "echo open; exec sleep 600 #"},
-                              start_new_session=True) as git:
-            try:
-                self.assertEqual(git.stdout.readline(), b"open\n")
-                lp.state = record.read_state(lp.run_dir)
-                with self.assertRaisesRegex(config.Error, "may still hold"):
-                    deliver.join_line(lp, lp.upstream, self.fail)
-                self.assertEqual((lp.wt / "other").read_text(), "anoth")
-            finally:
-                os.killpg(git.pid, signal.SIGKILL)
-        self.assertTrue((lp.wt / ".git/index.lock").exists())
+    def test_a_pick_waits_for_git_in_its_hook_and_for_writers_to_either_lock(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction", pause=True)
+        own = lp.wt / ".git"
+        locks = [own / name for name in ("index.lock", "AUTO_MERGE.lock")]
+        before = [gitcall.retention.fingerprint(path) for path in locks]
+
+        def blocked():
+            lp.state = record.read_state(lp.run_dir)
+            with self.assertRaises(config.Error):
+                deliver.join_line(lp, lp.upstream, self.fail)
+            self.assertEqual([gitcall.retention.fingerprint(path) for path in locks], before)
+
+        blocked()
+        self.git.kill()
+        self.git.wait()
+        for lock in locks:
+            with lock.open("ab"):
+                blocked()
         lp.state = record.read_state(lp.run_dir)
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
-        self.assertEqual(run.git(lp.wt, "status", "--porcelain"), "")
-        self.assertEqual(run.git(lp.wt, "diff", "--name-only", "origin/main", "HEAD"), "work.txt")
+
+    def test_a_pick_needs_its_action_tree_and_unchanged_files(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction")
+        own = lp.wt / ".git"
+        index, lock, auto = (own / name for name in ("index", "index.lock", "AUTO_MERGE.lock"))
+        before = index.read_bytes(), lock.stat().st_ino
+
+        def blocked():
+            with self.assertRaises(config.Error):
+                deliver._finish_rewrite(lp, interrupted=True)
+            self.assertEqual((index.read_bytes(), lock.stat().st_ino), before)
+            self.assertTrue(auto.exists())
+            self.assertTrue(gitcall.in_progress(lp.wt, "rebase"))
+
+        with patch.dict(lp.state["waiting_on"]["rewrite"], action="ak-" + "0" * 32):
+            blocked()
+        with patch.dict(os.environ, GIT_INDEX_FILE=str(index)):
+            blocked()
+        extra = lp.wt / "extra"
+        extra.write_text("another change")
+        blocked()
+        self.assertEqual(extra.read_text(), "another change")
+        extra.unlink()
+        for name in ("work.txt", "other"):
+            path = lp.wt / name
+            original = path.read_bytes()
+            path.write_text("changed after interruption")
+            blocked()
+            self.assertEqual(path.read_text(), "changed after interruption")
+            path.write_bytes(original)
+        auto.write_text(run.git(lp.wt, "rev-parse", "HEAD^{tree}") + "\n")
+        blocked()
+        auto.unlink()
+        auto.symlink_to(own / "HEAD")
+        blocked()
+        self.assertTrue(auto.is_symlink())
+
+    def test_a_second_interruption_between_the_two_locks_still_checks_the_pick(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction")
+        own = lp.wt / ".git"
+        remove = gitcall.retention.remove_tmp_file
+
+        def interrupt(*args, **kwargs):
+            self.assertTrue(remove(*args, **kwargs))
+            raise KeyboardInterrupt
+
+        with patch.object(gitcall.retention, "remove_tmp_file", interrupt), self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        self.assertFalse((own / "AUTO_MERGE.lock").exists())
+        self.assertTrue((own / "index.lock").exists())
+        path = lp.wt / "work.txt"
+        before = path.read_bytes()
+        path.write_text("later")
+        lp.state = record.read_state(lp.run_dir)
+        with self.assertRaises(config.Error):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        self.assertEqual(path.read_text(), "later")
+        path.write_bytes(before)
+        lp.state = record.read_state(lp.run_dir)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+        self.assertFalse(gitcall.in_progress(lp.wt, "rebase"))
 
     def test_an_interruption_in_post_rewrite_resumes(self):
         self.resumes_integration("rebase", "post-rewrite")
@@ -436,10 +513,7 @@ class Join(JoinBench):
 
     def test_an_interrupted_trailer_amendment_keeps_its_review(self):
         lp = self.interrupted_amend()
-        lock = lp.wt / ".git/index.lock"
-        lock.touch()        # as a git killed between its commit and its index leaves it
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
-        self.assertFalse(lock.exists())
 
     def test_another_commit_after_the_interrupted_amendment_needs_review_even_on_the_same_tree(self):
         lp = self.interrupted_amend()
