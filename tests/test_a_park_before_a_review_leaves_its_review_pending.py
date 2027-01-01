@@ -22,7 +22,7 @@ class ParkBeforeAReview(Sandbox):
         lp = SimpleNamespace(state={"rounds": 1, "round_summaries": [], "executor": "beta-one",
                                     "continued": {"reviewers": ["acme-two"]}, **state},
                              cfg={}, rnd=0, scratch=scratch, wt=self.root, upstream="HEAD",
-                             round_dir=self.root / "round-1", context="", executor="beta-one",
+                             run_dir=self.root, round_dir=self.root / "round-1", context="", executor="beta-one",
                              save=lambda: saved.append(dict(lp.state)), log=lambda line: None)
         with patch.multiple(roundloop, execute=lambda *_: "built", _review=review,
                             verify_work=lambda lp: lp.state.update(step="done-when")
