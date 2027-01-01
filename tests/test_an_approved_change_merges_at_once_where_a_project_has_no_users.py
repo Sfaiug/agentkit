@@ -3,6 +3,8 @@
 from contextlib import closing
 import fcntl
 import json
+import os
+import subprocess
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -327,8 +329,14 @@ class Join(JoinBench):
         self.assertEqual(lp.base_sha, run.git(self.owner, "rev-parse", "HEAD"))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
-    def interrupted_integration(self, how, hook=None):
-        lp = self.passed()
+    def interrupted_integration(self, how, hook=None, *, pause=False):
+        lp = self.passed(**{"fix.pyc": "second commit"}) if pause else self.passed()
+        if pause:
+            (self.owner / "link").symlink_to("other")
+            (self.owner / "lib").mkdir()
+            run.git(self.owner, "update-index", "--add", "--cacheinfo", "160000", lp.base_sha, "lib")
+            gitcall.exclude_junk(lp.wt, lp.log)
+            (lp.wt / "cache.pyc").write_text("ignored")
         with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             deliver.join_line(lp, lp.upstream, self.fail)
         (self.owner / "other").write_text("another change")
@@ -341,9 +349,17 @@ class Join(JoinBench):
                 # Stop Git at the hook, before it clears the operation.
                 path = wt / ".git/hooks" / hook
                 path.parent.mkdir(exist_ok=True)
-                path.write_text("#!/bin/sh\nkill -9 $PPID\n")
+                holding = "[ -e .git/index.lock ] || exit 0\n" if hook == "reference-transaction" else ""
+                signal = "STOP" if pause else "KILL"
+                path.write_text(f"#!/bin/sh\n{holding}kill -{signal} $PPID\n")
                 path.chmod(0o755)
-                integrate(wt, tip)
+                if pause:
+                    self.git = subprocess.Popen(["git", "-C", wt, *gitcall.REBASE, tip], env=gitcall.tool_env())
+                    self.addCleanup(self.git.wait)
+                    self.addCleanup(self.git.kill)
+                    self.assertTrue(os.WIFSTOPPED(os.waitpid(self.git.pid, os.WUNTRACED)[1]))
+                else:
+                    integrate(wt, tip)
                 path.unlink()
             else:
                 run.git(wt, "rebase", "-x", "false", tip, check=False)
@@ -369,6 +385,91 @@ class Join(JoinBench):
 
     def test_an_interruption_after_committing_a_rebase_pick_resumes(self):
         self.resumes_integration("rebase", "post-commit")
+
+    def test_a_waiting_rewrite_alone_cannot_take_a_lock_or_discard_edits(self):
+        lp = self.passed()
+        path, lock = lp.wt / "work.txt", lp.wt / ".git/index.lock"
+        path.write_text("local work")
+        with lock.open("xb") as writer:
+            gitcall.abort_interrupted(lp.wt, "rebase", lp.base_sha, "refs/heads/ak/test",
+                                      lp.state["review"]["head_sha"], "ak-" + "0" * 32)
+            self.assertTrue(os.path.samestat(lock.stat(), os.fstat(writer.fileno())))
+        self.assertEqual(path.read_text(), "local work")
+
+    def test_a_pick_waits_for_git_in_its_hook_and_for_writers_to_either_lock(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction", pause=True)
+        own = lp.wt / ".git"
+        index, lock, auto = (own / name for name in ("index", "index.lock", "AUTO_MERGE.lock"))
+
+        def blocked():
+            paths = (index, lock, auto, lp.wt / "work.txt", lp.wt / "other")
+            before = list(map(gitcall.retention.fingerprint, paths))
+            self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+            self.assertEqual(list(map(gitcall.retention.fingerprint, paths)), before)
+
+        blocked()
+        self.git.kill()
+        self.git.wait()
+        for path in (lock, auto):
+            with path.open("ab"):
+                blocked()
+        with patch.dict(lp.state["waiting_on"]["rewrite"], action="ak-" + "0" * 32):
+            blocked()
+        with patch.dict(os.environ, GIT_INDEX_FILE=str(index)):
+            blocked()
+        for name in ("work.txt", "other", "extra", "fix.pyc"):
+            path = lp.wt / name
+            original = path.read_bytes() if path.exists() else None
+            path.write_text("local work")
+            blocked()
+            self.assertEqual(path.read_text(), "local work")
+            path.unlink()
+            if original is not None:
+                path.write_bytes(original)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+        self.assertEqual((lp.wt / "cache.pyc").read_text(), "ignored")
+
+    def test_a_pick_needs_its_own_tree(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction")
+        auto = lp.wt / ".git/AUTO_MERGE.lock"
+        auto.write_text(run.git(lp.wt, "rev-parse", "HEAD^{tree}") + "\n")
+        self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+        auto.unlink()
+        auto.symlink_to(auto.parent / "HEAD")
+        self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+        self.assertTrue(auto.is_symlink())
+
+    def test_recovery_can_stop_between_locks_and_at_either_ref_update_of_abort(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction")
+        own = lp.wt / ".git"
+        remove = gitcall.retention.remove_tmp_file
+
+        def interrupt(*args, **kwargs):
+            self.assertTrue(remove(*args, **kwargs))
+            raise KeyboardInterrupt
+
+        with patch.object(gitcall.retention, "remove_tmp_file", interrupt), self.assertRaises(KeyboardInterrupt):
+            deliver._finish_rewrite(lp, interrupted=True)
+        self.assertFalse((own / "AUTO_MERGE.lock").exists())
+        path = lp.wt / "work.txt"
+        path.rename(lp.wt / "later")
+        self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+        self.assertTrue((own / "index.lock").exists())
+        (lp.wt / "later").rename(path)
+        hook = own / "hooks/reference-transaction"
+        branch = "refs/heads/ak/test"
+        for phase, ref in (("prepared", branch), ("committed", branch), ("committed", "HEAD"), ("committed", "HEAD")):
+            hook.write_text(f'#!/bin/sh\n[ "$1" = {phase} ] && read old new ref && [ "$ref" = {ref} ] '
+                            '&& kill -9 $PPID\nexit 0\n')
+            hook.chmod(0o755)
+            self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+            hook.unlink()
+            if phase == "prepared":
+                self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+                self.assertTrue((own / "rebase-merge/ak-recovery").is_file())
+                (own / (ref + ".lock")).unlink()
+        self.assertEqual(gitcall.head_branch(lp.wt), branch)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
 
     def test_an_interruption_in_post_rewrite_resumes(self):
         self.resumes_integration("rebase", "post-rewrite")
