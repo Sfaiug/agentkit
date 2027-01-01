@@ -329,8 +329,11 @@ class Join(JoinBench):
         self.assertEqual(lp.base_sha, run.git(self.owner, "rev-parse", "HEAD"))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
-    def interrupted_integration(self, how, hook=None, *, pause=False):
-        lp = self.passed(**{"fix.pyc": "second commit"}) if pause else self.passed()
+    def interrupted_integration(self, how, hook=None, *, pause=False, pick=1):
+        files = {"fix.pyc": "second commit"} if pause else {}
+        if pick > 1:
+            files.update({"work.txt": "updated", "second.txt": "second commit"})
+        lp = self.passed(**files)
         if pause:
             (self.owner / "link").symlink_to("other")
             (self.owner / "lib").mkdir()
@@ -350,6 +353,8 @@ class Join(JoinBench):
                 path = wt / ".git/hooks" / hook
                 path.parent.mkdir(exist_ok=True)
                 holding = "[ -e .git/index.lock ] || exit 0\n" if hook == "reference-transaction" else ""
+                if pick > 1:
+                    holding += f'[ "$(cat .git/rebase-merge/msgnum)" = {pick} ] || exit 0\n'
                 signal = "STOP" if pause else "KILL"
                 path.write_text(f"#!/bin/sh\n{holding}kill -{signal} $PPID\n")
                 path.chmod(0o755)
@@ -447,8 +452,67 @@ class Join(JoinBench):
         self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
         self.assertTrue(auto.is_symlink())
 
+    def test_a_later_pick_needs_the_record_of_the_earlier_picks(self):
+        lp = self.interrupted_integration("rebase", "reference-transaction", pick=2)
+        own = lp.wt / ".git"
+        rewritten = own / "rebase-merge/rewritten-list"
+        original = rewritten.read_bytes()
+        rewritten.write_bytes(original.replace(run.git(lp.wt, "rev-parse", "HEAD").encode(), lp.base_sha.encode()))
+        self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+        self.assertTrue((own / "index.lock").exists())
+        self.assertTrue((own / "AUTO_MERGE.lock").exists())
+        rewritten.write_bytes(original)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+        self.assertEqual((lp.wt / "work.txt").read_text(), "updated")
+        self.assertEqual((lp.wt / "second.txt").read_text(), "second commit")
+
+    def test_a_pick_resumes_with_empty_skipped_and_dropped_commits(self):
+        make_loop = step.make_loop
+
+        def more(root, wt):
+            run.git(self.owner, "commit", "--allow-empty", "-m", "rerun target checks")
+            run.git(wt, "commit", "--allow-empty", "-m", "rerun checks")
+            for name in ("alone", "combined", "last"):
+                (wt / name).write_text(name)
+                run.git(wt, "add", name)
+                run.git(wt, "commit", "-m", name)
+            run.git(wt, "commit", "--allow-empty", "-m", "check again")
+            (self.owner / "alone").write_text("alone")
+            run.git(self.owner, "add", "alone")
+            run.git(self.owner, "commit", "-m", "alone")
+            (self.owner / "combined").write_text("combined")
+            return make_loop(root, wt)
+
+        with patch.object(step, "make_loop", more):
+            lp = self.interrupted_integration("rebase", "reference-transaction", pick=5)
+        pick = lp.wt / ".git/rebase-merge"
+        self.assertEqual(len((pick / "done").read_text().splitlines()), 5)
+        self.assertEqual((lp.wt / "last").read_text(), "last")
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+        self.assertEqual(run.git(lp.wt, "log", "--format=%s", "origin/main..HEAD").splitlines(),
+                         ["check again", "last", "rerun checks", "change", "work"])
+        self.assertEqual(run.git(lp.wt, "diff", "--name-only", "origin/main", "HEAD"), "last\nsecond.txt\nwork.txt")
+
+    def test_an_ignored_file_in_the_way_of_an_earlier_pick_survives(self):
+        make_loop = step.make_loop
+
+        def third(root, wt):
+            run.git(wt, "rm", "second.txt")
+            run.git(wt, "commit", "-m", "remove temporary file")
+            return make_loop(root, wt)
+
+        with patch.object(step, "make_loop", third):
+            lp = self.interrupted_integration("rebase", "reference-transaction", pick=3)
+        (lp.wt / ".git/info/exclude").write_text("second.txt\n")
+        local = lp.wt / "second.txt"
+        local.write_text("local work")
+        self.assertRaises(config.Error, deliver._finish_rewrite, lp, interrupted=True)
+        self.assertEqual(local.read_text(), "local work")
+        local.unlink()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+
     def test_recovery_can_stop_between_locks_and_at_either_ref_update_of_abort(self):
-        lp = self.interrupted_integration("rebase", "reference-transaction")
+        lp = self.interrupted_integration("rebase", "reference-transaction", pick=2)
         own = lp.wt / ".git"
         remove = gitcall.retention.remove_tmp_file
 

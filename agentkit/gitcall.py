@@ -2554,7 +2554,7 @@ def recorded_update(wt, branch, before, after, action):
             and git(wt, "rev-parse", "--verify", branch + "@{1}", check=False) == before)
 
 
-def _pick_files(wt, listing, head, tip, env):
+def _pick_files(wt, listing, refs, env):
     # Check raw bytes even where a clean filter or core.filemode could hide a change.
     seen = {wt: retention.fingerprint(wt)}
     for line in filter(None, listing.split("\0")):
@@ -2583,12 +2583,12 @@ def _pick_files(wt, listing, head, tip, env):
         raise ValueError(f"changed file at {path}")
     if _listing(wt, "ls-files", "--others", "--exclude-standard", "-z", env=env, check=True):
         raise ValueError("unexpected files in checkout")
-    # Ignored output must be out of the way of abort and the next checkout.
+    # Even an intermediate pick can overwrite an ignored file on the next rebase.
     extra = _listing(wt, "ls-files", "--others", "-z", env=env, check=True)
     if extra:
         paths = {Path(name) for name in extra.split("\0") if name}
         parents = {parent for path in paths for parent in path.parents}
-        for ref in (head, tip):
+        for ref in refs:
             restored = _listing(wt, "ls-tree", "-r", "--name-only", "-z", ref, check=True)
             for path in map(Path, filter(None, restored.split("\0"))):
                 if path in parents or path in paths or not paths.isdisjoint(path.parents):
@@ -2608,7 +2608,7 @@ def _idle_pick(wt):
                 raise ValueError(f"a git may still hold the index at {wt}")
 
 
-def _pick_index(wt, tmp, tree, tip, head, retry, locks, attached, seen):
+def _pick_index(wt, tmp, tree, base, refs, head, retry, locks, attached, seen):
     def entries(oid):
         return _listing(wt, "ls-tree", "-r", "-z", "--format=H %(objectmode) %(objectname) 0\t%(path)",
                         oid, check=True)
@@ -2622,7 +2622,7 @@ def _pick_index(wt, tmp, tree, tip, head, retry, locks, attached, seen):
     elif attached:
         raise ValueError("abort did not restore the reviewed index")
     elif not retry or actual != candidate:
-        if len(locks) != 2 or actual != entries(tip):
+        if len(locks) != 2 or actual != entries(base):
             raise ValueError("changed Git index")
         fresh = tmp / "index"
         env = {"GIT_INDEX_FILE": str(fresh)}
@@ -2630,8 +2630,74 @@ def _pick_index(wt, tmp, tree, tip, head, retry, locks, attached, seen):
         if not retention.safe(fresh) or not fresh.is_file() or _listing(wt, *staged, check=True, env=env) != candidate:
             raise ValueError("cannot build the pick index")
         seen[fresh] = retention.fingerprint(fresh)
-    seen.update(_pick_files(wt, candidate, head, tip, env))
+    seen.update(_pick_files(wt, candidate, refs, env))
     return fresh
+
+
+def _pick_tree(wt, pick, tip, head, action, attached):
+    # Rebase skips equivalent patches but keeps commits that started empty, even if marked equivalent.
+    marked = git(wt, "rev-list", "--reverse", "--topo-order", "--no-merges", "--cherry-mark",
+                 "--right-only", f"{tip}...{head}")
+    series = []
+    for line in marked.splitlines():
+        oid = line[1:]
+        if line.startswith("="):
+            tree, parent = git(wt, "rev-parse", oid + "^{tree}", oid + "^^{tree}").splitlines()
+            if tree != parent:
+                continue
+        series.append(oid)
+
+    # Git moves a pick to done before applying it.
+    done, todo = (_metadata_input(pick / name)[2].splitlines(keepends=True)
+                  for name in ("done", "git-rebase-todo"))
+    if (not done or len(done) + len(todo) != len(series)
+            or any(not re.fullmatch(rb"pick " + oid.encode() + rb"( [^\n]*)?\n", line)
+                   for oid, line in zip(series, done + todo))):
+        raise ValueError("unexpected rebase commands")
+    *prior, current = series[:len(done)]
+
+    history = git(wt, "log", "-g", "--format=%H%x00%gs%x00%P%x00%T", "--no-show-signature", "HEAD", "--")
+    entries = [line.split("\0") for line in history.split("\n") if line]
+    # A previous abort can have reattached HEAD before it cleared the operation.
+    offset = 0
+    if attached:
+        back = [head, f"rebase (abort): returning to {attached}"]
+        while offset < len(entries) and entries[offset][:2] == back:
+            offset += 1
+        if not offset:
+            raise ValueError("missing rebase abort")
+    pos = offset
+    while pos < len(entries) and entries[pos][1].startswith(f"{action} (pick):"):
+        pos += 1
+    if (len(entries) <= pos + 1 or entries[pos + 1][0] != head
+            or entries[pos][:2] != [tip, f"{action} (start): checkout {tip}"]):
+        raise ValueError("changed rebase start")
+
+    def apply(base, oid):
+        # A pick applies only the change from its original parent, even on a previously edited path.
+        return git(wt, "merge-tree", "--write-tree", f"--merge-base={oid}^", base, oid)
+
+    path = pick / "rewritten-list"
+    if bool(prior) != os.path.lexists(path):
+        raise ValueError("unexpected rewritten commits")
+    rewritten = _metadata_input(path)[2].splitlines(keepends=True) if prior else []
+    base = tip
+    refs = {tip, head, *series}
+    for oid, pair in zip(prior, rewritten, strict=True):
+        tree = apply(base, oid)
+        # A pick made redundant by a larger upstream change records the same HEAD without moving it.
+        if pair == f"{oid} {base}\n".encode() and tree == entries[pos][3]:
+            continue
+        pos -= 1
+        if pos < offset or entries[pos][2:] != [base, tree]:
+            raise ValueError("changed rewritten commit")
+        base = entries[pos][0]
+        if pair != f"{oid} {base}\n".encode():
+            raise ValueError("unexpected rewritten commits")
+        refs.add(base)
+    if pos != offset or check_integration() != (head if attached else base).encode():
+        raise ValueError("unexpected rewritten commits")
+    return base, apply(base, current), refs
 
 
 def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
@@ -2651,7 +2717,7 @@ def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
     # Abort deletes rebase-merge wholesale, including interrupted preparations.
     known = {"done", "git-rebase-todo", "git-rebase-todo.backup", "head-name", "onto", "orig-head",
              "author-script", "msgnum", "end", "interactive", "no-reschedule-failed-exec",
-             "drop_redundant_commits", receipt.name}
+             "drop_redundant_commits", "rewritten-list", receipt.name}
     if any(not name.startswith(action + ".") or not (pick / name).is_dir() for name in commands - known):
         raise ValueError("unexpected rebase files")
     inputs = [index, own / "logs/HEAD", own / "ORIG_HEAD", *(pick / name for name in commands & known)]
@@ -2660,16 +2726,7 @@ def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
         raise ValueError("unsafe rebase input")
     seen = {path: retention.fingerprint(path) for path in inputs}
     stack.enter_context(integration_checkout(wt, writing=True, stop=stop))
-    history = git(wt, "log", "-g", "--format=%H %gs", "--no-show-signature", "HEAD", "--")
-    back = re.escape(f"{head} rebase (abort): returning to {attached}\n")
-    start = re.escape(f"{tip} {action} (start): checkout {tip}\n{head} ")
-    if (integration.get().identity[1] != own or check_integration() != (head if attached else tip).encode()
-            or not re.match((f"(?:{back})+" if attached else "") + start, history)):
-        raise ValueError("changed rebase start")
-    first, *rest = git(wt, "rev-list", "--reverse", head, "--not", tip).splitlines()
-    done, todo = (_metadata_input(pick / name)[2] for name in ("done", "git-rebase-todo"))
-    if (not re.fullmatch(rb"pick " + first.encode() + rb"( [^\n]*)?\n", done)
-            or [line.split(b" ", 2)[:2] for line in todo.splitlines()] != [[b"pick", oid.encode()] for oid in rest]
+    if (integration.get().identity[1] != own
             or _metadata_input(own / "ORIG_HEAD")[2] != head.encode() + b"\n"
             or {"CHERRY_PICK_HEAD", "AUTO_MERGE"} & names
             or any(name.endswith(".lock") for name in names - {auto.name, lock.name})):
@@ -2682,7 +2739,7 @@ def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
             retention._lease(fd, fcntl.F_WRLCK)
             if retention._stat_fingerprint(os.fstat(fd)) != seen[path]:
                 raise ValueError(f"changed lock at {path}")
-        tree = git(wt, "merge-tree", "--write-tree", tip, first)
+        base, tree, refs = _pick_tree(wt, pick, tip, head, action, attached)
         if (not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", tree)
                 or (lock in locks and os.read(locks[lock], 1))
                 or (auto in locks and os.read(locks[auto], 66) != tree.encode() + b"\n")):
@@ -2699,7 +2756,7 @@ def _recover_pick(wt, own, stop, tip, head, action, attached, stack):
             raise ValueError("missing or changed Git locks")
 
         tmp = Path(held.enter_context(tempfile.TemporaryDirectory(dir=pick, prefix=action + ".")))
-        fresh = _pick_index(wt, tmp, tree, tip, head, retry, locks, attached, seen)
+        fresh = _pick_index(wt, tmp, tree, base, refs, head, retry, locks, attached, seen)
         _idle_pick(wt)
 
         def unchanged():
