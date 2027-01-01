@@ -172,6 +172,8 @@ class SameWorkAtEachValue(unittest.TestCase):
         sums = same_work.summed(teams, "executor_lines", [40, 50])
         self.assertEqual(same_work.done(sums, 2, 1000), (25, 5, 25, 0.1, {("acme", "x"): 50}))
         self.assertEqual(same_work.done(sums, 40, 1000)[2], 2)      # all at once, as one takes
+        half = at(260, 39, 12, 3120, 78)["executor_lines", 260]
+        self.assertEqual(same_work.done(half, 2, 1000)[0], 12.5)
         self.assertIsNone(same_work.done(same_work.summed(teams, "executor_lines", [60]), 1, 1000))
         self.assertEqual(same_work.counted([]), ([], 1))     # none ran: not tried, yet counted
 
@@ -192,7 +194,7 @@ class TablesAtEveryWidth(Sandbox):
         at = {("executor_lines", size): took(*figures) for size, *figures in (
             (150, 30, 20, 42, 20, (("acme", "x"), 5)), (200, 30, 20, 42, 20),
             (300, 30, 15, 63, 30, pro), (360, 19, 10, 9, 1), (2000, 1, 1, 1, 1))}
-        at["review_rounds", 3] = took(30, 20, 22, 10, pro)
+        at["review_rounds", 3] = took(30, 20, 700, 10, (pro[0], 18000))
         held = {**config.host_policy({}), settings_page.PAUSE: False}
         team = {**dict.fromkeys(("orchestrator", "executor", "reviewer")), "at": at}
         tables, bare = (settings_page._tables(self.cfg, held, kept) for kept in (([team], 2), None))
@@ -220,7 +222,9 @@ class TablesAtEveryWidth(Sandbox):
                     self.assertEqual([rows["executor_lines"][n].split()[-3:] for n in (0, 2, 5, 7)], [
                         ["not", "tried", "yet"], [*rows["executor_lines"][3].split()[-3:-2], "10.5", "h"],
                         ["21.0", "h", "2.77"], ["too", "few", "yet"]])
+                    self.assertEqual(rows["review_rounds"][2].split()[-3:], ["175.0", "h", "4153.85"])
                     if bar := rows["executor_lines"][5].count(fill):    # 21.0 h, 10 of them held up
+                        self.assertEqual(len(drawn["executor_lines"][0]), 1)
                         self.assertEqual(len("".join(re.findall(f"\x1b\\[32m({fill}+)", coloured))),
                                          round(10 * bar / 21))
                         self.assertEqual(max(row.count(fill) for row in rows["review_rounds"]), bar)

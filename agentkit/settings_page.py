@@ -89,7 +89,7 @@ def _figures(key, held, teams, mine, at_once, price):
             launches, held_up, hours, lost, used = got
             prices = [(points, price(*plan)) for plan, points in used.items()]
             got = (f"{round(launches)}", f"{round(100 * sums['merged'] / sums['launches'])}%",
-                   f"{round(held_up)}", own.fixed(hours, 1), lost, own.fixed(own.cost(prices, 1), 2)
+                   f"{round(held_up)}", hours, lost, own.fixed(own.cost(prices, 1), 2)
                    if prices and all(paid is not None for _, paid in prices) else "")
         table.append((*row, got or ("too few yet" if sums["launches"] else "not tried yet")))
     return "by your team" if ours else "by every team", table
@@ -101,20 +101,22 @@ def _table(key, tables, held, width, sign):
     whose, rows = tables[key]
     every = [row for _, rows in tables.values() for row in rows]
     got = [figures for *_, figures in every if type(figures) is tuple]
-    names = min(2 + max(terminal.cells(name) for _, name, _ in every), width // 2)
-    hours = max((len(figures[3]) for figures in got), default=0) + 2
+    hours = max((len(own.fixed(figures[3], 1)) for figures in got), default=0) + 2
     price = max(map(len, [sign, *(figures[5] for figures in got)]))
     # the last column holds hours and money, why there are none, or that none is counted yet
-    kept, last = [0, 1, 2], max(hours + 2 + price, 13, (whose == "") * (16 + price))
-    spare = lambda: width - 6 - names - sum(HEADS[n][1] + 2 for n in kept) - last
+    last = max(hours + 2 + price, 13)
+    widest = "1,000 finished lines by every team"
+    names = min(2 + max(terminal.cells(name) for _, name, _ in every), len(widest), width - 4 - last)
+    gap = 2 if names + last + 6 > width else 4
+    kept, last = [0, 1, 2], max(last, (whose == "") * (16 + price))
+    spare = lambda: width - 2 - gap - names - sum(HEADS[n][1] + 2 for n in kept) - last
     for going in (2, 0, 1):
         if spare() < 0:
             kept.remove(going)
-    widest = "1,000 finished lines by every team"
     first = len(widest) if len(widest) <= names + spare() else names
     room = names + spare() + last - first
     line = lambda name, numbers, text, end: (
-        "  ".join(("", name, *(numbers[n] for n in kept))) + "    " + text
+        "  ".join(("", name, *(numbers[n] for n in kept))) + " " * gap + text
         + " " * (room - terminal.cells(text) - terminal.cells(end)) + end).rstrip()
     blank, heads = zip(*((" " * wide, head.rjust(wide)) for head, wide, _ in HEADS))
     heading = [] if whose is None else [terminal.styled(line(
@@ -124,8 +126,8 @@ def _table(key, tables, held, width, sign):
                 "all of it done after" if whose else "not counted yet", room - 1 - price),
             terminal.wrap(widest, first), fillvalue=""))]
     # the bars only beside the first line whole, so none comes back as the names wrap
-    bar = room - hours - price - 7 if first == len(widest) and len(kept) == 3 else 0
-    longest = max((float(figures[3]) for *_, figures in rows if type(figures) is tuple), default=0)
+    bar = room - hours - price - 7 if len(heading) == 1 and len(kept) == 3 else 0
+    longest = max((figures[3] for *_, figures in rows if type(figures) is tuple), default=0)
     lines = []
     for value, name, figures in rows:
         mark = terminal.styled(("●○", "*.")[not terminal.utf8()][value != held[key]],
@@ -135,7 +137,8 @@ def _table(key, tables, held, width, sign):
             *numbers, took, lost, end = figures
             numbers = [terminal.styled(number.rjust(wide), kind) if kind else number.rjust(wide)
                        for number, (_, wide, kind) in zip(numbers, HEADS)]
-            length = round(bar * float(took) / longest) if bar >= 4 and longest else 0
+            length = round(bar * took / longest) if bar >= 4 and longest else 0
+            took = own.fixed(took, 1)
             fill, lost = ("━", "=")[not terminal.utf8()], round(length * lost)
             text = (terminal.styled(fill * (length - lost), "accent")
                     + terminal.styled(fill * lost, "amber")

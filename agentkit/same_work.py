@@ -120,7 +120,7 @@ def done(sums, at_once, lines):
     of them those not merged took, usage by plan; None where no line merged."""
     if not sums["lines"]:
         return None
-    each = lines / sums["lines"]
+    each = Fraction(lines) / sums["lines"]
     launches = each * sums["launches"]
     return (launches, each * (sums["launches"] - sums["merged"]),
             each * sums["hours"] / min(at_once, launches), sums["lost"] / (sums["hours"] or 1),

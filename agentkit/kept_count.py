@@ -119,17 +119,21 @@ def same_work():
 
 
 def _same_work(path):
+    def amount(n):
+        if not _finite(n):
+            raise ValueError
+        return int(n) if n == int(n) else Fraction(str(n))
+
     with suppress(KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raw = json.loads(path.read_bytes())
+        at_once = amount(raw["at_once"])
         teams = [{**{role: team[role] and dict(team[role]) for role in ledger.ROLES}, "at": {
-            (setting, value): Counter({tuple(key) if type(key) is list else key: took
+            (setting, value): Counter({tuple(key) if type(key) is list else key: amount(took)
                                        for key, took in sums})
             for setting, value, sums in team["at"]}} for team in raw["teams"]]
-        numbers = [number for team in teams for (_, value), sums in team["at"].items()
-                   for number in (value, *sums.values())]
-        if (raw["version"] == VERSION and all(map(_finite, (*numbers, raw["at_once"])))
-                and raw["at_once"] > 0):
-            return teams, raw["at_once"]
+        if raw["version"] == VERSION and at_once > 0 and all(
+                type(value) is int for team in teams for _, value in team["at"]):
+            return teams, at_once
 
 
 def _put(dest, body):
