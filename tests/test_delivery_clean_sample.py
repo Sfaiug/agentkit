@@ -145,9 +145,9 @@ class DeliveryCleanSample(unittest.TestCase):
                        '2/2) printf "PASS  b (2.0s)\\n" ;;')
         calls, spy = self.spy_boxed()
         with spy, self.watch_inv() as inv:
-            self.assert_no_sample([cmd])
+            self.assert_no_sample([cmd], expect_ok=False)
             inv.assert_not_called()
-        self.assertEqual(calls, {"1/2": 1, "2/2": 1})
+        self.assertEqual(calls, {"1/2": 2, "1/1": 1, "2/2": 1})
         link = _sharded('1/2) ln -sf /etc/hosts "$AK_FAILED"; printf " \\n" >"$AK_FLAKY"; '
                         'printf "PASS  a (1.0s)\\n" ;;\n2/2) printf "PASS  b (2.0s)\\n" ;;')
         samples = {}
@@ -179,7 +179,8 @@ class DeliveryCleanSample(unittest.TestCase):
             local, fake = _fake_boxed(lambda _b, s, _n: f"PASS  l_{s[0]} (1.0s)\n".encode())
             with (patch.object(gate, "_home_tests", return_value=False),
                   patch.object(helper, "start", return_value=(away, None)),
-                  patch.object(helper, "finish"), patch.object(helper, "failed", return_value=[]),
+                  patch.object(helper, "finish"),
+                  patch.object(helper, "reports", return_value=(b"",) * 4),
                   patch.object(helper, "piece", side_effect=lambda t, s, c: ["fake", s]),
                   patch.object(worker, "limited", side_effect=limited), fake, self.watch_inv() as inv):
                 self.assert_no_sample([SUITE])

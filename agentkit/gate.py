@@ -4498,6 +4498,8 @@ def _without_failed_reports(reports, failed):
     """Drop PASS timings contradicted by tests the same invocation named in AK_FAILED."""
     if not reports or not failed:
         return reports
+    if None in failed:    # A lost helper could have contradicted any label in this split.
+        return {}
     bad = list(dict.fromkeys(_norm_test_label(test) for test in failed))
     return {label: seconds for label, seconds in reports.items()
             if not (_in_tests(norm := _norm_test_label(label), bad)
@@ -4514,7 +4516,7 @@ def _output_pos(output):
 def _needs_newline(output, start):
     """Whether `output` grew past `start` without ending in a newline."""
     if start is None:
-        return False
+        return bool(getattr(output, "pending", b""))
     try:
         if hasattr(output, "getvalue"):
             end = output.tell()
@@ -4706,9 +4708,23 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     starts at, where it exited 0 naming those tests cleanly (`suite_times.selected_ran`) and none as
     failed, flaky or not there.
     """
-    def observed(share, code, killed):
+    def outcome(share, result, failed, stream, start=None):
+        """Only raw retains a zero exit contradicted by the runner's failure list."""
+        code, text, killed = result
         if raw is not None and (code != SUITE_BUSY or killed):
             raw.setdefault(share, []).append(None if killed else code)
+        if code != 0 or killed or failed == []:
+            return result
+        if failed is None:
+            return helper.LOST, text, False
+        note = f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(failed))}]\n"
+        if stream is not None:
+            prefix = "\n" if _needs_newline(stream, start) else ""
+            stream.write((prefix + note).encode("utf-8", "surrogateescape"))
+            stream.flush()
+        else:
+            text += ("\n" if text and not text.endswith("\n") else "") + note
+        return 1, text, False
 
     if commit:
         from . import prompts
@@ -4738,11 +4754,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             if timeout is not None:
                 timeout(why, pid)
 
-        code, text, killed = worker.boxed(
+        result = worker.boxed(
             ["bash", "-c", command], limit, cwd=str(cwd), activity=activity, output=output,
             env={**env, "AK_SHARD": share}, times=times, only=only, ran=ran, failed=failed,
             absent=gone, flaky=flaky, used=used, on_timeout=stopped, **prepare, **kwargs)
-        observed(shard, code, killed)
+        code, text, killed = outcome(shard, result, failed if only is None else [], output, start)
         both = only is not None and not killed and code == 0 and _selection_failures(
             only, ran, failed, gone, chosen=chosen is not None)
         if both:
@@ -4810,17 +4826,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                               cpu=measured.cpu if measured else None,
                               quiet=measured.quiet if measured else None, failed=failed,
                               flaky=flaky, used=used, **prepare, **kwargs)
-        observed("", result[0], result[2])
-        if failed and not result[2] and result[0] == 0:
-            note = f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(failed))}]\n"
-            if output is not None:
-                prefix = "\n" if _needs_newline(output, start) else ""
-                output.write((prefix + note).encode("utf-8", "surrogateescape"))
-                output.flush()
-            else:
-                prefix = "\n" if result[1] and not result[1].endswith("\n") else ""
-                result = (result[0], result[1] + prefix + note, result[2])
-            result = (1, result[1], False)
+        result = outcome("", result, failed, output, start)
         if failures is not None:
             failures[:] = failed
         confirmed["1/1"] = failed if result[0] > 0 else []
@@ -4950,18 +4956,19 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 with writing:
                     split_attempts.append(None if unclear else (shard, bool(only), set(tests)))
 
-            def note_helper(there, shard, code, killed, tests):
+            def reports_there(there, shard):
+                keys = ("failed", "flaky") if split_attempts is None else ("ran", "failed", "flaky", "absent")
+                return helper.report_names(there, shard, keys)
+
+            def note_helper(there, shard, code, killed, tests, reports):
                 if killed or code in helper.GONE or over():
                     note_attempt(shard, None, tests, True)
                     return
-                # The reports must agree with the failures used for retries, including
-                # a zero exit where the gate never asked for failures.
-                reports = helper.report_names(there, shard, ("ran", "failed", "flaky", "absent"))
+                if not reports:    # even a busy runner may have named tests
+                    reports.update(reports_there(there, shard))
                 if code != SUITE_BUSY or any(names != [] for names in reports.values()):
-                    unclear = (None in reports.values() or set(reports["failed"]) != set(tests)
-                               or _attempt_unclear(code, killed, tests)[1])
+                    unclear = None in reports.values() or _attempt_unclear(code, killed, tests)[1]
                     note_attempt(shard, None, tests, unclear)
-                return reports
 
             @contextmanager
             def reporting(piece, shard, there):
@@ -4984,7 +4991,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     yield callbacks
 
             def attempt(shard, only=None, first=False, there=None, turn=None, why=None,
-                        speculative=False):
+                        speculative=False, reports=None):
                 """The piece of `shard`, or with `only` just those of its tests, as one share,
                 on the helper's `there` or on this host's `turn` (one taken when None), here for
                 `why` where its place gave one; a `first` go stopped for silence goes again, and
@@ -5117,6 +5124,19 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 with writing:
                                     shards = parcels.setdefault((there.alias, there.key), {})
                                     shards[shard] = (None if shard in shards else ended, there.memory_mb)
+                        failed = tests
+                        if there and not killed and ran_to_end(code):
+                            reports.update(reports_there(there, shard))
+                            failed = reports["failed"]
+                            tests[:] = failed or []
+                        if not there or code not in (*helper.GONE, helper.FULL):
+                            code, _, killed = outcome(shard, (code, "", killed), failed, stream)
+                        if failures is not None:
+                            with writing:
+                                if failed is None or there and code in helper.GONE:
+                                    failures.append(None)
+                                else:
+                                    failures.extend(failed)
                         ended.update(exit=None if killed else code, repository_id=project,
                                      split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
@@ -5146,10 +5166,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             # Naming no test it had not ended, the suite is red whole
                             # (`land.red_part`): what its siblings end in changes nothing.
                             cancel.set()
-                    if not there or code not in (*helper.GONE, helper.FULL):
-                        observed(shard, code, killed)
-                    if there and code and ran_to_end(code) and not killed:
-                        tests[:] = helper.failed(there, shard) or []
                     bad_failed, unclear = _attempt_unclear(code, killed, tests, only, ran)
                     if split_attempts is not None and not there and (
                             killed or code != SUITE_BUSY or ran or tests or reported):
@@ -5361,7 +5377,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if not there:
                                 futures.append(pool.submit(place))
                             request = there and helper.piece_request(there)
-                            result = attempt(shard, first=True, there=request, turn=turn,
+                            reports = {}
+                            result = attempt(shard, first=True, there=request, turn=turn, reports=reports,
                                              why=full and "every place on the suite helper is taken")
                             code, _, killed, tests, _ = result
                             if there and code in (*helper.GONE, helper.FULL) and not killed:
@@ -5380,9 +5397,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             with pieces_left.cond:
                                 if (stale := trees.get(there.alias)) and stale.key == there.key:
                                     retired.append(trees.pop(there.alias))
-                        reports = None
                         if there and split_attempts is not None and back != helper.FULL:
-                            reports = note_helper(there, shard, code, killed, tests)
+                            note_helper(there, shard, code, killed, tests, reports)
                         if there and not back and flaky is not None:
                             reported = reports["flaky"] if reports else helper.failed(there, shard, "flaky")
                             if reported != []:    # unread, it may have named some
@@ -6322,7 +6338,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                                    and checked[2] == "chosen" else None)
                     first_attempt = False
                     clashed = [] if deciding is not None else None
-                    attempt_failed = [] if shard is None and not split(cmd) and not chosen else None
+                    attempt_failed = [] if handed is None and not chosen else None
                     # The summary loses raw filename bytes. Write it only after timing the log.
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest, append_summary=False,

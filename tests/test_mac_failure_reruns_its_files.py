@@ -19,7 +19,8 @@ import test_suite_helper as fixture
 from agentkit import gate, helper, worker
 
 # The helper hands back what the failed piece named, as failed or flaky, as mac.sh's `failed` does.
-FAKE_SSH = fixture.FAKE_SSH.replace("esac", 'failed) cat "$here/$8" 2>/dev/null ;;\nesac')
+FAKE_SSH = fixture.FAKE_SSH.replace(
+    "esac", 'failed) case "$8:$7" in failed:*-2-6|flaky:*) cat "$here/$8" 2>/dev/null ;; esac ;;\nesac')
 
 # The whole piece, or the tests AK_ONLY lists, failing with ACME_RED.
 SUITE = ('[ -n "$AK_ONLY" ] || { printf "piece %s\\n" "$AK_SHARD"; exit; }; '

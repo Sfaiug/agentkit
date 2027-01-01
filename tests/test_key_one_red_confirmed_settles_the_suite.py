@@ -107,7 +107,8 @@ class OneRedConfirmedSettlesTheSuite(unittest.TestCase):
     def test_the_verdict_quotes_the_confirmed_piece_where_no_line_starts_with_fail(self):
         with patch.dict(globals(), RUNNER=RUNNER.replace('FAIL $t', 'test $t ... broken'),
                         SSH=SSH.replace("    sys.exit(1)\n",
-                                        "    sys.exit(words[verb + 7] in ('1/4', '2/4'))\n")):
+                                        "    sys.exit(words[verb + 7] in ('1/4', '2/4'))\n")
+                        .replace("    print(chr(96 + k)", "    k > 2 or print(chr(96 + k)")):
             line, _ = self.land(NAMES[1:2], whole_red=True)
         self.assertEqual(self.pieces(line), [])
         self.assertTrue(line.verdict(1)['fix']['line'].endswith('test b.sh ... broken'))
