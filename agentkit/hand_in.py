@@ -682,9 +682,9 @@ def check_fixer_proofs(turn, records):
 
 
 def oversize(wt, base, tree, limit):
-    """The refusal and lines over `limit` for a first build, counted as the gate after
-    the turn counts the commit the loop makes of this workspace's `tree`
-    (`roundloop.first_review_ceiling`), so the builder learns it with its work in front of it."""
+    """The refusal and lines over `limit` for a turn before the first review, counted as the gate
+    after the turn counts the commit the loop makes of this workspace's `tree`
+    (`roundloop.first_review_ceiling`), so whoever added them learns it with the work in front of it."""
     from . import gitcall, transitions
     if limit == "no limit":
         return None, None
@@ -715,8 +715,7 @@ def check_workspace(channel, rows):
         scope = change_rules.files_scope(wt, base, checks.get("files", ()), head=head)
         rules = change_rules.rules_check(wt, base, head=head, env=index, at_ceiling=checks.get("at_ceiling"),
                                          reverts=checks.get("reverts"))
-        size, over = (oversize(wt, base, head, checks.get("lines", "no limit"))
-                      if turn.get("role") == "executor" else (None, None))
+        size, over = oversize(wt, base, head, checks.get("lines", "no limit"))
     if over is not None:
         turn["size_refusals"] = turn.get("size_refusals", 0) + 1
         turn["min_lines_over"] = min(turn.get("min_lines_over", over), over)

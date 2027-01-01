@@ -66,7 +66,7 @@ class DeliveryBuildBudget(unittest.TestCase):
         akconfig.write(home, ["opus", "astra"], settings={"executor_lines": 40})
         rig = Rig(home, "widgets", files={"widget": "old\n"})
         rig.git("push", "origin", "main:stable")
-        rig.commit({"widget": "theirs\n"})
+        rig.commit({"widget": "theirs\n", "theirs.txt": "row\n" * 60})     # theirs count for no turn
         red = {"write": {"part.txt": "row\n" * 5}, "commit": "its check still fails", "final": "## Summary\npart"}
         clash = {**fakeadapter.WORK, "write": {"widget": "mine\n", "retry.txt": "x\n"}}
         solved = {**fakeadapter.PASS, "write": {"widget": "both\n"}, "sh": "git add -A; GIT_EDITOR=true git rebase --continue"}
@@ -75,22 +75,22 @@ class DeliveryBuildBudget(unittest.TestCase):
         done = home.ak("run", str(task), "--no-merge", timeout=300)
         self.assertEqual(done.code, 0, done.out + done.err)
         said = [Path(turn["argv"][3]).read_text() for turn in fake.runs()]
+        self.assertEqual([[handed["code"] for handed in turn["hand_ins"]] for turn in fake.runs()], [[], [0], [0]])
         for text in said:
             self.assertIn(f"{SAID} 40 added lines", text)
         self.assertEqual([re.findall(r"branch's commits added ([0-9]+)[.] A change", text) for text in said],
                          [["0"], ["5"], ["7"]])     # the build, its red check's repair, the rebase's conflict
 
-    def test_fixer_done_refusal_unchanged_and_uncountable_repo_still_runs(self):
+    def test_done_refuses_each_turn_told_the_ceiling_and_uncountable_repo_still_runs(self):
         with Home() as home:
             rig = Rig(home, "widgets", files={"widget": "old\n"})
             (rig.path / "extra.txt").write_text("row\n" * 6)
-            checks = {"base": rig.head(), "lines": 5}
-            for sub in ("fix", "exec"):
-                (home.root / sub).mkdir()
-            fixer_ch = hand_in.start(home.root / "fix", rig.path, role="fixer", checks=checks)
-            exec_ch = hand_in.start(home.root / "exec", rig.path, role="executor", checks=checks)
-            self.assertEqual(home.ak("hand-in", "done", cwd=rig.path, env={hand_in.ENV: fixer_ch}).code, 0)
-            self.assertEqual(home.ak("hand-in", "done", cwd=rig.path, env={hand_in.ENV: exec_ch}).code, 2)
+            for role, limit, code in ("executor", 5, 2), ("fixer", 5, 2), ("fixer", 6, 0), ("fixer", "no limit", 0):
+                with self.subTest(role=role, limit=limit):
+                    channel = hand_in.start(Path(tempfile.mkdtemp(dir=home.root)), rig.path, role=role,
+                                            checks={"base": rig.head(), "lines": limit})
+                    done = home.ak("hand-in", "done", cwd=rig.path, env={hand_in.ENV: channel})
+                    self.assertEqual((done.code, "split it" in done.err), (code, bool(code)), done.err)
 
         tmp = tempfile.TemporaryDirectory(prefix="ak-build-budget-")
         self.addCleanup(tmp.cleanup)
