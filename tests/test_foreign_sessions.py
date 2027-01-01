@@ -147,6 +147,34 @@ class ForeignSessions(unittest.TestCase):
                 self.assertTrue(found[name]["exited"])
         self.assertNotIn("watcher", found)
 
+    def test_a_listing_reads_each_seats_pane_flags_with_its_name(self):
+        self.tmux("new-session", "-d", "-s", "live", LOOP)
+        self.tmux("set-option", "-g", "remain-on-exit", "on")
+        for name in ("gone", "split", "tabs"):
+            self.tmux("new-session", "-d", "-s", name, "true")
+        for name in ("live", "gone", "split", "tabs"):
+            self.tmux("set-option", "-t", f"={name}:", orch.MARK, "1")
+        deadline = time.monotonic() + 10
+        while orch.dead(None) != {"gone", "split", "tabs"} and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(orch.dead(None), {"gone", "split", "tabs"})
+        self.tmux("split-window", "-dt", "=split:", LOOP)
+        self.tmux("new-window", "-dt", "=tabs:", LOOP)
+        with patch.object(orch, "tmux_out", wraps=orch.tmux_out) as calls:
+            found = orch.server_sessions(None, False, False)
+        self.assertEqual({s["name"]: s["exited"] for s in found},
+                         {"live": False, "gone": True, "split": False, "tabs": False})
+        self.assertEqual([call.args[0] for call in calls.call_args_list], ["list-sessions"])
+
+    def test_a_missing_pane_loop_still_checks_the_server_for_exits(self):
+        for flags in ("", " ", " ?"):
+            listing = f"gone\t/acme\t100\t0\t1\t$9{flags}"
+            with self.subTest(flags=flags), patch.object(
+                    orch, "tmux_out", side_effect=[(0, listing), (0, "gone\t1")]) as calls:
+                seat, = orch.server_sessions("", True, True)
+                self.assertEqual((seat["id"], seat["exited"], seat["legacy"]), ("$9", True, True))
+                self.assertEqual(calls.call_args.args[0], "list-panes")
+
     def test_c2_a_seat_is_listed_with_its_path_byte_for_byte(self):
         paths = {}
         for name, mid in (("fix-api", "-"), ("fix-api-tab", "\t"), ("fix-api-newline", "\n"),
