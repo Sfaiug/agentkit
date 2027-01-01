@@ -505,6 +505,30 @@ class Pending(unittest.TestCase):
             self.assertEqual(discover("node --test", config={"runner": "custom"}), "npm test")
             self.assertIsNone(discover("echo no && exit 1"))
 
+    def test_inferred_npm_test_with_helpers_and_failing_todos(self):
+        if not (shutil.which("node") and shutil.which("npm")):
+            return
+        (self.repo / "package.json").write_text(json.dumps({"scripts": {
+            "pretest": "touch before", "test": "node --test", "posttest": "touch after"}}))
+        tests = self.repo / "test"
+        tests.mkdir()
+        (tests / "helper.js").write_text("exports.fee = 1;")
+        fee = tests / "fee.js"
+        good = "test('one', () => {}); test('two', () => {});"
+        todo = "test('planned', {todo: 'later'}, () => { throw Error('pending') });"
+        failure = "test('broken', () => { throw Error('broken') });"
+        self.git("add", "package.json")
+        self.commit("---\nusers: none\nhealth: none\n---\n")
+        command = gitcall.declared_suite(self.repo)
+        for body, passes in ((good + todo, True), (todo, False), (good + failure, False)):
+            with self.subTest(body=body):
+                fee.write_text("const test = require('node:test'); require('./helper');" + body)
+                result = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, timeout=60,
+                                        env={**os.environ, "npm_config_offline": "true"})
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+        self.assertTrue((self.repo / "before").exists())
+        self.assertTrue((self.repo / "after").exists())
+
     def test_node_reporter_requires_a_completed_passing_test(self):
         if not shutil.which("node"):
             return

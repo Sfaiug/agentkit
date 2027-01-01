@@ -23,8 +23,8 @@ export default async function* (source) {
     const stack = [root];
     function accept({type, data: d}) {
         if (typeof type !== 'string' || !type.startsWith('test:') || !d || typeof d !== 'object') return false;
-        if (type === 'test:fail') return false;
-        if (type === 'test:complete') return d.details?.passed !== false;
+        const validTodo = d.todo === true || typeof d.todo === 'string';
+        if (type === 'test:complete') return validTodo || d.details?.passed !== false;
         if (type === 'test:summary') return d.success === true;
         const current = stack.at(-1);
         if (type === 'test:start') {
@@ -33,14 +33,17 @@ export default async function* (source) {
         } else if (type === 'test:plan') {
             if (current.planned || d.nesting !== stack.length - 1 || d.count !== current.count) return false;
             current.planned = true;
-        } else if (type === 'test:pass') {
+        } else if (type === 'test:pass' || type === 'test:fail') {
             stack.pop();
             const parent = stack.at(-1);
-            if (!parent || d.nesting !== stack.length - 1 || d.testNumber !== parent.count + 1 ||
+            if (!parent || d.nesting !== stack.length - 1 ||
                 d.name !== current.name || d.file !== current.file || (current.count && !current.planned) ||
-                !Number.isFinite(d.details?.duration_ms) || d.details.duration_ms < 0 || d.details.error) return false;
+                !Number.isFinite(d.details?.duration_ms) || d.details.duration_ms < 0) return false;
+            // File results use the file index. Only the plan counts all results, including failed TODOs.
             parent.count++;
-            if (d.skip === undefined && d.todo === undefined) {
+            if (d.todo !== undefined) return validTodo;
+            if (type === 'test:fail' || d.details.error) return false;
+            if (d.skip === undefined) {
                 parent.passed ||= current.passed || (!current.planned && d.file && d.name &&
                     resolve(d.name) !== resolve(d.file) && [undefined, 'test'].includes(d.details.type));
             }
