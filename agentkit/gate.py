@@ -27,7 +27,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from . import (alike_tests, behind, check_activity, config, cores, delivery_latency, gitcall,
-               handback, helper, history, host, launch_memory, look, machines, orch, stuck)
+               handback, helper, history, host, idle_cpu, launch_memory, look, machines, orch, stuck)
 from . import machine_setup, memory_comparison, pair_clock, suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission, versions
@@ -1823,10 +1823,11 @@ def _heavy_held(since=math.inf):
         return list(_held_prices(_heavy_max_existing() + 1, since=since).values())
 
 
-def _held_prices(count, vouched=False, since=math.inf, owned=()):
+def _held_prices(count, vouched=False, since=math.inf, owned=(), settled=False):
     """{index: what one piece of its holder costs (`_held_cost`)} for each of the first `count`
     turns held by others, read inside `_place_costs`; `vouched`, None for one no holder vouches for
-    (`_vouch`).
+    (`_vouch`) or that cannot be read; `settled`, also for one not surely granted, and its last
+    piece started, a poll before `since`, its memory measured or not.
 
     Slot files persist after their suites finish; only a lock still held counts.
     Probe existing files without creating any, so status never grows the pool.  One is open at a
@@ -1844,10 +1845,15 @@ def _held_prices(count, vouched=False, since=math.inf, owned=()):
                 try:
                     fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    held[index] = (None if vouched and not _vouched(slot) else
-                                   _held_cost(slot, since))
-        except OSError:
+                    at = _stamp(slot) if settled else 0
+                    held[index] = (None if vouched and not _vouched(slot)
+                                   or settled and (at is None or at / 1e9 >= since - GATE_POLL)
+                                   else _held_cost(slot, since))
+        except FileNotFoundError:
             pass
+        except OSError:
+            if vouched:
+                held[index] = None
     return held
 
 
@@ -2651,6 +2657,33 @@ def places(piece_cpus, piece_mem_mb):
     since = time.time()
     readings, others = _room_readings(), _heavy_held(since)
     return _more(readings, len(others), piece_cpus, piece_mem_mb, True, others) or 0
+
+
+def idle_piece_fits(cpus, mem_mb, starting, group):
+    """Whether CPU measured idle takes one more piece in the idle cgroup `group`, beside the
+    `starting` ones no sample may show yet, where `places` finds none: a settled turn reserves
+    cores it may not use, and what runs in `group` gives way once it does. Memory still counts
+    every reservation. Anything unread, and any held turn not surely settled, answers no."""
+    room = host.runnable_cpu_room() if group is not None else None
+    if room is None or _fits(room, cpus) <= starting:
+        return False    # before the sample, which sleeps
+    since = time.time()
+    if (measured := idle_cpu.measure(orch.run_slice_cgroup(), group)) is None:
+        return False
+    readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
+    with _place_costs():
+        others = list(_held_prices(_heavy_max_existing() + 1, vouched=True, since=since,
+                                   settled=True).values())
+    if not others or None in others or _starting_mb(others):
+        return False
+    memory = free, whole, _, ceilings = _shared_memory(readings, True, others)
+    own = host._slice_memory(group)
+    rooms = free, whole, *(left for _, left, _ in ceilings), *(own[:1] if own else ())
+    if not all(map(run_record.finite_number, rooms)):
+        return False
+    # No whole for the CPU: the sample holds every cap around `group`, less its live use.
+    return _more_at(readings, len(others), True, others, min(room, measured[0]), None, memory, 0,
+                    cpus, mem_mb) > starting
 
 
 def fits_whole(command, cwd):

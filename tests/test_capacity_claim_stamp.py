@@ -14,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_capacity_shared_reserve as fixture
 from test_capacity_reserve_before_slots import descriptors
-from agentkit import config, gate, host, record
+from agentkit import config, gate, host, idle_cpu, record
 
 
 class ClaimStamp(unittest.TestCase):
@@ -169,6 +169,66 @@ class ClaimStamp(unittest.TestCase):
             hold.suite(fixture.COST)
             check({0: price, 1: price})
         check({})
+
+    def test_an_idle_group_passes_only_settled_turns_it_can_price(self):
+        group = self.root / "chosen"
+        group.mkdir()
+        plenty = {"cpus": 4, "procs_running": 2, "free": 4000}
+
+        def fits(want, spare=(2, 1), starting=0, cost=fixture.COST, where=group, sampled=True, broken=None, **host_has):
+            self.sample(**{**plenty, **host_has})
+            child = os.fork()    # closing a probe here would drop our own record lock
+            if not child:
+                try:
+                    with patch.object(idle_cpu, "measure", return_value=spare) as measure, broken or nullcontext():
+                        got = gate.idle_piece_fits(*cost, starting, where)
+                    os._exit(int((got, measure.called) != (want, sampled)))
+                finally:
+                    os._exit(2)
+            self.assertEqual(os.waitpid(child, 0), (child, 0))
+
+        fits(False)    # no turn is held, so none is what refused
+        self.sample(free=2050)    # two turns
+        with self.request() as hold:
+            first, second = hold.slots
+            fits(False)    # just granted
+            self.stamp(hold)
+            fits(True)
+            fits(True, starting=1)
+            fits(False, starting=2, sampled=False)
+            fits(False, procs_running=4, sampled=False)
+            fits(False, procs_running=None, sampled=False)
+            fits(False, where=None, sampled=False)
+            fits(False, spare=None)
+            fits(False, spare=(0.5, 3))
+            fits(False, free=400)
+            fits(False, free=None)
+            fits(False, total=None)
+            fits(False, total=1400)    # both turns' memory counts at rest
+            fits(False, slice_memory_high_mb=4000)    # its use unread
+            fits(False, slice_memory_high_mb=1400, slice_memory_used_mb=0)
+            (group / "memory.max").write_text(str(1000 << 20))
+            fits(False)
+            (group / "memory.max").unlink()
+            fits(False, broken=patch.object(gate, "_stamp", return_value=None))
+            fits(False, broken=patch.object(gate.json, "load", side_effect=OSError(errno.EIO, "read")))
+            opened = Path.open
+            def unread(path, *args, **kw):
+                if path.name == Path(second.name).name:
+                    raise OSError(errno.EIO, "open")
+                return opened(path, *args, **kw)
+            fits(False, broken=patch.object(Path, "open", unread))
+            for ahead in (0, 3600):    # a stamp from a clock since set back says nothing either
+                os.utime(second.fileno(), (gate.time.time() + ahead,) * 2)
+                fits(False)
+            with gate._place_costs():
+                gate._say_cost(second, (1, gate._Estimate(500)), start=True)
+            fits(False)    # new, though nobody measured its memory
+            self.stamp(hold)
+            fits(True)
+            with patch.object(os, "ftruncate", side_effect=OSError(errno.ENOSPC, "full")):
+                hold.suite((1, 600))
+            fits(False)    # the older price stands under its old stamp
 
     def test_a_price_said_starts_no_piece(self):
         self.sample(free=1550)
