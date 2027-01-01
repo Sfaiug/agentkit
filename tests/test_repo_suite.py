@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
 from agentkit import config, gate as check_gate, gc, gitcall, handback, host, roundloop, run, worker
-from agentkit import suite_entry, verification_history
+from agentkit import suite_entry, verification, verification_history, verification_service
 
 SUITE = 'test -f AGENTS.md && printf "piece %s\\n" "${AK_SHARD:-all}"'
 CASE = """import unittest
@@ -135,6 +135,29 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
             self.assertIsNone(check_gate.suite_env().get("PYTEST_ADDOPTS"))
             with gitcall.run_env():
                 self.assertIsNone(check_gate.suite_env().get("PYTEST_ADDOPTS"))
+
+    def test_a_background_check_gets_only_its_own_projects_pytest_options(self):
+        command = 'test "$PYTEST_ADDOPTS" = "$OWN"'
+        self.commit(f"---\ntests: {command}\n---\n")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
+        check_gate.checked_green(self.repo, {command: (4, 4)})
+        verification.publish({self.repo: {}})
+        (config.ENV / "other.env").write_text("PYTEST_ADDOPTS=-k smoke\n")
+        ledger = config.STATE / "verification-ledger.json"
+        for own in ("", "--strict-markers"):
+            if own:
+                (config.ENV / "acme.env").write_text(f"PYTEST_ADDOPTS={own}\n")
+            for launcher, inherited in (("other", "-k smoke"), ("acme", own)):
+                with self.subTest(own=own, launcher=launcher), patch.dict(os.environ, OWN=own), \
+                        patch.object(check_gate, "_spare_hold"), \
+                        patch.object(verification_service, "_allowed", return_value=True):
+                    run.load_repo_env(self.root / launcher)
+                    self.assertEqual(check_gate.suite_env().get("PYTEST_ADDOPTS", ""), inherited)
+                    ledger.unlink(missing_ok=True)
+                    verification_service.poll([self.repo])
+                    attempts = json.loads(ledger.read_text())["attempts"]
+                    self.assertEqual(attempts[str(self.repo)]["report"]["outcome"], "pass")
 
     def test_one_tracked_shell_suite_runs_at_landing(self):
         self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
@@ -327,10 +350,10 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         (self.repo / "root_helper.py").touch()
         (self.repo / "src/src_helper.py").touch()
 
-        def suite(path, status=0, reports="pass"):
+        def suite(path, status=0, reports="pass", **given):
             return subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, env={
                 **os.environ, "PATH": f"{env}/bin:{os.environ['PATH']}", "PYTHONPATH": path,
-                "PYTEST_ADDOPTS": "-k smoke", "STATUS": str(status), "REPORTS": reports})
+                "PYTEST_ADDOPTS": "-k smoke", "STATUS": str(status), "REPORTS": reports, **given})
 
         def code(*args, **kwargs):
             return suite(*args, **kwargs).returncode
@@ -347,7 +370,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         runner.write_text("""import os, sys, types
 def main(args=None, plugins=()):
     import root_helper, src_helper
-    assert not os.getenv("PYTEST_ADDOPTS")
+    assert os.getenv("PYTEST_ADDOPTS") == os.getenv("KEPT")
     assert sys.argv == ['pytest', '-p', 'no:cacheprovider']
     plugin, = plugins
     monitors = []
@@ -375,6 +398,11 @@ def main(args=None, plugins=()):
         for path in ("src", ".:src"):
             for status in (0, 1, 5):
                 self.assertEqual(code(path, status), status)
+        own = "--strict-markers"
+        marker = {gitcall.PROJECT_ADDOPTS: gitcall.addopts_digest({"PYTEST_ADDOPTS": own})}
+        self.assertEqual(code("src", PYTEST_ADDOPTS=own, KEPT=own, **marker), 0)
+        for host in ("-k smoke", "--ignore=tests", f"{own} -k smoke"):
+            self.assertEqual(code("src", PYTEST_ADDOPTS=host, **marker), 0)
         for says, runs in (
                 (b"no passing test calls", ("", "pass:collect", "pass:setup skip pass:teardown", "xfail", "xpass")),
                 (b"reported a failure", ("pass fail", "fail pass sessionfinish:0", "pass fail:setup", "pass fail:teardown",

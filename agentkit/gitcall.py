@@ -496,6 +496,14 @@ def addopts_digest(env):
         return hashlib.sha256(os.fsencode(env["PYTEST_ADDOPTS"])).hexdigest()
 
 
+def set_addopts(env, project):
+    """Replace the pytest options in `env` with those of the env file `project`, marked as its own."""
+    for key in ("PYTEST_ADDOPTS", PROJECT_ADDOPTS):
+        env.pop(key, None)
+    if digest := addopts_digest(project):
+        env.update({"PYTEST_ADDOPTS": project["PYTEST_ADDOPTS"], PROJECT_ADDOPTS: digest})
+
+
 @contextmanager
 def run_env(checkout=CHECKOUT_ENV):
     # Each run or landing pass owns its process. Let git discover each checkout from
