@@ -57,12 +57,15 @@ class CurrentSessionBatch(Sandbox):
         draft = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"], "given": []}
         records = {
             "fallbacks": {**draft, "continue_with": {"workers": ["gemini"], "orchestrator": ["astra"]}},
-            # named, not shown: one marked too, one gone from config.toml, a pool on a record
-            "same": {**draft, "continue_with": {"workers": ["opus", "retired"]},
-                     "role_choices": {"orchestrator": {"opus": ["xhigh"], "astra": ["high"]}}},
+            # named, not shown: one marked too, one gone from config.toml
+            "same": {**draft, "continue_with": {"workers": ["opus", "retired"]}},
+            "pool": {**draft, "role_choices": {"orchestrator": {"opus": ["xhigh"], "astra": ["high"]}}},
+            "moved": {**draft, "orchestrator": "astra", "back_to": "opus"},
+            "behind": {**draft, "workers": ["opus", "gemini"], "reviewers": []},
             "damaged": {**draft, "efforts": 7}}
-        self.assertEqual(current_roles.own_marks(self.cfg, records, draft),
-                         {"executor": ["fallbacks"], "orchestrator": ["fallbacks"]})
+        self.assertEqual(current_roles.own_marks(self.cfg, records, draft, ["reviewer"]), {
+            ("orchestrator", "executor"): ["fallbacks"], ("orchestrator",): ["pool", "moved"],
+            ("executor",): ["behind"], (): ["damaged"]})
 
     def test_only_running_fable_includes_a_fallback(self):
         original = {"orchestrator": "astra", "workers": ["opus"]}

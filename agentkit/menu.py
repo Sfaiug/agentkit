@@ -8860,8 +8860,8 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
         proposed, refused = current_roles.batch(cfg, checked_records, checked_records, original, draft, included)
         sheet.kept = {(m, n): e for n, role in enumerate(config.ROLE_EFFORTS) if n
                       for m, e in current_roles.kept(cfg, checked_records, proposed, role).items()}
-        sheet.rest = {} if proposed else dict.fromkeys(current_roles.unticked(
-            cfg, checked_records, original, draft, included), ()) or current_roles.own_marks(cfg, checked_records, draft)
+        rest = () if proposed else current_roles.unticked(cfg, checked_records, original, draft, included)
+        sheet.rest = rest, {} if proposed else current_roles.own_marks(cfg, checked_records, draft, rest)
         if not proposed:
             question, work, restarted = None, {}, frozenset()
             return None
@@ -8955,7 +8955,7 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
                 said["no session to apply them to"] = []
                 return None
             moving = [m for m in work.values() if not isinstance(m, str)]
-            what = apply_panel.change(moving, labels, sheet.rest)
+            what = apply_panel.change(moving, labels, *sheet.rest)
             panel, hits, targets = apply_panel.render(
                 cfg, included, seats, selection.checked, len(moving), expanded=opened,
                 labels=labels, what=what, at=None if terminal.away() else here)
@@ -8977,7 +8977,7 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
                 # Cut and escaped only as drawn: the live recheck compares `asked` as it is.  One
                 # line of names at most, as every line here is taken from the models above.
                 names, what = asked[1]
-                lead = first_names(names, lambda lead: terminal.cells(lead) <= width)
+                lead = apply_panel.first_names(names, lambda lead: terminal.cells(lead) <= width)
                 meaning = session_rosters._display(terminal.plain(f"{lead} {what}"))
                 status.extend(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))
             under, confirmed = [*status, *note_lines(note)], True
@@ -9044,15 +9044,6 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
     return said
 
 
-def first_names(names, fits):
-    """Every one of `names` where that `fits`, else the first ones, at least one, and how many more."""
-    for count in range(len(names), 0, -1):
-        lead = ", ".join(names[:count]) + (f" and {len(names) - count} more"
-                                           if count < len(names) else "")
-        if count == 1 or fits(lead):
-            return lead
-
-
 def said_once(told, held, room):
     """`told`, then what `a` said (apply_defaults), `held`, in the `room` lines the rows leave a
     note (note_lines) and no more, at this draw's width: each reason once, led by the seats it
@@ -9066,7 +9057,7 @@ def said_once(told, held, room):
     width = terminal.layout_width() - 2       # a note's line (note_lines)
 
     def led(why, names, lines=None):
-        lead = first_names(names, lambda lead: terminal.cells(lead) < width and (     # and its colon
+        lead = apply_panel.first_names(names, lambda lead: terminal.cells(lead) < width and (     # and its colon
             lines is None or len(terminal.wrap(f"{lead}: {why}", width)) <= lines))
         return f"{lead}: {why}" if lead else why
 

@@ -106,9 +106,12 @@ class ApplySaysWhatItWillChange(Sessions):
     def test_a_session_s_own_marks_are_said_not_called_up_to_date(self):
         same = {"workers": ["fable"], "reviewers": ["astra"]}       # as the settings have them
         self.up({"acme-a": seat(**same, role_choices={"executor": {"fable": ["high", "xhigh"]}}),
-                 "acme-b": seat(workers=["fable"], reviewers=["astra", "opus"]), "acme-c": seat(**same)})
+                 "acme-b": seat(workers=["fable"], reviewers=["astra", "opus"]), "acme-c": seat(**same),
+                 "acme-d": seat(workers=["fable"], reviewers=[])})
         self.asked()
-        self.says("Up to date except builds and reviews marked in 2 sessions")
+        self.says("Up to date except reviews; builds marked in acme-a")     # reviews would change
+        self.click("■ acme-d", "acme-d")
+        self.says("Up to date except builds marked in acme-a; reviews marked in acme-b")
         self.click("■ acme-a", "acme-a")
         self.says("Up to date except reviews marked in acme-b")
         self.click("■ acme-b", "acme-b")

@@ -167,10 +167,14 @@ def noted(cfg, before, after):
 
 def roles_shown(cfg, record=None):
     """What `record`, or new seats' settings, show of each role, in no order: a mark taken off and put back
-    goes last.  A model continued with is still named once marked or taken out, but shown as that no more."""
+    goes last.  A model continued with is still named once marked or taken out, but shown as that no more;
+    one a seat runs away from its main (`back_to`) is shown as continued with (orch.role_texts)."""
+    record = cfg["defaults"] if record is None else record
     offered, shown = set(config.offered(cfg)), {}
     for role in config.ROLE_EFFORTS:
-        pairs, names = _shown(cfg, cfg["defaults"] if record is None else record, role)
+        pairs, names = _shown(cfg, record, role)
+        if role == "orchestrator" and record.get("back_to"):
+            names = [*names, record["orchestrator"]]
         shown[role] = {*pairs, *offered.intersection(names).difference(name for name, _ in pairs)}
     return shown
 
@@ -268,14 +272,21 @@ def unticked(cfg, records, original, draft, selected):
             and batch(cfg, records, records, original, draft, {role})[0]]
 
 
-def own_marks(cfg, records, draft):
-    """{role: names} of the `records`, up to date with `draft`, that show marks of their own there, which stay."""
+def own_marks(cfg, records, draft, rest):
+    """{roles: names} of the `records`, by the roles in which they show marks `draft` does not, which stay:
+    none of the `rest`, said to change already.  Under () those whose record cannot be read."""
     own, given = {}, roles_shown(cfg, draft)
     for name, one in config.session_selections(cfg, records).items():
-        for role, marks in roles_shown(cfg, one).items() if one else ():
-            # the orchestrator it runs is no mark: outside the pool it would change
-            if any(role != "orchestrator" or isinstance(mark, str) for mark in marks - given[role]):
-                own.setdefault(role, []).append(name)
+        roles = ()
+        if session_rosters._group_key(cfg, one)[0] == "model":
+            shown = roles_shown(cfg, one)
+            # its main orchestrator is no mark of its own: outside the pool it would change
+            shown["orchestrator"].discard(
+                _running_orchestrator(cfg, one, "back_to" if one.get("back_to") else "orchestrator"))
+            roles = tuple(role for role in shown if role not in rest and shown[role] - given[role])
+            if not roles:
+                continue
+        own.setdefault(roles, []).append(name)
     return own
 
 
