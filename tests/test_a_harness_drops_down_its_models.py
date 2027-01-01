@@ -157,7 +157,7 @@ config.catalog = late
         at = lambda name, lines: next(row for row, line in enumerate(lines, 1) if name in line)
         # at 40 columns the key line of the list, opened by a click, takes the spare line itself
         for rows, cols, page, listed in ((15, 100, Screen.frame, shown), (12, 100, models_page, plain),
-                                         (16, 40, models_page, plain)):
+                                         (16, 40, models_page, plain), (16, 40, Screen.frame, shown)):
             screen = Screen(self, child=child, session=None, rows=rows, cols=cols, text=text)
             row = at("■ Sonnet", screen.click(4, at("Claude Code", page(screen)), listed))
             lines = screen.click(8, row, lambda lines: "is the only orch" in " ".join(lines))
@@ -165,6 +165,16 @@ config.catalog = late
                              (["□ Opus 5.5", "■ Sonnet 5.5"], (0, 3)), lines)
             self.assertIn("■ Sonnet", lines[row - 1])
             self.assertLess(len(lines), rows)       # as many would scroll it from under the pointer
+        # the one model left below shows itself, and stays there for the pointer and its click
+        screen = Screen(self, child=child, session=None, rows=12, cols=100,
+                        text=TWO.replace("claude-opus-5-5", "claude-sonnet-5-5"))
+        row = at("■ Sonnet", screen.click(4, at("Claude Code", models_page(screen)), plain))
+        screen.click(8, row, lambda lines: "is the only orch" in " ".join(lines))
+        for spot, lit in ((8, "›"), (90, " ")):     # on it, then off every row
+            lines = screen.press(f"\x1b[<35;{spot};{row + 1 if spot == 8 else row + 2}M".encode(),
+                                 lambda lines: lines[row][:1] == lit)
+            self.assertIn("□ Haiku 5", lines[row])
+        screen.click(8, row + 1, lambda lines: "■ Haiku 5" in str(lines))
 
     def test_a_press_is_answered_off_the_list_as_drawn_whatever_is_listed_since(self):
         cfg = tomllib.loads(TWO)

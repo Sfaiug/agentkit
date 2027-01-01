@@ -5786,7 +5786,8 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
     page_said where the page has room for both, as it has for a list's row, else moves the least
     that makes it so, never past the last page; where page_said covers the page, the pointer
-    lighting a row on it, or leaving rows, never turns it."""
+    lighting a row on it, or leaving rows, never turns it, a line of the row lit that the spare
+    line makes room for, over the count or with none to come there, being on it too."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
     room = max(2, room - 1) if short and room > 1 else max(1, room)
@@ -5794,12 +5795,14 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
     drawn = [line for line in places if here in rows_on(places, line)] or [0]
+    spare = (room + short <= page_room(under, keys, over, lead) and here in rows_on(places, top + room)
+             and (short or room not in page_said(body, places, top, room + 1)))
     if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
-                 and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn)
+                 and 0 <= (at := ptr.row - 3 - len(over)) < room + spare and top + at in drawn)
             and page_said(body, places, top, room)):
-        return top, room
+        return top, room + spare
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
         want = keyed if isinstance(keyed, (tuple, list)) else (keyed,)
@@ -5979,8 +5982,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
     first = 3 + len(over)     # the screen row of the page's first
-    # a count under the lit row, its key line on the spare line: the blank one between goes
-    packed = len(shown) > room and page_room([*shown, *below], keys, over, lead) < -1
+    # a line more than page_room's, its key line on the spare line: the blank one between goes
+    packed = len(shown) > 1 and page_room([*shown, *below], keys, over, lead) < -1
     after = first + len(shown) - packed       # and of the first line of `under`
     if began is not None and clock is None:
         clock = motion.Clock()
