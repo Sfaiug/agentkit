@@ -546,6 +546,17 @@ class RoundOnHelper(unittest.TestCase):
             with self.subTest(rows=rows):
                 keep(f"other-{index}", rows)
                 self.assertEqual(offered(f"other-{index}"), both)
+        # A helper named as this host is: its one command's local rows read as its own, but for a split_id.
+        with patch.object(history.socket, "gethostname", return_value="acme-mac"):
+            for index, line in enumerate((cmds[:1], cmds)):
+                with self.subTest(line=line):
+                    run, listed = f"alike-{index}", ("\n".join(line), 1, "acme-mac")
+                    keep(run, [listed, *((cmd, 0) for cmd in line)])
+                    self.assertEqual(offered(run, line), ["acme-mini"])
+                    keep(run, [(cmd, 0, None, "moved") for cmd in line])
+                    self.assertEqual(offered(run, line), ["acme-mini"])
+                    keep(run, [(listed[0], 0, "acme-mac")])
+                    self.assertEqual(offered(run, line), both)
         there = "place='acme-mac'"
         for index, (change, where) in enumerate((
                 ("finished_at=NULL", there), ("finished_at=finished_at+9", there),    # overlaps

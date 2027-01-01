@@ -1212,15 +1212,20 @@ def red_only_there(checked, cmds, place):
     once and in order, each check begun once the one before it ended; None for anything else, a
     command that took a re-run here and a record lacking any of this included."""
     run_dir, round_no, kind, *_ = checked
+    host = socket.gethostname()
+    # One command on a helper named as this host is: only a split_id tells its row from a local one.
+    alike = place == host and len(cmds) == 1
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
-            # The last go by place alone: an incomplete record of a newer one hides the older.
+            # Elsewhere the last go counts without one: an incomplete newer record hides the older.
             rows = db.execute(
                 "SELECT started_at, finished_at, split_id, exit, command, place, tree, narrow "
                 "FROM checks INDEXED BY checks_run_id WHERE run_id=?1 AND round=?2 AND kind=?3 "
                 "AND rowid>=(SELECT MAX(rowid) FROM checks INDEXED BY checks_run_id WHERE run_id=?1 "
-                "AND round=?2 AND kind=?3 AND command=?4 AND place=?5) ORDER BY rowid LIMIT ?6",
-                (Path(run_dir).name, round_no, kind, "\n".join(cmds), place, len(cmds) + 1)).fetchall()
+                "AND round=?2 AND kind=?3 AND command=?4 AND place=?5 "
+                "AND (split_id IS NOT NULL OR NOT ?7)) ORDER BY rowid LIMIT ?6",
+                (Path(run_dir).name, round_no, kind, "\n".join(cmds), place, len(cmds) + 1,
+                 alike)).fetchall()
         if not rows:
             return None
         times = [at for row in rows for at in row[:2]]
@@ -1228,7 +1233,7 @@ def red_only_there(checked, cmds, place):
         if (code and tree and narrow == 0 and re.fullmatch(r"[^:\s/]+:1/1", split or "")
                 and all(map(math.isfinite, times)) and times == sorted(times)
                 and [row[2:] for row in rows[1:]] == [
-                    (None, 0, cmd, socket.gethostname(), tree, 0) for cmd in cmds]):
+                    (None, 0, cmd, host, tree, 0) for cmd in cmds]):
             return code
     except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
         pass
