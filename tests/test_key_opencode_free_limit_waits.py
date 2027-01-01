@@ -24,7 +24,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import _FILES, REAL_TMUX, Home, boxable
 from fixtures.akseat import FIXTURES, Seat
 
 TOKEN, SESSION = "c" * 32, "ses_0fa1c2d3e4ffAcmeFreeLimit"
@@ -43,7 +43,7 @@ MESSAGES = """CREATE TABLE `session_message` (
         )"""
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class OpencodeFreeLimitWaits(unittest.TestCase):
     def test_the_seat_reads_out_of_usage_while_its_limit_screen_redraws(self):
         self.reads_out_of_usage(journal="DELETE")

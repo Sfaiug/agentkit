@@ -20,7 +20,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import _FILES, REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
 from fixtures.sink import Sink
 
@@ -50,7 +50,7 @@ def title(home, seat):
     return home.tmux("show-options", "-v", "-t", f"={seat}:", "set-titles-string").out
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class AnIdleSeat(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -76,7 +76,7 @@ class AnIdleSeat(unittest.TestCase):
         self.assertEqual(self.sink.requests, [])
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+@unittest.skipUnless(REAL_TMUX and boxable(_FILES), "no tmux, or no bwrap for a tick's own /tmp")
 class FailingProbes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

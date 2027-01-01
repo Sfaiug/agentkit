@@ -15,7 +15,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import _FILES, REAL_TMUX, Home, boxable
 
 RUN = "20260101-0000-fix-api"
 
@@ -47,7 +47,7 @@ class AClientHasNoRuns(unittest.TestCase):
         self.refused(["status"], ["resume", RUN], ["merge", RUN], ["stop", RUN], ["fix-api.md"])
 
     # a collection that runs sweeps /tmp: the box gives it one holding only this Home
-    @unittest.skipUnless(boxable(), "no bwrap able to give the collection a /tmp of its own")
+    @unittest.skipUnless(boxable(_FILES), "no bwrap able to give the collection a /tmp of its own")
     def test_collection_takes_nothing(self):
         self.refused(["gc"], boxed=True)
 

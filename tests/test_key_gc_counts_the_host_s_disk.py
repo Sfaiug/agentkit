@@ -17,13 +17,13 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import boxable, Home
+from fixtures.akbin import _FILES, boxable, Home
 from fixtures.garbage import run
 
 HALF = {"disk_total_mb": 100_000, "disk_used_mb": 50_000, "disk_free_mb": 50_000}
 
 
-@unittest.skipUnless(boxable(), "no bwrap able to give the collection a /tmp of its own")
+@unittest.skipUnless(boxable(_FILES), "no bwrap able to give the collection a /tmp of its own")
 class HostsRoom(unittest.TestCase):
     def kept(self, **readings):
         """Whether `ak run gc` on a half-full disk, with these readings in place of its own,

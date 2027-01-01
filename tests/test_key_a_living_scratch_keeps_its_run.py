@@ -12,13 +12,13 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import boxable, Home, owner
+from fixtures.akbin import _FILES, boxable, Home, owner
 from fixtures.garbage import run
 
 GONE = {"pid": 99999999}
 
 
-@unittest.skipUnless(boxable(), "no bwrap able to give the collection a /tmp of its own")
+@unittest.skipUnless(boxable(_FILES), "no bwrap able to give the collection a /tmp of its own")
 class ALivingScratchKeepsItsRun(unittest.TestCase):
     def setUp(self):
         self.home = Home()
