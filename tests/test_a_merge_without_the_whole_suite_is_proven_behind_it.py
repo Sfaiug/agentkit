@@ -317,6 +317,61 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             "attempts": [1, 3]}))
         self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a", "fix-b"]))
 
+    def over_named_red(self):
+        """The target red in its suite's t_tax, under repair, and another command naming one too."""
+        self.merge("earlier")
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMED}\n---\n", "broken.txt": "yes"})
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        self.enterContext(patch.object(gate, "derived_heavy_limit", return_value=2))
+        land.check_line(self.turn)
+        self.assertEqual(land.red_tests(self.turn, run.git(self.repo, "rev-parse", "HEAD^{tree}")),
+                         ["t_tax"])
+        return NAMED.replace("broken.txt", "new.txt")
+
+    def once(self, directory, command):
+        path = directory / "task.md"
+        path.write_text(path.read_text().replace("true  # once", f"{command}  # once"))
+
+    def own_red(self, rewritten):
+        """A stack's middle member fails its own command's t_tax: only its neighbours land over."""
+        other = self.over_named_red()
+        ahead = self.member("ahead", 1, **{"ahead.txt": "ok"})
+        culprit = self.member("culprit", 2, **{"new.txt": "bad"}, **(
+            {"AGENTS.md": f"---\ntests: {other}\n---\n"} if rewritten else {}))
+        if not rewritten:
+            self.once(culprit, other)
+        later = self.member("later", 3, **{"later.txt": "ok"})
+        land.check_line(self.turn)
+        land._excuse(self.turn, ["t_tax"], NAMED)   # found again, it is still no news to that fix
+        fix = self.wait(culprit)["fix"]
+        self.assertEqual((fix["command"], fix["tests"], fix.get("excused")), (other, ["t_tax"], None))
+        self.assertEqual([self.wait(member).get("over") for member in (ahead, later)], [["t_tax"]] * 2)
+
+    def test_a_rewritten_suites_own_red_is_not_the_targets_of_that_name(self):
+        self.own_red(rewritten=True)
+
+    def test_a_once_checks_own_red_is_not_the_targets_of_that_name(self):
+        self.own_red(rewritten=False)
+
+    def test_a_suite_landed_over_the_old_ones_red_is_excused_none_of_it(self):
+        other = self.over_named_red()
+        swap = self.member("swap", 1, **{"AGENTS.md": f"---\ntests: {other}\n---\n"})
+        land.check_line(self.turn)
+        self.assertEqual(self.wait(swap)["over"], ["t_tax"])
+        self.land(swap)
+        culprit = self.member("culprit", 2, **{"new.txt": "bad"})
+        land.check_line(self.turn)
+        self.assertEqual(self.wait(culprit)["fix"]["command"], other)
+
+    def test_another_commands_flake_of_that_name_keeps_its_retries(self):
+        self.over_named_red()
+        goes = self.root / "goes"       # t_tax fails whole, then once alone, then passes
+        flaky = NAMED.replace("[ -f broken.txt ]", f'echo >> {goes} && [ "$(wc -l < {goes})" -lt 4 ]')
+        member = self.member("flaky", 1, **{"flaky.txt": "ok"})
+        self.once(member, flaky)
+        land.check_line(self.turn)
+        self.assertEqual(self.wait(member).get("over"), ["t_tax"])
+
     def test_a_failed_whole_check_skips_to_the_last_midpoint_before_its_batch(self):
         self.advance(**{"test_tax.sh": "exit 0\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
         for i in range(60):
