@@ -43,11 +43,14 @@ REVIEW = {"final": "Found four.", "hand_in": [
 FIX = {"write": {"words.txt": "First\nsecond\n"}, "commit": "capitalise the first line",
        "final": "## Summary\ncapitalised the first line", "hand_in": [
            ["dispute", "words.txt:2", "lower case is the house style", "--run", "true"], ["done"]]}
-CONCEDE = {"final": "Agreed.", "hand_in": [
-    ["concede", "words.txt:2", "Lower case is allowed."], ["done"]]}
 # The Home's notify sink marks every run a test suite's, which ak never records: the owner's runs
 # go without it, and with no webhook configured nothing is posted anywhere.
 OWNERS = {"AK_NOTIFY_SINK": None}
+
+
+def concede(line):
+    return {"final": "Agreed.", "hand_in": [
+        ["concede", f"words.txt:{line}", "Lower case is allowed."], ["done"]]}
 
 
 class EveryFindingLeavesARow(unittest.TestCase):
@@ -58,13 +61,13 @@ class EveryFindingLeavesARow(unittest.TestCase):
         cls.rig = Rig(cls.home, "widgets", files={"legacy.txt": "legacy\n"})
         cls.db = cls.home.path / ".agentkit" / "history.db"
         akconfig.write(cls.home, ["opus", "astra"])
-        cls.fakes = fakeadapter.install(cls.home, claude=[WORK, FIX], codex=[REVIEW, CONCEDE])
+        cls.fakes = fakeadapter.install(cls.home, claude=[WORK, FIX], codex=[REVIEW, concede(2)])
         cls.two = cls.launch("Add retry file", OWNERS)
         # a fix that puts base back, disputing the second finding: the next round reviews base
         cls.fakes["claude"].behave(WORK, {"sh": f"git reset -q --hard {cls.rig.head()}",
                                           "final": "## Summary\nput base back",
                                           "hand_in": FIX["hand_in"]})
-        cls.fakes["codex"].behave(REVIEW, CONCEDE)
+        cls.fakes["codex"].behave(REVIEW, concede(1))
         cls.reset = cls.launch("Put base back", OWNERS, done_when=("test -f .keep",))
         cls.fakes["claude"].behave("work")
         cls.fakes["codex"].behave("fail")

@@ -769,17 +769,12 @@ def replay_word(row, now, failing):
     return "fixed (the proof passes now)"
 
 
-def replay_section(replayed, left, since):
-    """What the reviewer is told of the earlier findings: ak's own replay of the proven ones,
-    and the ones it leaves to the reviewer (`left`: each with why), never a question."""
+def replay_section(replayed, since):
+    """What the reviewer is told of ak's replay of earlier findings on this commit."""
     lines = [f"- {row['path']}:{row['line']} - {row['what']} - {replay_word(row, now, failing)}"
              for row, now, failing in replayed]
-    yours = [f"- {site} - {row['what']} - disputed by the fixer" for site, row in hand_in.numbered(left)]
-    if yours:
-        yours.append(command_help.ANSWER_DISPUTES)
     return (f"## Earlier findings, re-proven by ak on this commit\n"
             + ("\n".join(lines) if lines else "(none)")
-            + ("\n\n## Earlier findings left to you\n" + "\n".join(yours) if yours else "")
             + "\nA proof still failing as proven blocks. A passing proof is a note. "
             + (f"A new finding blocks only inside the fix delta since {since[:12]}, or with a "
                "proof that passes on that commit or on base: the change broke it. Any other is "
@@ -939,6 +934,17 @@ def review_disputes(lp, head):
                 lp, command, lp.round_dir / f"dispute-{index}.log", head)}
         disputes.append({**row, "evidence": evidence})
     return hand_in.Review(disputes)
+
+
+def dispute_section(disputes, handed):
+    """Every proof names the same answer site as its finding, wherever the fix moved it."""
+    lines = ["## Earlier findings left to you"]
+    for site, target in hand_in.numbered(handed):
+        lines.append(f"- {site} - {target['what']} - disputed by the fixer")
+        for row in disputes.disputes:
+            if row["finding"] == target["finding"]:
+                row["answer_site"] = site
+    return "\n".join([*lines, command_help.ANSWER_DISPUTES, "", disputes.text()])
 
 
 def failing_blocks(text, where, cap=None):

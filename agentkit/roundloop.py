@@ -2168,13 +2168,15 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             disputed.append(finding)
             handed_disputes.append({"kind": "dispute", "path": finding["path"], "what": finding["what"],
                                     "line": prompts.placed(lp, finding, delta, at)[0], "finding": finding})
-    if record and earlier:
+    if record and earlier and not lp.scratch:
         proven = [row for row in earlier if row not in disputed and "run" in (row.get("evidence") or {})]
         replayed = prompts.replay_findings(lp, proven, at)
         standing = {id(row): {**row, "line": prompts.placed(lp, row, delta, at)[0]} for row in earlier}
         listed_rows = list(standing.values())
         shown = [(standing[id(row)], now, failing) for row, now, failing in replayed]
-        work += "\n\n" + prompts.replay_section(shown, handed_disputes, delta)
+        work += "\n\n" + prompts.replay_section(shown, delta)
+    if handed_disputes:
+        work += "\n\n" + prompts.dispute_section(disputes, handed_disputes)
     if listed_rows or handed_disputes:
         listed = lp.round_dir / "earlier.json"
         listed.parent.mkdir(parents=True, exist_ok=True)
@@ -2212,7 +2214,6 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
 
     def body_with(section):
         text = (f"{lp.body}\n\n{decided}{section}\n\n"
-                + (disputes.text() + "\n" if disputes.disputes else "")
                 + f"{heading}\n"
                 + (f"{deferred}\n" if deferred else "")
                 + (f"{flaky}\n" if flaky else "")

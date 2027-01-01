@@ -119,11 +119,14 @@ def exit_guard(command):
     return None
 
 
-def item_text(row):
+def item_text(row, site=None):
     if row["kind"] in ANSWERS:
         return f"{row['path']}:{row['line']} - {row['why']}"
-    text = (item_text(row["finding"]) + "\nDispute: " + row["why"] if row["kind"] == "dispute"
-            else f"{row['path']}:{row['line']} - {row['what']} - {row['why']}")
+    if row["kind"] == "dispute":
+        text = item_text(row["finding"], row.get("answer_site")) + "\nDispute: " + row["why"]
+    else:
+        site = site or f"{row['path']}:{row['line']}"
+        text = f"{site} - {row['what']} - {row['why']}"
     if "requirement" in row:
         # as `prompts.cite` marked it; joined, not formatted, so `read` refuses a passage that
         # is not text
@@ -164,7 +167,7 @@ def item_text(row):
         # tail; the base keeps its own exit, as equal excerpts are not one failure.  Measured
         # whole, as an output ending the item shows without its trailing whitespace
         referenced = {**evidence, "base": {**base, "output": same}}
-        return min(text, item_text({**row, "evidence": referenced}), key=len)
+        return min(text, item_text({**row, "evidence": referenced}, site), key=len)
     return text
 
 

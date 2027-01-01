@@ -132,6 +132,7 @@ class DisputedProof(unittest.TestCase):
         self.write('# settings\nmode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
         self.assertEqual(self.review(["concede", "api.py:3", CONCEDE[2]]), "PASS")
         self.assertIn("api.py:3 - flag needs fixed mode - fixed", self.prompt())
+        self.assertIn("## Disputes\n- api.py:3 - flag is wrong", self.prompt())
 
     def test_a_single_disputed_proof_is_left_to_the_reviewer(self):
         self.disputed()
@@ -163,7 +164,9 @@ class DisputedProof(unittest.TestCase):
         [finding] = hand_in.Review(self.lp.state["review_records"]).findings
         self.assertEqual(finding["evidence"]["commit"], "workspace")
         self.assertEqual(finding["evidence"]["run"], self.mode_fixed)
-        self.assertIn("api.py:2@2 - flag needs fixed mode", self.prompt())
+        proofs = self.prompt().split("## Disputes\n")[1]
+        self.assertIn("- api.py:2@1 - flag is wrong", proofs)
+        self.assertIn("- api.py:2@2 - flag needs fixed mode", proofs)
         self.assertIn("Conceded: Intentional", self.lp.state["disputes"][0])
 
     def test_selecting_the_second_finding_keeps_the_first_replayed(self):
