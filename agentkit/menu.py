@@ -5956,7 +5956,6 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     presses = _Presses()
     if under:
         _presses = presses
-    refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
             clock.forget()
@@ -6079,17 +6078,16 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     lines[index] = after
                     return
 
-        # agentkit's build, read under every page with room for it, and what was said under it
+        # agentkit's build, read under every page with room for it, or what was said in its place
         going = build.is_alive if build and build.is_alive() else None
         said = note or (standing if page_room(note_lines(standing), keys) > 1 else "")
-        version_line = ("" if not build or page_room(note_lines(f"Version\n{said}"), keys)
+        version_line = ("" if not build or note or page_room(note_lines(f"Version\n{said}"), keys)
                         < page_least(body, places) else "Version" if going else
                         f"Version {build.answer() or '?'}")
         shown_note = (note.fit(terminal.layout_width() - 2,
-                               max(1, page_room(note_lines(version_line) or [""], keys) - 2))
+                               max(1, page_room([""], keys) - 2))
                       if isinstance(note, orch.RoleRefusal) else said)
-        told = said_once("\n".join(filter(None, (version_line, shown_note))),
-                         refused, page_room((), keys, over) - len(body))
+        told = "\n".join(filter(None, (version_line, shown_note)))
         if sheet:
             if (laid := sheet.lay((over, meters, body, places, moves), here, top, make_keys, note)) is None:
                 return cfg
@@ -6134,7 +6132,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             here = was if here == drop_list.BESIDE else here    # the pointer off an open list
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a tick, a resize or the pointer: drawn again
-        note, refused = "", {}
+        note = ""
         if listed and act != "space":     # Enter, Esc or a click beside it closes it, no more
             if act in ("enter", "back"):
                 here, column = (("model", opened[0]), opened[1]) if opened else (
@@ -6167,7 +6165,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         try:
             if act == "a" and under:
                 clock.forget()            # what moved ends as the sessions open
-                refused = apply_defaults(cfg, grid, clock, presses.worked, presses.changed())
+                note = apply_defaults(cfg, grid, clock, presses.worked, presses.changed())
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -7387,7 +7385,7 @@ def config_page(name, page):
     a single pick; or an act's word,
     Enter or a click calling `pick()`, "" doing nothing.  Esc closes the list, as does a draw
     whose `page()` read config.toml again (_reread).  What a call
-    returns is said under the rows, over the note, until the next key.  A row with no label is
+    returns is said in place of the note until the next key.  A row with no label is
     drawn indented under the one above (page_body)."""
     with _HubWake() as hub:
         return _config_page(name, page, hub)
@@ -7476,7 +7474,7 @@ def _config_page(name, page, hub):
         moves += [(line, ("came", now[row[1]]), None, motion.fading(body[line]))
                   for line, (row, _) in places.items() if len(row) == 2]
         space, enter = does(here)
-        below = note_lines("\n".join(filter(None, (said, note))))
+        below = note_lines(said or note)       # a press's word in place of the page's own line
         keys = terminal.keys("esc back", space=space, enter=enter)
         # the room the key line left as the keys last had the highlight: one the pointer moves,
         # its key line wrapping onto the frame's spare line, moves no row under the pointer
@@ -8594,15 +8592,15 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
     # owner, 14 Dec 2026, on a list that took the page over: "I liked it before where it was sort
     # of like a dropdown menu".
     opened, turn, outcome, asked, confirmed, laid = False, True, None, None, True, ()
-    said, sheet = {}, SimpleNamespace(clock=clock, save=save, follow=look, targets=[],
+    said, sheet = "", SimpleNamespace(clock=clock, save=save, follow=look, targets=[],
                                       here=("role", *[*roles, *changed][:1]))
 
     def lay(page, here, top, make_keys, note):
         """Lay the panel under the models' page; None once no session is left."""
-        nonlocal turn, asked, confirmed, laid
+        nonlocal turn, asked, confirmed, laid, said
         while True:
             if not (seats := selection.seats):
-                said["no session to apply them to"] = []
+                said = "no session to apply them to"
                 return None
             moving = [m for m in work.values() if not isinstance(m, str)]
             what = sheet.rest or apply_panel.change(moving, labels)
@@ -8641,7 +8639,7 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
                     budget = (total - len(body) if total > len(body) else
                               total - len(panel) if total > len(panel) else
                               max(1, total - max(LEAST, total // 2)))
-                    text = said_once("", refused, budget + 1)
+                    text = said_once(refused, budget + 1)
                     under.extend("  " + terminal.styled(part, "dim")
                                  for line in text.splitlines() for part in terminal.wrap(line, width))
                 confirmed = not restarted or (
@@ -8703,43 +8701,38 @@ def first_names(names, fits):
             return lead
 
 
-def said_once(told, held, room):
-    """`told`, then what `a` said (apply_defaults), `held`, in the `room` lines the rows leave a
+def said_once(held, room):
+    """What an apply could not do (apply_defaults), `held`, in the `room` lines the rows leave a
     note (note_lines) and no more, at this draw's width: each reason once, led by the seats it
     held, every name where they fit its line, else the first ones and how many more; where the
-    reasons do not fit, the most of the first that do, at least the first, and a last line saying
-    how many more there are, before which `told`'s own lines give way, and then that count; a
-    first reason taller than the lines left names fewer seats until it fits them, so what was
-    refused is read whole, and one no fewer names fit is cut to them, ending in `…`."""
-    if not held:
-        return told
+    reasons do not fit, the most of the first that do, at least the first, and, with a line left
+    for it, how many more there are; a first reason taller than the lines left names fewer seats
+    until it fits them, so what was refused is read whole, and one no fewer names fit is cut to
+    them, ending in `…`."""
     width = terminal.layout_width() - 2       # a note's line (note_lines)
 
     def led(why, names, lines=None):
         lead = first_names(names, lambda lead: terminal.cells(lead) < width and (     # and its colon
             lines is None or len(terminal.wrap(f"{lead}: {why}", width)) <= lines))
-        return f"{lead}: {why}" if lead else why
+        return f"{lead}: {why}"
 
     def tall(lines):
         return sum(len(terminal.wrap(line, width)) for line in lines)
 
-    head = told.splitlines()
     reasons = [led(why, names) for why, names in held.items()]
     shown = len(reasons)
-    while shown > 1 and tall(head + reasons[:shown]) + (shown < len(reasons)) >= room:
+    while shown > 1 and tall(reasons[:shown]) + (shown < len(reasons)) >= room:
         shown -= 1
     if tall(reasons[shown:]) == 1:
         shown = len(reasons)        # its count would take its line and say less
     more = len(reasons) - shown
     said = [*reasons[:shown], *([f"{more} more reason{'s' * (more > 1)}"] if more else [])]
-    while head and tall(head + said) >= room:
-        head.pop()
     if tall(said) >= room:      # no line for more: the first reason, under the note's blank line
         keep = max(1, room - 1)
         lines = terminal.wrap(led(*next(iter(held.items())), keep), width)
         said = lines if len(lines) <= keep else [
             *lines[:keep - 1], terminal.cut(" ".join(lines[keep - 1:]), width)]
-    return "\n".join(head + said)
+    return "\n".join(said)
 
 
 def born_mark(cfg, selected, model, column, providers):

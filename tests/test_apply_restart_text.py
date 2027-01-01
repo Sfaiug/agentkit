@@ -57,7 +57,7 @@ class ApplyRestartText(Sandbox):
                 patch.object(menu, "_held", (self.cfg, menu.NOT_READ)), \
                 patch.object(terminal, "read_key", read_key), \
                 patch.object(menu, "moving", read_key), redirect_stdout(out):
-            self.assertEqual(menu.apply_defaults(self.cfg, GRID, roles=("orchestrator",)), {})
+            self.assertEqual(menu.apply_defaults(self.cfg, GRID, roles=("orchestrator",)), "")
         self.assertEqual(list(keys), [])
         printed = out.buffer.getvalue()
         self.frames = frames = [printed[a:b].decode(encoding) for a, b in zip(ends, ends[1:])]
