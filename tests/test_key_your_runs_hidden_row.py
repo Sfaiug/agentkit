@@ -1,8 +1,8 @@
-"""On `config · your runs` Space acts only where the drawn page holds the highlighted
-row's first line, the one with its mark and name: on 40 by 6 cells, where the page holds no table
-line, and on 40 by 7, where a folded row's last line alone shows, Space on a marked reviewer's row
-changes neither the page nor config.toml's bytes; back on 100 by 30 the same Space takes the
-page's mark off it.  Black-box: `AK_BIN` in a terminal in every colour over
+"""On `config · your runs` Space acts on the highlighted row, whose first line, the one with its
+mark and name, is on the page at every size: on 40 by 7 cells, which hold no more of a folded row,
+Space on a marked reviewer's takes the page's mark off it, there and back on 100 by 30, config.toml
+as it was; on 40 by 6, where the key line's two lines make the draw scroll, the next leaves none of
+its lines behind.  Black-box: `AK_BIN` in a terminal in every colour over
 tests/test_key_your_runs_screen.py's history, with a dead proxy, the highlight read as
 tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
@@ -15,8 +15,8 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import home_of
 from test_key_your_runs_highlight import COLOURED, read, rested
-from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
-from test_key_your_runs_screen import CRUX_40, ECHO_40, counted
+from test_key_your_runs_screen import AT_100, HEAD, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import AT_40, CRUX_40, ECHO_40, KEYS_40, counted
 
 
 def settled(term, rows, body, *keys, tail=KEYS):
@@ -44,29 +44,27 @@ class YourRunsHiddenRow(unittest.TestCase):
         self.term.open("Your runs")
         self.assertEqual(last_line(rested(self.term, AT_100[3:4], AT_100)), ORCH_KEYS)
 
-    def space_ignored(self, shown, body):
-        """Space on `shown`, then the pointer onto `esc back` so Space has been read without
-        clearing any note it might have printed: neither the page nor config.toml's bytes change."""
-        written, tail = self.config.read_bytes(), ORCH_KEYS
-        self.term.keys("Space")
-        self.term.type(f"\x1b[<35;{tail.index('esc back') + 1};{shown.index(tail) + 1}M")
-        settled(self.term, [tail], body, tail=tail)
-        self.assertEqual(self.config.read_bytes(), written)
-
-    def test_on_40_by_6_space_does_nothing_and_back_on_100_by_30_it_unmarks(self):
-        rested(self.term, AT_100[11:12], AT_100, *["Down"] * 4)
+    def test_on_40_by_6_no_line_of_a_draw_that_scrolled_stays_under_the_next(self):
+        rested(self.term, AT_100[4:5], AT_100, "Down")
         self.term.resize(40, 6)
-        self.space_ignored(settled(self.term, [], [], tail=ORCH_KEYS), [])
-        self.term.resize(100, 30)
-        settled(self.term, AT_100[11:12], AT_100)
-        counted(self.term, "Marked together: 23 of 74", "●54 ○20 ■74 □20 □44 □30", "Space")
+        self.term.wait(lambda _: read(self.term.screen(colours=True))[0][1:3] == [AT_40[7], ""])
+        self.term.keys("Up")
+        shown = []                      # its key line is the last a draw writes
+        self.term.wait(lambda _: shown.append(read(self.term.screen(colours=True))[0])
+                       or shown[-1][4] == ORCH_KEYS)
+        self.assertEqual((shown[-1][0][:len(HEAD)], shown[-1][2:4]), (HEAD, [AT_40[4], ""]))
 
-    def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):
+    def test_on_40_by_7_the_rows_first_line_shows_and_space_there_unmarks_it(self):
+        written, tail = self.config.read_bytes(), KEYS_40
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
         self.term.resize(40, 7)
-        settled(self.term, ECHO_40[-1:], ECHO_40[-1:], tail=ORCH_KEYS)
-        shown = settled(self.term, CRUX_40[-1:], CRUX_40[-1:], "Up", tail=ORCH_KEYS)
-        self.space_ignored(shown, CRUX_40[-1:])
+        settled(self.term, ECHO_40[:1], ECHO_40[:1], tail=tail)
+        settled(self.term, CRUX_40[:1], CRUX_40[:1], "Up", tail=tail)
+        off = ["□" + CRUX_40[0][1:]]
+        settled(self.term, off, off, "Space", tail=tail)
+        self.term.resize(100, 30)
+        counted(self.term, "Marked together: 23 of 74", "●54 ○20 ■74 □20 □44 □30")
+        self.assertEqual(self.config.read_bytes(), written)
 
 
 if __name__ == "__main__":
