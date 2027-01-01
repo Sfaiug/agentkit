@@ -2284,14 +2284,17 @@ class SelectionEvidence(Selection):
             # What binds the alias after the use, out of its sight or before a sure import changes nothing.
             **{f"sure_{i}": (old, new, reader, True) for i, reader in enumerate((
                 f"{use}shop = 1\n", f"{use}from stock import *\n", f"from stock import *\n{use}", f"{other}{use}",
-                f"{use}def one():\n    global shop\n    shop = 1\n", f"{use}def one(price):\n    if shop := price: pass\n",
+                f"{use}def one():\n    global shop\n    shop = 1\n",
+                f"{load}def one(price):\n    if shop := price: pass\n{name}\n",
                 f"{use}def one():\n    shop = 1\n    def two():\n        nonlocal shop\n        shop = 2\n",
                 f"{load}[shop for shop in ()]\n{name}\n", f"{load}class Shelf: shop = 1\n{name}\n",
                 f"{load}class Shelf:\n    def one(self, shop): pass\n    def two(self): {name}\n",
                 f"{load}class Shelf:\n    shop = 1\n    def one(self): {name}\n",
                 f"{load}class Shelf:\n    shop = {name}\n", f"{load}def one(price={name}):\n    {other}",
                 f"{load}class Shelf:\n    shop = 1\n    class Rack: {name}\n",
-                f"{load}class Shelf:\n    {other}    [{name} for _ in ()]\n"))},
+                f"{load}class Shelf:\n    {other}    [{name} for _ in ()]\n", f"{other}class Shelf:\n    {load}    {name}\n",
+                f"{other}def one():\n    {load}    {name}\n", f"{load}for shop in {name}: pass\n",
+                f"{load}[{name} for _ in ()]\nshop = 1\n"))},
             # Here the alias is another thing, or can be.
             **{f"unsure_{i}": (old, new, reader, False) for i, reader in enumerate((
                 f"{load}def one():\n    {other}    {name}\n", f"{load}def one():\n    from stock import shop\n    {name}\n",
@@ -2300,7 +2303,12 @@ class SelectionEvidence(Selection):
                 f"{other}@{name}\ndef one():\n    {load}", f"{other}def one(price: {name}) -> {name}:\n    {load}",
                 f"{other}class Shelf({name}):\n    {load}",
                 f"{other}class Shelf:\n    {load}    [{name} for _ in ()]\n",
-                f"{load}class Shelf:\n    {other}    def one(self, price={name}): pass\n",
+                f"{load}class Shelf:\n    {other}    def one(self, price: {name} = {name}): pass\n",
+                f"{load}class Shelf:\n    {other}    @{name}\n    class Rack({name}, price={name}): pass\n",
+                f"{other}class Shelf:\n    if stock:\n        {load}    {name}\n",
+                f"{other}class Shelf:\n    {load}    del shop\n    {name}\n",
+                f"{other}def one():\n    def two(): {name}\n    two()\none()\n{load}",
+                f"{load}prices = ({name} for _ in '1')\nshop = 1\nnext(prices)\n", f"{load}import shop.cart\n{name}\n",
                 f"{load}class Shelf:\n    {other}    [_ for _ in {name}]\n",
                 f"{load}[{name} for shop in () for _ in {name}]\n", f"{load}[shop := 1 for _ in ()]\n{name}\n",
                 f"def one():\n    global shop\n    shop = 1\n{load}one()\n{name}\n",
@@ -2328,7 +2336,9 @@ class SelectionEvidence(Selection):
 
         self._commit({path: body for name, (body, _, reader, _) in cases.items()
                       for path, body in ((source(name), body), (f"{name}/reader.py", reader))}
-                     | {"body/both.py": "import test_sum as shop\nif shop:\n    " + use, "body/test_sum.py": old}, "before")
+                     | {"body/test_sum.py": old,
+                        "body/both.py": f"import test_sum as shop\nfrom stock import *\nif shop:\n    {use}",
+                        "body/ended.py": f"import test_sum as shop\nshop = 1\n{name}\n"}, "before")
         before = self.git(self.wt, "write-tree")
         self._commit({source(name): body for name, (_, body, _, _) in cases.items()} | {"body/test_sum.py": new}, "after")
         after = self.git(self.wt, "write-tree")
@@ -2348,6 +2358,7 @@ class SelectionEvidence(Selection):
         self.assertIsNone(find(both, "body/both.py"))
         # It can name either file's, so beside a sure reader the source is still ambiguous.
         self.assertIsNone(find(both, "body/both.py", "body/reader.py"))
+        self.assertEqual(find(both, "body/ended.py", "body/reader.py"), ("body/test_total.py", {"body/reader.py"}))
         self.assertEqual(find([both[0], "bad_after/test_total.py"], "body/reader.py"), (both[0], {"body/reader.py"}))
         self.assertIsNone(find(["body/test_total.py", "removed/test_total.py"], "body/reader.py", "removed/reader.py"))
         self.assertIsNone(find(["../bad.py"], "body/reader.py"))

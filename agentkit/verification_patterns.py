@@ -3,7 +3,7 @@
 `round_tests.chosen` can require one cheap match from `removed_references` or `call_references` on a sharded review.
 """
 
-from collections import ChainMap, Counter, defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 import ast, fnmatch, hashlib, math, posixpath, re, subprocess, warnings
 from itertools import chain, islice
