@@ -45,6 +45,11 @@ class Notifications(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {
                 "on": "discord", "telegram": login, "needs": False, "done": False})
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            term.resize(100, 12)            # where the card is longer than the screen
+            term.keys("Up", "Down")
+            term.wait(lambda s: "when a session" in s and "No notifications selected" in s)
+            term.keys("Right")
+            term.resize(100, 16)
             term.keys("Down", "Space")      # the last row yet: the light stays on it
             term.wait("✅ Done · checkout-speed")
             term.keys("Down", "Enter")
@@ -84,6 +89,35 @@ class Notifications(unittest.TestCase):
             term.wait("✓ sent")
             term.type(point(at, row))       # nor does it take away what was said
             self.assertIn("✓ sent", term.wait("⏎ connect"))
+            term.keys("Left", "Left", "Enter")   # its steps, left for another place, are not up again
+            term.wait("open @BotFather")
+            term.keys("Down")
+            term.wait("Paste its link")
+            term.keys("Down")
+            self.assertIn("│ Telegram", term.wait("␣ mark"))
+            # a key line of two lines for the place pointed at takes no line from the page
+            term.keys("Up", "Up")
+            term.resize(40, 18)
+            term.keys("Down", "Down", "Down")
+            shown = term.wait(lambda s: "[■] is done" in s and "send me one now" in s).splitlines()
+            row = next(n for n, line in enumerate(shown, 1) if "Telegram" in line)
+            term.type(point(shown[row - 1].index("Telegram") + 1, row))
+            self.assertIn("send me one now", term.wait("␣ choose"))
+
+    def test_steps_pressed_from_another_place_are_all_shown_before_they_connect(self):
+        with Home() as home, Sink(home) as sink:
+            term = Terminal(home, size=(100, 12), env={"NO_COLOR": "1"})
+            term.open("Notifications")
+            term.keys("Left", "Left")
+            shown = term.wait("1  Install the app").splitlines()
+            at, row = next((line.index("Email") + 1, n) for n, line in enumerate(shown, 1) if "Email" in line)
+            step = next(n for n, line in enumerate(shown, 1) if "1  Install" in line)
+            term.type(point(at, row))
+            term.wait("⏎ connect")
+            term.type(click(8, step))
+            term.wait("Subscribe in it to")
+            self.assertFalse((home.path / ".agentkit/secrets/notify.json").exists())
+            self.assertEqual(sink.pages(), [])
 
     def test_a_phone_is_connected_by_its_steps_and_gets_a_first_message(self):
         with Home() as home, Sink(home) as sink:

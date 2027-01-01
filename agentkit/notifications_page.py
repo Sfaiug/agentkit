@@ -88,7 +88,9 @@ def body(data, name, here, steps=()):
                   f"  {edge} {header} {edge}", f"  {edge} {' ' * size} {edge}",
                   f"  {edge} {terminal.pad(message, size)} {edge}",
                   "  " + terminal.styled(c + bar * (size + 2) + d, "border")])
-    if not told:
+    if not told:        # no button under the marks: on a short screen their row brings the message
+        _, cells = spots[max(spots)]
+        spots[len(lines) - 2] = None, [(1, 0, 0, key) for *_, key in cells]     # not the pointer's
         return lines, spots, moves
     at = len(lines) - 2
     if width < size + 12 + len(SEND):
@@ -180,37 +182,45 @@ def show():
     dot = "•" if terminal.utf8() else "*"
     clock, top, said = motion.Clock(page=True), 0, ""
     here = name = channels.settings()["on"]
-    asked = {}
+    asked, setup = {}, False    # what is typed for each place; whether the steps of `name` are up
+    # Sizes the page: the same wherever the pointer is, so what it lights never moves a line.
+    sized = terminal.keys("esc back", enter="connect")
     while True:
         data = channels.settings()
         connected = channels.connected(data, name)
         # A topic shown may be subscribed to, so it stays until Enter, whatever is saved since.
-        if not connected and name not in asked:
-            asked[name] = channels.new_phone() if name == "push" else {}
-        steps = [step.format(**asked[name]) for step in STEPS[name][:3] if name in asked]
+        setup = setup or not connected
+        if setup and name not in asked:
+            asked[name] = (channels.new_phone() if name == "push" and not connected
+                           else dict(data.get(name, {})))
+        steps = [step.format(**asked[name]) for step in STEPS[name][:3] if setup]
         rows = [*PLACES, *WHEN, *[SEND] * bool(steps or data["needs"] or data["done"])]
         here = here if here in rows else rows[-1]
         lines, spots, moves = body(data, name, here, steps)
         space = "mark" if here in WHEN else "choose" if (
-            here in PLACES and here not in asked and channels.connected(data, here)) else None
+            here in PLACES and not (here == name and setup) and channels.connected(data, here)) else None
         enter = "connect" if here in PLACES or steps else "send" if here == SEND else None
-        keys = sized = terminal.keys("esc back", space=space, enter=enter)
+        keys = terminal.keys("esc back", space=space, enter=enter)
         below = 0       # where the steps go on, on a screen too short for them all
-        if steps and here in (name, *WHEN, SEND):
+        if steps:
             start, room = menu.matrix_page(lines, spots, here, top, menu.note_lines(said), sized)
             if start + room < len(lines):
-                below, keys = start + room, terminal.keys("esc back", space=space, enter="next")
+                below = start + room
+                if here in (name, *WHEN, SEND):
+                    keys = terminal.keys("esc back", space=space, enter="next")
         act, here, _, top = menu.matrix_key(TITLE, lines, spots, rows, here, top, said, keys,
                                              clock=clock, moves=moves, room_keys=sized)
         if act == "back":
-            if not connected or name not in asked:
+            if not connected or not setup:
                 return
             del asked[name]     # its message again
+            setup = False
         elif act and (here in PLACES or here in WHEN and act != "enter"):
             # a key or a press brings what the lit place has, off them the one in use has; the
             # pointer alone brings nothing, as it would swap what it is on its way to
             shown, name = name, here if here in PLACES else data["on"]
-            steps = steps if name == shown else []
+            if name != shown:
+                steps, setup = [], False
         if act:
             said = ""
         if act == "enter" and steps:      # wherever the light is, as its last step says
@@ -227,6 +237,7 @@ def show():
                 else:
                     said = "Already connected in another window."
                 del asked[name]
+                setup = False
             except menu.Back:
                 pass
             except config.Error as exc:
@@ -238,10 +249,10 @@ def show():
                 said = error or ("✓ sent" if terminal.utf8() else "sent")
             except menu.Back:
                 pass
-        elif act == "space" and here != SEND and here not in asked:     # Enter's alone
+        elif act == "space" and (here in WHEN or here in PLACES and not steps):     # steps are Enter's
             try:
                 channels.choose(here)
             except config.Error as exc:
                 said = str(exc)
-        elif act == "enter" and here in PLACES and here not in asked and channels.connected(data, here):
-            asked[name] = dict(data.get(name, {}))
+        elif act == "enter" and here in PLACES:
+            setup = True
