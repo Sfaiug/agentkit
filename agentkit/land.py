@@ -560,12 +560,13 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
     repeats, which no step of the retry ladder would clear: the target's own, repaired at once,
     and the piece need not run either.  A probe that neither passes nor confirms one of them
     (the tests are not on the tip, as a test the member added is not; its runner named nothing)
-    proves nothing, so the whole piece then decides, but for a member `behind` green stacks
-    (`blame`): the red stays the member's own and no whole piece runs on the tip, as the member
-    alone on the tip did fail them, nothing says the tip does, and a piece on the tip for every
-    member blamed for its own new test would cost each pass minutes -- but beside `over`, the
-    target's named red, only the tip naming them as not there (`absent`) says so: a run that
-    skipped them unnamed, or was cut off, may hide an outage the suite whole there shows.
+    proves nothing, so the whole piece then decides, but for a lead (`probe_siblings`), which is
+    dropped, and a member `behind` green stacks (`blame`): the red stays the member's own and no
+    whole piece runs on the tip, as the member alone on the tip did fail them, nothing says the tip
+    does, and a piece on the tip for every member blamed for its own new test would cost each pass
+    minutes -- but beside `over`, the target's named red, only the tip naming them as not there
+    (`absent`) says so: a run that skipped them unnamed, or was cut off, may hide an outage the
+    suite whole there shows.
     Red there is the target's: the entry under `tree` counts the probe and holds the line
     (`paused`) until the retry ladder's next step, and red through the whole ladder starts the
     target's one repair (`_repair`); a repeat of named tests keeps them in the entry, with those
@@ -586,8 +587,8 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
                                 marks=tip_marks, exits=tip_exits)
         again = red.get("tests")
         if ok:
-            log(f"{upstream} at {tip[:12]} passes the tests that failed {directory.name}'s "
-                f"piece AK_SHARD={piece}, run alone: the red is the member's own")
+            log(f"{upstream} at {tip[:12]} passes {' '.join(tests)} of its piece "
+                f"AK_SHARD={piece}, run alone: that red is not the target's")
             return True
         _put_back(scratch, tip)
         if behind and not again and (absent or not over):
@@ -2690,6 +2691,25 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 pending = [(m, s) for m, s in pending if m not in verdicts or "land" in verdicts[m]]
                 rebuild = True
 
+            def probe_siblings(tests):
+                """The first stack's `tests` repeated on the tip: ask it too for the other parts the
+                last red whole check confirmed, or each of the target's own reds costs a whole suite
+                more to find (four at one target, 1 Jan 2027).  They are only leads: one failing
+                there again joins the target's red, and any other answer says nothing of anyone,
+                so each runs as `behind` and without `over`, which never runs a whole piece."""
+                member, saved, scratch = stacks[0][:3]
+                for part in carried:
+                    if (part["command"] != suite or set(part["tests"]) & set(tests)
+                            or not _may_probe_tip(saved, part["tests"])):
+                        continue
+                    # a target that moved on leaves this tip's reds to nobody
+                    if stopped() or gitcall.upstream_tip(repo, upstream) != tip:
+                        return
+                    _put_back(scratch, tip)
+                    _probe_tip(turn, member, saved, scratch, tip, upstream, target_tree, suite,
+                               part["piece"], log, tip_green, part["tests"], behind=True,
+                               covered=batch(0)[1])
+
             def decide():
                 nonlocal target_red
                 if target_red:
@@ -2725,6 +2745,9 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                           target_tree, suite, piece, log, tip_green, tests,
                                           excused, cut=fix.get("interrupted"), covered=batch(index)[1]):
                             target_red = True
+                            if (tests and not fix.get("interrupted") and not saved.get("review_pr")
+                                    and set(tests) & set(red_tests(turn, target_tree))):
+                                probe_siblings(tests)
                             return
                     if "fix" in answer:
                         # Only this green-to-red transition identifies a culprit.

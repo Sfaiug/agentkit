@@ -11,8 +11,12 @@ tests/fixtures/akline.py, its suite cut in pieces so that each test runs in the 
 begins with, however many pieces there are.  Of six members the second and the fourth each break
 a test; so too, where the stacks rebuilt without the first culprit all fit side by side, do the
 first and the third of four whose tasks run that suite as their own check.
+
+Where the target itself fails a piece's tests, the other confirmed pieces are tried on it too
+before the pass ends: each failing there joins the target's red, and any other blames nobody.
 """
 
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -66,6 +70,32 @@ class ARedCheckSPiecesAreTriedBeforeTheNextWholeCheck(unittest.TestCase):
         line = self.land({1: "1-a", 3: "2-c"}, count=4, once=True)
         # the deepest stack, then both stacks left without the two culprits
         self.assertEqual(line.whole(), 3, line.runs())
+
+    def target_red(self, target, member, *, count=1, **files):
+        """One pass where the target fails the tests of the files `target` and the first of
+        `count` members adds the files `member` and `files`: the tests held as the target's."""
+        line = Line({**TESTS, "suite.sh": PIECES, **{f"{x}.txt": "x\n" for x in target}})
+        self.addCleanup(line.close)
+        line.member({"new.txt": "x\n", **{f"{x}.txt": "y\n" for x in member}, **files})
+        for n in range(1, count):
+            line.member({f"new-{n}.txt": "x\n"})
+        done = line.land()
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(line.whole(), 1, line.runs())
+        for n in range(1, count + 1):
+            self.assertFalse({"fix", "land"} & line.verdict(n).keys(), line.runs())
+        green = (line.members[0].parent / line.line).with_suffix(".green")
+        (red,) = json.loads(green.read_text())["red"].values()
+        return red["tests"]
+
+    def test_a_target_red_in_two_pieces_names_both_after_one_whole_run(self):
+        self.assertEqual(self.target_red("ac", ""), ["1-a.sh", "2-c.sh"])
+
+    def test_a_members_own_red_beside_the_targets_is_not_the_targets(self):
+        self.assertEqual(self.target_red("ac", "d", count=3), ["1-a.sh", "2-c.sh"])
+
+    def test_a_test_the_target_lacks_is_not_the_targets(self):
+        self.assertEqual(self.target_red("a", "", **{"t/2-new.sh": "false\n"}), ["1-a.sh"])
 
 
 if __name__ == "__main__":
