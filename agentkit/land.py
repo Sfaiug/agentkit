@@ -1804,8 +1804,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             flaky=flaky, checked=checked, exits=exits, timings=timings, took=lengths,
             absent=absent, known=over, blamed=lead or kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
-            spare_replay=spare_replay if kind == "landing" and len(cmds) == 1 and not (
-                shard or only or over) else None, helper_free=helper_free,
+            spare_replay=spare_replay if len(cmds) == 1 and not (shard or only or over) and (
+                kind == "landing" or kind == "tip" and attempt) else None,
+            helper_free=helper_free,
             **({"night": True} if night else {}),
             **({"retry_commands": False} if not retry_commands else {}),
             **({"split_attempts": split_attempts} if split_attempts is not None else {}),

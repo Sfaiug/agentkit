@@ -272,6 +272,9 @@ class DeliveryReceipts(Sandbox):
                 db.execute("UPDATE runs SET suite_repository_id=?", (project,))
             self.assertEqual(db.execute("SELECT rerun FROM checks WHERE kind='landing'").fetchone(), (1,))
             self.assertTrue(passed())
+            with db:    # a run's end is no part of the proof a delivery reads
+                db.execute("UPDATE runs SET finished_at=CAST(x'80' AS TEXT)")
+            self.assertTrue(passed())
             db.execute("CREATE TEMP TABLE original AS SELECT * FROM checks WHERE rowid=2")
             for change in ("exit=1", "narrow=1", "finished_at=NULL", "started_at=1", "kind='chosen'",
                            "command='other'", "tree='other'", "split_id='piece'", "repository_id='other'"):

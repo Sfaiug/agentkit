@@ -52,8 +52,8 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
                               and "+ add a machine" in screen and "esc back" in screen)
 
     def row_of(self, screen, label):
-        matches = [line for line in screen.splitlines()
-                   if line.lstrip("› ").startswith(f"{label} ")]
+        matches = [line for line in screen.split("+ add a machine")[0].splitlines()
+                   if line.lstrip("› ").startswith(f"{label} ")]      # its row, not its history
         self.assertEqual(len(matches), 1, (label, screen))
         return matches[0]
 

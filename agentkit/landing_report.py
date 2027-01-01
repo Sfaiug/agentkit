@@ -108,11 +108,13 @@ def _delivery_rows(runs, *, mixed):
     return rows
 
 
-def local_line(repo):
-    """(target, line) for `repo`'s locally recorded origin default branch, or None."""
+def local_line(repo, *, env=None):
+    """(target, line) for `repo`'s locally recorded origin default branch, or None.  `env` changes
+    git's environment (`gitcall.tool_run`)."""
     try:
-        ref = gitcall.git_bytes(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD").removesuffix("\n")
-        url = gitcall.git(repo, "remote", "get-url", "origin", check=False)
+        ref = gitcall.git_bytes(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD",
+                                env=env).removesuffix("\n")
+        url = gitcall.git(repo, "remote", "get-url", "origin", check=False, env=env)
         if not url or not ref.startswith("refs/remotes/origin/") or ref == "refs/remotes/origin/":
             return None
         target = "origin/" + ref.removeprefix("refs/remotes/origin/")

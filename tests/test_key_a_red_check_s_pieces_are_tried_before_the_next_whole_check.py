@@ -40,6 +40,7 @@ class ARedCheckSPiecesAreTriedBeforeTheNextWholeCheck(unittest.TestCase):
         line = Line({**TESTS, "suite.sh": PIECES, **({"AGENTS.md": rules("true")} if once else {})})
         self.addCleanup(line.close)
         if once:
+            line.proven(SUITE)
             config = line.home.path / ".agentkit" / "config.toml"
             config.write_text(f"max_gates = {count - 1}\n" + config.read_text())
         for n in range(1, count + 1):

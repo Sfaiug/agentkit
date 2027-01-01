@@ -3488,7 +3488,7 @@ def _final_check(lp, upstream):
         from . import deliver
         deliver.restore_weight(lp)
         failing = prompts.first_failure(text)
-        lp.log("final check: FAILED")
+        lp.log(f"final check: FAILED on {failing}")
         lp.state["final_check"] = {"outcome": "failed", "sha": sha, "where": "landing",
                                    "line": failing}
         lp.write()

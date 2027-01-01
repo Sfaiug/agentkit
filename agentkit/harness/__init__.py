@@ -474,7 +474,14 @@ def token_family(paths, roots, metadata):
     def header(path):
         if not path.is_file():
             raise ValueError("not a file")
-        with path.open("rb") as source:
+        # A scan can visit thousands of files for the first line alone. Read up to
+        # 16 KiB per fill (two reads for a typical 28 KiB header), more as needed.
+        with path.open("rb", buffering=16 * 1024) as source:
+            try:
+                os.posix_fadvise(source.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+            except (AttributeError, NotImplementedError, OSError):
+                pass
+
             def read():
                 line = source.readline()
                 if not line.endswith(b"\n"):
@@ -1083,8 +1090,9 @@ class Harness:
         names takes it (`grokbuild.follow`).
         Relayed owner replies and identical later prompts stay.
         A native answer may include `replies`, the opaque ids of the questions it answers.
-        With `after`, only messages dated later than it are returned; outside `strictly`,
-        earlier conversations go unread when no candidate message in this one is later.
+        With `after`, only messages dated later than it are returned. Outside `strictly`,
+        earlier conversations go unread when there are none or each later text has
+        receipts naming this conversation alone.
         """
         hook = self._hook("user_messages")
         if not hook:
@@ -1105,17 +1113,33 @@ class Harness:
             return [public(message) for message in said[conversation]
                     if after is None or message["at"] > after]
         # Other conversations can only rule a current message out, never supply one.
-        if (after is not None and not _STRICT.get()[0]
-                and not any(message["at"] > after for message in said[conversation])):
-            return []
-        from .. import notify
+        later = set()
+        if after is not None and not _STRICT.get()[0]:
+            later = {message["text"] for message in said[conversation] if message["at"] > after}
+            if not later:
+                return []
         seat = config.resolve_session(seat)
-        for plugin, *was in notify.conversations_of(seat):
-            if plugin.name == self.name and was[-1] not in said:
-                try:
-                    said[was[-1]] = read(*was)
-                except (OSError, ValueError) as exc:
-                    unread(exc)     # this one's own words still read
+        receipts = (sent for sent in entries(config.seat_file("input", seat))
+                    if sent.get("harness") == self.name)
+        local = False
+        if later and isinstance(conversation, str) and conversation.strip():
+            # A named match here wins first. A fallback elsewhere cannot take a copy here.
+            # Use the same receipts to decide and match, even as the file grows.
+            receipts = list(receipts)
+            relevant = [sent for sent in receipts
+                        if isinstance(sent.get("text"), str) and sent["text"] in later]
+            local = ({sent["text"] for sent in relevant} == later
+                     and all(sent.get("conversation") == conversation for sent in relevant))
+            if local:
+                receipts = relevant
+        if not local:
+            from .. import notify
+            for plugin, *was in notify.conversations_of(seat):
+                if plugin.name == self.name and was[-1] not in said:
+                    try:
+                        said[was[-1]] = read(*was)
+                    except (OSError, ValueError) as exc:
+                        unread(exc)     # this one's own words still read
         # every line, oldest first, a conversation's own in its order; lines of two at one time
         # by their conversations' names, so a receipt takes the same whichever is read
         lines = sorted(((message["at"], into, index) for into, messages in said.items()
@@ -1143,9 +1167,8 @@ class Harness:
             return min(fits, key=lambda fit: fit[0] != named, default=None)
 
         # Reserve identified lines before a typing receipt can take them by text.
-        receipts = entries(config.seat_file("input", seat))
         for sent in sorted(receipts, key=lambda row: "message_id" not in row):
-            if sent.get("harness") == self.name and (line := match(sent)):
+            if line := match(sent):
                 named, found = self.went_into(sent), said[line[0]][line[1]]
                 # Claude opens a compacted conversation on copies of the last messages before it
                 same = {line} | {(into, index) for at, into, index in lines

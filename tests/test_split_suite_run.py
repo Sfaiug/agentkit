@@ -487,10 +487,12 @@ class TidyRun(unittest.TestCase):
         tidied.assert_not_called()
 
     def cheaper(self, *argv, **env):
+        # ak's own folders are read-only in the box of the builder who asks before handing in
+        (home := Path(tempfile.mkdtemp(dir=self.root))).chmod(0o500)
         return subprocess.run(
             [REPO / "bin" / "ak", "cheaper", *argv], cwd=self.repo, text=True, timeout=60,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env={**os.environ, "STARTED": tempfile.mkdtemp(dir=self.root), **env})
+            env={**os.environ, "HOME": str(home), "STARTED": tempfile.mkdtemp(dir=self.root), **env})
 
     def timed_cart(self, seconds):
         self.commit({"runner.py": RUNNER, CART: str(seconds), "AGENTS.md":

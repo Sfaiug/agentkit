@@ -10,6 +10,7 @@ already-filed Codex `seat_usage` rows over 2,000,000 tokens once.
 from contextlib import closing
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -52,6 +53,31 @@ def append(path, *entries):
 
 
 class ForkedCodexSessionUsage(Sandbox):
+    def test_header_asks_for_no_read_ahead_but_needs_no_advice(self):
+        sessions = self.root / ".codex/sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for thread, parent in (("one", None), ("two", "one"), ("other", None)):
+            path = sessions / f"rollout-{thread}.jsonl"
+            payload = {"id": thread, "instructions": "x" * 100_000}
+            if parent:
+                payload["source"] = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}
+            path.write_text(json.dumps({"type": "session_meta", "payload": payload}) + "\n")
+            paths.append(path)
+
+        advised = []
+
+        def refuse(fd, offset, length, advice):
+            self.assertEqual((os.lseek(fd, 0, os.SEEK_CUR), offset, length, advice),
+                             (0, 0, 0, os.POSIX_FADV_RANDOM))
+            advised.append(os.fstat(fd).st_ino)
+            raise OSError("no advice here")
+
+        with patch.object(os, "POSIX_FADV_RANDOM", 42, create=True), \
+                patch.object(os, "posix_fadvise", refuse, create=True):
+            self.assertCountEqual(codex.seat_token_sources({}, "one"), paths[:2])
+        self.assertCountEqual(advised, [p.stat().st_ino for p in paths])
+
     def test_usage_reuses_a_thread_header_until_the_file_changes(self):
         def entry(parent):
             origin = {"thread_spawn": {"parent_thread_id": parent}}
