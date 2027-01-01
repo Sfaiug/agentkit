@@ -116,10 +116,12 @@ class ReviewOff(unittest.TestCase):
                "final": "## Summary\nremoved bad.txt"}
         for pr in (False, True):
             with self.subTest(pr=pr):
-                _, _, fakes, done, _, state = self.launch(
+                _, _, fakes, done, directory, state = self.launch(
                     0, project=pr, pr=pr, own=pr, work=fix if pr else [bad, fix], files=bad["write"])
                 self.assertEqual(done.code, 0, done.out + done.err)
-                self.assertTrue(state["merged"])
+                self.assertEqual((state["verdict"], state["merged"]), ("PASS", True))
+                self.assertFalse(state.get("review_posted"))
+                self.assertIn("no review", (directory / "result.md").read_text().splitlines())
                 self.assertEqual([turn["role"] for turn in fakes["claude"].runs()],
                                  ["fixer"] if pr else ["executor", "fixer"])
                 self.assertEqual(fakes["codex"].n, 0)

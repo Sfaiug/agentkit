@@ -76,8 +76,7 @@ class Round:
         else:
             writer.behave(edit("worker start\n" + TAIL, push))
         task = taskfile.write(home, rig.path, front={"rounds": 2 if cls.fix else 1})
-        # only a disjoint move is left for landing, which keeps the review
-        cls.done = home.ak("run", str(task), *([] if cls.elsewhere else ["--no-merge"]), timeout=300)
+        cls.done = home.ak("run", str(task), timeout=300)
         cls.run_dir = taskfile.only_run(home)
         cls.state = json.loads((cls.run_dir / "run.json").read_text())
         cls.sibling = home.run("git", "-C", str(sibling), "rev-parse", "HEAD").out.strip()
@@ -85,7 +84,7 @@ class Round:
     def test_the_run_uses_no_extra_task_round(self):
         self.assertEqual(self.done.code, int(self.unfixed), self.done.out + self.done.err)
         self.assertEqual((self.state["state"], self.state["merged"]),
-                         ("fail" if self.unfixed else "pass", self.elsewhere))
+                         ("fail", False) if self.unfixed else ("pass", True))
         expected = ["FAIL", "FAIL" if self.unfixed else "PASS"] if self.fix else ["PASS"]
         self.assertEqual(self.state["rounds"], len(expected))
         self.assertEqual([r["verdict"] for r in self.state["round_summaries"]], expected)
