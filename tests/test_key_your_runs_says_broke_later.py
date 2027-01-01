@@ -28,7 +28,7 @@ class YourRunsSaysBrokeLater(unittest.TestCase):
             self.assertIn("false alarms  broke later", head)
             at = head.index("broke later")
             self.assertEqual([row[at:at + len("broke later")].strip() for row in (crux, echo)],
-                             ["20%", "-"])
+                             ["20%", "–"])
 
             data = home.ak("models", "--json", env=ENV)
             self.assertEqual(data.code, 0, data.err)

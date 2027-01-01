@@ -55,8 +55,10 @@ class KeptCountAndOpen(Sandbox):
         a = self.cfg["models"]["astra"]
         flipped = own.flip(opened, "reviewer", (a["harness"], a["model"], None, "xhigh"))
         for marks in (opened, flipped):
-            kept = own.lines(own.by_role(r_teams, marks, r_worked, self.cfg, now), self.cfg, 120, money.month(self.cfg, r_plans))[0]
-            self.assertEqual(kept, own.lines(own.by_role(teams, marks, worked, self.cfg, now), self.cfg, 120, money.month(self.cfg, plans))[0])
+            kept, counted = (menu.your_runs_page.laid(
+                own.by_role(of, marks, did, self.cfg, now), self.cfg, money.month(self.cfg, paid),
+                120)[0] for of, did, paid in ((r_teams, r_worked, r_plans), (teams, worked, plans)))
+            self.assertEqual(kept, counted)
             self.assertTrue(marks is flipped or any("Renamed" in line and "0.5 h" in line for line in kept)
                             and any("Renamed" in line and "$0.50" in line for line in kept))
         before = kept_count.path().read_bytes()

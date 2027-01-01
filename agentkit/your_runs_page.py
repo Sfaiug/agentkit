@@ -8,10 +8,9 @@ from . import kept_count, ledger, menu, money, own, terminal
 TITLE = f"config · your runs, last {ledger.WINDOW // 86400} days"
 
 
-def _team(team, paid, width, together):
+def _team(team, amounts, width, together):
     """The team's lines, blank first: its tasks, the share merged, the hours and price of a merged
     task (`own.said`), and what each role took of that price, its bar the share."""
-    amounts = own.UsageAmounts(paid)
     bold, muted = (lambda text, kind=kind: terminal.styled(text, kind)
                    for kind in ("bold", "muted"))
     first, *rest = (" ".join(f"{bold(number)} {muted(word)}" for number, word in clause)
@@ -31,16 +30,21 @@ def _team(team, paid, width, together):
         else:
             lines += menu.packed([f"{muted(doing)} {amount}" for doing, amount, _ in took], "   ",
                                  width - 2)
-    return ["", *(f"  {line}" for line in lines), *amounts.note(width)]
+    return ["", *(f"  {line}" for line in lines)]
 
 
 def laid(mine, cfg, paid, width, lit=None, together=False, every=None):
     """The team's lines and tables with their row positions (`own.lines`), reserving enough
-    room for everyone's tasks on the page so marking a model leaves the tables in place."""
-    team = _team(mine["team"], paid, width, together)
+    room for everyone's tasks on the page so marking a model leaves the tables in place, and a
+    muted line on what has no rate or no price."""
+    amounts = own.UsageAmounts(paid)
+    team = _team(mine["team"], amounts, width, together)
     if every is not None:
-        team += [""] * (len(_team(every, paid, width, True)) - len(team))
-    lines, places = own.lines(mine, cfg, width, paid, lit)
+        team += [""] * (len(_team(every, own.UsageAmounts(paid), width, True)) - len(team))
+    lines, places = own.lines(mine, cfg, width, amounts, lit)
+    for said in filter(None, (amounts.note(), own.unpriced(mine, cfg, paid))):
+        lines += ["", *(f"  {terminal.styled(line, 'muted')}"
+                        for line in terminal.wrap(said, width - 2))]
     return team + lines, {len(team) + line: row for line, row in places.items()}
 
 

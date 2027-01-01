@@ -116,24 +116,23 @@ class ModelsHeldAtNoEffort(Opened):
         # nova, bolt and crux at a blank effort open unmarked, so no role constrains another at
         # opening either, and marking and clearing bolt returns to that opening page
         held_at_no_effort(self.home)
-        # each row all live, its range by its tasks, passing its one review, in an hour of
-        # building and half of one of reviewing: 5 cells each
-        live = {20: "100% 84–100", 40: "100% 91–100"}
-        said = {"ORCHESTRATOR": "            –     -  -",
-                "BUILDER": "               100%      1.0  1.0 h  -",
-                "REVIEWER": "     0.0             –           0%  0.5 h  -"}
-        heads = {heading: head.replace("tasks  ", "tasks       ")
+        # each row all live, passing its one review, in an hour of building and half of one of
+        # reviewing: 5 cells each
+        said = {"ORCHESTRATOR": "            –     –  –",
+                "BUILDER": "               100%      1.0  1.0 h  –",
+                "REVIEWER": "     0.0             –           0%  0.5 h  –"}
+        heads = {heading: head
                  .replace("  time", "  time" if heading == "ORCHESTRATOR" else "   time")
                  for heading, head in HEADS.items()}
 
         def body(team, nova, builders, crux):
             """The page, its first line `team` over `crux`'s tasks, its rows (mark, name, tasks),
-            each saying `live` of its tasks and what `said` does after."""
+            each saying all its tasks merged and what `said` does after."""
             return [f"  {team}   {crux[2]} tasks    100% merged    1.5 h of work a merged task",
                     "", *[line for heading, rows in (
                         ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
                         for line in [f"{heading:<25}{heads[heading]}",
-                                     *(f"{mark} {name:<21}{tasks:>7}  {live[tasks]}{said[heading]}"
+                                     *(f"{mark} {name:<21}{tasks:>7}    100%{said[heading]}"
                                        for mark, name, tasks in rows), ""]]][:-1]
         nova, bolt, gale, crux = f"{NOVA} high", "Bolt 3 max", "gale high", "Crux 2[ medium"
         opened = body("Your team", ("○", nova, 40), [("□", bolt, 20), ("□", gale, 20)],
