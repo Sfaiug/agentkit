@@ -6,7 +6,7 @@
 from collections import ChainMap, Counter, defaultdict
 from collections.abc import Iterable, Mapping
 import ast, fnmatch, hashlib, math, posixpath, re, subprocess, warnings
-from itertools import islice
+from itertools import chain, islice
 from operator import itemgetter
 from pathlib import PurePosixPath
 
@@ -434,11 +434,6 @@ def call_references(checkout, before, after, edited, timed, readers):
     return covering if len(covering) == 1 else []
 
 
-# What these hold can run after the code that follows them.
-_LATER = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
-          ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-
-
 def _syntax(body):
     # Python prints a warning for an odd escape in code ak only reads.
     with warnings.catch_warnings(action="ignore"):
@@ -457,50 +452,101 @@ def _methods(body):
     return found
 
 
-def _alias_methods(body):
-    """Each `alias.Class.method` a file reads as `(modules, class, method)`, where `modules` holds every
-    module the alias can be there, and None if it can be anything else. Which scope Python takes a name
-    from differs for a decorator, a default or a class, so this pools all the scopes around the use."""
-    tree, found, later = _syntax(body), set(), []
+def _bound(node):
+    """Each `(name, module)` a node itself binds: None for what is no plain import, "*" for any name."""
+    match node:
+        case ast.Import(names):
+            return [(name.asname or name.name.partition(".")[0], name.name) for name in names]
+        case ast.ImportFrom(names=names):
+            return [(name.asname or name.name, None) for name in names]
+        case ast.alias():
+            return []
+        case (ast.Name(name, ast.Store() | ast.Del()) | ast.arg(name)
+              | ast.AST(name=str(name)) | ast.AST(rest=str(name))):
+            return [(name, None)]
+    return []
 
-    def read(scope, names):
-        def bind(name, module=None):
-            # An earlier binding can be in another branch, so both stay possible.
-            names.maps[0].setdefault(name, set()).add(module)
 
-        # A comprehension lists what it makes before the loops that bind its names.
-        for node in sorted(ast.iter_child_nodes(scope), key=lambda node: not isinstance(node, ast.comprehension)):
-            match node:
-                case ast.Import(aliases):
-                    for alias in aliases:
-                        bind(alias.asname or alias.name.partition(".")[0], alias.name)
-                case ast.ImportFrom(names=aliases):
-                    for alias in aliases:
-                        bind(alias.asname or alias.name)
-                case ast.alias():
-                    pass
-                case ast.Name(name, ast.Store()) | ast.arg(name) | ast.AST(name=str(name)) | ast.AST(rest=str(name)):
-                    bind(name)
-                case ast.Attribute(ast.Attribute(ast.Name(name), owner), method, ast.Load()):
-                    # A star import can bind any name.
-                    modules = (bound.get(key, ()) for bound in names.maps for key in (name, "*"))
-                    found.add((frozenset().union(*modules), owner, method))
-            if isinstance(node, _LATER):
-                later.append((node, names))
+def _outside(node):
+    """The parts of a node with a scope of its own that run where it stands. None for any other node."""
+    match node:
+        case ast.ClassDef():
+            return [*node.decorator_list, *node.bases, *node.keywords]
+        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda():
+            # Each child of `args` is a default or an `arg`, whose own child is its annotation.
+            parts = [[part] if isinstance(part, ast.expr) else ast.iter_child_nodes(part)
+                     for part in ast.iter_child_nodes(node.args)]
+            return [*getattr(node, "decorator_list", ()), *chain(*parts), *filter(None, [getattr(node, "returns", None)])]
+        case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+            return [node.generators[0].iter]
+
+
+def _alias_methods(tree, alias):
+    """Each `alias.Class.method` read in `tree` as `(modules, class, method)`, where `modules` holds every
+    module the alias can be there, and None if it can be anything else. This goes in the order code runs.
+
+    A scope is `(bindings, since, is_class)`. Of its `(module, sure)` bindings, a sure one always runs and
+    so ends those before it. Code inside can run at any time after index `since`, so it sees all from there."""
+    found, later, done = [], [], set()
+    anytime = None, None    # bound from elsewhere, now or later, so no binding after it is sure
+
+    def possible(scopes):
+        modules = set()
+        for bindings, since, is_class in reversed(scopes):
+            start = max((i for i, (_, sure) in enumerate(bindings[:since]) if sure), default=None)
+            modules.update(module for module, _ in bindings[start:])
+            # A function's own name is never an outer one. A class's is until bound, and can then be the module's.
+            if (start is not None) if is_class else (modules and not scopes[-1][2]):
+                break
+        return frozenset(modules)
+
+    def read_inside(node, scopes, sure):
+        # A value runs before the target it is for, and a comprehension's loops before what it makes.
+        value = getattr(node, "iter", None) or getattr(node, "value", None)
+        for child in sorted(ast.iter_child_nodes(node),
+                            key=lambda child: (not isinstance(child, ast.comprehension), child is not value)):
+            if child not in done:
+                read(child, scopes, sure)
+
+    def read(node, scopes, sure):
+        bindings = scopes[-1][0]
+        if (outside := _outside(node)) is not None:
+            for part in outside:
+                read(part, scopes, False)
+            done.update(outside)
+            for part in ast.walk(node):
+                match part:
+                    case ast.Global(names) if alias in names:
+                        scopes[0][0].append(anytime)
+                    case ast.Nonlocal(names) if alias in names:
+                        for around, _, _ in scopes[1:]:
+                            around.append(anytime)
+                    case ast.NamedExpr(ast.Name(name)) if name == alias and hasattr(node, "generators"):
+                        bindings.append(anytime)
+            # Nothing in here sees the names of a class around it.
+            inside = [(around, len(around) if since is None else since, False)
+                      for around, since, is_class in scopes if not is_class]
+            inside.append(([], None, isinstance(node, ast.ClassDef)))
+            if isinstance(node, (ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp)):
+                read_inside(node, inside, True)
             else:
-                read(node, names.new_child() if isinstance(node, ast.ClassDef) else names)
-
-    # A function or comprehension can rebind these outside itself.
-    shared = set()
-    for node in ast.walk(tree):
+                later.append((node, inside))
         match node:
-            case ast.Global(names) | ast.Nonlocal(names):
-                shared.update(names)
-            case ast.NamedExpr(ast.Name(name)):
-                shared.add(name)
-    read(tree, ChainMap({name: {None} for name in shared}))
-    for scope, names in later:
-        read(scope, names.new_child())
+            case ast.Attribute(ast.Attribute(ast.Name(name), owner), method, ast.Load()) if name == alias:
+                found.append((possible(scopes), owner, method))
+            case ast.Global(names) | ast.Nonlocal(names) if alias in names:
+                bindings.append(anytime)
+        for name, module in _bound(node):
+            if name in (alias, "*"):
+                bindings.append((module, sure and name == alias and anytime not in bindings))
+        if outside is None:
+            # Anything in another kind of statement or expression can be skipped.
+            read_inside(node, scopes, sure and isinstance(node, (ast.Assign, ast.Tuple, ast.List, ast.Starred)))
+
+    read_inside(tree, [([], None, False)], True)
+    # A function runs once what surrounds it has been read.
+    for node, scopes in later:
+        read_inside(node, scopes, True)
     return found
 
 
@@ -514,11 +560,16 @@ def method_references(checkout, before, after, edited, readers):
     edits, same = files
     named = defaultdict(lambda: defaultdict(set))
     for path, blob in same.items():
-        for modules, *key in _alias_methods(blob):
-            for module in filter(None, modules):
-                # Python looks in a script's own directory first. Elsewhere the same name can be another file.
-                if (source := posixpath.join(posixpath.dirname(path), f"{module}.py")) in edits:
-                    named[source][tuple(key)].update([path] if len(modules) == 1 else [])
+        # Python looks in a script's own directory first. Elsewhere the same name can be another file.
+        sources = {posixpath.splitext(posixpath.basename(source))[0]: source for source in edits
+                   if posixpath.dirname(source) == posixpath.dirname(path)}
+        tree = _syntax(blob)
+        aliases = {name.asname or name.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+                   for name in node.names if name.name in sources}
+        for alias in aliases:
+            for modules, *key in _alias_methods(tree, alias):
+                for module in modules & sources.keys():
+                    named[sources[module]][tuple(key)].update([path] if len(modules) == 1 else [])
     found = {}
     for source, keys in named.items():
         old, new = map(_methods, edits[source])

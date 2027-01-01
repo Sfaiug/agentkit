@@ -2281,23 +2281,35 @@ class SelectionEvidence(Selection):
             "setter": (old, old.replace("self.n = n", "self.n = 0"), use.replace("discount", "rate"), True),
             "unnamed": (old, new, "def run():\n    import test_total\n    test_total.Basket.discount('\\d')\n", True),
             "imported_twice": (old, new, f"def one():\n    import test_total as shop\n{use}", True),
-            # Neither a later binding nor one in a scope that is not around the use changes what it names.
+            # What binds the alias after the use, out of its sight or before a sure import changes nothing.
             **{f"sure_{i}": (old, new, reader, True) for i, reader in enumerate((
-                f"{use}shop = 1\n", f"{use}from stock import *\n",
+                f"{use}shop = 1\n", f"{use}from stock import *\n", f"from stock import *\n{use}", f"{other}{use}",
+                f"{use}def one():\n    global shop\n    shop = 1\n", f"{use}def one(price):\n    if shop := price: pass\n",
+                f"{use}def one():\n    shop = 1\n    def two():\n        nonlocal shop\n        shop = 2\n",
                 f"{load}[shop for shop in ()]\n{name}\n", f"{load}class Shelf: shop = 1\n{name}\n",
                 f"{load}class Shelf:\n    def one(self, shop): pass\n    def two(self): {name}\n",
-                f"{load}class Shelf:\n    kept = {name}\n    def shop(self): pass\n"))},
-            # The scopes around these disagree, or something out of sight can bind the alias.
+                f"{load}class Shelf:\n    shop = 1\n    def one(self): {name}\n",
+                f"{load}class Shelf:\n    shop = {name}\n", f"{load}def one(price={name}):\n    {other}",
+                f"{load}class Shelf:\n    shop = 1\n    class Rack: {name}\n",
+                f"{load}class Shelf:\n    {other}    [{name} for _ in ()]\n"))},
+            # Here the alias is another thing, or can be.
             **{f"unsure_{i}": (old, new, reader, False) for i, reader in enumerate((
                 f"{load}def one():\n    {other}    {name}\n", f"{load}def one():\n    from stock import shop\n    {name}\n",
                 f"{load}def one(shop): {name}\n", f"{load}class shop: pass\n{name}\n",
-                f"{load}def one(): {name}\nshop = 1\n", f"{other}@{name}\ndef one():\n    {load}",
+                f"{load}def one(): {name}\nshop = 1\n", f"{load}if stock: shop = 1\n{name}\n",
+                f"{other}@{name}\ndef one():\n    {load}", f"{other}def one(price: {name}) -> {name}:\n    {load}",
+                f"{other}class Shelf({name}):\n    {load}",
                 f"{other}class Shelf:\n    {load}    [{name} for _ in ()]\n",
                 f"{load}class Shelf:\n    {other}    def one(self, price={name}): pass\n",
+                f"{load}class Shelf:\n    {other}    [_ for _ in {name}]\n",
                 f"{load}[{name} for shop in () for _ in {name}]\n", f"{load}[shop := 1 for _ in ()]\n{name}\n",
-                f"{load}def one():\n    global shop\n    shop = 1\none()\n{name}\n",
-                f"{load}match {{}}:\n    case {{**shop}}: {name}\n",
-                f"{load}from stock import *\n{name}\n", f"from stock import *\ndef one():\n    {load}{name}\n"))},
+                f"def one():\n    global shop\n    shop = 1\n{load}one()\n{name}\n",
+                f"def one():\n    def two():\n        nonlocal shop\n        shop = 1\n    {load}    two()\n    {name}\n",
+                f"{other}def one():\n    global shop\n    {load}    return lambda: {name}\n",
+                f"{other}def one():\n    {load}    class Shelf:\n        shop = {name}\n",
+                f"{load}match {{}}:\n    case {{**shop}}: {name}\n", f"{load}from stock import *\n{name}\n",
+                f"from stock import *\ndef one():\n    {load}{name}\n",
+                f"class Shelf:\n    {load}    def one(self): {name}\n"))},
             "replaced": (old, new, f"{load}{name} = 1\n", False),
             "layout": (old, old.replace("return 2", "return (2)  # why", 1), use, False),
             "test_case": (old, old.replace("test_sum(self):\n        return 2", "test_sum(self): pass"),
@@ -2316,7 +2328,7 @@ class SelectionEvidence(Selection):
 
         self._commit({path: body for name, (body, _, reader, _) in cases.items()
                       for path, body in ((source(name), body), (f"{name}/reader.py", reader))}
-                     | {"body/both.py": "import test_sum as shop\n" + use, "body/test_sum.py": old}, "before")
+                     | {"body/both.py": "import test_sum as shop\nif shop:\n    " + use, "body/test_sum.py": old}, "before")
         before = self.git(self.wt, "write-tree")
         self._commit({source(name): body for name, (_, body, _, _) in cases.items()} | {"body/test_sum.py": new}, "after")
         after = self.git(self.wt, "write-tree")
