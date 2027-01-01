@@ -2041,6 +2041,13 @@ def start(name, *, log=subprocess.DEVNULL):
                      stdout=log, stderr=log, start_new_session=True)
 
 
+def _seat_of(label):
+    """The harness whose seat check that label is: `6h <harness>`, or `6h.<how> <harness>` where
+    tests/smoke.sh tells one way to fail from another. "" for any other check's."""
+    check, _, name = label.partition(" ")
+    return name if check.split(".")[0] == "6h" else ""
+
+
 def _spent_path(name):
     """Where `name`'s spent-window deadline lives under config.STATE."""
     return config.STATE / HARNESS_GATES / name / "spent_until"
@@ -2451,17 +2458,17 @@ def upgrade(plan, before):
             f"running {live.name}")
         # A red gate runs again on the release before: the checks that fail there too are
         # agentkit's own, never the harness's red, and the release the gate tested goes back in.
-        # A moved harness's own seat check (`6h <harness>`) is never excused that way or by a
+        # A moved harness's own seat check (`_seat_of`) is never excused that way or by a
         # skip, a spent window's or what this host lacks: the new release is kept only when it
         # passed.
         # The hand-back names only the checks the red is the harness's for: never ones failing
         # on the release before too, nor another gate's.
-        seat_checks = {f"6h {name}" for name in before if before[name] != after[name]}
+        seats = {name for name in before if before[name] != after[name]}
         red, titles, seat_red, spent_seat, outcome = "", [], set(), set(), {}
         for key in ("live", "fresh"):
             passed, failed, skipped, lines, outcome[key] = run_gate(key, fh)
             resets = _read_spent_until(fh) if key == "live" else {}
-            unproven = (failed | skipped) & seat_checks
+            unproven = {label for label in failed | skipped if _seat_of(label) in seats}
             if passed and not unproven:
                 continue
             why = outcome[key]
@@ -2533,13 +2540,14 @@ def upgrade(plan, before):
           f"{named} -- see {log_path}", file=sys.stderr)
     report(landed, sys.stderr)
     for seat in seat_red & resets.keys():   # retried once that window resets (`keep_current`)
-        _write_state(_spent_path(seat.removeprefix("6h ")), f"{resets[seat]:.0f}")
+        _write_state(_spent_path(_seat_of(seat)), f"{resets[seat]:.0f}")
     # A moved harness's unproven seat check belongs only to that harness's notice, and one
     # skipped for a dated spent window waits instead of counting a red; ordinary gate
     # regressions still go to the whole plan as before.
     if seat_red:
         for harness in plan:
-            mine = sorted(set(titles) | ({f"6h {harness['name']}"} & (seat_red - spent_seat)))
+            mine = sorted(set(titles) | {label for label in seat_red - spent_seat
+                                         if _seat_of(label) == harness["name"]})
             if mine:
                 harness_gate_result([harness], False, red, log_path, mine)
     else:
