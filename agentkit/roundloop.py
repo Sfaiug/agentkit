@@ -541,7 +541,8 @@ def replay_checkout(lp, head=None, paths=(), *, base=None):
 def regression_reads(lp):
     """What the run's regression.sh reads on base: base, the script with the files beside it, and
     the changed checks overlaid; None without a script. Kept as `regression_checked` once it failed
-    there, it stands for no other base, script or checks.
+    there, it stands for no other base, script or checks, nor for another `exit`: a run resumed from
+    an ak that took any failure there has a record without one, and is probed again.
 
     A branch that changes only checks fixes a defect in a check itself; overlaying them
     would make base the branch, so its regression runs on base as it is.
@@ -557,7 +558,7 @@ def regression_reads(lp):
     beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
     files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
              if path.is_file() and "__pycache__" not in path.parts]
-    return {"base_sha": lp.base_sha,
+    return {"base_sha": lp.base_sha, "exit": 1,
             "script_sha256": hashlib.sha256(repr(files).encode()).hexdigest(),
             "tests_sha256": hashlib.sha256(repr(overlaid).encode()).hexdigest() if overlaid else None}
 
@@ -565,8 +566,9 @@ def regression_reads(lp):
 def regression_fails_before(lp):
     """Require the run's regression to fail on base with only its changed checks overlaid.
 
-    Only a script that ran to its own end there and failed earns the record. The probe's edits
-    belong to neither commit.
+    Only exit 1 there earns the record: a runner that finds no test on base ends otherwise
+    (`python3` on a missing file with 2, pytest with 4 or 5). The probe's edits belong to neither
+    commit.
     """
     from . import gate  # here, not at the top: it reaches run
     script, base = turns.regression_script(lp.run_dir), lp.base_sha
@@ -584,6 +586,8 @@ def regression_fails_before(lp):
                 f"({'killed' if code is None else f'exit {code}'}): it does not show the defect")
     if code == 0:
         return f"regression.sh passes on base {base}: it does not show the defect"
+    if code != 1:
+        return f"regression.sh ends with exit {code} on base {base}: only exit 1 there shows the defect"
     lp.state["regression_checked"] = reads
     lp.save()
     return ""
@@ -2037,7 +2041,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     # the commit the last review judged (`delta_from`, written by every review) and its findings,
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
-    earlier = prompts.earlier_findings(lp)
+    earlier = prompts.earlier_findings(lp.state)
     findings_by = lp.state.pop("findings_by", None)
     # who could not finish this round's review, and whether another reviewer took it over
     # (`staffing.replace_reviewer`), kept across parks as `since` is: none is asked again in
@@ -2102,6 +2106,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                         f"last review)\n```diff\n{changed}\n```\n\n{prompts.replay_section(shown, told, delta)}")
             else:
                 work = f"{whole}\n\n{prompts.replay_section(shown, told, None)}"
+        elif record:
+            work += prompts.inherited_section(lp)
         paths = prompts.changed_test_paths(lp, head)
         if paths:
             # Leave room for full names, including git's quoted non-ASCII paths.

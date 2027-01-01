@@ -41,8 +41,7 @@ WAITS = ("slot", "suite", "merge", "lander")
 SLOT_GATES = {"count": "admission", "load": "admission", "cpu": "admission", "disk": "admission",
               "memory": "memory", "unit memory": "memory"}
 _OPEN = {}     # run_id -> [step, since, opened]: the step this process runs, counted up to
-               # `since`, and its phase row's start
-_OPEN_LOCK = threading.Lock()
+               # `since`, which moves only in a writer's turn, and its phase row's start
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -900,14 +899,18 @@ def _update(connection, run_id, fields):
     connection.execute(f"UPDATE runs SET {columns} WHERE run_id=?", [*values, run_id])
 
 
-def add_seconds(run_id, step, seconds, *, log=None):
-    """Add one completed step duration to its cumulative column."""
+def add_seconds(run_id, step, seconds, *, connection=None, log=None):
+    """Add one completed step duration to its cumulative column, in the transaction of a caller
+    that has the writer's turn (`connection`) or in a write of its own."""
     column = STEP_COLUMNS.get(step)
     if column is None or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
         return
-    _write(lambda connection: connection.execute(
-        f"UPDATE runs SET {column}=COALESCE({column},0)+? WHERE run_id=?",
-        (max(0.0, seconds), run_id)), log)
+
+    def add(connection):
+        connection.execute(f"UPDATE runs SET {column}=COALESCE({column},0)+? WHERE run_id=?",
+                           (max(0.0, seconds), run_id))
+
+    add(connection) if connection else _write(add, log)
 
 
 def add_wait(run_id, wait, seconds, at=None, *, began=None, kind=None, log=None):
@@ -1899,12 +1902,13 @@ def numbered_review(row):
 
 
 def _reviews_read():
-    """({run_id: [dict(row), ...]}, {run_id: dict(row)}, {run_id: (disputed, taken_back)}) from
-    one transaction of `reviews` and `findings`: each run's review rows in the order written,
-    the first written of its lowest positive round, and its answered disputes
-    (`findings` rows whose `outcome` is a text, and of them those `conceded` or `dropped`);
-    ({}, {}, {}) where the database cannot answer, and no disputes where `findings` cannot be
-    read."""
+    """({run_id: [dict(row), ...]}, {run_id: dict(row)}, {run_id: (findings, false)}) from one
+    transaction of `reviews` and `findings`: each run's review rows in the order written, the
+    first written of its lowest positive round, and its findings: each its reviews handed in and
+    not ak's replay, that stood as one or made a note as its proof passed on the reviewed commit,
+    and of them the false, those notes and each given up once disputed (a dispute of its path and
+    line `conceded` or `dropped`); ({}, {}, {}) where the database cannot answer, and no
+    findings where `findings` cannot be read."""
     _ensure_migrated()      # a reviews table from before rounds and efforts has neither column
     try:
         with _LOCK:
@@ -1921,15 +1925,17 @@ def _reviews_read():
                             run_id not in first or row["round"] < first[run_id]["round"]):
                         first[run_id] = row
                 try:
-                    disputes = {run_id: (disputed, taken_back)
-                                for run_id, disputed, taken_back in connection.execute(
-                                    "SELECT run_id, COUNT(*), "
-                                    "SUM(outcome IN ('conceded', 'dropped')) "
-                                    "FROM findings WHERE typeof(outcome) = 'text' "
-                                    "GROUP BY run_id")}
+                    findings = {run: (found, false) for run, found, false in connection.execute(
+                        "SELECT f.run_id, COUNT(*), SUM(f.kind = 'note' OR g.run_id IS NOT NULL) "
+                        "FROM findings f LEFT JOIN (SELECT DISTINCT run_id, path, line "
+                        "FROM findings WHERE kind = 'dispute' AND outcome IN ('conceded', "
+                        "'dropped')) g ON g.run_id = f.run_id AND g.path IS f.path "
+                        "AND g.line IS f.line WHERE f.handed = 'finding' AND f.replayed IS NULL "
+                        "AND (f.kind = 'finding' OR f.kind = 'note' AND f.commit_exit = 0) "
+                        "GROUP BY f.run_id")}
                 except (OSError, sqlite3.Error, TypeError, ValueError):
-                    disputes = {}
-                return by_run, first, disputes
+                    findings = {}
+                return by_run, first, findings
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
@@ -1959,10 +1965,12 @@ def broke_at_landing(row):
 
 def merged(row, receipts=None):
     """Whether the run merged, including after its record is gone."""
-    if row.get("changed_lines") is not None:
+    # Each is kept of a merged run alone, at a moment of its own, so any one can be all there is.
+    if any(row.get(proof) is not None for proof in (
+            "changed_lines", "merge_sha", "merge_observed_at", "live_at")):
         return True
-    # Recovery can omit the size. Since flake tracking began, history_ending records
-    # breaks and flakes only on merge. Older runs recorded breaks before merging.
+    # Since flake tracking began, history_ending records breaks and flakes only on merge.
+    # Older runs recorded breaks before merging.
     flakes = row.get("landing_flakes")
     if type(flakes) is int and flakes >= 0 and (flakes > 0 or broke_at_landing(row)):
         return True
@@ -2239,11 +2247,11 @@ def open_step(run_id, step, at=None, *, log=None):
     at = time.time() if at is None else at
     close_step(run_id, at, log=log)
     if step in STEP_COLUMNS:
-        with _OPEN_LOCK:
-            _OPEN[run_id] = [step, at, at]
+        entry = _OPEN[run_id] = [step, at, at]
         # the row ends where it begins until a checkpoint or the close moves its end: a loop
-        # that dies before either leaves no endless row, and counts nothing, as its column
-        _write(lambda connection: phase(connection, run_id, step, at, at), log)
+        # that dies before either leaves no endless row, and counts nothing, as its column; a
+        # checkpoint that wrote first has moved `since`, and the end stays there
+        _write(lambda connection: phase(connection, run_id, step, at, entry[1]), log)
 
 
 def close_step(run_id, at=None, *, keep=False, log=None):
@@ -2256,15 +2264,22 @@ def close_step(run_id, at=None, *, keep=False, log=None):
     earlier: a wall clock stepped back counts nothing and moves no end back.
     """
     at = time.time() if at is None else at
-    with _OPEN_LOCK:
-        entry = _OPEN.get(run_id) if keep else _OPEN.pop(run_id, None)
-        if entry is None:
-            return None
-        step, since, opened = entry
-        if keep:
-            entry[1] = max(since, at)
-    add_seconds(run_id, step, at - since, log=log)
-    _write(lambda connection: phase(connection, run_id, step, opened, max(since, at)), log)
+    entry = _OPEN.get(run_id) if keep else _OPEN.pop(run_id, None)
+    if entry is None:
+        return None
+    step, _, opened = entry
+
+    def count(connection):
+        # A checkpoint and the close can reach the writer in either order, so what is left to
+        # count is read in its turn, and moves there once committed: a failed write leaves it.
+        since = entry[1]
+        end = max(since, at)
+        with connection:
+            add_seconds(run_id, step, end - since, connection=connection)
+            phase(connection, run_id, step, opened, end)
+        entry[1] = end
+
+    _write(count, log)
     return step
 
 

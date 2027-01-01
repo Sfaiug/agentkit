@@ -31,7 +31,7 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
 
     def listed(self, marks):
         self.term.wait(lambda screen: "config · machines" in screen
-                       and f"› this one {marks} home" in " ".join(screen.split())
+                       and f"› this one never answered {marks}" in " ".join(screen.split())
                        and "esc back" in screen)
 
     def on_row(self, row):
@@ -49,7 +49,7 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
     def test_the_home_s_tests_are_switched_off_and_on_again(self):
         self.term = Terminal(self.home, size=(120, 40), env={"TERM": "xterm-256color"})
         self.term.open("Machines")
-        self.listed("● runs ● tests")
+        self.listed("■ builds ■ tests")
         self.term.keys("Enter")
         flat = " ".join(self.on_row("builds and reviews ● on").split())
         self.assertIn("tests ● on", flat)
@@ -66,7 +66,7 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
         self.on_row("builds and reviews ● on")
         self.term.wait(self.drawn_alike)
         self.term.keys("Escape")
-        self.listed("● runs ○ tests")
+        self.listed("■ builds □ tests")
 
         self.term.keys("Enter")
         self.on_row("builds and reviews ● on")
@@ -77,7 +77,7 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
         self.on_row("tests ● on")
         self.assertEqual(akconfig.read(self.home)["work"], ["tests"])
         self.term.keys("Escape")
-        self.listed("○ runs ● tests")
+        self.listed("□ builds ■ tests")
         self.term.keys("Escape", "Escape", "Escape")
         self.assertEqual(self.term.exit_code(), 0)
 

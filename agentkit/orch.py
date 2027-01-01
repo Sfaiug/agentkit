@@ -1775,11 +1775,12 @@ def _session_row(name, path, created, attached, legacy, sid):
 
 def server_sessions(socket, marked_only, legacy, finding=None):
     """The seats one tmux server is holding (`seated`): name, path, created, attached, exited."""
-    rc, out = tmux_out("list-sessions", "-F", _SESSION_FIELDS, socket=socket,
+    # One flag per pane across all windows, while the name still belongs to this id.
+    rc, out = tmux_out("list-sessions", "-F", _SESSION_FIELDS + " #{W:#{P:#{pane_dead}}}", socket=socket,
                        errors="surrogateescape")
     if rc != 0:
         return []
-    found, listed = [], {}
+    found, listed, flags = [], {}, {}
     for line in out.split("\n"):
         parts = line.split("\t")
         if len(parts) != 6:
@@ -1787,11 +1788,17 @@ def server_sessions(socket, marked_only, legacy, finding=None):
         name, path, created, attached, mark, sid = parts
         if marked_only and mark != "1":
             continue
+        sid, _, panes = sid.partition(" ")
+        if re.fullmatch("[01]+", panes):
+            flags[name] = panes
         found.append(_session_row(name, path, created, attached, legacy, sid))
         listed[name] = (sid, mark)
     seats = seated(socket, listed, finding)
     found = [session for session in found if session["name"] in seats]
-    exited = dead(socket) if found else set()   # a second ask, and only where there is a seat
+    if any(s["name"] not in flags for s in found):   # tmux didn't expand the pane loop
+        exited = dead(socket)
+    else:
+        exited = {name for name, panes in flags.items() if "0" not in panes}
     for session in found:
         session["exited"] = session["name"] in exited
     return found
@@ -3338,11 +3345,20 @@ class Kept(config.Error):
     """A harness `_start_harness`'s last look kept: nothing failed, unless a put-back raises."""
 
 
-def side_chat_kept(name):
+def side_chat_kept(name, pane="", session=None):
     """Why no restart ends that seat's program now, or "": a side chat is open in it, which nothing keeps.
-    A server that does not say, of a chat or at all, holds none back: silent for good, it would keep the seat."""
-    open_ = seat_plugin(record := config.session_records().get(name) or {}).side_chat_open(record)
-    return "close its side chat first, then wait a minute" if open_ else ""
+    A server that does not say, of a chat or at all, holds none back unless `pane` draws one: silent for
+    good, it would keep the seat."""
+    from . import watch   # here, not at the top: watch imports this module
+    record = config.session_records().get(name) or {}
+    pid = session and not any(session.get(key) for key in CLOSED) and watch.pinned(session).get("pid")
+    harness = pid and pane_harness(pid)
+    if not harness:
+        with look.aside():
+            harness = seat_harness(record)
+    if harness_plugin(harness).side_chat_open(record):
+        return "close its side chat first, then wait a minute"
+    return "close its side chat first" if harness and pane and watch.side_chat(harness, pane) else ""
 
 
 def launch_pane(name, server):
@@ -3470,10 +3486,15 @@ def _start_harness(name, cwd, cmd, session, started=lambda: None, still=None,
             if still:
                 # Keys pressed from here on reach no harness, so none is lost in the old one's
                 # composer as it is killed: dropped as on any restart, until the new one runs.
-                frozen = tmux_out("set-option", "-p", "-t", target, FROZEN_OPTION, "1", ";",
+                # A previous move's timer can fire during this freeze. Let if-shell compare
+                # its tag at expiry, past run-shell's own format expansion when scheduled.
+                tag = secrets.token_hex(16)
+                same = tmux_format_literal(f"#{{==:#{{{FROZEN_OPTION}}},{tag}}}")
+                release = " ".join(w if w == ";" else shlex.quote(w) for w in thaw)
+                frozen = tmux_out("set-option", "-p", "-t", target, FROZEN_OPTION, tag, ";",
                                   "select-pane", "-d", "-t", target, ";", "run-shell", "-b", "-d",
                                   str(FROZEN_MOST), "-C",
-                                  " ".join(w if w == ";" else shlex.quote(w) for w in thaw),
+                                  f"if-shell -F -t {target} '{same}' {{ {release} }}",
                                   socket=server)[0] == 0
                 if not (frozen and still(target)):
                     # Its answer goes unread: FROZEN_MOST's timer gives the keys back whatever it
@@ -6120,7 +6141,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 return f"{name} stays on {old_model}: tmux named no pane of it"
         pane = (watch.pane_capture(session)
                 if session and not any(session.get(key) for key in CLOSED) else "")
-        if still is None and (why := side_chat_kept(name)):     # ak's own move judges it itself
+        if still is None and (why := side_chat_kept(name, pane, session)):     # ak's own move judges it itself
             return f"{name} stays on {old_model}: {why}"
         # asking what the seat kept back for its turn's end, as a typer does, before the harness
         # it restarts can open another turn

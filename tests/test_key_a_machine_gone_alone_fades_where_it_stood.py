@@ -97,7 +97,7 @@ class AMachineGoneAloneFadesWhereItStood(LandsAtOnce, unittest.TestCase):
         after = settled(self.term, lambda screen: "this one" in screen
                         and SECOND_LABEL in screen and FIRST not in screen)
         self.assertEqual(machines.row_of(after, SECOND_LABEL), first)
-        self.assertEqual(machines.row_of(after, added.ADD), second)
+        self.assertEqual(machines.row_of(after, added.ADD), add_row - 1)
         self.assertEqual(after[home], self.before[home])
         self.assertEqual(machine_added.timeless(after)[0], machine_added.timeless(self.before)[0])
         self.landed(self.since, SECOND_LABEL, added.ADD)

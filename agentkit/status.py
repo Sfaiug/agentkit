@@ -108,7 +108,7 @@ def handback_waiting(state):
     mid-turn leaves the same flag without a reason, and shows no line: the tick types it at the
     next quiet prompt.
     """
-    if not state.get("handback_pending"):
+    if not handback.undelivered(state):
         return ""
     why = state.get("handback_wait_reason")
     if not why:
@@ -1390,7 +1390,8 @@ def cmd_status(argv):
         # ends it ages out of the listing like any other ending, stale stamp or not.
         kind = state.get("state")
         live = kind in ("waiting", "error") and transitions.going(state)
-        if (not wanted and not show_history and kind not in (*run_record.ACTIVE, "stalled", "unreadable")
+        if (not wanted and not (show_history or pending)
+                and kind not in (*run_record.ACTIVE, "stalled", "unreadable")
                 and not actionable(state) and not live
                 and (ended := _run_date(state, machine)) is not None and ended < time.time() - gc.GC_AGE
                 and (machine or kind == "stopped" or not behind.for_run(directory.name, state))):

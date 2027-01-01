@@ -3,6 +3,7 @@
 `compare` checks the files proposed by `round_tests` against the independent `behind` alert.
 `compare_omissions` uses measured runs with a recorded trial to count the test seconds and
 alert files a shorter review would leave out. Both read existing evidence on demand.
+`whole_files` tells delivery which files one review's selection ran whole (`deliver._merges_ahead`).
 Naming a file cannot prove a test would catch a failure or whose change caused it.
 A run without a proven proposal stays unknown, never a miss.
 """
@@ -13,14 +14,16 @@ import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import time
 import zlib
 
 from . import (batch_replay, config, delivery_latency, gitcall, history, land, landing_history,
                local_objects, record, round_tests, suite_maintenance, suite_times,
-               verification_history, verification_result)
+               verification_history, verification_patterns, verification_result)
 
 # What `round_tests.chosen` observes beside its choice. A receipt leaves out one that named nothing
 # or could not look, so a panel's count is what it named, never what it missed.
@@ -34,6 +37,8 @@ RECEIPT = 1 << 18   # bytes
 CHECKS = 64         # rows of one head in one round: groups and retries made at most 25
 PAIR_RUNS = 64      # newest eligible prior merges read for a nominated pair
 PAIR_SAMPLES = 19   # distinct changes & trees needed so the max bounds the 5% tail (1/20)
+_CHOSEN = ("FROM checks INDEXED BY checks_run_id WHERE run_id=? AND kind='chosen' "
+           "AND round=? AND tree=? ")
 
 
 def compare(decision_id, *, measured=False, member=None):
@@ -230,6 +235,45 @@ def timed_second(wt, repo, repository_id, command, since, at, current_run, curre
     return _Timed([other], current_blobs) if count == PAIR_SAMPLES and leader_max + other_max <= allowance else None
 
 
+def whole_files(run_dir, head, command):
+    """The files, as Git spells them, that the review's selection of `command` on `head` ran whole.
+    None count unless a single clean go timed exactly the tests its receipt names."""
+    run = Path(run_dir).name
+    try:
+        with _snapshot() as db:
+            # A second round on this head has a receipt of its own, so neither speaks for the head.
+            (number,), = db.execute(
+                "SELECT DISTINCT round FROM checks INDEXED BY checks_run_id "
+                "WHERE run_id=? AND kind='chosen' AND tree=?", (run, head))
+            saved, written = _saved(run_dir, number, head)
+            if _sha256(command) != saved["command_fingerprint"]:
+                return set()
+            times = _measured(db, run, saved, command.__eq__, written, time.time())
+        # A label holding `::` or `#` can be one case of a file, never proof of a whole one.
+        return {path for name in times or ()
+                if round_tests._whole_file(path := verification_patterns._DOT.sub("", name))}
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    # Whatever cannot be read as such a receipt proves nothing.
+    except Exception:
+        return set()
+
+
+def _saved(run_dir, number, head):
+    """The proposal a round wrote for `head` and when. Raises where it is not that review's."""
+    path = Path(run_dir) / f"round-{number}" / f"selection-{head}.json"
+    with config.open_regular(path, nofollow=True) as file:
+        raw, written = file.read(RECEIPT + 1), os.fstat(file.fileno()).st_mtime
+    if len(raw) > RECEIPT:
+        raise ValueError("oversized receipt")
+    saved = json.loads(raw, object_pairs_hook=landing_history._unique)
+    if (type(saved["round"]) is not int
+            or (saved["run_id"], saved["round"], saved["head_sha"]) != (Path(run_dir).name, number, head)
+            or not batch_replay._in_order(0, saved["decided_at"], written)):
+        raise ValueError("not this review's receipt")
+    return saved, written
+
+
 def _receipts(tip, measured):
     suite = json.loads(tip["seal"])["commands"]
     try:
@@ -254,35 +298,22 @@ def _receipt(db, run, suite, began, measured):
             "ORDER BY approved_at IS NOT NULL, approved_at DESC LIMIT 2", (run,)).fetchall()
         if any(at == approved for *_, at in others) or not landing_history._oid(head):
             return None
-        path = config.RUNS / run / f"round-{number}" / f"selection-{head}.json"
-        with config.open_regular(path, nofollow=True) as file:
-            raw, written = file.read(RECEIPT + 1), os.fstat(file.fileno()).st_mtime
-        if len(raw) > RECEIPT:
-            return None
-        saved = json.loads(raw, object_pairs_hook=landing_history._unique)
-        if (type(saved["round"]) is not int
-                or (saved["run_id"], saved["round"], saved["head_sha"]) != (run, number, head)
-                or not batch_replay._in_order(0, saved["decided_at"], written, approved, merged, began)):
+        saved, written = _saved(config.RUNS / run, number, head)
+        if not batch_replay._in_order(written, approved, merged, began):
             return None
 
         def matches(command):
             return (_sha256(command) == saved["command_fingerprint"]
                     and _sha256(json.dumps([command], separators=(",", ":"))) == suite)
 
-        chosen = ("FROM checks INDEXED BY checks_run_id WHERE run_id=? AND kind='chosen' "
-                  "AND round=? AND tree=? ")
         times = None
         if measured:
-            # Filtering on success or time here could hide a second attempt.
-            rows = db.execute(
-                "SELECT command, split_id, rerun, exit, narrow, requested_at, started_at, finished_at, "
-                "selected_times " + chosen + "LIMIT ?", (run, number, head, CHECKS + 1))
-            times = _measured(rows, saved["tests"], matches, written, merged)
+            times = _measured(db, run, saved, matches, written, merged)
             if not times:
                 return None
         else:
             commands = db.execute(
-                "SELECT command " + chosen + "AND started_at>=? AND started_at<=finished_at AND finished_at<=? "
+                "SELECT command " + _CHOSEN + "AND started_at>=? AND started_at<=finished_at AND finished_at<=? "
                 "LIMIT ?", (run, number, head, written, merged, CHECKS))
             if not any(matches(command) for command, in commands):
                 return None
@@ -309,18 +340,22 @@ def _sha256(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _measured(rows, tests, matches, written, merged):
+def _measured(db, run, saved, matches, written, ended):
     """Consume each proposed label exactly once, before folding cases into files."""
-    times = dict.fromkeys(test["name"] for test in tests)
-    if not times or len(times) != len(tests):
+    times = dict.fromkeys(test["name"] for test in saved["tests"])
+    if not times or len(times) != len(saved["tests"]):
         return None
+    # Filtering on success or time here could hide a second attempt.
+    rows = db.execute(
+        "SELECT command, split_id, rerun, exit, narrow, requested_at, started_at, finished_at, "
+        "selected_times " + _CHOSEN + "LIMIT ?", (run, saved["round"], saved["head_sha"], CHECKS + 1))
     splits = set()
     packed = expanded = RECEIPT
     for command, split, rerun, code, narrow, requested, started, finished, blob in rows:
         if (len(splits) == CHECKS or split in splits or not matches(command)
                 or any(type(value) is not int or value != 0 for value in (code, narrow))
                 or type(rerun) is not int or rerun not in (0, 1)
-                or not batch_replay._in_order(written, requested, started, finished, merged)
+                or not batch_replay._in_order(written, requested, started, finished, ended)
                 or type(blob) is not bytes or len(blob) > packed):
             return None
         splits.add(split)

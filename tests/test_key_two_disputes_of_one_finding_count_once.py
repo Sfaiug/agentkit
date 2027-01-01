@@ -2,8 +2,8 @@
 
 When a fixer hands in two accepted disputes with different reasons and evidence for the same
 blocking finding, both reach the next review, result.md, and history.db's `findings` table, while
-only one row carries `outcome` so `ak models --json`'s team counts record one issue, one disputed,
-and one taken back.
+only one row carries `outcome` so `ak models --json`'s team counts record one issue and one
+finding, given up once and so one false alarm.
 
 Black-box: the program `AK_BIN` names runs `ak run --no-merge` and `ak models --json` from outside
 through tests/fixtures/akbin.py, on a project from gitrig.py with scripted harnesses from
@@ -55,8 +55,8 @@ class TwoDisputesOfOneFinding(unittest.TestCase):
               "commit_exit": None, "outcome": None, "reason": CONCEDED}])
         self.assertEqual(self.models.code, 0, self.models.out + self.models.err)
         team, = json.loads(self.models.out)["runs"]["teams"]
-        self.assertEqual({key: team[key] for key in ("issues", "disputed", "taken_back")},
-                         {"issues": 1, "disputed": 1, "taken_back": 1})
+        self.assertEqual({key: team[key] for key in ("issues", "findings", "false_alarms")},
+                         {"issues": 1, "findings": 1, "false_alarms": 1})
 
 
 if __name__ == "__main__":

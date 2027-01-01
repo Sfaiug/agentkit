@@ -132,7 +132,12 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
     those of a role, a final check's (`seat_tokens.checked`), valued at `fitted`,
     `rates.fitted`'s exact rates; each `seat_turns` row's `(orchestrator, effort, harness, model,
     seconds)` whose seconds are a number, harness and model its `seat_turn_models` row's; and
-    each `done_checks` row's `(model, effort, orchestrator_harness, orchestrator_model, gaps)`.
+    the `(model, effort, orchestrator_harness, orchestrator_model, gaps)` of each job's first
+    `done_checks` row in the window: a session starts a job at its first check and at the first
+    after one that found no gap, its checks from before the window too saying where one starts,
+    and a name another `seat` takes, or one made since the last check there, is another session.
+    A job is left out whose first check several models did, each its `checker_harness` (a model's
+    own name can hold a comma): an ask each of them found missing counts once for each.
 
     A usage row with tokens to count (`_seat`) is valued under its login's plan at its time
     (`_valued`), keyed by its `orchestrator` and `effort` (each text or None).  None of a table
@@ -146,6 +151,8 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
             logins = _readings(db, active, since, until)
             seat = _optional(db, "seat_usage", "orchestrator", "effort", "role", *rates.WEIGHTS)
             release = _optional(db, "done_checks", "orchestrator_harness", "orchestrator_model")
+            checkers = _optional(db, "done_checks", "checker_harness")
+            key = _optional(db, "done_checks", "seat")
             # a history no tick has made `seat_turn_models` in yet names no turn's harness or model
             models = ("seat_turn_models" if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name = 'seat_turn_models'").fetchone()
@@ -156,7 +163,10 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
                 "SELECT orchestrator, effort, harness, model, seconds FROM seat_turns "
                 f"LEFT JOIN {models} USING (event) "
                 "WHERE at > ? AND at <= ? AND typeof(seconds) IN ('integer', 'real')",
-                f"SELECT model, effort, {release}, gaps FROM done_checks WHERE at > ? AND at <= ?"))
+                f"SELECT model, effort, {release}, gaps FROM (SELECT *, LAG(gaps, 1, 0) OVER one "
+                f"= 0 OR LAG({key}) OVER one <> {key} OR LAG(at) OVER one < {key} AS starts "
+                "FROM done_checks WINDOW one AS (PARTITION BY session ORDER BY at, rowid)) "
+                f"WHERE at > ? AND at <= ? AND starts AND COALESCE({checkers}, '') NOT LIKE '%,%'"))
     except (OSError, sqlite3.Error):
         return {}, [], []
     rows = []
@@ -294,38 +304,45 @@ def _reset(value):
 def _readings(db, meters, since, until):
     """{(provider, account): [(at, plan, rise)] in order} of each login's countable readings
     (`_countable`) of its shared week in [since, until] (`meters`, `of_week`).  A reading whose
-    usable `resets_at` (`_reset`) is over two hours (`RESET_SHIFT`) before its week's is a late
-    echo of the week before and dropped as no reading at all; one with no usable `resets_at`
-    changes no week by it.  A new week begins at the first reading, at one whose usable
-    `resets_at` is over two hours later than the week's, or at one reading over `RESET_DROP`
-    points under the week's high, with `rise` None and the week's high set to it; every other
-    reading's `rise` is what it passes the week's high before it, 0 where it does not.  Where
-    none of the kept readings names a plan, as those kept before `usage._keep` took a reading's
-    own, each is of the plan its login is on now (`usage.plan`)."""
+    usable `resets_at` (`_reset`) had passed as it was read, or is over two hours (`RESET_SHIFT`)
+    before its week's and names no other plan than it, is a late echo of an earlier week and
+    dropped as no reading at all; one with no usable `resets_at` changes no week by it.  A new
+    week begins at the first reading, at one naming another plan than the last one named, though
+    it resets sooner (a plan that came back on 29 Dec 2026 ended its week a day before the one it
+    had left, and five days of it read as echoes), at one whose usable `resets_at` is over two
+    hours later than the week's, or at one reading over `RESET_DROP` points under the week's high,
+    with `rise` None and the week's high set to it; every other reading's `rise` is what it passes
+    the week's high before it, 0 where it does not.  Where none of the kept readings names a plan,
+    as those kept before `usage._keep` took a reading's own, each is of the plan its login is on
+    now (`usage.plan`)."""
     rows = db.execute(
         "SELECT provider, account, meter, window_secs, at, used, plan, resets_at "
         f"FROM meter_readings WHERE {_countable(db)} ORDER BY at, rowid",
         (since, until)).fetchall()
-    logins, weeks = {}, {}      # weeks: {(provider, account): [high, week_reset]}
+    logins, weeks = {}, {}      # weeks: {(provider, account): [high, week_reset, plan]}
     for provider, account, meter, spans, at, used, plan, resets_at in rows:
-        login = (provider, account)
+        login, plan = (provider, account), usage._text(plan)
         if not of_week(meters.get(login), meter, spans):
             continue
         reset, week = _reset(resets_at), weeks.get(login)
-        if week is None:
-            weeks[login], rise = [used, reset], None
+        if reset is not None and reset <= at:
+            continue            # an echo of a week that has ended: no reading at all
+        if week is None or None not in (plan, week[2]) and plan != week[2]:
+            week, rise = [used, reset, plan], None
+            weeks[login] = week
         elif week[1] is not None and reset is not None and week[1] - reset > RESET_SHIFT:
             continue            # late echo of an earlier week: no reading at all
         elif ((week[1] is not None and reset is not None and reset - week[1] > RESET_SHIFT)
               or week[0] - used > RESET_DROP):
-            week[:], rise = [used, reset], None
+            week[:2], rise = [used, reset], None
         else:
             if week[1] is None and reset is not None:
                 week[1] = reset
             rise = used - week[0] if used > week[0] else 0
             if used > week[0]:
                 week[0] = used
-        logins.setdefault(login, []).append((at, usage._text(plan), rise))
+        week[2] = week[2] or plan
+        logins.setdefault(login, []).append((at, plan, rise))
     for login, found in logins.items():
         if not any(plan for _, plan, _ in found):
             now = usage.plan(*login)
