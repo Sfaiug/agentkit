@@ -88,9 +88,10 @@ def body(data, name, here, steps=()):
                   f"  {edge} {header} {edge}", f"  {edge} {' ' * size} {edge}",
                   f"  {edge} {terminal.pad(message, size)} {edge}",
                   "  " + terminal.styled(c + bar * (size + 2) + d, "border")])
-    if not told:        # no button under the marks: on a short screen their row brings the message
+    if not told:        # no button to go to: on a short screen the marks' row goes on to the message
         _, cells = spots[max(spots)]
-        spots[len(lines) - 2] = None, [(1, 0, 0, key) for *_, key in cells]     # not the pointer's
+        spots[len(lines) - 2] = (here if any(key == here for *_, key in cells) else None,
+                                 [(1, 0, 0, key) for *_, key in cells])     # none for the pointer
         return lines, spots, moves
     at = len(lines) - 2
     if width < size + 12 + len(SEND):
@@ -187,18 +188,18 @@ def show():
     sized = terminal.keys("esc back", enter="connect")
     while True:
         data = channels.settings()
-        connected = channels.connected(data, name)
+        ready = [place for place in PLACES if channels.connected(data, place)]      # as drawn
         # A topic shown may be subscribed to, so it stays until Enter, whatever is saved since.
-        setup = setup or not connected
+        setup = setup or name not in ready
         if setup and name not in asked:
-            asked[name] = (channels.new_phone() if name == "push" and not connected
+            asked[name] = (channels.new_phone() if name == "push" and name not in ready
                            else dict(data.get(name, {})))
         steps = [step.format(**asked[name]) for step in STEPS[name][:3] if setup]
         rows = [*PLACES, *WHEN, *[SEND] * bool(steps or data["needs"] or data["done"])]
         here = here if here in rows else rows[-1]
         lines, spots, moves = body(data, name, here, steps)
         space = "mark" if here in WHEN else "choose" if (
-            here in PLACES and not (here == name and setup) and channels.connected(data, here)) else None
+            here in ready and not (here == name and setup)) else None
         enter = "connect" if here in PLACES or steps else "send" if here == SEND else None
         keys = terminal.keys("esc back", space=space, enter=enter)
         below = 0       # where the steps go on, on a screen too short for them all
@@ -211,7 +212,7 @@ def show():
         act, here, _, top = menu.matrix_key(TITLE, lines, spots, rows, here, top, said, keys,
                                              clock=clock, moves=moves, room_keys=sized)
         if act == "back":
-            if not connected or not setup:
+            if name not in ready or not setup:
                 return
             del asked[name]     # its message again
             setup = False
@@ -219,7 +220,7 @@ def show():
             # a key or a press brings what the lit place has, off them the one in use has; the
             # pointer alone brings nothing, as it would swap what it is on its way to
             shown, name = name, here if here in PLACES else data["on"]
-            if name != shown:
+            if name != shown or here in WHEN:
                 steps, setup = [], False
         if act:
             said = ""
@@ -249,10 +250,12 @@ def show():
                 said = error or ("✓ sent" if terminal.utf8() else "sent")
             except menu.Back:
                 pass
-        elif act == "space" and (here in WHEN or here in PLACES and not steps):     # steps are Enter's
+        elif act == "space" and (here in WHEN or here in ready and not steps):
             try:
                 channels.choose(here)
             except config.Error as exc:
                 said = str(exc)
         elif act == "enter" and here in PLACES:
             setup = True
+            if name == "push" and name in ready:
+                asked.pop(name, None)       # the topic saved is the one cards go to

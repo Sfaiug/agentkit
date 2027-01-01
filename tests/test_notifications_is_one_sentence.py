@@ -48,6 +48,9 @@ class Notifications(unittest.TestCase):
             term.resize(100, 12)            # where the card is longer than the screen
             term.keys("Up", "Down")
             term.wait(lambda s: "when a session" in s and "No notifications selected" in s)
+            term.resize(100, 10)            # and where it does not fit under the marks
+            term.keys("Up", "Down", "Down")
+            term.wait("No notifications selected")
             term.keys("Right")
             term.resize(100, 16)
             term.keys("Down", "Space")      # the last row yet: the light stays on it
@@ -93,6 +96,13 @@ class Notifications(unittest.TestCase):
             term.wait("open @BotFather")
             term.keys("Down")
             term.wait("Paste its link")
+            term.keys("Down")
+            self.assertIn("│ Telegram", term.wait("␣ mark"))
+            term.keys("Up", "Up", "Enter")          # nor left for the marks, the pointer between
+            shown = term.wait("open @BotFather").splitlines()
+            row = next(n for n, line in enumerate(shown, 1) if "Discord" in line)
+            term.type(point(shown[row - 1].index("Discord") + 1, row))
+            term.wait("[○] Discord")
             term.keys("Down")
             self.assertIn("│ Telegram", term.wait("␣ mark"))
             # a key line of two lines for the place pointed at takes no line from the page
@@ -174,6 +184,25 @@ class Notifications(unittest.TestCase):
             term.wait("Already connected in another window.")
             self.assertEqual(json.loads(path.read_text()), other)
             self.assertEqual(sink.pages(), [])
+
+    def test_a_press_chooses_only_what_the_page_showed_connected(self):
+        bot = {"on": "telegram", "telegram": {"chat": 77, "token": "123:acme"}}
+        topic = "ak-7f3k-q2mv-x4hd"
+        for press in ("Space", "click"):
+            with self.subTest(press=press), Home() as home, Sink(home):
+                path = home.write(".agentkit/secrets/notify.json", bot)
+                term = Terminal(home, size=(100, 24), env={"NO_COLOR": "1"})
+                term.open("Notifications")
+                shown = term.wait("│ Telegram").splitlines()
+                at, row = next((line.index("Phone") + 1, n) for n, line in enumerate(shown, 1) if "Phone" in line)
+                term.type(point(at, row))
+                term.wait(lambda s: "[○] Phone push" in s and "␣ choose" not in s)
+                home.write(".agentkit/secrets/notify.json", {**bot, "push": {"topic": topic}})
+                term.keys("Space") if press == "Space" else term.type(click(at, row))
+                term.wait(lambda s: "│ Phone push" in s and "␣ choose" in s)
+                self.assertEqual(json.loads(path.read_text())["on"], "telegram")
+                term.keys("Enter")
+                term.wait(f"Subscribe in it to {topic}")
 
     def loopback(self):
         home = self.enterContext(Home())
