@@ -259,7 +259,7 @@ class AddedInItsLine(unittest.TestCase):
         self.term.resize(40, 20)
         self.term.wait("Acme Cloud…")
         self.term.keys("+")
-        self.term.wait("› Add  [Claude]  Acme Cloud Services\n         International   Muse   Grok\n")
+        self.term.wait("› Add  [Claude]  Acme Cloud Services\n        International   Muse   Grok\n")
         for way, choice in (("Right", "International"), ("Right", "Muse"), ("Up", "International"),
                             ("Left", "Claude"), ("Down", "International"), ("Down", "Gemini")):
             self.term.keys(way)
