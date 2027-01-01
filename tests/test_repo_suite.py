@@ -659,6 +659,8 @@ class Pending(unittest.TestCase):
                                 ({"test_sh": b"#!/bin/sh\nfalse\n", "package_json": b'{"scripts":{"test":"node t"}}'},
                                  None),
                                 ({"pyproject_toml": b"[tool.poe.tasks]\ntest = 'x'\n"}, None),
+                                ({"pyproject_toml": b"[project.scripts]\nmagefile-format = 'acme:main'\n"},
+                                 suite_entry.MAKE_TEST),
                                 ({"GNUmakefile": b""}, None), ({"tox_ini": b"[testenv]\n"}, None)):
             self.assertEqual(discover(plain, **other), expected, other)
         self.assertEqual(discover("test:\n\tsh test.sh\n", test_sh=b"#!/bin/sh\ntest -f AGENTS.md\n"), "sh test.sh")
@@ -678,6 +680,119 @@ class Pending(unittest.TestCase):
                      "test:\n    pytest\n", "test:\n", "ifeq (a,b)\n" + plain + "endif\n",
                      "define x\n" + plain + "endef\n", "x:\n\t" + plain, "test::\n\tpytest\n"):
             self.assertIsNone(discover(text), text)
+
+    def test_a_flat_go_module_runs_every_package_on_the_pinned_tree(self):
+        test = "package calc\nfunc TestPrice(t *testing.T) {}\n"
+        module = {"go.mod": "module acme.test/prices\n", "go.sum": "", "main.go": "package main\n", "LICENSE": "",
+                  "calc/price.go": "package calc\n", "calc/price_test.go": test, "docs/use.md": "", "tax/.keep": "",
+                  ".gitignore": ""}
+
+        def write(files):
+            for path, text in files.items():
+                (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (self.repo / path).write_text(text)
+            self.git("add", ".")
+
+        def found(line=""):
+            self.commit(f"---\nusers: none\nhealth: none\n{line}---\n")
+            head = self.git("rev-parse", "HEAD")
+            (self.repo / "go.mod").write_text("stale")
+            suite = gitcall.declared_suite(self.repo, ref=head)
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(subject and subject[2], suite)
+            self.git("checkout", "-q", "go.mod")
+            return suite
+
+        write(module)
+        for line, expected in (("tests: none\n", None), ("tests: custom\n", "custom"), ("", suite_entry.GO_TEST)):
+            self.assertEqual(found(line), expected)
+        head = self.git("rev-parse", "HEAD")
+        size = sum(len(text) for path, text in module.items() if path.endswith((".go", ".mod")))
+        with patch.object(verification_history, "RULE_BYTES", size - 1):
+            self.assertIsNone(verification_history.subject(self.repo, head))
+        for path, text, expected in (
+                ("test.sh", "#!/bin/sh\ngo test ./...\n", "sh test.sh"),
+                ("pytest.ini", "[pytest]\n", suite_entry.CONFIGURED_PYTEST),
+                ("Makefile", "test:\n\tgo test ./...\n", suite_entry.MAKE_TEST), ("Makefile", "all:\n", None),
+                ("go.work", "", None), ("web/go.mod", "", None), ("cmd/inner/main.go", "", None),
+                ("calc/windows_test.go", test, suite_entry.GO_TEST),
+                ("calc/price_windows.v2_test.go", test, None),
+                ("calc/slow_test.go", "//go:build slow\n\n" + test, None),
+                ("calc/slow_test.go", "\t// +build slow\n\n" + test, None),
+                ("calc/slow_test.go", "\ufeff//go:build slow\n\n" + test, None),
+                ("calc/slow.go", "  //go:build slow\n\npackage calc\n", None),
+                ("ci.go", "//go:build ignore\n\npackage main\n", None),
+                ("go.mod", module["go.mod"] + "  ignore ./calc\n", None),
+                ("calc/price_test.go", "package calc\nfunc TestMain(m *testing.M) {}\n", None)):
+            with self.subTest(path=path, text=text):
+                write({path: text})
+                self.assertEqual(found(), expected)
+                self.git("rm", "-qf", path)
+                write(module)
+        (self.repo / "calc/link.go").symlink_to("price.go")
+        self.git("add", ".")
+        self.assertIsNone(found())
+        self.git("rm", "-qf", "calc/link.go")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.git('rev-parse', 'HEAD')},lib")
+        self.assertIsNone(found())
+        self.assertIsNone(suite_entry.flat_suite({"go.mod": b"", "price.go": test.encode(), "price_test.go": b""}))
+        for path in ("testdata/fee_test.go", "vendor/fee_test.go", "_old/fee_test.go", "calc/.fee_test.go",
+                     "fee_js_test.go", "fee_windows.go", "calc/fee_windows_amd64_test.go", "calc/fee_s390x_test.go",
+                     "tests/test_fee.py", "Cargo.toml", "package.json", "magefile.go", "e2e/main.go", "calc/fee.c"):
+            with self.subTest(path=path):
+                self.assertIsNone(suite_entry.unittest_paths([*module, path]))
+
+    def test_go_needs_complete_events_and_a_passing_leaf_test(self):
+        go = self.root / "bin/go"
+        go.parent.mkdir()
+        go.write_text('#!/bin/sh\n[ "$*,$GOWORK,$GOENV" = "test -count=1 -json ./...,off,off" ] || exit 9\n'
+                      'printf %s "$EVENTS"\nexit "$STATUS"\n')
+        go.chmod(0o755)
+
+        def suite(events, status=0, flags=""):
+            rows = []
+            for word in events.split():
+                action, _, test = word.partition("@")[0].partition(":")
+                key = "ImportPath" if action.startswith("build-") else "Package"
+                row = {"Action": action, key: word.partition("@")[2] or "calc", "Output": f"<{word}>"}
+                row.update({"Test": test} if test else {})
+                rows.append(word if word.startswith("{") else json.dumps(row))
+            return subprocess.run(["bash", "-c", suite_entry.GO_TEST], cwd=self.repo, capture_output=True, text=True,
+                                  env={**os.environ, "PATH": f"{go.parent}:{os.environ['PATH']}", "GOFLAGS": flags,
+                                       "EVENTS": "\n".join(rows), "STATUS": str(status), "GOWORK": "", "GOENV": ""})
+
+        good = "start run:TestFee pass:TestFee pass"
+        # calc and calc_test can both hold a parallel A.
+        for events in (good, f"start@web {good} skip@web", "start run:A pause:A run:A pause:A pass:A pass:A pass",
+                       f"build-output@dep {good}",
+                       "start run:A run:A/b/c skip:A/b/c run:A/b pass:A/b pass:A pass",
+                       "start run:A run:A/b skip:A/b pass:A run:A pass:A pass",
+                       "start output run:A output:A pause:A cont:A pass:A pass",
+                       "start run:A attr:A run:A/b run:A/c skip:A/b pass:A/c pass:A pass"):
+            with self.subTest(events=events):
+                ended = suite(events)
+                self.assertEqual(ended.returncode, 0, ended.stderr)
+                self.assertEqual(ended.stdout, "".join(f"<{word}>" for word in events.split()))
+                self.assertEqual(suite(events, 2).returncode, 2)
+        for events in ("", "start pass", "start skip", "start run:A skip:A pass", "start run:A fail:A pass",
+                       "start run:A run:A/b/c skip:A/b/c pass:A pass", f"{good} build-fail", "start run:A pass:A",
+                       "start run:A run:B pass:A pass", "start run:A pass pass:A", "start pass:A pass",
+                       "start start:A pass:A pass", "start run:A/b pass:A/b pass", "start run:A pass:A skip",
+                       "start run:A run:A pass:A pass", "start run:A pass:A pause pass",
+                       "start run:A pass:A pause:B pass", "start run:A pass:A output:A pass",
+                       f"{good} output@web", f"{good} unknown", f"{good} output:A@web",
+                       "build-output", f'{good} {{"Action":"build-output","Output":"warning"}}',
+                       "start run:\0 pass:\0 pass", "start@\0 run:A@\0 pass:A@\0 pass@\0",
+                       'start run:A pass:A {"Action":"output","Package":"calc"} pass',
+                       "run:A pass:A", f"start@web {good}", f"{good} {good}", f"{good} run:B pass:B",
+                       f"{good} {{}}", f"{{}}broken {good}"):
+            with self.subTest(events=events):
+                ended = suite(events)
+                self.assertEqual(ended.returncode, 1, ended.stdout)
+                self.assertIn("no complete passing result", ended.stderr)
+        self.assertIn("{}broken", ended.stdout)
+        for flags, passes in (("-p=2", True), ("-run=TestSmoke", False), ("-p=2 -short", False)):
+            self.assertEqual(suite(good, flags=flags).returncode == 0, passes, flags)
 
     def test_only_plain_node_test_gets_the_reporter(self):
         def discover(test, **package):
@@ -807,6 +922,8 @@ process.exitCode = 0;
                 ({"test.sh": "#!/bin/sh\ntest -s order.txt\n"}, "sh test.sh"),
                 ({"AGENTS.md": rules, "pytest.ini": "[pytest]\n"}, suite_entry.CONFIGURED_PYTEST),
                 ({"tests/test_fee.py": "def test_fee(): assert 22 + 11 == 33\n"}, suite_entry.PYTEST),
+                ({"go.mod": "module acme.test/demo\n", "calc/fee.go": "package calc\n",
+                  "calc/fee_test.go": "package calc\nfunc TestFee(t *testing.T) {}\n"}, suite_entry.GO_TEST),
                 ({"AGENTS.md": "---\ntests: sh check.sh\nhealth: none\n---\n"}, "sh check.sh"),
                 ({"AGENTS.md": rules, "package.json": "{}"}, None))):
             self.git("rm", "-rfq", "--ignore-unmatch", ".")

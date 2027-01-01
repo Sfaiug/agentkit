@@ -152,6 +152,87 @@ if not result.passed:
 sys.exit(not result.wasSuccessful())
 """) + ")'"
 
+# Go can exit 0 without running tests or when TestMain drops a failure. Require a passing
+# leaf in a passing package. Internal and external tests can run under the same name at once.
+GO_TEST = "python3 -I -X utf8 -c 'exec(" + json.dumps(r"""import json, os, re, subprocess, sys
+
+for flag in os.environ.get("GOFLAGS", "").split():
+    if not re.fullmatch(r"-p=[0-9]+", flag):
+        sys.exit("GOFLAGS can leave out tests: unset it or keep only -p=N")
+running, seen, leaves = {}, set(), set()
+
+def name(value):
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise ValueError
+    return value
+
+def observe(event):
+    action = event["Action"]
+    # Compiler diagnostics can precede any test package and can belong to a dependency.
+    if action == "build-output" and "Output" in event and "Test" not in event:
+        name(event["ImportPath"])
+        return
+    package = name(event["Package"])
+    test = name(event["Test"]) if "Test" in event else None
+    if action == "start":
+        if test or package in seen:
+            raise ValueError
+        seen.add(package)
+        running[package] = {}
+        return
+    active = running[package]
+    if action == "run":
+        if not test:
+            raise ValueError
+        # A subtest name may itself contain slashes. Only an active ancestor is a parent.
+        if "/" in test:
+            parent = test
+            while "/" in parent:
+                parent = parent.rsplit("/", 1)[0]
+                if parent in active:
+                    active[parent][-1] = False
+                    break
+            else:
+                raise ValueError
+        active.setdefault(test, []).append(True)
+        return
+    if test and test not in active:
+        raise ValueError
+    if action == "output" and "Output" in event or test and action in ("pause", "cont", "attr"):
+        return
+    if action not in ("pass", "skip"):
+        raise ValueError
+    if test:
+        if active[test].pop() and action == "pass":
+            leaves.add(package)
+        if not active[test]:
+            del active[test]
+    elif active:
+        raise ValueError
+    else:
+        if action == "skip":
+            leaves.discard(package)
+        del running[package]
+
+bad = False
+with subprocess.Popen(["go", "test", "-count=1", "-json", "./..."], stdout=subprocess.PIPE,
+                      env={**os.environ, "GOWORK": "off", "GOENV": "off"}) as go:
+    for row in go.stdout:
+        output = ""
+        try:
+            event = json.loads(row)
+            output = event.get("Output", "")
+            if not isinstance(output, str):
+                raise ValueError
+            observe(event)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            bad = True
+            if not output or not isinstance(output, str):
+                output = row.decode(errors="replace")
+        print(output, end="", flush=True)
+sys.exit(go.returncode or (bad or running or not leaves) and "go test reported no complete passing result")
+""") + ")'"
+
 _PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
                ("tox.ini", "pytest"), ("setup.cfg", "tool:pytest"))
 _TASK_SETTING = re.compile(r"\b(tox|nox|testenv|scripts|tasks)\b", re.I)
@@ -250,15 +331,29 @@ def _task_settings(node):
 
 _OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|e2e|noxfile|runner|suite|dodo|tasks"
                           r"|(?:check|verify|run)(?:\b|_))|(?:Tests?|Specs?)\.")
+_KEPT = (".gitignore", ".gitattributes", ".keep", ".gitkeep")
 _PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
 _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
                      ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
+# `./...` passes over testdata, vendor and names that start with a dot or an underscore.
+_GO_SOURCE = re.compile(r"(?!(?:testdata|vendor)/)(?:[^\W_][\w.-]*/)?[^\W_][\w.-]*\.go", re.ASCII)
+# Go's internal/syslist includes retired targets. A final GOARCH also covers GOOS_GOARCH.
+_GO_PLATFORM = re.compile(
+    r"_(?:aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|plan9|solaris|wasip1"
+    r"|windows|zos|386|amd64|amd64p32|arm|armbe|arm64|arm64be|loong64|mips|mipsle|mips64|mips64le|mips64p32"
+    r"|mips64p32le|ppc|ppc64|ppc64le|riscv|riscv64|s390|s390x|sparc|sparc64|wasm)(?:_test)?$")
+# A build tag line or go.mod's ignore leaves tests out, and whether they belong is a guess.
+_GO_BUILD_TAG = re.compile(rb"^(?:\xef\xbb\xbf)?[^\S\n]*//(?:go:build|[^\S\n]*\+build)\b", re.M)
+_GO_TEST_FUNCTION = re.compile(rb"^func[ \t]+Test(?!Main\b|[a-z])\w*[ \t]*\(", re.M)
 
 
 def unittest_paths(paths):
+    """The files `flat_suite` reads to name the suite, none where another could hide."""
+    if "go.mod" in paths:
+        return _go_paths(paths)
     modules = []
     for path in paths:
-        if path.rpartition("/")[2] in (".gitignore", ".gitattributes", ".keep", ".gitkeep", "py.typed"):
+        if path.rpartition("/")[2] in (*_KEPT, "py.typed"):
             continue
         if re.fullmatch(r"tests/test_\w+\.py", path, re.ASCII):
             modules.append(path)
@@ -277,12 +372,34 @@ def unittest_paths(paths):
     return modules
 
 
+def _go_paths(paths):
+    sources = ["go.mod"]
+    for path in paths:
+        name = path.rpartition("/")[2]
+        if path.count("/") > 1:
+            return None
+        if path in ("go.mod", "go.sum") or name in (*_KEPT, "LICENSE") or name.endswith((".md", ".rst")):
+            continue
+        if not _GO_SOURCE.fullmatch(path) or _GO_PLATFORM.search(name.partition(".")[0]):
+            return None
+        if not name.endswith("_test.go") and (_OTHER_SUITE.search(path) or "magefile" in path.lower()):
+            return None
+        sources.append(path)
+    return sources if any(path.endswith("_test.go") for path in sources) else []
+
+
 def _inert(node):
     return isinstance(node, ast.Pass) or (
         isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
 
 
 def flat_suite(sources):
+    if "go.mod" in sources:
+        if re.search(rb"^[ \t]*ignore\b", sources["go.mod"], re.M) or any(map(_GO_BUILD_TAG.search, sources.values())):
+            return None
+        if any(_GO_TEST_FUNCTION.search(raw) for path, raw in sources.items() if path.endswith("_test.go")):
+            return GO_TEST
+        return None
     commands = set()
     try:
         for path, source in sources.items():
