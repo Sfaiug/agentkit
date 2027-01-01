@@ -2272,8 +2272,8 @@ class SelectionEvidence(Selection):
         old = ("class Basket:\n    def discount(self):\n        return 2\n    def test_sum(self):\n        return 2\n"
                "    @property\n    def rate(self): return 1\n    @rate.setter\n    def rate(self, n): self.n = n\n")
         new = old.replace("return 2", "return 3", 1)
-        load, name = "import test_total as shop\n", "shop.Basket.discount\n"
-        use = f"{load}compute = {name}"
+        load, other, name = "import test_total as shop\n", "import test_local as shop\n", "shop.Basket.discount"
+        use = f"{load}compute = {name}\n"
         cases = {
             "body": (old, new, use, True),
             "removed": (old, "class Basket: pass\n", use, True),
@@ -2281,20 +2281,22 @@ class SelectionEvidence(Selection):
             "setter": (old, old.replace("self.n = n", "self.n = 0"), use.replace("discount", "rate"), True),
             "unnamed": (old, new, "def run():\n    import test_total\n    test_total.Basket.discount('\\d')\n", True),
             "imported_twice": (old, new, f"def one():\n    import test_total as shop\n{use}", True),
-            # Neither another scope nor a later binding changes what these name.
+            # Neither a later binding nor one in a scope that is not around the use changes what it names.
             **{f"sure_{i}": (old, new, reader, True) for i, reader in enumerate((
-                use + "shop = 1\n", "from stock import *\n" + use,
-                f"{load}def one(shop): pass\ndef two(): {name}", f"{load}[shop for shop in ()]\n{name}",
-                f"{load}class Shelf:\n    shop = {name}",
-                f"{load}class Shelf:\n    shop = 1\n    def one(self): {name}"))},
-            # Here the alias is another thing where its discount is named, or can be.
+                f"{use}shop = 1\n", f"{use}from stock import *\n", f"{load}[shop for shop in ()]\n{name}\n",
+                f"{load}class Shelf:\n    def one(self, shop): pass\n    def two(self): {name}\n",
+                f"{load}class Shelf:\n    kept = {name}\n    def shop(self): pass\n"))},
+            # The scopes around these disagree, or something out of sight can bind the alias.
             **{f"unsure_{i}": (old, new, reader, False) for i, reader in enumerate((
-                f"{load}def one():\n    import test_local as shop\n    {name}",
-                f"{load}def one():\n    from stock import shop\n    {name}", f"{load}def one(shop): {name}",
-                f"{load}class shop: pass\n{name}", f"{load}from stock import *\n{name}",
-                f"{load}[{name.strip()} for shop in ()]\n", f"{load}def one(): {name}shop = 1\n",
-                f"from stock import *\ndef one():\n    {load}{name}",
-                f"class Shelf:\n    {load}    def one(self): {name}"))},
+                f"{load}def one():\n    {other}    {name}\n", f"{load}def one():\n    from stock import shop\n    {name}\n",
+                f"{load}def one(shop): {name}\n", f"{load}class shop: pass\n{name}\n",
+                f"{load}def one(): {name}\nshop = 1\n", f"{other}@{name}\ndef one():\n    {load}", f"{other}class Shelf:\n    {load}    [{name} for _ in ()]\n",
+                f"{load}class Shelf:\n    {other}    def one(self, price={name}): pass\n",
+                f"{load}[price for shop in () for price in {name}]\n", f"{load}[shop := 1 for _ in ()]\n{name}\n",
+                f"{load}def one():\n    global shop\n    shop = 1\none()\n{name}\n",
+                f"{load}match {{}}:\n    case {{**shop}}: {name}\n",
+                f"{load}from stock import *\n{name}\n", f"from stock import *\ndef one():\n    {load}{name}\n"))},
+            "replaced": (old, new, f"{load}{name} = 1\n", False),
             "layout": (old, old.replace("return 2", "return (2)  # why", 1), use, False),
             "test_case": (old, old.replace("test_sum(self):\n        return 2", "test_sum(self): pass"),
                           use.replace("discount", "test_sum"), False),

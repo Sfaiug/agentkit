@@ -434,8 +434,9 @@ def call_references(checkout, before, after, edited, timed, readers):
     return covering if len(covering) == 1 else []
 
 
-_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+# What these hold can run after the code that follows them.
+_LATER = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+          ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _syntax(body):
@@ -457,47 +458,49 @@ def _methods(body):
 
 
 def _alias_methods(body):
-    """Each `alias.Class.method` in a file as `(modules, class, method)`, where `modules` holds every
-    module the alias can be at that point, and None if it can be anything else."""
-    found, functions = set(), []
+    """Each `alias.Class.method` a file reads as `(modules, class, method)`, where `modules` holds every
+    module the alias can be there, and None if it can be anything else. Which scope Python takes a name
+    from differs for a decorator, a default or a class, so this pools all the scopes around the use."""
+    tree, found, later = _syntax(body), set(), []
 
-    def bind(names, name, module=None):
-        # An earlier binding in this scope can be in another branch, so both stay possible.
-        names.maps[0].setdefault(name, set()).add(module)
+    def read(scope, names):
+        def bind(name, module=None):
+            # An earlier binding can be in another branch, so both stay possible.
+            names.maps[0].setdefault(name, set()).add(module)
 
-    def read(scope, names, visible):
-        """Functions here see `visible`, which leaves out the names of a class they are in."""
-        nodes = [*ast.iter_child_nodes(scope)]
-        if isinstance(scope, (*_COMPREHENSIONS, ast.Assign, ast.AnnAssign, ast.NamedExpr)):
-            nodes.reverse()     # the source of what these bind runs first but is listed last
-        for node in nodes:
+        # A comprehension lists what it makes before the loops that bind its names.
+        for node in sorted(ast.iter_child_nodes(scope), key=lambda node: not isinstance(node, ast.comprehension)):
             match node:
                 case ast.Import(aliases):
                     for alias in aliases:
-                        bind(names, alias.asname or alias.name.partition(".")[0], alias.name)
+                        bind(alias.asname or alias.name.partition(".")[0], alias.name)
                 case ast.ImportFrom(names=aliases):
                     for alias in aliases:
-                        for name in [*names.maps[0]] if alias.name == "*" else [alias.asname or alias.name]:
-                            bind(names, name)
+                        bind(alias.asname or alias.name)
                 case ast.alias():
                     pass
-                case ast.Name(name, ast.Store()) | ast.arg(name) | ast.AST(name=str(name)):
-                    bind(names, name)
-                case ast.Attribute(ast.Attribute(ast.Name(name), owner), method):
-                    found.add((frozenset(names.get(name, ())), owner, method))
-            if isinstance(node, _FUNCTIONS):
-                functions.append((node, visible))
-            elif isinstance(node, ast.ClassDef):
-                read(node, names.new_child(), visible)
-            elif isinstance(node, _COMPREHENSIONS):
-                read(node, inner := names.new_child(), inner)
+                case ast.Name(name, ast.Store()) | ast.arg(name) | ast.AST(name=str(name)) | ast.AST(rest=str(name)):
+                    bind(name)
+                case ast.Attribute(ast.Attribute(ast.Name(name), owner), method, ast.Load()):
+                    # A star import can bind any name.
+                    modules = (bound.get(key, ()) for bound in names.maps for key in (name, "*"))
+                    found.add((frozenset().union(*modules), owner, method))
+            if isinstance(node, _LATER):
+                later.append((node, names))
             else:
-                read(node, names, visible)
+                read(node, names.new_child() if isinstance(node, ast.ClassDef) else names)
 
-    read(_syntax(body), module := ChainMap(), module)
-    # A function can run once everything around it has, so it is read after that.
-    for function, names in functions:
-        read(function, inner := names.new_child(), inner)
+    # A function or comprehension can rebind these outside itself.
+    shared = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Global(names) | ast.Nonlocal(names):
+                shared.update(names)
+            case ast.NamedExpr(ast.Name(name)):
+                shared.add(name)
+    read(tree, ChainMap({name: {None} for name in shared}))
+    for scope, names in later:
+        read(scope, names.new_child())
     return found
 
 
