@@ -60,35 +60,35 @@ HEADS = {"ORCHESTRATOR": "tasks  merged  missed asks  time  $",
          "REVIEWER": "tasks  merged  issues  false alarms  broke later  time  $"}
 # The team now: the first two teams, 23 of 44 live, 44 h of building and 22 h of reviewing
 TEAM = ["  Your team   44 tasks    52% merged", "  2.9 h of work a merged task"]
-# The widest page ak draws, on which the three tables fit as columns with each row's range bar;
+# The widest page ak draws, on which the three tables fit as columns with each share's bar;
 # `OWN` is the same tables without the bar, as on 100 cells (and `tests/test_key_your_runs_screen.py`)
 WIDE = 120
 OWN = [f"{TEAM[0]}  {TEAM[1]}", "",
-       f"ORCHESTRATOR{' ' * 13}tasks     merged  missed asks  time  $",
-       f"● {NOVA} high     24  75% 55–88            –     -  -",
+       f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}",
+       f"● {NOVA} high     24     75%            –     –  –",
        "",
-       f"BUILDER{' ' * 18}tasks     merged  passed 1st review  reviews   time  $",
-       f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  1.9 h  -",
+       f"BUILDER{' ' * 18}tasks  merged  passed 1st review  reviews   time  $",
+       f"■ Bolt 3 max{' ' * 16}44     52%                36%      2.1  1.9 h  –",
        "",
-       f"REVIEWER{' ' * 17}tasks     merged  issues  false alarms  broke later    time         $",
-       f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2             –           0%   1.0 h         -",
-       f"□ echo medium{' ' * 15}30    0% 0–11     4.0             –            -  15.0 h  - in all"]
-BARS = {3: "──────━━•━─", 6: "────━•━━───", 9: "────━•━━───", 10: "•━─────────"}
-OWN_WIDE = [f"{line[:41]}  {BARS.get(n, ' ' * 11)}{line[41:]}" if n > 1 and line else line
+       f"REVIEWER{' ' * 17}tasks  merged  issues  false alarms  broke later    time         $",
+       f"■ Crux 2[ medium{' ' * 12}44     52%     2.2             –           0%   1.0 h         –",
+       f"□ echo medium{' ' * 15}30      0%     4.0             –            –  15.0 h  – in all"]
+BARS = {3: "━━━━━━━╸──", 6: "━━━━━─────", 9: "━━━━━─────", 10: "──────────"}
+OWN_WIDE = [f"{line[:38]}  {BARS.get(n, ' ' * 10)}{line[38:]}" if n > 1 and line else line
             for n, line in enumerate(OWN)]
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
-          "  tasks 24  merged 75% 55–88", "  missed asks –  time -  -",
+          "  tasks 24  merged 75%  missed asks –", "  time –  –",
           "", "BUILDER", "■ Bolt 3 max",
-          "  tasks 44  merged 52% 38–66", "  passed 1st review 36%  reviews 2.1",
-          "  time 1.9 h  -",
+          "  tasks 44  merged 52%", "  passed 1st review 36%  reviews 2.1",
+          "  time 1.9 h  –",
           "", "REVIEWER", "■ Crux 2[ medium",
-          "  tasks 44  merged 52% 38–66  issues 2.2",
-          "  false alarms –  broke later 0%", "  time 1.0 h  -",
+          "  tasks 44  merged 52%  issues 2.2",
+          "  false alarms –  broke later 0%", "  time 1.0 h  –",
           "□ echo medium",
-          "  tasks 30  merged 0% 0–11  issues 4.0", "  false alarms –  broke later -",
-          "  time 15.0 h  - in all"]
+          "  tasks 30  merged 0%  issues 4.0", "  false alarms –  broke later –",
+          "  time 15.0 h  – in all"]
 
 
 def reviews(run_id, n, live):
@@ -201,7 +201,7 @@ class ModelsOwnTables(unittest.TestCase):
         # each table's own columns after the name, tasks and merged, which stand under each
         # other in all three
         self.assertEqual({line.index("merged") for line in shown
-                          if line.startswith(tuple(HEADS))}, {35})
+                          if line.startswith(tuple(HEADS))}, {32})
 
     def test_it_asks_no_board(self):
         self.own(WIDE)
@@ -216,24 +216,24 @@ class ModelsOwnTables(unittest.TestCase):
         shown = self.own(22)
         at = shown.index("ORCHESTRATOR")
         self.assertEqual(shown[at:at + 4], ["ORCHESTRATOR", "● Acme Nova 7 Plus", "  high",
-                                            "  tasks 24"])
+                                            "  tasks 24  merged 75%"])
         at = shown.index("BUILDER")
-        self.assertEqual(shown[at:at + 5], ["BUILDER", "■ Bolt 3 max", "  tasks 44",
-                                            "  merged 52% 38–66", " passed 1st review 36%"])
+        self.assertEqual(shown[at:at + 4], ["BUILDER", "■ Bolt 3 max", "  tasks 44  merged 52%",
+                                            " passed 1st review 36%"])
 
     def test_an_over_wide_folded_pair_s_second_line_starts_under_its_first(self):
         shown = self.own(20)
         at = shown.index("BUILDER")
         self.assertEqual(shown[at:at + 8], [
-            "BUILDER", "■ Bolt 3 max", "  tasks 44", "  merged 52% 38–66",
-            "  passed 1st review", "  36%", "  reviews 2.1", "  time 1.9 h  -"])
+            "BUILDER", "■ Bolt 3 max", "  tasks 44", "  merged 52%",
+            "  passed 1st review", "  36%", "  reviews 2.1", "  time 1.9 h  –"])
         # a number wider than the screen is cut, its lines kept under its row's: 2**200 h of
         # building, exactly
         with home_of([("now", 20, 20, {"executor_seconds": 2.0 ** 200 * 3600})]) as home:
             shown = self.own(40, home)
         at, hours = shown.index("  time"), f"{2 ** 200}.0"
         self.assertEqual(shown[at:at + 4],
-                         ["  time", f"  {hours[:38]}", f"  {hours[38:]} h", "  -"])
+                         ["  time", f"  {hours[:38]}", f"  {hours[38:]} h", "  –"])
 
     def test_hours_a_sum_overflowed_are_unknown_and_below_zero_keep_their_minus(self):
         # a REAL column a sum overflowed holds no number of hours, so neither does any sum of it,
@@ -257,12 +257,12 @@ class ModelsOwnTables(unittest.TestCase):
         with home_of([("now", 20, 20, {}), ("echo", 20, 20, {"reviewer": "echo"})], reviewed,
                      findings) as home:
             shown = self.own(WIDE, home)
-        # `merged` heads its wider cells, with each row's range bar beside it
-        head = f"REVIEWER{' ' * 17}tasks       merged{' ' * 15}issues  false alarms  broke later   time  $"
+        # each share's bar beside it
+        head = f"REVIEWER{' ' * 17}tasks  merged{' ' * 14}issues  false alarms  broke later   time  $"
         self.assertEqual(shown[shown.index(head):], [
             head,
-            f"■ Crux 2[ medium{' ' * 12}20  100% 84–100  ────────━━•     2.0           10%           0%  0.5 h  -",
-            f"□ echo medium{' ' * 15}20  100% 84–100  ────────━━•     0.0             –           0%  0.5 h  -"])
+            f"■ Crux 2[ medium{' ' * 12}20    100%  ━━━━━━━━━━     2.0           10%           0%  0.5 h  –",
+            f"□ echo medium{' ' * 15}20    100%  ━━━━━━━━━━     0.0             –           0%  0.5 h  –"])
 
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):
         with home_of(TEAMS[2:3]) as home:
@@ -291,7 +291,7 @@ class ModelsOwnTables(unittest.TestCase):
     def test_a_builder_s_two_priced_plans_read_their_money_summed(self):
         # bolt: (12 points * $200 + 4 * $500) / 20 tasks / 100 * 12 / 52, and 16 / 20 points
         self.assertEqual(self.took(), {"Acme": "0.4 h  $0.16",
-                                       "Bolt": "1.0 h  $0.51", "Crux": "0.5 h  -"})
+                                       "Bolt": "1.0 h  $0.51", "Crux": "0.5 h  –"})
 
     def test_a_plan_with_no_price_leaves_the_share_alone(self):
         self.assertEqual(self.took("EUR")["Bolt"], "1.0 h  0.8%")
@@ -318,12 +318,12 @@ class ModelsOwnTables(unittest.TestCase):
         self.assertEqual(self.priced()[:3], [
             f"{USED_TEAM} $0.67 a merged task",
             "  orchestrating  ━━━╸──────────    $0.16  building       ━━━━━━━━━━╸───    $0.51  "
-            "reviewing      ──────────────        -", ""])
+            "reviewing      ──────────────        –", ""])
 
     def test_a_plan_with_no_price_leaves_the_team_s_line_a_share(self):
         self.assertEqual(self.priced("EUR")[:3], [
             f"{USED_TEAM} 1.2% a merged task",
-            "  orchestrating €0.15   building 0.8%   reviewing -", ""])
+            "  orchestrating €0.15   building 0.8%   reviewing –", ""])
 
 
 if __name__ == "__main__":

@@ -31,13 +31,13 @@ TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}),
          ("gale", 20, 10, OWN_TEAMS[2][3]), OWN_TEAMS[3]]
 # `ak models` on 100 cells and on 40 over TEAMS, as the screen draws it
 AT_100 = [*OWN[:4],
-          f"○ {NOVA} low      20  25% 11–47            –     -  -",
+          f"○ {NOVA} low      20     25%            –     –  –",
           *OWN[4:7],
-          f"□ gale high{' ' * 17}20  50% 30–70                35%      2.1  2.0 h  -",
+          f"□ gale high{' ' * 17}20     50%                35%      2.1  2.0 h  –",
           *OWN[7:]]
-AT_40 = [*FOLDED[:2], "", *FOLDED[2:7], f"○ {NOVA} low", "  tasks 20  merged 25% 11–47", "  missed asks –  time -  -",
-         *FOLDED[7:13], "□ gale high", "  tasks 20  merged 50% 30–70",
-         "  passed 1st review 35%  reviews 2.1", "  time 2.0 h  -", *FOLDED[13:]]
+AT_40 = [*FOLDED[:2], "", *FOLDED[2:7], f"○ {NOVA} low", "  tasks 20  merged 25%  missed asks –", "  time –  –",
+         *FOLDED[7:13], "□ gale high", "  tasks 20  merged 50%",
+         "  passed 1st review 35%  reviews 2.1", "  time 2.0 h  –", *FOLDED[13:]]
 NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[5:8], AT_40[13:17], AT_40[23:27], AT_40[27:31]
 KEYS_40 = "  esc back"      # the last of the two lines KEYS takes there
 FULL_40 = (40, len(AT_40) + 7)
@@ -125,15 +125,17 @@ class TeamFirst(unittest.TestCase):
 
 
 class EndsWithItsTables(owned.WeekMeters):
-    seat = owned.run_usage.ModelsJsonRunUsage.seat
+    seat, turn = owned.run_usage.ModelsJsonRunUsage.seat, owned.run_usage.ModelsJsonRunUsage.turn
     def test_an_amount_is_what_a_rows_tasks_took_and_nothing_else(self):
         self.read(50, 0)
         self.seat(45, 300_000, orchestrator="nova", effort="high")
         self.read(40, 30)
         tasks = [run(f"fix-{n}", 2, executor_effort="high", reviewer="anvil") for n in range(20)]
         history(self.home, [*tasks, *(owned.own(f"pr-{n}", 10) for n in range(10))], [])
+        self.turn(35, (9, 0, 0, 0), run_id="fix-0", model="anvil", account="new")   # of no rate
         self.answer(owned.TABLES)
-        self.assertIn("\n  orchestrating 1.0%   building ", self.home.ak("models", env=ENV).out)
+        self.assertIn("\n  orchestrating 1.0%   building –*   reviewing –\n",
+                      self.home.ak("models", env=ENV).out)
 
 
 class OwnTimeAndPrice(unittest.TestCase):

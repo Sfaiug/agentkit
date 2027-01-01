@@ -44,15 +44,11 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
         partial = page()
         self.assertRegex(partial[4], r"   building 1\.0%\*   ")
         self.assertRegex(builder(partial), r"\s1\.0%\*$")
-        note = "* Usage leaves out tokens with no rate yet for Anvil."
-        notes = [(i, line) for i, line in enumerate(partial) if line.startswith("* ")]
-        self.assertEqual([line for _, line in notes], [note, note])
-        self.assertGreater(notes[0][0], 4)
-        self.assertLess(notes[0][0], next(i for i, line in enumerate(partial)
-                                          if line.startswith("ORCHESTRATOR")))
-        self.assertGreater(notes[1][0], partial.index(builder(partial)))
-        self.assertLess(notes[1][0], next(i for i, line in enumerate(partial)
-                                          if line.startswith("REVIEWER")))
+        # said once, under the tables
+        self.assertEqual(screen.body_lines(partial)[-4:], [
+            "", "  * Usage leaves out tokens with no rate yet for Anvil.",
+            "", "  no amount: no price in US dollars for Acme · Max (c, Subscriptions)"])
+        self.assertEqual("".join(partial).count("leaves out"), 1)
 
         # Readings of the second login now fit its ten points.
         term.keys("Escape")
@@ -68,7 +64,7 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
         term.keys("Enter")
         complete = page()
         self.assertRegex(builder(complete), r"\s1\.5%$")
-        self.assertFalse(any(line.startswith("* ") for line in complete), complete)
+        self.assertNotIn("*", "".join(complete))
 
 
 if __name__ == "__main__":

@@ -28,8 +28,6 @@ whether to build exactly this: "Build it".
 import codecs
 from collections import Counter
 from fractions import Fraction
-import math
-from statistics import NormalDist
 import sys
 
 from . import config, menu, terminal, usage
@@ -45,59 +43,29 @@ PAIR = ("executor", "reviewer")
 
 
 def share(part, whole, least=1):
-    """A row's `part` of its `whole` as a whole percent, `-` where it counts fewer than `least`."""
+    """A row's `part` of its `whole` as a whole percent, `–` where it counts fewer than `least`."""
     return lambda row, _=None: (f"{round(100 * row[part] / row[whole])}%" if row[whole] >= least
-                                else "-")
+                                else dash())
 
 
-Z = NormalDist().inv_cdf(0.975)
-BAR = 11        # cells of a row's likely-range bar: 0 to 100% in 10% steps, 50% on the middle cell
-
-
-def interval(some, total):
-    """`(rate, low, high)` of `some` among `total`, each 0 to 1: the Wilson score interval at
-    95%."""
-    mid, half = some + Z * Z / 2, Z * math.sqrt(some * (total - some) / total + Z * Z / 4)
-    return (some / total, max(0.0, (mid - half) / (total + Z * Z)),
-            min(1.0, (mid + half) / (total + Z * Z)))
-
-
-def likely(part, whole):
-    """`50% 35–65`: a row's `part` of its `whole` (`share`), then the range its true rate likely
-    lies in, in whole percents (`interval`)."""
-    def text(row, paid):
-        _, low, high = interval(row[part], row[whole])
-        return f"{share(part, whole)(row, paid)} {round(100 * low)}{dash()}{round(100 * high)}"
-    return text
-
-
-def range_bar(some, total):
-    """The likely range of `some` among `total` (`interval`) as a `BAR`-cell bar from 0 to 100%:
-    a dot at the rate, the cells of the range bright (`text`), the rest dim (`border`), as a
-    meter's bar is drawn (menu.usage_lines)."""
-    rate, low, high = interval(some, total)
-    lo, at, hi = (round(part * (BAR - 1)) for part in (low, rate, high))
-    full, dot, empty = "━•─" if terminal.utf8() else "=o-"
-    return (terminal.styled(empty * lo, "border")
-            + full * (at - lo) + dot + full * (hi - at)
-            + terminal.styled(empty * (BAR - 1 - hi), "border"))
+TENTHS = 10     # cells of a row's `merged` bar
 
 
 def per_task(part):
     """A row's `part` per task, to a tenth."""
-    return lambda row, _: f"{row[part] / row['tasks']:.1f}"
+    return lambda row: f"{row[part] / row['tasks']:.1f}"
 
 
 JOBS = 10       # a row of fewer jobs says no missed asks: a job is far rarer than a task
 
 
-def missed_asks(row, _):
+def missed_asks(row):
     """What a row's jobs' first done checks found missing, per job, to a tenth; `–` below JOBS
     (`ledger.own_work`)."""
     return fixed(Fraction(row["gaps"], row["checks"]), 1) if row["checks"] >= JOBS else dash()
 
 
-def false_alarms(row, _):
+def false_alarms(row):
     """Of the findings a row's reviews handed in, the share false (`ledger.counted`), a whole
     percent; `–` below FEW of them."""
     return (f"{round(100 * row['false_alarms'] / row['findings'])}%" if row["findings"] >= FEW
@@ -109,20 +77,8 @@ def dash():
     return "–" if terminal.utf8() else "-"
 
 
-# Each role says the time and the price of what it did alone.  The owner, 25 Dec 2026: "I think
-# waiting time is just like that's a hard question that is not necessary data to be shown here";
-# of two prices in a row: "why do we have two separate ones? I don't understand that."
-PRICE = "price"     # the last column, headed by the currency's sign (`lines`)
-
-
-def last(role):
-    """The time and price of `role` alone per merged task, or in all (`per_merged`)."""
-    return {"time": lambda row, _: time_of(row, (role,)),
-            PRICE: lambda row, amounts: amounts.took(row, (role,))}
-
-
-# Each role's table: each column its heading and its text of a row of FEW tasks or more at what
-# its plans cost (`money.month`'s), "" where it says nothing; each role serves its own purpose
+# Each role's own columns, beside those of every table (`figures`): its heading and its text of a
+# row of FEW tasks or more; each role serves its own purpose
 # (the owner, 24 Nov 2026: "for exec how fast and it goes through without any extra findings and
 # rounds, and for reviwer the more issues it finds the better, I guess also issues which we act
 # on"; "For orch I think it really mostly is just subjective feeling and how long it takes").
@@ -130,15 +86,26 @@ def last(role):
 # reads "merged" since 12 Dec.  Asked on 15 Dec 2026 whether it should instead count only the
 # merges that recorded going live, the owner: 'Keep "merged"'.
 MERGED = "merged"
-LEAD = {"tasks": lambda row, _: str(row["tasks"]), MERGED: likely("live", "tasks")}
 # The owner, 8 Dec 2026: 'What does "left out" mean?'
 # Asked on 12 Dec 2026 whether to rename it: 'Rename to "missed asks"'.
-COLUMNS = {"orchestrator": {**LEAD, "missed asks": missed_asks, **last("orchestrator")},
-           "executor": {**LEAD, "passed 1st review": share("first_pass", "tasks"),
-                        "reviews": per_task("reviews"), **last("executor")},
-           "reviewer": {**LEAD, "issues": per_task("issues"),
-                        "false alarms": false_alarms, "broke later": share("broke", "live", FEW),
-                        **last("reviewer")}}
+COLUMNS = {"orchestrator": {"missed asks": missed_asks},
+           "executor": {"passed 1st review": share("first_pass", "tasks"),
+                        "reviews": per_task("reviews")},
+           "reviewer": {"issues": per_task("issues"), "false alarms": false_alarms,
+                        "broke later": share("broke", "live", FEW)}}
+
+
+# Each role says the time and the price of what it did alone.  The owner, 25 Dec 2026: "I think
+# waiting time is just like that's a hard question that is not necessary data to be shown here";
+# of two prices in a row: "why do we have two separate ones? I don't understand that."
+def figures(role, row, amounts):
+    """What `row`'s table says of it: its tasks, then, of FEW or more, the share merged, `role`'s
+    own COLUMNS, and the time and price of `role` alone for each merged (`per_merged`)."""
+    said = [f"{row['tasks']:,}"]
+    if row["tasks"] >= FEW:
+        said += [share("live", "tasks")(row), *(text(row) for text in COLUMNS[role].values()),
+                 time_of(row, (role,)), amounts.took(row, (role,))]
+    return said
 
 
 def said(team, amounts):
@@ -149,8 +116,8 @@ def said(team, amounts):
     if count < FEW:
         return [[(str(count or "no"), "task" + "s" * (count != 1) + " yet" * (not count))]]
     hours, price, each = time_of(team, ROLES), amounts.spent(team), per_merged(team)[1]
-    took = [clause for clause in ((hours, f"of work {'and' if price != '-' else each}"),
-                                  (price, each)) if clause[0] != "-"]
+    took = [clause for clause in ((hours, f"of work {'and' if price != dash() else each}"),
+                                  (price, each)) if clause[0] != dash()]
     return [[(f"{count:,}", "tasks")], [(share("live", "tasks")(team), "merged")],
             took][:2 + bool(took)]
 
@@ -338,7 +305,7 @@ def sizes(heading, heads, rows):
 
 def aligned(texts, widths):
     """`texts` each flush right in its column of `widths` cells, two cells apart: ANSI styles
-    inside a cell such as `range_bar` kept, as `widths` already fits every cell."""
+    inside a cell such as `bar` kept, as `widths` already fits every cell."""
     return "  ".join(" " * max(0, column - terminal.cells(text)) + text
                      for text, column in zip(texts, widths)).rstrip()
 
@@ -356,16 +323,15 @@ def table(heading, heads, rows, room, widths, folded):
               for label, texts in rows)]
 
 
-def lines(own, cfg, room, paid, at=None):
-    """`own` (`by_role`) as `ak models` draws it on `room` cells, its plans costing what `paid`
-    (`money.month`'s) says: a table a role
-    of its rows in `own`'s order under its role's COLUMNS, each in use marked as
+def lines(own, cfg, room, amounts, at=None):
+    """`own` (`by_role`) as `ak models` draws it on `room` cells, its plans costing what `amounts`
+    (UsageAmounts) says: a table a role
+    of its rows in `own`'s order, each its `figures`, each in use marked as
     docs/cli-design.md marks one (menu.config_audit's `●` for the one orchestrator, `■` for any of
-    several), named as every screen names it (`named`), and under the last table a muted line
-    on any drawn plan without a price (`unpriced`).  The name
-    and LEAD's columns are sized once for the
-    three tables, to stand under each other, with a `BAR`-cell range bar (`range_bar`) after
-    `merged` where any row has a range and every table fits with it (dropped first when the
+    several), named as every screen names it (`named`).  The name, `tasks` and `merged`
+    are sized once for the
+    three tables, to stand under each other, with the share as a bar after
+    `merged` where any row says one and every table fits with it (dropped first when the
     width is short), each other column for its own; where a table passes
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
     after its column's name, wrapped between two of them.  The lines, and the row each line of a
@@ -374,25 +340,24 @@ def lines(own, cfg, room, paid, at=None):
     shown = []
     marks = ("●○", "■□") if terminal.utf8() else ("*.", "#-")
     places = {}
+    currency = amounts.paid["currency"]
+    sign = usage.SIGNS[currency] if terminal.utf8() else currency
+    headed = {role: ["tasks", MERGED, *COLUMNS[role], "time", sign] for role in ROLES}
     # each row its mark, one character, filled where in use, then its model's name
-    tables, notes = {}, {}
-    for role in ROLES:
-        amounts = UsageAmounts(paid)
-        tables[role] = [(f"{marks[role != 'orchestrator'][not row['in_use']]} {named(cfg, row)}",
-                         numbers(row, COLUMNS[role], amounts)) for row in own[role]]
-        notes[role] = amounts.note(room)
-    # each table's widths, its names' first; the names' and LEAD's then the widest of the three
-    sign = usage.SIGNS[paid["currency"]] if terminal.utf8() else paid["currency"]
-    headed = {role: [sign if head == PRICE else head for head in COLUMNS[role]] for role in ROLES}
+    tables = {role: [(f"{marks[role != 'orchestrator'][not row['in_use']]} {named(cfg, row)}",
+                      (figures(role, row, amounts) + [""] * len(headed[role]))[:len(headed[role])])
+                     for row in own[role]] for role in ROLES}
+    # each table's widths, its names' first; the names', `tasks`' and `merged`'s then the widest
+    # of the three
     widths = {role: sizes(WORDS[role], headed[role], rows) for role, rows in tables.items()}
-    lead = [max(column) for column in zip(*widths.values())][:1 + len(LEAD)]
+    lead = [max(column) for column in zip(*widths.values())][:3]
     widths = {role: [*lead, *sized[len(lead):]] for role, sized in widths.items()}
-    # where a table has a row with a likely range, give it a bar cell after `merged` if every
-    # table still fits (a table with no range reserves none); drop all bars first when width is short
+    # where a table has a row saying its share, give it a bar cell after `merged` if every
+    # table still fits (a table with none reserves none); drop all bars first when width is short
     ranged = {role: any(row["tasks"] >= FEW for row in own[role]) for role in ROLES}
     barred = (any(ranged.values())
               and all(sum(widths[role]) + 2 * (len(widths[role]) - 1)
-                      + (BAR + 2) * ranged[role] <= room for role in ROLES))
+                      + (TENTHS + 2) * ranged[role] <= room for role in ROLES))
     folded = not barred and any(sum(sized) + 2 * (len(sized) - 1) > room
                                 for sized in widths.values())
     for role, rows in tables.items():
@@ -400,13 +365,12 @@ def lines(own, cfg, room, paid, at=None):
         if folded:      # an amount names its own currency
             heads = [*heads[:-1], ""]
         if barred and ranged[role]:
-            cut = len(LEAD)
-            heads = (*heads[:cut], "", *heads[cut:])
-            sized = (*sized[:1 + cut], BAR, *sized[1 + cut:])
-            rows = [(label, (*texts[:cut],
-                             range_bar(row["live"], row["tasks"]) if row["tasks"] >= FEW
-                             else "",
-                             *texts[cut:]))
+            heads = (*heads[:2], "", *heads[2:])
+            sized = (*sized[:3], TENTHS, *sized[3:])
+            rows = [(label, (*texts[:2], "" if row["tasks"] < FEW else terminal.share_line(
+                                 row["live"] / row["tasks"], TENTHS,
+                                 "accent" if row["in_use"] else "dim"),
+                             *texts[2:]))
                     for (label, texts), row in zip(rows, own[role])]
         head, *drawn = table(WORDS[role], heads, rows, room, sized, folded)
         shown += ["", head]
@@ -416,13 +380,6 @@ def lines(own, cfg, room, paid, at=None):
             row = [terminal.styled(first[0], kind) + first[1:], *rest]
             places.update((len(shown) + line, (role, number)) for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
-        shown += notes[role]
-    if missing := unpriced(own, paid):
-        plans = ", ".join(plan_name(cfg, provider, plan) for provider, plan in missing)
-        currency = menu.CURRENCY_NAMES[paid["currency"]]
-        said = f"no amount: no price in {currency} for {plans} (c, Subscriptions)"
-        shown += ["", *(f"  {terminal.styled(line, 'muted')}"
-                        for line in terminal.wrap(said, room - 2))]
     return shown, places
 
 
@@ -458,17 +415,18 @@ def plan_name(cfg, provider, plan):
     return f"{company}{sep}{on}" if on.strip() else company
 
 
-def unpriced(own, paid):
-    """[(provider, plan)] each plan a line `lines` draws took points of that has no price in
-    `paid`, once, in the order the page first draws on them: the team across ROLES, then
-    each role's rows in its own role."""
+def unpriced(own, cfg, paid):
+    """The sentence naming each plan whose price a line of the tables of `own` lacks in `paid`,
+    once, in the order the page first draws on them, "" where none does."""
     drawn = [(own["team"], ROLES), *((row, (role,)) for role in ROLES for row in own[role])]
-    return list(dict.fromkeys(
-        (provider, plan)
+    plans = dict.fromkeys(
+        plan_name(cfg, provider, plan)
         for row, roles in drawn if row["tasks"] >= FEW
         for role in roles
         for provider, plan in row["usage"][role].plans()
-        if paid["month"].get(provider, {}).get(plan) is None))
+        if paid["month"].get(provider, {}).get(plan) is None)
+    return (f"no amount: no price in {menu.CURRENCY_NAMES[paid['currency']]} for "
+            f"{', '.join(plans)} (c, Subscriptions)") if plans else ""
 
 
 def highlighted(line):
@@ -492,12 +450,12 @@ def per_merged(counts):
 def time_of(counts, roles):
     """`2.7 h`: the hours `roles` themselves took of a row's or the team's tasks per merged task,
     or in all (`per_merged`), exact to a tenth (`fixed`): an orchestrator's own turns, a builder's
-    builds, a reviewer's reviews; `-` where none is recorded or one is unknown (`ledger.total`)."""
+    builds, a reviewer's reviews; `–` where none is recorded or one is unknown (`ledger.total`)."""
     hours = {"orchestrator": Fraction(counts["usage"]["orchestrator"].seconds.total()) / 3600,
              "executor": counts["hours"]["build"], "reviewer": counts["hours"]["review"]}
     parts = [hours[role] for role in roles]
     if not total(parts):
-        return "-"
+        return dash()
     divisor = per_merged(counts)[0]
     # Like cents, add the tenths each role shows.
     return f"{fixed(sum(round(part / divisor, 1) for part in parts), 1)} h"
@@ -523,13 +481,12 @@ class UsageAmounts:
         self.missing.update(missing)
         return amount + self.MARK if missing else amount
 
-    def note(self, room):
-        if not self.missing:
-            return []
+    def note(self):
+        """What the `MARK` by an amount drawn says, "" where none was."""
         names = sorted({terminal.plain(config.model_label("", model or "")) or "an unknown model"
                         for model in self.missing})
-        text = f"{self.MARK} Usage leaves out tokens with no rate yet for {', '.join(names)}."
-        return [terminal.styled(line, "muted") for line in terminal.wrap(text, room)]
+        return (f"{self.MARK} Usage leaves out tokens with no rate yet for "
+                f"{', '.join(names)}.") if names else ""
 
     def priced(self, row, roles):
         return [(points, self.paid["month"].get(provider, {}).get(plan))
@@ -538,11 +495,11 @@ class UsageAmounts:
 
     def spent(self, team):
         """The three roles' price per merged task, or in all (`per_merged`), as the sum of the
-        amounts they show (`took`), so it adds up from them; `-` where none has one."""
+        amounts they show (`took`), so it adds up from them; `–` where none has one."""
         plans = [part for role in ROLES if (part := self.priced(team, (role,)))]
         divisor = per_merged(team)[0]
         if not plans:
-            return "-"
+            return dash()
         if all(price is not None for part in plans for _, price in part):
             amount = money(sum(round(cost(part, divisor), 2) for part in plans), self.paid)
         else:
@@ -564,7 +521,7 @@ class UsageAmounts:
         divisor, words = per_merged(row)
         plans = self.priced(row, roles)
         if not plans:
-            said = "-"
+            said = dash()
         elif all(price is not None for _, price in plans):
             said = money(cost(plans, divisor), self.paid)
         else:
@@ -593,14 +550,6 @@ def fixed(value, places):
     units = round(value * 10 ** places)
     whole, part = divmod(abs(units), 10 ** places)
     return f"{'-' * (units < 0)}{whole}.{part:0{places}d}"
-
-
-def numbers(row, columns, amounts):
-    """A row's texts under `columns`, a table of COLUMNS, at `amounts`: below FEW tasks, its tasks
-    alone."""
-    if row["tasks"] < FEW:
-        return (str(row["tasks"]), *[""] * (len(columns) - 1))
-    return tuple(text(row, amounts) for text in columns.values())
 
 
 def named(cfg, row):

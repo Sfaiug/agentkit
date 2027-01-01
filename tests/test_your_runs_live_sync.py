@@ -99,7 +99,7 @@ class YourRunsLiveSync(Sandbox):
     def test_unmarking_the_builder_hides_the_usage_note_without_moving_the_tables(self):
         kept_count.write(*sample_count(self.cfg)[1:])
         self.opened(lambda: DOWN, lambda: SPACE)
-        self.assertEqual([any(line.startswith("* Usage") for line in frame)
+        self.assertEqual([any("* Usage" in line for line in frame)
                           for frame in self.frames], [True, True, False])
         self.assertEqual(len({n for frame in self.frames for n, line in enumerate(frame)
                               if line.startswith("ORCHESTRATOR")}), 1)
