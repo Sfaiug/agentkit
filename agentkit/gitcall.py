@@ -2554,25 +2554,63 @@ def recorded_update(wt, branch, before, after, action):
             and git(wt, "rev-parse", "--verify", branch + "@{1}", check=False) == before)
 
 
-def abort_interrupted(wt, how, tip, branch, head, action):
-    """Abort only the recorded integration. A rebase abort resets the original branch."""
+def _unlock_index(wt, own):
+    """Remove the index.lock a killed git left; whether there was one.
+
+    Git works from the checkout's root while it holds the lock, through its hooks and editor too,
+    and no other git can take a lock that stands.  So one that stood throughout a look that found
+    no git there is a dead git's.  Without that proof it stays, and this raises."""
+    lock = own / "index.lock"
     try:
-        stop = _operation(git_dir(wt))
+        made = lock.lstat()
+    except FileNotFoundError:
+        return False
+    live = made.st_uid != os.getuid()       # another user's git, whose directory /proc may hide
+    for proc in retention.process_dirs():
+        with suppress(FileNotFoundError, ProcessLookupError):       # it has exited
+            live |= (proc.name.isdigit() and proc.stat().st_uid == os.getuid()
+                     and (proc / "comm").read_bytes().startswith(b"git")
+                     and os.path.samefile(proc / "cwd", wt))
+    now = lock.lstat()
+    if live or not os.path.samestat(now, made) or now.st_ctime_ns != made.st_ctime_ns:
+        raise ValueError(f"a git may still hold {lock}")
+    # Git writes AUTO_MERGE while it holds the index.  The index's lock goes last: a resume cut
+    # off in between still finds it.
+    (own / "AUTO_MERGE.lock").unlink(missing_ok=True)
+    lock.unlink()
+    return True
+
+
+def abort_interrupted(wt, how, tip, branch, head, action):
+    """Abort only the recorded rewrite. A rebase abort resets the original branch."""
+    try:
+        own = git_dir(wt)
+        stop = _operation(own)
     except (OSError, ValueError) as exc:
         raise config.Error(f"cannot verify Git operation at {wt}: {exc}") from exc
-    if not stop:
-        return
-    # Git updates the branch before running post-merge or post-rewrite and clearing the operation.
-    current = git(wt, "rev-parse", "--verify", branch)
-    attached = head_branch(wt)
-    if (stop[:2] != (how, os.fsencode(tip))
-            or (how == "merge" and attached != branch)
-            or (how == "rebase" and (attached not in ("", branch)
-                                     or stop[2][2].strip() != os.fsencode(branch)
-                                     or stop[3][2].strip() != os.fsencode(head)))
-            or (current != head and not recorded_update(wt, branch, head, current, action))):
-        raise config.Error(f"unexpected or changed Git operation at {wt}")
-    git(wt, how, "--abort")
+    if stop:
+        # Git updates the branch before running post-merge or post-rewrite and clearing the operation.
+        current = git(wt, "rev-parse", "--verify", branch)
+        attached = head_branch(wt)
+        if (stop[:2] != (how, os.fsencode(tip or ""))
+                or (how == "merge" and attached != branch)
+                or (how == "rebase" and (attached not in ("", branch)
+                                         or stop[2][2].strip() != os.fsencode(branch)
+                                         or stop[3][2].strip() != os.fsencode(head)))
+                or (current != head and not recorded_update(wt, branch, head, current, action))):
+            raise config.Error(f"unexpected or changed Git operation at {wt}")
+    try:
+        unlocked = _unlock_index(wt, own)
+    except (OSError, ValueError) as exc:
+        raise config.Error(f"cannot recover the interrupted {how} at {wt}: {exc}") from exc
+    if unlocked and tip:
+        # What the dead git had written is in no index yet: untracked, it would stop the abort and
+        # the next try. The index takes `tip` for the reset to remove its files.
+        git(wt, "read-tree", "--reset", tip)
+        git(wt, "reset", "--quiet", "--hard", head if stop else "HEAD")
+        stop = stop and _operation(own)     # the reset ends a merge
+    if stop:
+        git(wt, how, "--abort")
 
 
 def _integration_identity(wt, writing):

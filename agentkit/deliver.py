@@ -1717,7 +1717,7 @@ def _finish_rewrite(lp, *, interrupted=False):
     review = lp.state["review"]
     head = review["head_sha"]
     amend = rewrite["how"] == "amend"
-    if interrupted and not amend:
+    if interrupted:
         gitcall.abort_interrupted(lp.wt, rewrite["how"], rewrite["tip"], "refs/heads/" + lp.state["branch"],
                                   head, rewrite["action"])
     identity = gitcall.commit_identity(lp.wt)
