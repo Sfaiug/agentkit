@@ -681,14 +681,13 @@ def check_fixer_proofs(turn, records):
                            'whose command exits 0.')
 
 
-def oversize(wt, base, tree, limit):
-    """The refusal and lines over `limit` for a first build, counted as the gate after
-    the turn counts the commit the loop makes of this workspace's `tree`
-    (`roundloop.first_review_ceiling`), so the builder learns it with its work in front of it."""
-    from . import gitcall, transitions
+def oversize(wt, base, head, limit):
+    """The refusal and lines over `limit` for a turn before the first review, counted as the gate
+    after the turn counts `head`, the commit the loop makes of this workspace
+    (`roundloop.first_review_ceiling`), so whoever added them learns it with the work in front of it."""
+    from . import transitions
     if limit == "no limit":
         return None, None
-    head = gitcall.git(wt, "commit-tree", tree, "-p", "HEAD", "-m", "hand-in", env=gitcall.STAMP)
     lines = transitions.diff_lines(wt, base, head, added_only=True)
     carried = transitions.carried_lines(wt, base, head)
     why = transitions.first_review_refusal("this change", lines, limit, carried)
@@ -710,13 +709,13 @@ def check_workspace(channel, rows):
     if not checks.get("base") or checks.get("scratch"):
         return
     wt, base = turn["workspace"], checks["base"]
-    base = gitcall.integrated_base(wt, base, checks.get("upstream"))
-    with gitcall.leftover_tree(wt, checks.get("artifacts", ()), channel.parent) as (head, index):
+    with gitcall.leftover_commit(wt, checks.get("artifacts", ()), channel.parent) as (head, index):
+        # A merge the loop will commit moves the base, as `roundloop.follow_target` will.
+        base = gitcall.integrated_base(wt, base, checks.get("upstream"), head)
         scope = change_rules.files_scope(wt, base, checks.get("files", ()), head=head)
         rules = change_rules.rules_check(wt, base, head=head, env=index, at_ceiling=checks.get("at_ceiling"),
                                          reverts=checks.get("reverts"))
-        size, over = (oversize(wt, base, head, checks.get("lines", "no limit"))
-                      if turn.get("role") == "executor" else (None, None))
+        size, over = oversize(wt, base, head, checks.get("lines", "no limit"))
     if over is not None:
         turn["size_refusals"] = turn.get("size_refusals", 0) + 1
         turn["min_lines_over"] = min(turn.get("min_lines_over", over), over)
