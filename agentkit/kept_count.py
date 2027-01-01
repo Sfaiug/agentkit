@@ -5,9 +5,10 @@ counting once themselves (`build`) when none can be read."""
 
 from contextlib import suppress
 from fractions import Fraction
+from pathlib import Path
 import fcntl, json, math, os, subprocess, sys, tempfile, time
 
-from . import config, ledger, owner, rates
+from . import config, ledger, owner, parsed, rates
 
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
 AGE, VERSION, NICE, _UNSET = 3600, 5, 19, object()
@@ -60,11 +61,31 @@ def read(since=_UNSET, *, with_at=False):
     return (None if got is None else got if with_at else got[1]), info
 
 
-def write(plans, own_teams, worked, at=None):
-    """Write the kept count atomically as plain JSON; returns its stat stamp."""
+def _before(file):
+    with suppress(ValueError, TypeError, LookupError, AttributeError, RecursionError):
+        kept = json.loads(Path(file).read_bytes())["before"]
+        took = [weeks for logins in kept.values() for weeks in logins.values()]
+        if all(type(weeks) is list and len(weeks) == 4 and all(
+                points is None or type(points) in (int, float) and 0 <= points <= 100
+                for points in weeks) for weeks in took) and any(
+                points is not None for weeks in took for points in weeks):
+            return kept
+    return {}
+
+
+def used_before():
+    """`week_meters.before` of the last count, read once a count, {} where none can be read."""
+    with suppress(OSError):
+        return parsed.read(path(), _before)
+    return {}
+
+
+def write(plans, own_teams, worked, at=None, before=None):
+    """Write the kept count atomically as plain JSON, `before` as used_before() reads it; returns
+    its stat stamp."""
     u = lambda d: [[[p, pl, m, _text(v)] for (p, pl, m), v in d.points.items()], [[m, _text(v)] for m, v in d.unrated.items()],
                    [[*ran, _text(v)] for ran, v in d.seconds.items()]]
-    body = {"version": VERSION, "at": time.time() if at is None else at, "plans": {p: list(f) for p, f in (plans or {}).items()},
+    body = {"version": VERSION, "at": time.time() if at is None else at, "before": before or {}, "plans": {p: list(f) for p, f in (plans or {}).items()},
             "teams": [{**{r: t[r] for r in ledger.ROLES}, **{k: t[k] for k in ledger.OWN_COUNTS},
                        "hours": {p: _text(t["hours"][p]) for p in HOURS},
                        "usage": {r: u(t["usage"][r]) for r in ledger.ROLES}} for t in own_teams],
@@ -114,11 +135,12 @@ def due(now=None, *, locked=False):
 
 def build(cfg, *, until=None, quiet=True):
     """Count the last 30 days and write it (`quiet`: no write errors, no same work): `(got, stamp)`."""
-    from . import matrix, same_work
+    from . import matrix, same_work, week_meters
     got = matrix.counted(cfg, with_own=True) if until is None else matrix.counted(cfg, until=until, with_own=True)
     res = {p: list(f) for p, f in (got[1] or {}).items()}, got[3], got[4]
+    at = time.time() if until is None else until
     with suppress(OSError) if quiet else suppress():
-        stamp = write(*res, at=time.time() if until is None else until)
+        stamp = write(*res, at=at, before=week_meters.before(cfg, at))
         if not quiet:
             write_same_work(same_work.counted(got[5]))
         return res, stamp

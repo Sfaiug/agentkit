@@ -7171,7 +7171,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         told, beside, offers, none = [], [], [], "–" if terminal.utf8() else "-"
         costs, total = plan_costs(cfg, subs, ending)
         prices, total = price_cells(cfg, [plan for *_, plan in ending], costs, total, none)
-        named, visible = [("", "plan", prices[0])], {}
+        named, visible, took = [("", "plan", prices[0])], {}, kept_count.used_before()
         for number, sub in enumerate(subs, 1):
             name, label, prov, _ = sub
             login, (week, why, *_) = subscription(sub), reading(cfg, name, prov, now)
@@ -7182,7 +7182,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             plan = terminal.plain(plan_name(cfg, name, raw_plan) if raw_plan else none)
             month = bool(week and (usage._number(week.get("window_secs")) or 0) > week_meters.WEEK)
             named.append((terminal.cut(label, 12), plan, prices[number]))
-            beside.append((ends or was_plan, month, usage.reset_when(week, now) or none))
+            beside.append((ends or was_plan, month, usage.reset_when(week, now) or none, "  ".join(
+                (none if points is None else f"{points:.0f}").rjust(3)
+                for points in took.get(name, {}).get(login[1], [None] * 4))))
             notes = [note.removeprefix(terminal.plain(why or resets_note(week, now)))
                      .removeprefix(" · ") for _, note in limit_notes(cfg, name, prov, now)]
             says = [(waits and "physical security key required", "amber"),
@@ -7222,12 +7224,12 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                                          price=(raw_plan, enter_price) if raw_plan else None)
             offers.append((was_plan, waits, acts))
 
-        def filled(cells, last=3):        # `last` of the columns before its bar
-            return [(*named[0][:last], "left this week", "new week"), *(
-                (*name[:last], week_cell(*cell[2:], warn, month), when)
-                for name, cell, (warn, month, when) in zip(named[1:], cells, beside))]
+        def filled(cells, last=3, used=False):       # `last` of the columns before its bar
+            return [(*named[0][:last], "left this week", *("new week", "% used before")[:1 + used]),
+                    *((*name[:last], week_cell(*cell[2:], warn, month), *after[:1 + used])
+                      for name, cell, (warn, month, *after) in zip(named[1:], cells, beside))]
         # a price is pressed in its own cell; its column goes before `new week` does or any row's
-        # words cover its bar, but for the question's, which ask about it, and the sum before the
+        # words cover its bar, but for the question's, which ask about it; the sum before the
         # page is too short for the lines under it
         priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] not in (
             "price", "keep", "other")] for _, _, acts in offers], width)
@@ -7251,17 +7253,22 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         choices, lights, coming = list(acts), {}, set()
         # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there
         def drawn(cells, was=None, typed=None, empty=False):
-            last = 3 if priced or typed else 2
-            head, *rows = filled(cells, last)
+            last, room = 3 if priced or typed else 2, terminal.layout_width()
+            # `% used before` goes first, before any row's words cover it, a resize while typing too
+            used = bool(took) and tables.clear(
+                [(*row, "") for row in filled(cells, used=True)],
+                [[act_word(act) for act in acts if act[0] != "price"] for *_, acts in offers], room)
+            head, *rows = filled(cells, last, used)
             words = {row: [(act_word(act), (subscription(subs[row[1] - 1]), act)) for act in offered]
                      for row, offered in visible.items()}
             if typed:
                 rows[lit - 1] = (*rows[lit - 1][:2], typed, *rows[lit - 1][3:])
                 words[at] = words[at][:1]
             return tables.laid(
-                head, (last + 1, 1, *[3] * bool(typed)),
-                [*zip(ids, rows), *((None, ("", "", text, "", "")) for text in total)],
-                terminal.layout_width(), at, words, None if empty else 0 if typed else
+                head, (*[last + 2] * used, last + 1, 1, *[3] * bool(typed)),
+                [*zip(ids, rows), *((None, ("", "", text, "", "", "")[:len(head)])
+                                    for text in total)],
+                room, at, words, None if empty else 0 if typed else
                 choices.index(on) if on in acts else None, was,
                 own=2 if typed or priced and choices and choices[0][0] == "price" else None)
         body, places = drawn(cells, places)

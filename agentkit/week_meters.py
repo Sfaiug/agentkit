@@ -99,6 +99,39 @@ def days(cfg, since, until, *, meters=None):
             for (provider, _, plan, day, _), (points, tokens) in found.items()]
 
 
+def before(cfg, until, weeks=4):
+    """{provider: {account: [used or None, ...]}}: the most any weekly meter of each login, no
+    model's own cap (`usage._own_cap`), read in each of the `weeks` spans of seven days before the
+    week it is in at `until`, oldest first: None where no probe read one, and no login without any.
+    Its week is the one named by the last probe of anything used in the `weeks` + 1 before `until`,
+    as many whole weeks later as have passed since that ended; with none it begins at `until`.  A
+    probe at or past the reset it names, an echo of a week that has ended, is none."""
+    logins, found = {}, {}
+    try:
+        with closing(history._connect(readonly=True)) as db:
+            for provider, account, meter, at, reset, used in db.execute(
+                    "SELECT provider, account, meter, at, resets_at, used FROM meter_readings "
+                    f"WHERE {_countable(db)} AND window_secs = ?",
+                    (until - (weeks + 1) * WEEK, until, WEEK)):
+                if not (((reset := _reset(reset)) and at >= reset)
+                        or usage._own_cap(cfg, provider, {"name": meter})):
+                    logins.setdefault((provider, account), []).append((at, reset, used))
+    except (OSError, sqlite3.Error):
+        return {}
+    for (provider, account), probes in logins.items():
+        _, ends = max(((at, reset) for at, reset, used in probes if used and reset),
+                      default=(None, until))
+        began = ends - WEEK if ends > until else until - (until - ends) % WEEK
+        took = [None] * weeks
+        for at, _, used in probes:
+            span = int((at - began) // WEEK)        # -1 the last before its week, 0 the week itself
+            if -weeks <= span < 0:
+                took[span] = max(took[span] or 0, used)
+        if took != [None] * weeks:
+            found.setdefault(provider, {})[account] = took
+    return found
+
+
 def run_usage(cfg, since, until, fitted, *, meters=None):
     """{(run_id, role, at): rates.Usage} of the `turn_usage` rows in
     (since, until] naming a run and a role, valued at `fitted`, `rates.fitted`'s exact rates.
