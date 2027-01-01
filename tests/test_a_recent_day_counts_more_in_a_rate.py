@@ -15,7 +15,9 @@ from test_key_models_json_week_meters import WeekMeters
 
 class ARecentDayCountsMoreInARate(WeekMeters):
     def day(self, ago, points, tokens=100_000, **login):
-        """A day of the login ending `ago` days before THEN, in a week of its own readings."""
+        """A day of the login ending `ago` days before THEN, in a week of its own readings, which
+        name no reset: some are read after the one `read` gives."""
+        login["resets_at"] = None
         self.read(24 * ago + 2, 0, **login)
         if tokens:
             self.seat(24 * ago + 1, tokens, account=login.get("account", "default"))
