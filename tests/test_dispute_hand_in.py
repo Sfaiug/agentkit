@@ -1,4 +1,4 @@
-"""A fixer disputes checked findings; the next review decides by handing them in again."""
+"""A fixer disputes checked findings; the next review answers each one."""
 
 from contextlib import ExitStack
 import json
@@ -156,8 +156,8 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         self.assertIn("Dispute: " + WHY, result)
         self.assertIn("Quote:\n  enabled = True", result)
 
-    def test_handing_the_disputed_finding_in_again_upholds_it_and_is_weighed_normally(self):
-        _, result = self.rounds(["--run", PROOF], [FINDING])
+    def test_upholding_replays_the_disputed_finding(self):
+        _, result = self.rounds(["--run", PROOF], [["uphold", "api.py:1", "Required"]])
         self.assertEqual([r["finding_count"] for r in self.lp.state["round_summaries"]], [2, 1])
         self.assertEqual(self.lp.state["verdict"], "FAIL")
         self.assertNotIn("## Disputes", result)
@@ -174,8 +174,10 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
                 with patch.object(run.history, "record_review",
                                   wraps=run.history.record_review) as record_review:
                     calls, result = self.rounds(["--run", PROOF], list(commands), fix_edit=fix_edit)
+                finding = hand_in.read(calls[2]["file"]).disputes[0]["finding"]
                 self.assertEqual(hand_in.read(calls[3]["file"]).handed_disputes,
-                                 [{"kind": "dispute", "path": "api.py", "line": 1, "lines": [1, 2, 3]}])
+                                 [{"kind": "dispute", "path": "api.py", "line": 1,
+                                   "what": finding["what"], "finding": finding}])
                 self.assertEqual([r["finding_count"] for r in self.lp.state["round_summaries"]], [2, 1])
                 self.assertEqual(self.lp.state["verdict"], "FAIL")
                 self.assertIn("## Reviewer findings", result)
@@ -193,9 +195,9 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
     def test_rehanding_a_finding_cannot_bypass_the_loops_proof_weighing(self):
         command = 'if test "$PROOF_ORIGIN" = fixer; then exit 7; fi; echo "no defect in loop proof"'
         finding = [*FINDING[:4], "--run", command]
-        _, result = self.rounds(["--run", PROOF], [finding])
+        _, result = self.rounds(["--run", PROOF], [finding, ["concede", "api.py:1", WHY]])
         self.assertEqual(self.lp.state["verdict"], "PASS")
-        self.assertNotIn("## Disputes", result)
+        self.assertIn("Conceded: " + WHY, result)
         self.assertIn("no defect in loop proof", self.lp.state["notes"][0])
 
     def test_every_dispute_reaches_the_next_review_and_the_conceded_list(self):
@@ -228,17 +230,19 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
             "INSERT INTO runs (run_id, repo, kind, final_state, finished_at, changed_lines) "
             "VALUES (?, ?, ?, ?, ?, ?)", ("fix-api", "acme", "task", "pass", now - 1, 1)))
         options = dict(harness="codex", model="crux-2", effort="medium", followup=0, note=0)
-        history.record_review("fix-api", "round-1", blocking=1, round=1, verdict="FAIL",
-                              records=[finding], **options)
-        history.record_review("fix-api", "round-2", blocking=0, round=2, verdict="PASS",
-                              records=[dict(row, outcome="conceded", conceded="agreed") for row in disputes],
-                              **options)
+        # A different finding with the same site and command counts separately.
+        other = dict(finding, why="another reason")
+        history.record_review("fix-api", "round-1", blocking=2, round=1, verdict="FAIL",
+                              records=[finding, other], **options)
+        history.record_review("fix-api", "round-2", blocking=0, round=2, verdict="FAIL",
+                              records=[*(dict(row, outcome="conceded", conceded="agreed") for row in disputes),
+                                       dict(disputes[0], finding=other, outcome="upheld")], **options)
         saved = [row for row in history.run_findings("fix-api") if row["review_id"] == "round-2"]
         self.assertEqual([(row["proof"], row["outcome"]) for row in saved],
-                         [(cmd, "conceded"), ("enabled = False", None)])
+                         [(cmd, "conceded"), ("enabled = False", None), (cmd, "upheld")])
         team, = ledger.counted(until=now)["teams"]
         self.assertEqual({key: team[key] for key in ("issues", "findings", "false_alarms")},
-                         {"issues": 1, "findings": 1, "false_alarms": 1})
+                         {"issues": 2, "findings": 2, "false_alarms": 1})
         # Mixed outcomes for one finding in either row order count as upheld, no false alarm.
         for run_id, pair in (("fix-api-a", ("conceded", "upheld")),
                              ("fix-api-b", ("upheld", "conceded"))):
@@ -252,6 +256,7 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
             self.assertEqual([row["outcome"] for row in history.run_findings(run_id)],
                              [None, *(kept if kept == "upheld" else None for kept in pair)])
         counts = history._reviews_read()[2]
+        self.assertEqual(counts["fix-api"], (2, 1))
         self.assertEqual(counts["fix-api-a"], (1, 0))
         self.assertEqual(counts["fix-api-b"], (1, 0))
 
@@ -313,33 +318,41 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
     def test_every_dispute_needs_its_own_answer_even_after_resuming(self):
         file = self.turn("reviewer")
         header = json.loads(file.read_text())
-        header["disputes"] = [{"kind": "dispute", "path": "api.py", "line": line,
-                                "lines": [line]} for line in (1, 2)]
-        file.write_text(json.dumps(header) + "\n")
-        self.assertEqual(self.cli(file, "done").returncode, 2)
-        self.assertEqual(self.cli(file, "concede", "api.py:1", WHY).returncode, 0)
+        first, = header["findings"]
+        second = {**first, "what": "wrong default"}
+        header["disputes"] = [{"kind": "dispute", "path": "api.py", "line": 1,
+                               "what": row["what"], "finding": row} for row in (first, second)]
+        hand_in.write(file, [header])
+        for command in (["finding", "api.py:1", "x", "y", "--run", "false"],
+                        ["follow-up", "api.py:1", "x", "y", "--run", "exit 7"]):
+            self.assertEqual(self.cli(file, *command).returncode, 0)
+        for verb in ("done", "uphold", "concede"):
+            refused = self.cli(file, verb, *([] if verb == "done" else ["api.py:1", WHY]))
+            self.assertEqual(refused.returncode, 2, refused.stderr)
+            for text in ("api.py:1@1 - feature disabled", "api.py:1@2 - wrong default"):
+                self.assertIn(text, refused.stderr)
+        self.assertEqual(self.cli(file, "uphold", "api.py:1@3", WHY).returncode, 2)
+        self.assertEqual(self.cli(file, "concede", "api.py:1@1", WHY).returncode, 0)
         resumed = self.root / "resumed"
         resumed.mkdir()
-        file = Path(hand_in.start(resumed, self.wt, previous=file, role="reviewer"))
-        for command in ([], ["finding", "api.py:2", "x", "y", "--quote", "answer = 1"],
-                        ["follow-up", "api.py:2", "x", "y", "--run", "false"],
-                        ["finding", "api.py:3", "x", "y", "--run", "false"]):
-            if command:
-                self.assertEqual(self.cli(file, *command).returncode, 0)
-            refused = self.cli(file, "done")
-            self.assertEqual(refused.returncode, 2, refused.stderr)
-            self.assertIn("api.py:2", refused.stderr)
-        self.assertEqual(self.cli(file, "finding", "api.py:2", "x", "y", "--run", "false").returncode, 0)
+        file = Path(hand_in.start(resumed, self.wt, previous=file))
+        refused = self.cli(file, "done")
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("api.py:1@2 - wrong default", refused.stderr)
+        self.assertNotIn("api.py:1@1", refused.stderr)
+        self.assertEqual(self.cli(file, "uphold", "api.py:1@2", "Required").returncode, 0)
         self.assertEqual(self.cli(file, "done").returncode, 0)
-        self.assertEqual(hand_in.read(file).records[0]["why"], WHY)
+        self.assertEqual([row["finding"] for row in hand_in.read(file).records if "finding" in row],
+                         [first, second])
 
-    def test_conceding_is_only_for_a_reviewer_handed_that_dispute(self):
+    def test_answers_are_only_for_a_reviewer_handed_that_dispute(self):
         for role in ("executor", "fixer", "reviewer", "reviewer-pr", "reviewer-scratch"):
             file = self.turn(role)
             before = file.read_bytes()
-            refused = self.cli(file, "concede", "api.py:1", WHY)
-            self.assertEqual(refused.returncode, 2, refused.stderr)
-            self.assertEqual(file.read_bytes(), before)
+            for verb in ("uphold", "concede"):
+                refused = self.cli(file, verb, "api.py:1", WHY)
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+                self.assertEqual(file.read_bytes(), before)
 
 
 if __name__ == "__main__":

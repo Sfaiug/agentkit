@@ -45,7 +45,7 @@ class FromABranch(unittest.TestCase):
         cls.addClassCleanup(home.close)
         cls.rig = Rig(home, "widgets")
         akconfig.write(home, ["opus", "astra"])
-        cls.fakes = fakeadapter.install(home, claude="work", codex=REVIEW)
+        cls.fakes = fakeadapter.install(home, claude="work", codex=[REVIEW, REVIEW, "uphold"])
         folder = cls.fakes["claude"].dir
         held, released = folder / "held", folder / "release"
         cls.addClassCleanup(released.touch)
