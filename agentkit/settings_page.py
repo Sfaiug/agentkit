@@ -1,13 +1,16 @@
-"""`config · settings`: ak's limits as sentences whose cells are the settings, over the rows of the
-lit one."""
+"""`config · settings`: ak's limits and safety pause as sentences whose cells are the settings, over
+the rows of the lit one.  The owner, 25 Dec 2026, of the safety pause: "I don't want an extra button
+for this"."""
 
 import copy
 import math
 
 from . import config, menu, terminal
 
+PAUSE = "continue_safety_pause"
 ORDER = ("executor_lines", "orchestrator_lines", "review_rounds", "extra_rounds",
-         "rescope_findings")
+         "rescope_findings", PAUSE)
+CHOICES = {True: "goes on by itself", False: "waits for me"}
 ROWS = {"executor_lines": "tasks of {} lines", "orchestrator_lines": "changes of {} lines",
         "review_rounds": "{} review", "extra_rounds": "{} more", "rescope_findings": "{} finding"}
 _rank = lambda value: math.inf if value == "no limit" else value
@@ -32,6 +35,8 @@ def _label(key, value):
 def _rows(key, held):
     """(value, name) of each row of `key`: the step in force, the twenty under it and two over it;
     the value in force at its place where it is none (typed by hand, off, no limit)."""
+    if key == PAUSE:
+        return list(CHOICES.items())
     step, now = {"executor_lines": 50, "orchestrator_lines": 10}.get(key, 1), held[key]
     first = step * (key != "extra_rounds")
     # config.toml has no top, nor have these: the owner, 22 Nov 2026: "Let the page count on."
@@ -52,7 +57,8 @@ def _sentences(held):
              + ", and", cell("extra_rounds"), "more when only one or two findings are left."],
             ["It is stopped and split when a review finds", cell("rescope_findings"), "or more."]
             if held["rescope_findings"] else
-            ["It is", cell("rescope_findings", "never"), "stopped and split for its findings."])
+            ["It is", cell("rescope_findings", "never"), "stopped and split for its findings."],
+            ["After a safety pause a session", cell(PAUSE, CHOICES[held[PAUSE]])])
 
 
 def _said(held, lit, width):
@@ -83,13 +89,14 @@ def show(cfg):
     """`config · settings` until Esc: the sentences (`_said`), a rule and the rows (`_rows`) of the
     setting a key or a press last went to.  Enter, Space, a click or ↓ off the last sentence lights
     the row in force; Enter and Space save a lit row at once, a click the row it is on, which
-    blinks; Esc and ↑ go back to the setting's sentence."""
+    blinks where the ● moved to it; Esc and ↑ go back to the setting's sentence."""
     terminal.keep_lit()       # one is always lit: the pointer off them all keeps it so
     here, top, note, flash, clock = ("row", ORDER[0]), 0, "", None, menu.motion.Clock(page=True)
     key = here[1]
     while True:
         cfg = menu._reread(cfg)
-        held, width = config.host_policy(cfg), terminal.layout_width()
+        held = {**config.host_policy(cfg), PAUSE: cfg.get(PAUSE) is True}     # mistyped is off
+        width = terminal.layout_width()
         rows = _rows(key, held)
         if len(here) == 3 and here[2] not in dict(rows):        # gone under a reread
             here = ("row", key, held[key])
@@ -122,10 +129,10 @@ def show(cfg):
         elif press and len(here) == 2 or not press and len(here) > len(was):    # ↓ onto the rows
             key = (here if press else was)[1]       # those of the setting lit, by the pointer too
             here = ("row", key, held[key])
-        elif press and here[2] != held[key]:
+        elif press:       # the one in force too: config.toml may hold none yet, or one mistyped
             before = copy.deepcopy(cfg)
             cfg[key] = here[2]
             note = menu._saved(cfg, cfg, before)
-            flash = None if note else (here,)
+            flash = None if note or here[2] == held[key] else (here,)
         elif here != was:
             key = here[1]

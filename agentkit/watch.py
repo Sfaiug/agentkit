@@ -8889,8 +8889,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
             forget(name, acknowledge=False, notice=entry["notice"])
             sync_seen(state, load_state())
         return False
-    text = (f"{name}{SAFETY_OFF} and Continue after safety pause is off; press this session's "
-            "number and get it going again, or turn that on (c).")
+    text = (f"{name}{SAFETY_OFF} and waits for you, as Settings says; press this session's number "
+            "and get it going again, or have it go on by itself (c).")
     # told of this turn, no earlier one's; no notice where a question now settled kept it out
     if told and entry.get("heard") == heard and notify.last(name):
         return True
