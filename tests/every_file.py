@@ -416,10 +416,12 @@ def main(root, others=None, *, early=()):
     # host has written there is synced: seconds or more on a busy one, twice a fake turn.
     env.pop("GOCACHE", None)
     env["PYTHONPYCACHEPREFIX"] = pycache.name
-    if todo and env.get("AKBIN_BOXABLE") not in ("0", "1"):
-        # One probe per piece instead of one per file: parallel pieces otherwise spawn hundreds
-        # of namespace teardowns before tests start.
-        env["AKBIN_BOXABLE"] = "1" if boxable() else "0"
+    env.pop("AKBIN_BOXABLE", None)
+    if todo and boxable():
+        # One probe per piece when boxing works: parallel pieces otherwise spawn hundreds of
+        # namespace teardowns before tests start. A failed probe is never cached, so a transient
+        # bwrap failure cannot skip later tests in the piece.
+        env["AKBIN_BOXABLE"] = "1"
     pending = iter(todo)
     name = next(pending, None)
     again, failed, flaky, jobs = [], [], [], 0

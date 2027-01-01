@@ -137,28 +137,48 @@ class SuiteRunsEveryFile(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(self.ran(), ran)
 
-    def test_boxable_is_probed_once_for_every_file_in_the_piece(self):
+    def test_boxable_caches_a_working_probe_and_never_a_failed_one(self):
         ask = ("import os, pathlib\n"
                "from fixtures.akbin import boxable\n"
                "with open(os.environ['ACME_LOG'], 'a') as fh:\n"
                "    fh.write(f'{pathlib.Path(__file__).stem}={boxable()}\\n')\n"
                "print('TESTS_RUN=1')\n")
-        for code, expected in ((0, "True"), (1, "False")):
-            with self.subTest(code=code):
-                root = self.checkout({"test_acme": ask, "test_fix_api": ask})
-                (root / "tests/fixtures").mkdir()
-                (root / "tests/fixtures/akbin.py").symlink_to(REPO / "tests/fixtures/akbin.py")
-                tools = root / "bin"
-                tools.mkdir()
-                probes = root / "bwrap.log"
-                bwrap = tools / "bwrap"
-                bwrap.write_text(f"#!/bin/sh\necho probe >>{str(probes)!r}\nexit {code}\n")
-                bwrap.chmod(0o755)
-                proc = self.suite(root, PATH=f"{tools}:{os.environ.get('PATH', '')}",
-                                  AKBIN_BOXABLE="")
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertEqual(probes.read_text().splitlines(), ["probe"])
-                self.assertEqual(self.ran(), [f"test_acme={expected}", f"test_fix_api={expected}"])
+        root = self.checkout({"test_acme": ask, "test_fix_api": ask})
+        (root / "tests/fixtures").mkdir()
+        (root / "tests/fixtures/akbin.py").symlink_to(REPO / "tests/fixtures/akbin.py")
+        tools = root / "bin"
+        tools.mkdir()
+        probes = root / "bwrap.log"
+        bwrap = tools / "bwrap"
+        bwrap.write_text(f"#!/bin/sh\necho probe >>{str(probes)!r}\nexit 0\n")
+        bwrap.chmod(0o755)
+        proc = self.suite(root, PATH=f"{tools}:{os.environ.get('PATH', '')}", AKBIN_BOXABLE="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(probes.read_text().splitlines(), ["probe"])
+        self.assertEqual(self.ran(), ["test_acme=True", "test_fix_api=True"])
+        # A transient bwrap failure before the first file must not skip boxing in later files.
+        ready = root / "ready"
+        first = (f"import os, pathlib\nfrom fixtures.akbin import boxable\n"
+                 f"with open(os.environ['ACME_LOG'], 'a') as fh:\n"
+                 f"    fh.write(f'first={{boxable()}}\\n')\n"
+                 f"pathlib.Path({str(ready)!r}).touch()\nprint('TESTS_RUN=1')\n")
+        second = ("import os\nfrom fixtures.akbin import boxable\n"
+                  "with open(os.environ['ACME_LOG'], 'a') as fh:\n"
+                  "    fh.write(f'second={boxable()}\\n')\nprint('TESTS_RUN=1')\n")
+        root = self.checkout({"test_first": first + "#" * len(second), "test_second": second})
+        (root / "tests/fixtures").mkdir()
+        (root / "tests/fixtures/akbin.py").symlink_to(REPO / "tests/fixtures/akbin.py")
+        tools = root / "bin"
+        tools.mkdir()
+        bwrap = tools / "bwrap"
+        bwrap.write_text(f"#!/bin/sh\ntest -f {str(ready)!r}\n")
+        bwrap.chmod(0o755)
+        only = root / "only"
+        only.write_text("tests/test_first.py\ntests/test_second.py\n")
+        proc = self.suite(root, PATH=f"{tools}:{os.environ.get('PATH', '')}",
+                          AK_ONLY=str(only), AKBIN_BOXABLE="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.ran(), ["first=False", "second=True"])
 
 
 if __name__ == "__main__":

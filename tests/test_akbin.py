@@ -157,21 +157,22 @@ class Runner(unittest.TestCase):
         done = self.home.run("tool")
         self.assertEqual((done.code, done.out), (0, "replaced\n"))
 
-    def test_boxable_honours_cached_env_and_probes_without_a_short_timeout(self):
+    def test_boxable_honours_positive_cache_and_probes_without_a_short_timeout(self):
         self.addCleanup(boxable.cache_clear)
-        for value, expected in (("1", True), ("0", False)):
+        boxable.cache_clear()
+        with patch.dict(os.environ, {"AKBIN_BOXABLE": "1"}), \
+                patch("fixtures.akbin.subprocess.run") as run:
+            self.assertIs(boxable(), True)
+            run.assert_not_called()
+        for value in ("0", ""):
             boxable.cache_clear()
             with patch.dict(os.environ, {"AKBIN_BOXABLE": value}), \
-                    patch("fixtures.akbin.subprocess.run") as run:
-                self.assertIs(boxable(), expected)
-                run.assert_not_called()
-        boxable.cache_clear()
-        with patch.dict(os.environ, {"AKBIN_BOXABLE": ""}), \
-                patch("fixtures.akbin.shutil.which", return_value="/usr/bin/bwrap"), \
-                patch("fixtures.akbin.subprocess.run",
-                      return_value=SimpleNamespace(returncode=0)) as run:
-            self.assertIs(boxable(), True)
-            self.assertNotIn("timeout", run.call_args.kwargs)
+                    patch("fixtures.akbin.shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("fixtures.akbin.subprocess.run",
+                          return_value=SimpleNamespace(returncode=0)) as run:
+                self.assertIs(boxable(), True)
+                run.assert_called_once()
+                self.assertNotIn("timeout", run.call_args.kwargs)
 
 
 if __name__ == "__main__":
