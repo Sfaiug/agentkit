@@ -1673,7 +1673,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         text = previous["text"]
     elif asking and "question_source" not in answer:     # a dialog's own words may name no question
         text = ALSO.join([text, *(q["text"] for q in watch.questions_kept(watch.seat_read(session).get("unasked")))])
-    payload = channels.card_payload(title(kind, session))
+    says = {"session": session, "text": text, "payload": channels.card_payload(title(kind, session)),
+            "message": f"{TITLES[kind]} · {session}: {text}"}
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
     answer = {k: v for k, v in answer.items() if k != "terminal_queue"}
     confirmed = _confirmed_question_ids(session, answer, recheck=recheck) if asking else ([], [])
@@ -1694,15 +1695,14 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         if event and answer.get("alert"):
             if event["status"] == "disabled" and event.get("error") == RETIRED_ERROR:
                 # Withdrawn, and asking again: Discord is still owed it, the terminal had its notice.
-                event.update(status="pending", created_at=time.time(), attempts=0, next_attempt=0)
+                # It keeps its date, so an install since it was first queued drops it as any other.
+                event.update(says, status="pending", attempts=0, next_attempt=0)
                 _write_event(event)
-            elif event["status"] in ("delivered", "disabled"):
+            if _dropped(event, session) or event["status"] in ("delivered", "disabled"):
                 return 0     # this card stays unsent, so what the seat asks next alerts (`needs_transition`)
         if fresh:
             event = {"id": key, "source": "card:" + card["episode"], "episode": card["episode"],
-                     "session": session, "kind": kind, "text": text, "files": [],
-                     "payload": payload, "message": f"{TITLES[kind]} · {session}: {text}",
-                     "created_at": time.time(), "sink": sink() is not None,
+                     **says, "kind": kind, "files": [], "created_at": time.time(), "sink": sink() is not None,
                      "status": "pending", "attempts": 0, "next_attempt": 0}
             if kind == "done" and completion:
                 event["completion"] = completion
@@ -1886,7 +1886,13 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         # A question left standing gets its minute from the answer, a new one from when
         # it was asked. A replacement only the screen says starts at this look.
         since = max(answered_at, declared.get("time", 0)) if answered_here and chat else now
+        # Dialogs that come and go do not hold back an alert standing behind them: its minute runs
+        # on, and a question's own counts from `left`.
+        if renamed and not answered_here:
+            since = card["since"]
         card = _next_card(session, card, answer, since)
+        if renamed and wait and not alert:
+            card["left"] = now
     elif card.get("sent"):
         return 0
     card = _update_displayed(card, answer, now)

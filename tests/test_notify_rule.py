@@ -300,7 +300,31 @@ class Rule(unittest.TestCase):
             self.assertEqual(len(self.posts), sent, (found, self.log))
             self.assertEqual(toast.call_count, max(sent, 1), found)     # the terminal took the first
 
-    def test_a_stall_s_alert_an_install_dropped_stays_dropped(self):
+    def test_a_stall_s_alert_outlasts_brief_dialogs_and_goes_to_who_is_there_now(self):
+        self.stack.enter_context(patch.object(watch, "seat_model",
+                                              return_value=("claude", "anthropic")))
+        clock = self.stack.enter_context(patch.object(time, "time", return_value=time.time()))
+
+        def look(name, state, after):
+            clock.return_value += after
+            watch.seat_write(name, state=state, authority="hook", evidence="Make a.txt?",
+                             hooked="at_prompt" if state == "asking" else state)
+            notify.transition(name, seat=self.seat(name))
+
+        self.stall_tick("working")      # told mid-turn: its minute starts at the prompt
+        with patch("urllib.request.urlopen", side_effect=OSError):
+            for state, after in (("at_prompt", 9), ("asking", 50), ("at_prompt", 15)):
+                look("seat", state, after)
+        event, = (json.loads(path.read_text()) for path in notify.outbox().glob("*.json"))
+        self.assertEqual(event["text"], notify.last("seat")["text"])
+        look("seat", "working", 9)
+        config.rename_session("seat", "renamed")
+        with patch.dict(os.environ, AGENTKIT_DISCORD_USER_ID="73"):
+            look("renamed", "at_prompt", 9)
+            look("renamed", "at_prompt", 99)
+        self.assertEqual([post["content"] for post in self.posts], ["🙋 Needs you · renamed <@73>"])
+
+    def test_a_stall_s_alert_queued_before_an_install_never_goes_out(self):
         self.stack.enter_context(patch.object(watch, "seat_model",
                                               return_value=("claude", "anthropic")))
         write = notify._card_write
@@ -312,9 +336,17 @@ class Rule(unittest.TestCase):
 
         with patch.object(notify, "_card_write", side_effect=cut):      # queued, never marked sent
             self.stall_tick("at_prompt")
-        with patch.object(notify, "installed_at", return_value=time.time() + 1):
+        now = time.time()
+        with patch.object(notify, "installed_at", return_value=now + 1):
+            # whether the pass over the cards or the one over the outbox comes upon it first
+            for state, after in (("working", 9), ("at_prompt", 18), ("at_prompt", 117)):
+                watch.seat_write("seat", state=state, hooked=state, authority="hook")
+                notify.transition("seat", seat=self.seat(), now=now + after)
+                self.assertEqual(self.posts, [], after)
+            event, = (json.loads(path.read_text()) for path in notify.outbox().glob("*.json"))
+            self.assertIn("installed", event["error"])      # dropped for good, not only withdrawn
             notify.retry_pending()
-            notify.transition("seat", seat=self.seat())
+            notify.transition("seat", seat=self.seat(), now=now + 200)
         self.assertEqual(self.posts, [])
 
     def test_v5d_an_hour_of_stall_on_a_working_seat_asks_once(self):
