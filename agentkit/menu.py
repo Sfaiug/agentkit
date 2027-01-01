@@ -5722,9 +5722,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `c`).  ↑/↓, k/j and the wheel move `here` through `rows`, turning the pages of a row
     taller than the page, as far as its line `keyed` stays shown (matrix_page), before
     they leave it, and ←/→ along those that share a line (terminal.moved), turning those pages
-    too; a swipe goes where its notches would one by one.  A click on a row
-    makes it `here`, and one on a cell makes that the column, acting `space` on the first
-    `marks` columns and `click` on another's; `column` is None where
+    too; a swipe goes where its notches would one by one, but ends with a row it begins in and
+    turns the pages of.  A click on a row makes it `here`, and one on a cell makes that the
+    column, acting `space` on the first `marks` columns and `click` on another's; `column` is None where
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
     on nothing, the cell it is on lit.  `act` is `back` for Esc or a click on `esc back`, `close`
     for one on a box's `esc close`, None when the screen wants drawing again -- a
@@ -5823,6 +5823,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
 
     def paged(top):
         return matrix_page(body, places, here, top, below, sized, over, lead, keyed)[0]
+    began_in = here
     for notch in range(abs(step or along) if here in rows or step and rows else 0):
         top = paged(top) if notch else top        # as the next draw would have it
         to = terminal.moved(here, rows, drawn, way * bool(step), along)
@@ -5832,6 +5833,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         if ((step or to != here) and mine and turned != top
                 and (mine[-1] >= top + room if way > 0 else mine[0] < top)):
             top = turned          # a row taller than the page: its next page before the next row
+        elif notch and here == began_in:
+            break
         else:
             here = to
     return act, here, column, top
