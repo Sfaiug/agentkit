@@ -85,8 +85,8 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         # Clicking Space's words on the key line also flips it while they are offered, and clicking
         # the mark restores it again.
         keys_row = back.index(KEYS) + 1
-        term.type(click(KEYS.index("␣") + 1, keys_row))
-        marked = settled(term, [crux_open], [crux_open, ""], KEYS)
+        term.type(click(KEYS.index("␣") + 1, keys_row))      # where the pointer then rests, lit too
+        marked = settled(term, [crux_open, KEYS], [crux_open, ""], KEYS)
         term.type(click(1, marked.index(crux_open) + 1))
         settled(term, crux, opened, KEYS)
         # Hovering the key line keeps its targets in place: clicking Space's words stays on Your runs

@@ -1,6 +1,7 @@
 """`config · machines` says of a listed machine that answers on battery that it takes no work now:
 its row says `on battery` where its bars stand, as ak gives it none until a check finds it on
-power, before its stand-in words where it is the stand-in too.  The same machine on power, and one
+power, and with it lit so does the history under the table, beside its stand-in words where it is
+the stand-in too.  The same machine on power, and one
 on battery that does not answer, do not; its own page shows its marks.
 
 Black-box: AK_BIN runs under a terminal in a temporary HOME, with invented machines and recorded
@@ -83,8 +84,11 @@ class AMachineOnBatterySaysItTakesNoWorkNow(unittest.TestCase):
         rows = self.rows(AK_NOW=LATER)
         self.assertEqual(
             rows["acme-laptop"],
-            "acme-laptop on battery 100 GB □ builds ■ tests stand-in · copy 3m old")
+            "acme-laptop on battery 100 GB □ builds ■ tests")
         self.assertEqual(rows["acme-plugged"], f"acme-plugged {USED}")
+        self.term.keys("Down")
+        self.term.wait(lambda s: "takes over when this one stops, copied 3m ago" in s
+                       and "\n  on battery\n" in s)
         self.leave()
 
     def leave(self):

@@ -77,14 +77,14 @@ class YourRunsIsOnePage(unittest.TestCase):
         term = self.open((40, 23))
         settled(term, NOVA_40, body=AT_40[:17], tail=ORCH_KEYS)
         shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:17], tail=KEYS_40)
-        # the pointer turns no page that holds its row's first line, here gale's alone
+        # the pointer turns no page, here one that holds gale's first line alone
         term.type(point(1, shown.index(AT_40[16]) + 1))
         settled(term, AT_40[16:17], body=AT_40[:17], tail=KEYS_40)
         # ↓ brings the rest of gale, then moves; where nova at low was is the blank line over REVIEWER
         term.type("jjj" + click(1, shown.index(AT_40[7]) + 1))
         settled(term, ECHO_40, body=AT_40[13:], tail=KEYS_40)
-        term.type(point(1, 3))      # on Bolt, its first line over the page
-        settled(term, BOLT_40, body=AT_40[12:-1], tail=KEYS_40)
+        term.type(point(1, 3))      # on Bolt, its first line over the page, which stands still
+        settled(term, BOLT_40[1:], body=AT_40[13:], tail=KEYS_40)
 
     def test_enter_and_a_click_off_a_rows_mark_then_the_pointer_on_esc_back_light_it_alone(self):
         term = self.open()

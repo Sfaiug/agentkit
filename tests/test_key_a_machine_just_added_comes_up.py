@@ -36,6 +36,12 @@ def row_of(rows, text):
     return next(number for number, line in enumerate(rows) if text in plain(line))
 
 
+def kept(screen):
+    """What time leaves of a page as it is, its rows and its key line."""
+    keys = [line for line in screen if plain(line).strip()][-1]
+    return [*screen[1:row_of(screen, added.ADD) + 1], keys]
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class AMachineJustAddedComesUp(unittest.TestCase):
     add, leave = added.AMachineIsAdded.add, added.AMachineIsAdded.leave
@@ -97,7 +103,7 @@ class AMachineJustAddedComesUp(unittest.TestCase):
         self.term.keys("Down", "Down")  # past this one and the new machine, where the add left it
         self.term.wait(LIT)
         self.at(self.now + PAST)
-        self.assertEqual(settled(self.term, LIT)[1:], past[1:])     # the header holds HH:MM
+        self.assertEqual(kept(settled(self.term, LIT)), kept(past))
         self.leave()
 
     def test_left_with_esc_or_refused_the_page_stands_as_it_was(self):
@@ -107,7 +113,7 @@ class AMachineJustAddedComesUp(unittest.TestCase):
         self.term.keys("Enter")
         self.term.wait("its ssh address")
         self.term.keys("Escape")      # the field's page has no highlight: LIT is the page back
-        self.assertEqual(settled(self.term, LIT)[1:], self.before[1:])
+        self.assertEqual(kept(settled(self.term, LIT)), kept(self.before))
         self.add(REFUSED, SAID)
         self.assertEqual(settled(self.term, "Permission denied")[1:end + 1],
                          self.before[1:end + 1])

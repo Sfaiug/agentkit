@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, machines, readings  # noqa: E402
+from agentkit import config, machines, machines_page, readings, terminal  # noqa: E402
 
 H, M, Y9999 = 3600, calendar.timegm((2026, 11, 26, 0, 0, 0, 0, 0, 0)), 253402300799
 
@@ -25,10 +25,10 @@ def _no_clock(*_a, **_kw):
 
 
 class ReadingsByTheHour(unittest.TestCase):
-    def check(self, query, expected):
+    def check(self, query, expected, **length):
         with (patch.object(readings.time, "time", _no_clock), patch.object(readings.time, "monotonic", _no_clock),
               patch.object(readings.time, "gmtime", _no_clock)):
-            got = readings.hours(*query[:-1], home=query[-1])
+            got = readings.hours(*query[:-1], home=query[-1], **length)
         self.assertEqual([h.start for h in got], [e[0] for e in expected])
         for h, row in zip(got, expected):
             _, ep, em = row[:3]
@@ -89,6 +89,22 @@ class ReadingsByTheHour(unittest.TestCase):
             finally:
                 if locked.exists():
                     locked.chmod(0o600)
+
+    def test_the_charts_stand_until_the_next_reading_as_wide_as_a_volume_leaves(self):
+        said, here = json.loads(raw(0, "acme")), machines.HERE
+        made = [(("machine", here), ("acme", "", "", "120000 GB", ""))]
+        ticks, drawn = [M - 180 * n + 20 for n in range(5, 0, -1)], []
+        with (tempfile.TemporaryDirectory(prefix="ak-readings-charts-") as tmp,
+              patch.object(config, "HOME", Path(tmp)), patch.object(terminal, "layout_width", return_value=120)):
+            for at in ticks:
+                readings.keep(at, {here: said})
+            known = [machines.Machine(here, [[at, True] for at in ticks], said)]
+            for now in (M - 1, M + 1, M + 19):
+                with patch.object(machines_page.time, "time", return_value=now):
+                    drawn.append([terminal.plain(line, spaced=True) for line, _ in machines_page.charts(
+                        made, [], known, here, 0, False)])
+        self.assertEqual(drawn, drawn[:1] * 3)
+        self.assertEqual([len(line) for line in drawn[0] if line.endswith(" GB")], [120])
 
     def test_memory_wait_and_shortages(self):
         tenth = 360_000_000
@@ -175,6 +191,7 @@ class ReadingsByTheHour(unittest.TestCase):
                 (("acme-home", M + H, 1, False), [(M, 0.5, 0.5, None, ())]),
             ):
                 self.check(q, exp)
+            self.check(("acme-cap", M + 2 * H, 1, False), [(M, 0.25, 0.5, 0.625, ("memory",))], length=2 * H)
 
 
 if __name__ == "__main__":
