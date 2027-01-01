@@ -3558,13 +3558,11 @@ def _finish_suite(away, parcels):
                              if ended and ran_to_end(ended.get("exit")) and shard in costs)
 
 
-def _finish_one(away, attempt):
+def _finish_one(away, completed):
     """Finish a single-piece tree and keep its 1/1 measurements on its one completed check."""
     costs = helper.finish(away)
-    if attempt and costs and "1/1" in costs:
-        ended, code = attempt
-        if ended.get("split_id") and ran_to_end(code) and ended.get("exit") == code:
-            history.helper_costs([(ended, costs["1/1"])])
+    if completed and completed.get("split_id") and costs and "1/1" in costs:
+        history.helper_costs([(completed, costs["1/1"])])
 
 
 def _first_turn(command):
@@ -3788,7 +3786,8 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
     finally:
         if away:
             # Each selected group has its own tree. Only its one completed check owns 1/1.
-            _finish_one(away, attempts[0] if len(attempts) == 1 else None)
+            ended, code = attempts[0] if len(attempts) == 1 else (None, None)
+            _finish_one(away, ended if ended and ran_to_end(code) and ended.get("exit") == code else None)
 
 
 def busy_turn(run_dir, log_path, log, command=None, cwd=None):
@@ -4544,6 +4543,22 @@ def _needs_newline(output, start):
         return False
 
 
+def _failure_report(failed, stream, start, text=""):
+    """What AK_FAILED says even when the process exited zero, with named failures in the log."""
+    if failed is None:
+        return helper.LOST, text
+    if not failed:
+        return 0, text
+    note = f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(failed))}]\n"
+    if stream is not None:
+        prefix = "\n" if _needs_newline(stream, start) else ""
+        stream.write((prefix + note).encode("utf-8", "surrogateescape"))
+        stream.flush()
+    else:
+        text += ("\n" if text and not text.endswith("\n") else "") + note
+    return 1, text
+
+
 def _shown_run(only, ran, failed):
     """Of the `failed` tests, those `ran`, the tests named as run (`AK_RAN`), shows ran: each so
     named itself or by a part of it, or inside one so named among `only` or their parts.  A test
@@ -4728,18 +4743,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     def outcome(result, failed, stream, start=None):
         """Only raw retains a zero exit contradicted by the runner's failure list."""
         code, text, killed = result
-        if code != 0 or killed or failed == []:
+        if code != 0 or killed:
             return result
-        if failed is None:
-            return helper.LOST, text, False
-        note = f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(failed))}]\n"
-        if stream is not None:
-            prefix = "\n" if _needs_newline(stream, start) else ""
-            stream.write((prefix + note).encode("utf-8", "surrogateescape"))
-            stream.flush()
-        else:
-            text += ("\n" if text and not text.endswith("\n") else "") + note
-        return 1, text, False
+        code, text = _failure_report(failed, stream, start, text)
+        return code, text, False
 
     if commit:
         from . import prompts
@@ -6619,7 +6626,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
         if away:
             who = machines.label(away.alias)
             say(f"done-when on the suite helper {who}, as one piece")
-            completed = None
+            completed, evidence = None, ""
             try:
                 with check_activity.prepare_worker(run_dir, snapshot) as publish:
                     piece = "1/1"
@@ -6641,9 +6648,19 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
                         finally:
                             if publish:
                                 publish.finished(piece)
+                        if not killed and ran_to_end(code):
+                            failed = helper.report_names(away, piece, ("failed",))["failed"]
+                            reported, _ = _failure_report(failed, progress, 0)
+                            if failed:
+                                history.test_reds(checked, {piece: failed}, [])
+                            # The box completed even if its report contradicts the raw exit.
+                            completed = ended
+                            if not code and reported:
+                                evidence = " [raw exit 0]"
+                                code = reported
+                            if failed is None:
+                                evidence += " [could not read AK_FAILED]"
                         ended["exit"] = None if killed else code
-                        if not killed:
-                            completed = ended, code
             except OSError as exc:
                 # It never started (a list longer than one ssh argument may be): the shell's 126.
                 log_path.write_text(f"{exc}\n")
@@ -6651,15 +6668,15 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
             finally:
                 _finish_one(away, completed)
             run_record.stop_check(run_dir)
-            if (requested := exported(cmds)) is not None:
-                suite_times.keep(cwd, log_path, requested)
             with log_path.open("rb") as progress:
                 out = turns.cut_file(progress, 0, run_dir or log_path.parent, log_path.stem)
             there = (f"On the suite helper {who}, as one piece: "
-                     f"[{'killed at the limit' if killed else f'exit {code}'}]\n{out}").rstrip()
+                     f"[{'killed at the limit' if killed else f'exit {code}'}]{evidence}\n{out}").rstrip()
             # A command that needs this host (its network, a file only it holds) is only
             # slower: red in the helper's offline VM, it runs here, which decides.
-            if not code:
+            if not killed and code == 0:
+                if (requested := exported(cmds)) is not None:
+                    suite_times.keep(cwd, log_path, requested)
                 text = "\n\n".join([there, *(f"$ {cmd}\n[exit 0]" for cmd in cmds)])
                 log_path.write_text(text)
                 return True, text
