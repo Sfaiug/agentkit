@@ -10,8 +10,10 @@ is made final by a tick of the version it put live, as the next tick does (`vers
 test_go_live_retries_install's offline clone, its origin one commit ahead.
 """
 
+from contextlib import redirect_stdout
 import errno
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -27,7 +29,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_go_live_retries_install as base
-from agentkit import config, gc, gitcall, record, retention, update, versions
+from agentkit import back, config, gc, gitcall, record, retention, standby, update, versions, watch
 
 git = base.git
 
@@ -445,6 +447,143 @@ class InstallSwitchesInOneStep(unittest.TestCase):
                     self.assertEqual(said["env"].get("GIT_CONFIG_COUNT"), "1")
                     self.assertEqual(said["env"].get("GIT_CONFIG_VALUE_0"), "retained")
         self.assertEqual(snapshot(), before)
+
+    def age_keep(self, seconds, now):
+        link = versions.keep_link()
+        mark = now - seconds
+        os.utime(link, (mark, mark), follow_symlinks=False)
+        return link.lstat().st_mtime_ns
+
+    def hold_tick(self, seconds, now):
+        held = watch.tick_lock()
+        self.assertIsNotNone(held)
+        mark = now - seconds
+        os.utime(watch.tick_lock_path(), (mark, mark))
+        return held
+
+    def test_a_late_forward_move_waits_for_a_healthy_tick_then_catches_up(self):
+        now = int(time.time())
+        self.go_live(final=False)
+        when = self.age_keep(watch.TICK_HUNG, now)
+        tick = os.stat(self.clone)
+        third = self.push("third")
+        held = self.hold_tick(watch.TICK_HUNG - 1, now)
+        self.addCleanup(held.close)
+        with patch.object(update.time, "time", return_value=now), \
+                patch.object(watch.time, "time", return_value=now):
+            self.assertEqual(watch.tick_running(), (os.getpid(), watch.TICK_HUNG - 1))
+            with patch.object(update, "live_tick") as live_tick:
+                self.assertEqual(self.go_live(final=False), [])
+            live_tick.assert_called_once()
+            self.live(self.new)
+            self.assertEqual(self.installs(), 1)
+            self.assertEqual(versions.keep_link().lstat().st_mtime_ns, when)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(update.update_agentkit(pull=third), 0)
+            self.assertEqual(out.getvalue().splitlines(),
+                             ["update: agentkit: moves once the tick running now completes"])
+            self.live(self.new)
+            self.assertEqual(self.installs(), 1)
+            self.assertEqual(versions.keep_link().lstat().st_mtime_ns, when)
+        with patch.object(config, "BEGAN", tick):
+            versions.final(now)
+        held.close()
+        self.assertFalse(versions.keep_link().is_symlink())
+        self.assertEqual(self.go_live(final=False), [f"agentkit is live at {third[:12]}"])
+        self.live(third)
+        self.assertEqual(self.installs(), 2)
+        self.assertEqual(git(versions.kept(), "rev-parse", "HEAD"), self.new)
+
+    def test_fresh_clock_idle_hung_or_unproven_tick_never_holds_a_forward_move(self):
+        now = int(time.time())
+        self.go_live(final=False)
+        for name, keep_age, tick_age, tamper in (
+            ("fresh clock", watch.TICK_HUNG - 1, 2, None),
+            ("no active tick", watch.TICK_HUNG + 60, None, None),
+            ("hung tick", watch.TICK_HUNG + 60, watch.TICK_HUNG, None),
+            ("corrupt tick lock", watch.TICK_HUNG + 60, 2, "corrupt"),
+            ("non-symlink keep path", watch.TICK_HUNG + 60, 2, "file"),
+        ):
+            with self.subTest(name):
+                if tamper == "file":
+                    versions.keep_link().unlink()
+                    versions.keep_link().write_text("not a link\n")
+                when = self.age_keep(keep_age, now)
+                commit = self.push(name.replace(" ", "-"))
+                held = self.hold_tick(tick_age, now) if tick_age is not None else None
+                try:
+                    if tamper == "corrupt":
+                        held.seek(0)
+                        held.truncate()
+                        held.write("bad\n")
+                        held.flush()
+                    with patch.object(update.time, "time", return_value=now), \
+                            patch.object(watch.time, "time", return_value=now):
+                        self.assertEqual(self.go_live(final=False),
+                                         [f"agentkit is live at {commit[:12]}"])
+                finally:
+                    if held is not None:
+                        held.close()
+                self.live(commit)
+                if tamper != "file":
+                    self.assertEqual(versions.keep_link().lstat().st_mtime_ns, when)
+                    self.assertEqual(git(versions.kept(), "rev-parse", "HEAD"), self.old)
+
+    def test_owed_install_standby_client_and_rollback_ignore_the_tick_hold(self):
+        now = int(time.time())
+        (self.root / "broken").write_text("")
+        self.go_live(final=False)
+        self.assertEqual(self.installs(), 1)
+        when = self.age_keep(watch.TICK_HUNG + 60, now)
+        held = self.hold_tick(2, now)
+        self.addCleanup(held.close)
+        with patch.object(update.time, "time", return_value=now), \
+                patch.object(watch.time, "time", return_value=now):
+            # Owed install.sh retry runs, and a newer commit still supersedes it.
+            self.go_live(final=False)
+            self.assertEqual(self.installs(), 2)
+            (self.root / "broken").unlink()
+            ak = self.root / "seed" / "bin" / "ak"
+            ak.parent.mkdir()
+            ak.write_text("#!/bin/sh\n")
+            ak.chmod(0o755)
+            third = self.push("third")
+            self.assertEqual(self.go_live(final=False), [f"agentkit is live at {third[:12]}"])
+            self.live(third)
+            self.assertEqual(self.installs(), 3)
+            self.assertEqual(versions.keep_link().lstat().st_mtime_ns, when)
+            # Standby keeps its own wait and retry semantics; plain clients still move.
+            (config.STATE / "server").write_text("acme\n")
+            (config.TMP / standby.FOLDER).mkdir()
+            fourth = self.push("fourth")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(update.update_agentkit(pull=fourth), 0)
+            self.assertEqual(out.getvalue().splitlines(),
+                             ["update: agentkit: moves once a pass of the version live now completes"])
+            self.live(third)
+            (config.STATE / update.PENDING).touch()
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(update.update_agentkit(pull=fourth), 0)
+            self.live(third)
+            self.assertEqual(self.installs(), 4)
+            (config.TMP / standby.FOLDER).rmdir()
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(update.update_agentkit(), 0)
+            self.live(fourth)
+            self.assertIsNone(versions.kept())
+        # Rollback is never delayed by an active tick.
+        (config.STATE / "server").unlink()
+        fifth = self.push("fifth")
+        self.assertEqual(self.go_live(final=False), [f"agentkit is live at {fifth[:12]}"])
+        self.age_keep(back.WAIT + 60, now)
+        with patch.object(back.time, "time", return_value=now), \
+                patch.dict(os.environ, {"AK_NOTIFY_SINK": "dry-run"}), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(back.main(["--when-broken"]), 0)
+        self.live(fourth)
+        self.assertIsNone(versions.kept())
 
 
 if __name__ == "__main__":

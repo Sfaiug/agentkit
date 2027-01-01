@@ -31,7 +31,7 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
 
     def listed(self, marks):
         return self.term.wait(lambda screen: "config · machines" in screen
-                              and f"› this one {marks} home" in " ".join(screen.split())
+                              and f"› this one never answered {marks}" in " ".join(screen.split())
                               and "esc back" in screen)
 
     def drawn_alike(self, _screen):
@@ -50,7 +50,7 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
     def test_the_home_s_mark_is_switched_off_and_on_again(self):
         self.term = Terminal(self.home, size=(120, 40), env={"TERM": "xterm-256color"})
         self.term.open("Machines")
-        self.listed("● runs ● tests")
+        self.listed("■ builds ■ tests")
         self.term.keys("Enter")
         before = self.config.read_bytes()
         on = self.term.wait(lambda screen: "config · machines · this one" in screen
@@ -70,7 +70,7 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
         self.term.wait("› tests")
         self.term.wait(self.drawn_alike)
         self.term.keys("Escape")
-        self.listed("○ runs ● tests")
+        self.listed("□ builds ■ tests")
 
         self.term.keys("Enter")
         self.term.wait(lambda screen: "› builds and reviews ○ off" in " ".join(screen.split()))
@@ -78,7 +78,7 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
         self.assertNotIn(OFF, on)
         self.assertEqual(akconfig.read(self.home)["work"], ["turns", "tests"])
         self.term.keys("Escape")
-        self.listed("● runs ● tests")
+        self.listed("■ builds ■ tests")
         self.term.keys("Escape", "Escape", "Escape")
         self.assertEqual(self.term.exit_code(), 0)
 
@@ -86,13 +86,13 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
         akconfig.write(self.home, ["fable"], settings={"work": []})
         self.term = Terminal(self.home, page="config_machines", size=(120, 40),
                              env={"NO_COLOR": "1"})
-        self.listed("○ runs ○ tests")
+        self.listed("□ builds □ tests")
         self.term.keys("Enter")
         self.term.wait(lambda screen: "› builds and reviews ○ off" in " ".join(screen.split()))
         self.flipped("● on")
         self.assertEqual(akconfig.read(self.home)["work"], ["turns"])
         self.term.keys("Escape")
-        self.listed("● runs ○ tests")
+        self.listed("■ builds □ tests")
         self.term.keys("Escape")
         self.assertEqual(self.term.exit_code(), 0)
 

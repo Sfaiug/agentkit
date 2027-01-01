@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox, parses
 from test_run_records_read_once import write
-from agentkit import config, look, menu, orch, parsed, record, statusbar, transitions, watch
+from agentkit import config, look, looker, menu, orch, parsed, record, statusbar, transitions, watch
 
 
 def retained():
@@ -106,6 +106,64 @@ class SeatRecords(Sandbox):
                          transitions.supersession_index(menu.run_records()))
         config.session_path("web").write_text('{"renamed":"api"}')
         self.assertEqual(len(watch.own_runs("api", self.same())), 1 + len(tasks))
+
+    def publish(self, warm):
+        with patch.object(orch, "find", return_value={"name": "api"}), \
+                patch.object(statusbar, "redress") as bar, patch.object(statusbar, "retell"):
+            looker.take(" api ", "", "publish", "", (), None, None, warm)
+        bar.assert_called_once()
+        self.assertEqual(bar.call_args.args[1]["word"], "working")
+        return bar.call_args.kwargs
+
+    def test_a_warm_step_resolves_only_the_runs_that_can_decide_for_its_seat(self):
+        for i in range(80):
+            write(config.RUNS / f"peer-{i}", session=f"web-{i}", title=f"Other {i}", merged=True)
+        write(config.RUNS / "legacy", session="api", state="queued")
+        write(config.RUNS / "stalled", session="api", state="stalled", title="Patch")
+        write(config.RUNS / "merge", session="web", title="Patch", merged=True, finished_at=20)
+        write(config.RUNS / "again", session="web", started_at=30, **{"from": "ak/fix"})
+        write(config.RUNS / "auto", session="api", unattended=True, state="running")
+        write(config.RUNS / "smoke", session="api", task=str(config.TMP / "smoke-test"))
+        warm = menu.run_records(cache=False, rest_may_lag=True)
+        write(self.mine, launched_session="api", state="running", title="Fix", branch="ak/fix",
+              step="reviewer")
+        write(config.RUNS / "merge", session="web", title="Fix", merged=True, finished_at=20)
+
+        with patch.object(menu, "attended", wraps=menu.attended) as attended:
+            bar = self.publish(warm)
+        expected = ["build", "legacy", "stalled", "merge", "again"]
+        self.assertCountEqual([c.args[0]["run_id"] for c in attended.call_args_list],
+                              expected + ["auto", "smoke"])
+        view, mine = bar["records"], bar["mine"]
+        self.assertCountEqual([d.name for d, _ in view], expected)
+        full = menu.run_records(cache=False, strict=True)
+        self.assertEqual(mine, watch.own_runs("api", full))
+        for runs in (view, full):
+            tasks = [(t.run, *t) for t in menu.seat_tasks("api", runs)]
+            self.assertIn(("build", 1, "moving"), tasks)
+            self.assertIn(("legacy", 0, "waiting"), tasks)
+            index = transitions.supersession_index(runs)
+            build = dict(runs)[self.mine]
+            self.assertEqual(transitions.superseded_by(build, index=index), "again")
+            self.assertEqual(transitions.superseded_by(build, index=index, merged_only=True), "merge")
+            self.assertEqual([d.name for d, _ in watch.parked_runs(mine, index, 40)], ["stalled"])
+
+    def test_a_warm_step_retries_a_run_that_failed_to_open(self):
+        warm = menu.run_records(cache=False, rest_may_lag=True)
+        write(self.mine, launched_session="api", state="running", step="reviewer")
+        failed, opening = [], Path.open
+
+        def once(path, *args, **kwargs):
+            if not failed and path == self.mine / "run.json":
+                failed.append(path)
+                raise OSError("transient read failure")
+            return opening(path, *args, **kwargs)
+
+        with patch.object(Path, "open", once):
+            bar = self.publish(warm)
+        self.assertTrue(failed)
+        self.assertIsNone(bar["records"])
+        self.assertEqual(menu.own_tasks(bar["mine"]), [(1, "moving")])
 
     def test_a_rename_during_the_scan_rechecks_smoke_paths_and_new_replacements(self):
         project = self.root / "project"

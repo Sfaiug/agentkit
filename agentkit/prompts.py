@@ -657,14 +657,27 @@ def reviewed_before(lp, before, head):
     return before if before and not lp.scratch and before != head else None
 
 
-def earlier_findings(lp):
+def earlier_findings(state):
     """The blocking findings the last review handed in, as weighed then: the copy this review
     took when it started (`review_pending`), which no dying attempt overwrites, else the records."""
-    pending = lp.state.get("review_pending")
+    pending = state.get("review_pending")
     if isinstance(pending, dict) and isinstance(pending.get("earlier"), list):
         return [row for row in pending["earlier"] if isinstance(row, dict)]
-    return [row for row in (lp.state.get("review_records") or [])
+    return [row for row in (state.get("review_records") or [])
             if isinstance(row, dict) and row.get("kind") == "finding"]
+
+
+def inherited_section(lp):
+    """What a review of the whole change is told that earlier attempts at it were sent back for: each
+    finding their last reviews blocked on, as saved.  ak tries none again, as the branch may have mended it
+    or the task dropped it: it blocks once handed in.  Of 31 that relaunched tasks inherited 9 still
+    failed in what merged (Dec 2026)."""
+    left = [f"- {row['path']}:{row['line']} - {row['what']} - {row['why']}\n  proof: {row['evidence'].get('run', 'none')}"
+            for state in transitions.runs_on(pr=lp.state.get("review_pr"), change=transitions.change_of(lp.state),
+                                             exclude=lp.run_dir) for row in earlier_findings(state)]
+    return ("\n\n## What earlier attempts at this change were sent back for\n" + "\n".join(left)
+            + "\nTry each here, as it may be mended by now or dropped by the task. Hand in what still "
+              "holds, where it stands now." if left else "")
 
 
 def dispute_rows(lp):
@@ -739,7 +752,7 @@ def earlier_sites(lp, head, since):
     """Where the last review's blocking findings can stand on `head` (`moved_lines`: moved, or
     any of the lines the fix put in their place): a finding handed in again there upholds an
     earlier one, in whatever words, inside the fix delta or not."""
-    return {(row["path"], at) for row in earlier_findings(lp)
+    return {(row["path"], at) for row in earlier_findings(lp.state)
             for at in moved_lines(lp, row["path"], row["line"], since, head)[0]}
 
 

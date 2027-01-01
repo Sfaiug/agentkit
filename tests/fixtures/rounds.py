@@ -65,6 +65,9 @@ class ScriptedRuns(Sandbox):
         tools.mkdir()
         enter(patch.dict(os.environ, {
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            # A scratch run has no repository: without this, Git climbs to ak's own checkout and
+            # every gate lists all of it, work that grows with whatever else runs there.
+            "GIT_CEILING_DIRECTORIES": str(self.root.parent),
             "PATH": f"{tools}:{os.environ['PATH']}",
             "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "", "AK_RUN_ROLE": "",
             "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "", config.ACCOUNT_ENV: "",

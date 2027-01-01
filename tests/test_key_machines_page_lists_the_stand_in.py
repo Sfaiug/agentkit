@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
+from test_key_one_highlight import click, point
 
 RECORDS = ".agentkit/tmp/copies"      # the home's records of the machines that copy it
 TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at a request
@@ -59,7 +60,7 @@ class TheMachinesPageListsTheStandIn(unittest.TestCase):
         screen = self.term.wait(lambda screen: "config · machines" in screen
                                 and "esc back" in screen
                                 and all(row in " ".join(screen.split()) for row in (
-                                    "this one ● runs ● tests home", "acme-mac", "+ add a machine", *rows)))
+                                    "this one never answered", "acme-mac", "+ add a machine", *rows)))
         return " ".join(screen.split())
 
     def leave(self):
@@ -92,6 +93,13 @@ class TheMachinesPageListsTheStandIn(unittest.TestCase):
         self.told("no")
         shown = self.page("acme-vm stand-in · copy 3m old")
         self.assertNotIn("takes over", shown)
+        # a click does nothing on it, so the pointer lights nothing there
+        at = 1 + next(n for n, line in enumerate(self.term.screen().splitlines()) if "acme-vm" in line)
+        self.term.type(point(5, at))
+        self.term.wait(lambda screen: "›" not in screen)
+        self.term.type(click(5, at) + click(5, at - 1))
+        self.term.wait("config · machines · acme-mac")
+        self.term.keys("Escape")
         self.leave()
 
     def test_home_goes_back_to_one_whose_record_says_back(self):
@@ -107,7 +115,7 @@ class TheMachinesPageListsTheStandIn(unittest.TestCase):
     def test_a_machine_ak_uses_that_also_stands_in_has_both_rows_each_reached_in_turn(self):
         akconfig.write(self.home, ["fable"], extra="[machines.acme-mac]\n[machines.acme-vm]\n")
         self.told("yes")
-        self.page("acme-vm ○ runs ● tests new", f"acme-vm stand-in · copy 3m old · {TAKES_OVER}")
+        self.page("acme-vm never answered", f"acme-vm stand-in · copy 3m old · {TAKES_OVER}")
         self.term.keys("Down", "Down", "Down")
         self.term.wait(lambda screen: any("› acme-vm" in line and "stand-in" in line
                                           for line in screen.splitlines()))
@@ -123,12 +131,12 @@ class TheMachinesPageListsTheStandIn(unittest.TestCase):
         machines = "[machines.acme-mac]\n[machines.acme-laptop]\n[machines.acme-vm]\n"
         self.config = akconfig.write(self.home, ["fable"], extra=machines)
         self.told("yes")
-        self.page("acme-laptop", "acme-vm ○ runs ● tests new", "acme-vm stand-in")
+        self.page("acme-laptop", "acme-vm never answered", "acme-vm stand-in")
         self.term.keys("Down", "Down", "Down")
-        self.term.wait(pointed("new"))
+        self.term.wait(pointed("never"))
         self.config.write_text(self.config.read_text().replace("[machines.acme-laptop]\n", ""))
         self.term.keys("Space")       # a key the row does nothing with: the page is drawn again
-        self.term.wait(lambda screen: "acme-laptop" not in screen and pointed("new")(screen))
+        self.term.wait(lambda screen: "acme-laptop" not in screen and pointed("never")(screen))
         self.term.keys("Down")
         self.term.wait(pointed("stand-in"))
         self.told("no")       # its row no longer opens, as one above comes

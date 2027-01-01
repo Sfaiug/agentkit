@@ -40,8 +40,7 @@ class OwnLineGetsItsEnter(Sandbox):
         self.stack.enter_context(patch.object(orch, "harness_pane", return_value=None))
         self.stack.enter_context(patch.object(watch, "time", Clock(lambda _seconds: None)))
         self.stack.enter_context(patch.object(watch, "pane_text", side_effect=lambda *_a, **_kw: self.pane))
-        self.stack.enter_context(patch.object(watch, "pane_unread", side_effect=AssertionError(
-            "a pending Enter completes its line without gating new text")))
+        self.unread = False
         self.keys, self.locked, self.fail_enter = [], False, False
         self.meanwhile = lambda: None   # what changes once the send has its lock
         held = watch.notify.session_lock
@@ -83,12 +82,19 @@ class OwnLineGetsItsEnter(Sandbox):
         self.keys.append(args[-1])
         if self.fail_enter:
             return 1, "Enter failed"
-        self.pane = self.base
+        if not self.unread:
+            self.pane = self.base
         return 0, ""
 
     def tick(self, dry_run=False):
+        before = len(self.keys)
+
+        def pane_unread(_seat):
+            self.assertGreater(len(self.keys), before, "only a retry checks for unread input")
+            return self.unread
+
         # the real pass list, of which only this pass runs: every other is outside this behavior
-        with only_passes(self.root, "held lines"):
+        with only_passes(self.root, "held lines"), patch.object(watch, "pane_unread", pane_unread):
             for _what, step, also_dry in watch.local_passes({"stalls": {}}, dry_run,
                                                             lambda _line: None):
                 if not dry_run or also_dry:
@@ -117,6 +123,11 @@ class OwnLineGetsItsEnter(Sandbox):
                     self.assertEqual(watch.composer_holds(SEAT, self.seat, line, self.cfg), "line")
                     self.tick()
                     self.assertEqual(self.keys, ["Enter"])
+
+    def test_a_pending_enter_still_unread_gets_no_retry(self):
+        self.unread = True
+        self.tick()
+        self.assertEqual(self.keys, ["Enter"])
 
     def test_an_enter_that_failed_is_finished_by_the_next_tick(self):
         self.fail_enter = True

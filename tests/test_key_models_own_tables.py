@@ -8,10 +8,9 @@ role's rows in `own`'s order, those in use marked, each with its tasks, the shar
 then the range its true rate lies in, 95% sure (the Wilson score interval, in whole percents),
 its role's own numbers, and per merged task the time and price of what it did in that role (the
 share of a week alone where a plan it took points of has no price, a dash where it holds
-none): an orchestrator's `missed asks` per done check
-(a dash below 20 checks), a builder's share that passed its first review
-and reviews per task, a reviewer's issues per task, how many disputes it took back out of
-those decided (a dash where none were decided) and the share of tasks live that broke at
+none): an orchestrator's `missed asks` per job (a dash below 10 jobs), a builder's share that
+passed its first review and reviews per task, a reviewer's issues per task, the share of its
+findings false (a dash below 20 of them) and the share of tasks live that broke at
 landing (a dash below 20 live).
 A row of fewer than 20 tasks shows its tasks alone; one with no merge says its time and
 price in all, its price ending ` in all`.
@@ -61,7 +60,7 @@ TEAMS = [("now", 24, 18, {}), ("unrecorded", 20, 5, {"orchestrator_effort": None
 NOVA = "Acme Nova 7 Plus"
 HEADS = {"ORCHESTRATOR": "tasks  merged  missed asks  time  $",
          "BUILDER": "tasks  merged  passed 1st review  reviews  time  $",
-         "REVIEWER": "tasks  merged  issues  taken back  broke later  time  $"}
+         "REVIEWER": "tasks  merged  issues  false alarms  broke later  time  $"}
 # The team now: the first two teams, 23 of 44 live, 44 h of building and 22 h of reviewing
 TEAM = ["Your team now: 23 of 44 tasks merged,", "2.9 h per merged task"]
 # The widest page ak draws, on which the three tables fit as columns with each row's range bar;
@@ -69,29 +68,29 @@ TEAM = ["Your team now: 23 of 44 tasks merged,", "2.9 h per merged task"]
 WIDE = 120
 OWN = [" ".join(TEAM), "",
        f"ORCHESTRATOR{' ' * 13}tasks     merged  missed asks  time  $",
-       f"● {NOVA} high     24  75% 55–88            -     -  -",
+       f"● {NOVA} high     24  75% 55–88            –     -  -",
        "",
        f"BUILDER{' ' * 18}tasks     merged  passed 1st review  reviews   time  $",
        f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  1.9 h  -",
        "",
-       f"REVIEWER{' ' * 17}tasks     merged  issues  taken back  broke later    time         $",
-       f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2           -           0%   1.0 h         -",
-       f"□ echo medium{' ' * 15}30    0% 0–11     4.0           -            -  15.0 h  - in all"]
+       f"REVIEWER{' ' * 17}tasks     merged  issues  false alarms  broke later    time         $",
+       f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2             –           0%   1.0 h         -",
+       f"□ echo medium{' ' * 15}30    0% 0–11     4.0             –            -  15.0 h  - in all"]
 BARS = {3: "──────━━•━─", 6: "────━•━━───", 9: "────━•━━───", 10: "•━─────────"}
 OWN_WIDE = [f"{line[:41]}  {BARS.get(n, ' ' * 11)}{line[41:]}" if n > 1 and line else line
             for n, line in enumerate(OWN)]
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
-          "  tasks 24  merged 75% 55–88", "  missed asks -  time -  -",
+          "  tasks 24  merged 75% 55–88", "  missed asks –  time -  -",
           "", "BUILDER", "■ Bolt 3 max",
           "  tasks 44  merged 52% 38–66", "  passed 1st review 36%  reviews 2.1",
           "  time 1.9 h  -",
           "", "REVIEWER", "■ Crux 2[ medium",
           "  tasks 44  merged 52% 38–66  issues 2.2",
-          "  taken back -  broke later 0%", "  time 1.0 h  -",
+          "  false alarms –  broke later 0%", "  time 1.0 h  -",
           "□ echo medium",
-          "  tasks 30  merged 0% 0–11  issues 4.0", "  taken back -  broke later -",
+          "  tasks 30  merged 0% 0–11  issues 4.0", "  false alarms –  broke later -",
           "  time 15.0 h  - in all"]
 
 
@@ -250,22 +249,23 @@ class ModelsOwnTables(unittest.TestCase):
                 shown = self.own(WIDE, home)
             self.assertEqual(shown[0], f"Your team now: 20 of 20 tasks merged{said}")
 
-    def test_taken_back_counts_conceded_and_dropped_out_of_decided_disputes(self):
-        # crux's 20 tasks each fail once on 2 issues, of the 40 one conceded, one dropped and
-        # one upheld; echo's 20 pass at once on none
+    def test_false_alarms_count_conceded_and_dropped_out_of_all_findings(self):
+        # crux's 20 tasks each fail once on 2 issues, of its 20 findings one conceded, one dropped
+        # and one upheld; echo's 20 pass at once on none
         def reviewed(run_id, n, live):
             return ([(run_id, 1, "medium", "FAIL", 2), (run_id, 2, "medium")]
                     if run_id.startswith("fix-now") else [(run_id, 1, "medium")])
         findings = [("fix-now-0", "conceded"), ("fix-now-1", "dropped"), ("fix-now-2", "upheld")]
+        findings += [(f"fix-now-{n}", None) for n in range(20)]
         with home_of([("now", 20, 20, {}), ("echo", 20, 20, {"reviewer": "echo"})], reviewed,
                      findings) as home:
             shown = self.own(WIDE, home)
         # `merged` heads its wider cells, with each row's range bar beside it
-        head = f"REVIEWER{' ' * 17}tasks       merged{' ' * 15}issues  taken back  broke later   time  $"
+        head = f"REVIEWER{' ' * 17}tasks       merged{' ' * 15}issues  false alarms  broke later   time  $"
         self.assertEqual(shown[shown.index(head):], [
             head,
-            f"■ Crux 2[ medium{' ' * 12}20  100% 84–100  ────────━━•     2.0         2/3           0%  0.5 h  -",
-            f"□ echo medium{' ' * 15}20  100% 84–100  ────────━━•     0.0           -           0%  0.5 h  -"])
+            f"■ Crux 2[ medium{' ' * 12}20  100% 84–100  ────────━━•     2.0           10%           0%  0.5 h  -",
+            f"□ echo medium{' ' * 15}20  100% 84–100  ────────━━•     0.0             –           0%  0.5 h  -"])
 
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):
         with home_of(TEAMS[2:3]) as home:

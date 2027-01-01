@@ -1,6 +1,8 @@
 """Seat usage and transcript cursors, committed together so a retry counts nothing twice."""
 
 from contextlib import closing
+from functools import cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -102,6 +104,41 @@ def _utf8(value):
     return value
 
 
+def _filed(db, adapter, usage=2**63 - 1, turns=2**63 - 1):
+    """The event keys up to each table's last row when the stores were filed. Later
+    appends are harmless, but a surviving cursor cannot vouch for a rebuilt table."""
+    digest = hashlib.sha256()
+    through = []
+    for table, last in (("seat_usage", usage), ("seat_turns", turns)):
+        digest.update(table.encode())
+        high = 0
+        # Both event and rowid are in the primary key index.
+        for row, event in db.execute(f"SELECT rowid, hex(event) FROM {table} WHERE event >= ? "
+                                     "AND event < ? AND rowid <= ? ORDER BY event",
+                                     (adapter + ":", adapter + ";", last)):
+            high = max(high, row)
+            digest.update(event.encode())
+            digest.update(b"\n")
+        through.append(high)
+    return [*through, digest.hexdigest()]
+
+
+def _backed(hint, stamp, adapter, filed):
+    return (isinstance(hint, list) and len(hint) == 4 and hint[0] == stamp
+            and all(type(row) is int and 0 <= row < 2**63 for row in hint[1:3])
+            and hint[1:] == filed(adapter, *hint[1:3]))
+
+
+def _cursor(saved):
+    try:
+        cursor = json.loads(saved)
+        if isinstance(cursor, dict):
+            return cursor
+    except (TypeError, ValueError, RecursionError):
+        pass
+    return {}
+
+
 def read(since, until):
     from . import orch
 
@@ -177,18 +214,33 @@ def read(since, until):
         return unreadable
 
     def collect(db):
+        def save(source, cursor):
+            db.execute("UPDATE seat_sources SET cursor = ? WHERE path = ?",
+                       (json.dumps(cursor), source))
+
+        @cache
+        def filed(adapter, *through):
+            return _filed(db, adapter, *through)
+
         made(db)
         db.executemany("INSERT INTO seat_sources VALUES (?, ?, ?, '{}', ?) ON CONFLICT(path) "
                        "DO UPDATE SET repo = excluded.repo, account = excluded.account",
                        registrations)
+        pending, updated = [], set()
         # Keep reading known conversations after a clear, rename, harness change or seat removal.
         for source, adapter, repo, saved, account in db.execute(
                 "SELECT * FROM seat_sources").fetchall():
-            cursor = json.loads(saved)
+            cursor = _cursor(saved)
+            plugin = harness.load(adapter)
+            stamp = plugin.seat_token_stamp(source)
+            hint = cursor.pop("whole", None)
+            if (stamp and source not in owners and cursor.get("source") == source
+                    and _backed(hint, stamp, adapter, filed)):
+                pending.append((source, adapter, cursor, stamp, hint))
+                continue
             cursor["source"] = source
             orchestrator, effort, *release = marks.get(source, (None,) * 4)
             owner = history.seat_key(seats.get(owners.get(source)))
-            plugin = harness.load(adapter)
             try:
                 whole = plugin.seat_token_entries(source)
                 entries = (lines(source, cursor) if whole is None
@@ -209,7 +261,7 @@ def read(since, until):
                                 db.execute("INSERT OR IGNORE INTO seat_turn_models VALUES "
                                            "(?, ?, ?)", (event, *release))
                     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-                        pass
+                        stamp = None
                     kept = dict(cursor)
                     try:
                         usage = plugin.seat_token_usage(entry, cursor)
@@ -222,8 +274,7 @@ def read(since, until):
                             # A repeat counting more replaces all its line set but the seat
                             # it was first filed under, so the counts, model, login and
                             # orchestrating stay those of the line that set the tokens.  A
-                            # source read whole is met again at every reading: its entries
-                            # stay as first filed, as a turn does.
+                            # source read whole keeps its entries as first filed, as a turn does.
                             # Columns are named so an older history.db still carrying `listed_usd`
                             # takes new rows without writing it.
                             db.execute("INSERT INTO seat_usage "
@@ -243,16 +294,30 @@ def read(since, until):
                                         model, *counts, orchestrator, effort, owner, whole is None))
                             continue
                     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-                        pass
+                        stamp = None
                     # A line filing no row moves the cursor by nothing: a running count then
                     # grows from the last line filed.
                     cursor.clear()
                     cursor.update(kept)
-                db.execute("UPDATE seat_sources SET cursor = ? WHERE path = ?",
-                           (json.dumps(cursor), source))
+                if whole is not None and stamp and stamp == plugin.seat_token_stamp(source):
+                    updated.add(adapter)
+                    pending.append((source, adapter, cursor, stamp, None))
+                    continue
             except OSError:
                 if source in owners:
                     missing.append(f"{owners[source]} ({adapter})")
+                if hint is None:
+                    continue
+            save(source, cursor)
+
+        # Give all quiet stores of one reader the same bounds, so the next tick
+        # checks its event indexes just once even when the stores changed apart.
+        for source, adapter, cursor, stamp, hint in pending:
+            if adapter not in updated:
+                continue
+            cursor["whole"] = [stamp, *filed(adapter)]
+            if hint != cursor["whole"]:
+                save(source, cursor)
         rows = db.execute("SELECT repo, at, tokens FROM seat_usage WHERE at >= ? AND at <= ?",
                           (since, until)).fetchall()
         return rows, sorted(set(missing))

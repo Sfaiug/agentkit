@@ -143,7 +143,7 @@ from . import channels, command_help, config, gitcall, handback, history, ledger
 from . import (apply_panel, behind, carried, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
-from . import table as tables, week_meters
+from . import machines_page, table as tables, week_meters
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -1149,6 +1149,13 @@ def listed_seats(ordered):
     another project has not stood as it was."""
     return [(project["checkout"], info["name"])
             for project in ordered for info in project["seats"]]
+
+
+def came_in_view(clock):
+    """A row arriving off the page is not kept to come up late on a later draw (a resize)."""
+    if clock.up is not None:
+        clock.touched = {key: since for key, since in clock.touched.items()
+                         if key[0] != "came" or since < math.inf}
 
 
 def alone(fewer, more):
@@ -3781,6 +3788,13 @@ class _RunRecords:
     def __init__(self, root, *, cache=True):
         self.root, self.saved, self.db, self.reader = root, {}, None, open_runs.Reader()
         if not cache:
+            # A run read before the first census may already be gone. Let save forget it.
+            runs = os.fspath(config.RUNS)
+            for path, (stamp, _) in parsed.confirmed(self.parse).items():
+                directory, filename = os.path.split(path)
+                parent, name = os.path.split(directory)
+                if parent == runs and filename == "run.json" and name not in ("", ".", ".."):
+                    self.saved[name] = stamp
             return
         # The cache before RUN_RECORDS: nothing reads it, and a run still on that install that
         # writes it again loses it to the next process here.
@@ -5750,7 +5764,7 @@ def page_room(under, keys, over=(), lead=None):
     return terminal.height() - 5 - len(terminal.key_line(keys, first=lead)) - len(under) - len(over)
 
 
-LISTS = ("effort", "listed", "login")    # what a row of a list open over the models table is
+LISTS = ("effort", "listed", "login")    # what a row of an open list is
 
 
 def page_least(body, places):
@@ -5814,40 +5828,35 @@ def page_said(body, places, top, room):
     `body`, by its line there: on the first the column names (Heads) while a model, or a list
     over it, shows under them and how many rows have a line out of view above, on the last how
     many below, `↓ 4 more`, both counts under the last on a short page (page_least) and an open
-    list's own where it is cut, what that hangs from over it (drop_list.Over), and nothing on the
-    lines left of a row whose name is out of view."""
+    list's own alone, what that hangs from over it (drop_list.Over), and nothing on the lines
+    left of a row whose name is out of view."""
     if not (least := page_least(body, places)):
         return {}
     short, last, end = room < least, top + room - 1, len(body)
 
-    def rows(first, end, listed=False):
-        return {row for line in range(first, end) for row in rows_on(places, line)
-                if (row[0] in LISTS) == listed}
+    def rows(first, end):
+        return {row for line in range(first, end) for row in rows_on(places, line)}
+    # the keys move in an open list alone, so its rows are all that is counted
+    counted = {row for row in rows(0, end) if row[0] in LISTS} or rows(0, end)
     hung = drop_list.hung(body)
-    owner = {places[line][0] for line in hung}      # its name always shows, so it is never hidden
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
                   and any(row[0] in ("model", *LISTS) for at in range(top + 1, end)
                           for row in rows_on(places, at))), "")
-    lead = bool(names or not short and rows(0, top))    # whether the first line is theirs
+    # whether the first line is theirs, what a list hangs from over it covering rows of it too
+    lead = bool(names or not short and counted & rows(0, top + len(hung)))
     kept = [line for at, line in enumerate(hung[:room - 1])      # a line left for the lit row
             if line < top + lead + at]
-
-    def hidden(listed):
-        above = rows(0, top + lead + len(kept), listed) - owner
-        below = rows(last + 1, end, listed) - owner
-        # and what the count itself covers: a list's last row too, as the list's side is under it
-        if (below or listed) and not short:
-            below |= rows(last, end, listed) - owner
-        # a list open, no row of the page is lit, so one out of view both ways is hidden, once
-        return above, below - above if hung else below
-    above, below = counted = hidden(False)
-    if any(own := hidden(True)):
-        counted = own       # the keys move in the list alone, so what it hides is what they reach
+    shows, below = top + lead + len(kept), counted & rows(last + 1, end)
+    # and what the count itself covers: a list's last row too, as its box's side is under it
+    if (below or hung) and not short:
+        below |= counted & rows(last, end)
+    above = rows(0, shows)
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
-                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", counted))
+                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (counted & above, below)))
+    nameless = above - {places[line][0] for line in hung}
     said = {line - top: "" for line in range(top, last + short)
-            if places.get(line, (None,))[0] in above}
+            if places.get(line, (None,))[0] in nameless}
     if short:
         said[room] = up + down
     else:
@@ -6012,7 +6021,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
                    else None)
             here, act = (beside, "enter") if act is None and beside else (here, act)
         else:
-            act = "enter" if here[0] in ("row", "usage", "harness") else None   # runs its step
+            act = "enter" if here[0] in ("row", "usage", "harness", "listed") else None   # its step
             if column in ("left", "right"):
                 act = column          # an arrow drawn on a row (config_page's step)
             elif column is not None:
@@ -7157,7 +7166,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         told, beside, offers, none = [], [], [], "–" if terminal.utf8() else "-"
         costs, total = plan_costs(cfg, subs, ending)
         prices, total = price_cells(cfg, [plan for *_, plan in ending], costs, total, none)
-        named, visible = [("", "plan", prices[0])], {}
+        named, visible, took = [("", "plan", prices[0])], {}, kept_count.used_before()
         for number, sub in enumerate(subs, 1):
             name, label, prov, _ = sub
             login, (week, why, *_) = subscription(sub), reading(cfg, name, prov, now)
@@ -7168,7 +7177,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             plan = terminal.plain(plan_name(cfg, name, raw_plan) if raw_plan else none)
             month = bool(week and (usage._number(week.get("window_secs")) or 0) > week_meters.WEEK)
             named.append((terminal.cut(label, 12), plan, prices[number]))
-            beside.append((ends or was_plan, month, usage.reset_when(week, now) or none))
+            beside.append((ends or was_plan, month, usage.reset_when(week, now) or none, "  ".join(
+                (none if points is None else f"{points:.0f}").rjust(3)
+                for points in took.get(name, {}).get(login[1], [None] * 4))))
             notes = [note.removeprefix(terminal.plain(why or resets_note(week, now)))
                      .removeprefix(" · ") for _, note in limit_notes(cfg, name, prov, now)]
             says = [(waits and "physical security key required", "amber"),
@@ -7208,12 +7219,12 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                                          price=(raw_plan, enter_price) if raw_plan else None)
             offers.append((was_plan, waits, acts))
 
-        def filled(cells, last=3):        # `last` of the columns before its bar
-            return [(*named[0][:last], "left this week", "new week"), *(
-                (*name[:last], week_cell(*cell[2:], warn, month), when)
-                for name, cell, (warn, month, when) in zip(named[1:], cells, beside))]
+        def filled(cells, last=3, used=False):       # `last` of the columns before its bar
+            return [(*named[0][:last], "left this week", *("new week", "% used before")[:1 + used]),
+                    *((*name[:last], week_cell(*cell[2:], warn, month), *after[:1 + used])
+                      for name, cell, (warn, month, *after) in zip(named[1:], cells, beside))]
         # a price is pressed in its own cell; its column goes before `new week` does or any row's
-        # words cover its bar, but for the question's, which ask about it, and the sum before the
+        # words cover its bar, but for the question's, which ask about it; the sum before the
         # page is too short for the lines under it
         priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] not in (
             "price", "keep", "other")] for _, _, acts in offers], width)
@@ -7237,17 +7248,22 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         choices, lights, coming = list(acts), {}, set()
         # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there
         def drawn(cells, was=None, typed=None, empty=False):
-            last = 3 if priced or typed else 2
-            head, *rows = filled(cells, last)
+            last, room = 3 if priced or typed else 2, terminal.layout_width()
+            # `% used before` goes first, before any row's words cover it, a resize while typing too
+            used = bool(took) and tables.clear(
+                [(*row, "") for row in filled(cells, used=True)],
+                [[act_word(act) for act in acts if act[0] != "price"] for *_, acts in offers], room)
+            head, *rows = filled(cells, last, used)
             words = {row: [(act_word(act), (subscription(subs[row[1] - 1]), act)) for act in offered]
                      for row, offered in visible.items()}
             if typed:
                 rows[lit - 1] = (*rows[lit - 1][:2], typed, *rows[lit - 1][3:])
                 words[at] = words[at][:1]
             return tables.laid(
-                head, (last + 1, 1, *[3] * bool(typed)),
-                [*zip(ids, rows), *((None, ("", "", text, "", "")) for text in total)],
-                terminal.layout_width(), at, words, None if empty else 0 if typed else
+                head, (*[last + 2] * used, last + 1, 1, *[3] * bool(typed)),
+                [*zip(ids, rows), *((None, ("", "", text, "", "", "")[:len(head)])
+                                    for text in total)],
+                room, at, words, None if empty else 0 if typed else
                 choices.index(on) if on in acts else None, was,
                 own=2 if typed or priced and choices and choices[0][0] == "price" else None)
         body, places = drawn(cells, places)
@@ -7577,9 +7593,8 @@ def _config_page(name, page, move, hub):
         return [*([(left, "dim", "left")] if near(-1) is not None else []), first,
                 *([(right, "dim", "right")] if near(1) is not None else []), *rest]
     # Each row as each draw knows it again: its identity (its label, or the key of a `(shown, key)`
-    # pair where the visible label can change across draws or another row shows it too, as a
-    # machine ak uses may a stand-in's name), and how many rows above share it, as two harnesses
-    # the name their manifests give: not what it does, which may change under it.
+    # pair where the visible label can change across draws), and how many rows above share it, as
+    # two harnesses the name their manifests give: not what it does, which may change under it.
     def shown(label):
         return label[0] if isinstance(label, tuple) else label
 
@@ -7626,9 +7641,9 @@ def _config_page(name, page, move, hub):
                        and not terminal.away() else (note, ()))
         names = {("row", number): row for number, row in enumerate(now)}
         if opened:
-            drawn[opened[0] + 1:opened[0] + 1] = [(("row", opened[0], number), None, value)
+            drawn[opened[0] + 1:opened[0] + 1] = [(("listed", opened[0], number), None, value)
                                                   for number, (value, *_) in enumerate(listed)]
-            names |= {("row", opened[0], number): what for number, (*_, what) in enumerate(listed)}
+            names |= {("listed", opened[0], number): what for number, (*_, what) in enumerate(listed)}
         terminal.rows_are({**names, None: names[here]})     # the key line's act on the one lit
         # with a list open its choices are what the keys move through, else the rows
         ids = [row for row, _, _ in drawn if (len(row) == 3) == bool(opened)]
@@ -7646,9 +7661,9 @@ def _config_page(name, page, move, hub):
                   for line, (row, cells) in places.items()}
         # the pointed row's lines under the rows, its own: ↓ and ↑ turn their pages before they
         # leave it, as a tall row's (matrix_key), from the row each time the pointer comes to it
-        top = min(top, next(line for line, (row, _) in places.items() if row[:2] == here[:2])
+        top = min(top, next(line for line, (row, _) in places.items() if row[1] == here[1])
                   ) if here[1] != pointed else top
-        places.update((len(body) + number, (here[:2], [(1, terminal.layout_width(), None)]))
+        places.update((len(body) + number, (("row", here[1]), [(1, terminal.layout_width(), None)]))
                       for number in range(len(under)))
         body, pointed = [*body, *under], here[1]
         moves += [(line, ("came", now[row[1]]), None, motion.fading(body[line]))
@@ -7667,10 +7682,7 @@ def _config_page(name, page, move, hub):
                                         clock=clock, moves=moves, under=below, room_keys=sized,
                                         flash=flashing, placed=None if opened else placed,
                                         wake=hub.fd)
-        # a row arriving off the page is not kept to come up late on a later draw (a resize)
-        if clock.up is not None:
-            clock.touched = {key: since for key, since in clock.touched.items()
-                             if key[0] != "came" or since < math.inf}
+        came_in_view(clock)
         # the pointer on a row off-list, unless it clicked it, which closes an open list
         here = moved if moved in ids or act in ("enter", "space") else here
         opened = opened if len(here) == 3 else None
@@ -7702,7 +7714,7 @@ def _config_page(name, page, move, hub):
                         and terminal.on_screen() == up:
                     blink(held_cells(places, here))
             if act == "enter" and space:
-                here, opened = here[:2], None
+                here, opened = ("row", here[1]), None
             else:
                 listed = opened[1]()
                 # a login's list asked again can be shorter: the highlight stays on a choice
@@ -7716,8 +7728,8 @@ def _config_page(name, page, move, hub):
             clock.forget()            # what it asks may draw a screen: the page back is up
             listed = opened[1]()
             clock.touch(("opened",))  # news: the list comes up
-            here = (*here, next((number for number, (_, _, mark, _) in enumerate(listed)
-                                 if mark is True), 0))
+            here = ("listed", here[1], next((number for number, (_, _, mark, _) in enumerate(listed)
+                                             if mark is True), 0))
         else:
             # typed in, the arrows move nothing: Enter saves what was typed
             opened, at = None, here[1]
@@ -8142,36 +8154,6 @@ def machines_value():
     return f"{count} machine{'' if count == 1 else 's'}"
 
 
-def machine_value(machine, stand_in=None):
-    """What the tick last found, then `stand_in`, its words as the stand-in where it is one;
-    another machine on battery or with a closed lid takes no work now (machines.helpers), its row
-    ending `on battery · no work until on power` or `lid closed · no work until open`."""
-    here, said = machine.name == machines.HERE, machine.said
-    also = [stand_in] if stand_in else []
-    words = ["home" if here else machine.kind]
-    if said:
-        total, free = said["memory_mb"], said["free_mb"]
-        words += [f"{said['cores']} cores · {machines._gb(total)}"]
-    if machine.checks and not machine.checks[-1][1]:
-        since = machine.checks[-1][0]
-        for at, answered in reversed(machine.checks):
-            if answered:
-                break
-            since = at
-        words += [f"not answering since {machines._when(since)}"]
-    elif said:
-        busy = min(100, max(0, round(100 * said["load"] / max(1, said["cores"]))))
-        used = machines._gb(total - free).removesuffix(" GB")
-        words += [f"{busy}% busy · {used} of {machines._gb(total)} used"]
-        if not here and machines.on_battery(said):
-            return " · ".join([*words, *also, "on battery · no work until on power"])
-        if not here and machines.lid_closed(said):
-            return " · ".join([*words, *also, "lid closed · no work until open"])
-    else:
-        words += ["never answered"]
-    return " · ".join([*words, *also])
-
-
 def stand_in_value(age, takes, own=True):
     """A machine that copies this one, from its record (standby.copies): its copy's age, or why
     that cannot be said, and on a row of its `own` whether it takes over and home goes back to
@@ -8245,11 +8227,11 @@ def machine_work(name, now):
 
 
 def config_machines(cfg):
-    """Recorded machines; Enter opens each one's page with its work marks (mark_row), its 7-day
+    """machines_page's rows; Enter opens each one's page with its work marks (mark_row), its 7-day
     shortage (machine_short_first), the home's sessions at once (carried.value), its last 24
     hours (machine_hours) and last 7 days (machine_work).  Each machine that copies
     this one (standby.copies) is said on the row of the first listed machine but the home whose
-    last reading names its host (machine_value), one machine one row, else under them on a row of
+    last reading names its host, one machine one row, else under them on a row of
     its own; why they cannot be read under the rows.  One whose record says it takes over ends its
     machine's page with the row that makes it home (home_rows), and its own row opens a page of
     that row alone, else nothing.
@@ -8288,17 +8270,6 @@ def config_machines(cfg):
         cfg.setdefault("machines", {}).update({name: {} for name in names})
         return _saved(cfg, cfg, before)
 
-    def stand_ins(known):
-        """Each record here (standby.copies) as (machine, host, age, takes), `machine` the first
-        of `known` but the home whose last reading names its host, else None; and why not."""
-        try:
-            found, why = standby.copies(), ""
-        except config.Error as exc:
-            found, why = [], str(exc)
-        return [(next((machine.name for machine in known if machine.name != machines.HERE
-                       and (machine.said or {}).get("name") == host), None), host, age, takes)
-                for host, age, takes in found], why
-
     def home_rows(listed, host=None):
         """The row making home the stand-in whose record takes over, joined to machine `listed`,
         else, `listed` None, `host` on a row of its own, from `cfg` and the record as each draw
@@ -8307,7 +8278,7 @@ def config_machines(cfg):
         out the one naming it, the row blinking (config_page); once the record no longer takes
         over, it writes nothing and says so."""
         def takers():
-            return [found for same, found, _, takes in stand_ins(machines.known())[0]
+            return [found for same, found, _, takes in machines_page.stand_ins(machines.known())[0]
                     if takes in standby.OVER and same == listed and (listed or found == host)]
 
         def row(found):
@@ -8402,38 +8373,12 @@ def config_machines(cfg):
             return ""
         return open_page
 
-    def page():
+    def read():
         nonlocal cfg
         cfg = _reread(cfg)
-        known = machines.known()
-        record = {machine.name: {"said": machine.said} for machine in known if machine.said}
-        found, why = stand_ins(known)
-        joined = {same: stand_in_value(age, takes, own=False)
-                  for same, _, age, takes in found if same}
-        apart_hosts = [host for same, host, _, _ in found if not same]
-        apart = [((shown := machines.label(host, apart_hosts, cfg=cfg, record=record, host=host),
-                   ("stand-in", host)), stand_in_value(age, takes),
-                  stand_in_opens(host, shown) if takes in standby.OVER else None)
-                 for same, host, age, takes in found if not same]
-        def row_value(machine):
-            work = machines.work(machine.name, cfg)
-            # kept as one unit so runs and tests stay on one line and fold together on narrow rows
-            marks = []
-            for word, label in (("turns", "runs"), ("tests", "tests")):
-                marks += [("  ", None)] * bool(marks) + [
-                    (on, "accent") if word in work else (off, "dim"), (f" {label}", None)]
-            return [marks, (machine_value(machine, joined.get(machine.name)), None)]
-        names = [machine.name for machine in known]
-        taken = {shown for (shown, _), _, _ in apart}
-        rows = [((label := machines.label(machine.name, names, taken, cfg=cfg, record=record),
-                  machine.name),
-                 row_value(machine), opens(machine.name, label))
-                for machine in known] + apart
-        # a file that will not load closes the page, saying why on `c`; read last, so one
-        # breaking under the reads above does too
-        config.load()
-        return [*rows, ("+ add a machine", "", add_field)], why
-    config_page("machines", page)
+        return cfg
+    machines_page.show(read, lambda key, label: (
+        opens if key[0] == "machine" else stand_in_opens)(key[1], label), add_field)
 
 
 def limit_shown(value):

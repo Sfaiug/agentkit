@@ -12,7 +12,6 @@ injected motion clock (tests/fixtures/clock.py), each update it writes read by `
 
 import os
 from pathlib import Path
-import re
 import sys
 import time
 import unittest
@@ -21,16 +20,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import clock
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import look, looks, plain
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import Terminal
+from fixtures.measured import CSI, UPDATE, pipe
 
 TZ = f"AKT{time.gmtime().tm_hour - 12:+d}"      # past noon, so both seats closed today
 os.environ["TZ"] = TZ
 time.tzset()
 FADE, LEAVES = 0.15, 0.2        # motion.FADE, motion.LEAVES
-OPENED, PICKED = 1000.0, 1010.0     # the page up, the card coming up; `Remove` picked at rest
+OPENED, PICKED = 1000.0, 1001.0     # the card coming up; at rest, short of a whole-screen redraw
 KEYS = "  ↑↓←→ move   ⏎ reopen   x remove   esc back"
-UPDATE = re.compile(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", re.S)
-CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def rgb(shown, ground=38):
@@ -70,10 +68,13 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
         self.term.keys("p")
         self.term.wait(KEYS)
         self.at(OPENED)
+        self.raw = pipe(self, self.home, self.term).raw
+        self.raw.touch()
         self.term.keys("x")
-        self.term.wait("› ✓ Keep")
+        self.drawn("› ✓ Keep")
         if how == "rises":              # part way up
             self.at(OPENED + FADE / 2)
+            self.drawn("× Remove")
             before = self.shows(lambda rows: between(rgb(look(rows, "Remove theta")), *(
                 rgb(look(rows, "beta"), ground) for ground in (38, 48))))
             row = self.row(before, "× Remove")
@@ -81,7 +82,7 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
             pick = f"\x1b[<0;{at}M\x1b[<0;{at}m"
         else:
             self.term.keys("Down")
-            self.term.wait("› × Remove")
+            self.drawn("› × Remove")
             if how == "moves":          # from Keep, at the clock's first frame of it
                 before = self.shows(lambda rows: rgb(look(rows, "✓ Keep"), 48)
                                     != rgb(look(rows, "beta"), 48))
@@ -89,15 +90,18 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
                 self.at(PICKED)
                 for width in (105, 110) if how == "resized" else ():    # the last, nothing moving
                     self.term.resize(width, 30)
-                    self.term.wait("─" * width)
+                    self.drawn("─" * width)
                 before = self.shows(lambda rows: all(look(rows, text) == look(rows, "beta") for
                                                      text in ("theta", "Remove theta", "✓ Keep")))
             pick = "\r"
-        self.raw = self.home.root / "raw"
-        self.raw.touch()
-        self.home.tmux("pipe-pane", "-t", self.term.pane, f"cat >{self.raw}", server=SERVER)
         self.term.type(pick)
         return before
+
+    def drawn(self, text):
+        # Down writes the new marker before painting the moving highlight over the card.
+        # Wait for the whole update, then keep only what the next key or clock step writes.
+        self.term.wait(lambda screen: text in screen and any(text in u for u in self.updates()))
+        self.raw.write_bytes(b"")
 
     def at(self, seconds):
         """ak's motion at `seconds` from now on, its clock's file swapped whole."""
@@ -120,7 +124,7 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
             time.sleep(0.05)
 
     def updates(self):
-        """Each whole update written since `Remove` was picked, as the text it shows."""
+        """Each whole update in the recording, as the text it shows."""
         return [CSI.sub("", update) for update in UPDATE.findall(
             self.raw.read_bytes().decode("utf-8", "replace"))]
 
@@ -177,7 +181,8 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
 
     def test_at_eight_colours_the_first_list_after_the_pick_has_no_theta(self):
         self.removing({"TERM": "xterm", "COLORTERM": ""})
-        self.term.wait(lambda screen: "theta" not in screen and KEYS in screen)
+        self.term.wait(lambda screen: "theta" not in screen and KEYS in screen
+                       and any("beta" in update for update in self.updates()))
         # the removal's own wait aside, which names it: no frame of theta's row fading first
         first = next(update for update in self.updates() if "removing theta" not in update)
         self.assertNotIn("theta", first)

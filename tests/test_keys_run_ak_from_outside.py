@@ -8,6 +8,7 @@ Offline: the files of this checkout.
 """
 
 import ast
+from functools import cache
 from importlib.machinery import BuiltinImporter, FrozenImporter, ModuleSpec, PathFinder
 from importlib.util import module_from_spec, resolve_name
 from pathlib import Path
@@ -39,6 +40,14 @@ def importers(tests):
                            or PathFinder._get_spec(name, where))
         return specs[name]
 
+    # Hundreds of keys share helpers. Keep both lookups local to this scan.
+    @cache
+    def local(name):
+        found = spec(name)
+        if found.has_location and Path(found.origin).is_relative_to(tests):
+            return found.origin
+
+    @cache
     def imports(file):
         """Each import statement in `file`: the dots before its module's name, that name, and
         the names a `from` takes from it, none for a plain import of each of its names."""
@@ -71,11 +80,9 @@ def importers(tests):
                 for loaded in [*(".".join(parts[:end]) for end in range(1, len(parts) + 1)),
                                *(f"{module}.{taken}" for taken in names
                                  if taken != "*" and not hasattr(namespace, taken))]:
-                    found = spec(loaded)
-                    if (loaded not in seen and found.has_location
-                            and Path(found.origin).is_relative_to(tests)):
+                    if loaded not in seen and (source := local(loaded)) is not None:
                         seen.add(loaded)
-                        todo.append((loaded, found.origin))
+                        todo.append((loaded, source))
         return False
 
     return {key.stem for key in tests.glob("test_key_*.py") if reaches(key)}

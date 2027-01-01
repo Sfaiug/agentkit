@@ -6,7 +6,8 @@ seat between its runs, every run of the change grouped by its PR or the run it c
 second of a run's phase rows in one part.  Offline: a temporary HOME.
 """
 
-from contextlib import ExitStack, closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,70 @@ class PhaseRows(unittest.TestCase):
             {"phase": "executor", "started_at": 100, "ended_at": 100},     # counted nothing, as its column
             {"phase": "executor", "started_at": 90000, "ended_at": 90020}])
         self.assertEqual(history.get("r1")["executor_seconds"], 20)
+
+    def test_a_step_checkpoint_is_one_consistent_history_write(self):
+        def pair(run_id="r1"):
+            return history.get(run_id)["executor_seconds"], history.phases(run_id)[-1]["ended_at"]
+
+        def sql(script):
+            with closing(sqlite3.connect(history.path())) as connection:
+                connection.executescript(script)
+
+        unlocked, writing = [], waiter.writing
+
+        @contextmanager
+        def watched(*args, **kwargs):
+            with writing(*args, **kwargs):
+                try:
+                    yield
+                finally:
+                    with closing(sqlite3.connect(history.path())) as connection:    # `history` is locked here
+                        unlocked.append(connection.execute(
+                            "SELECT executor_seconds, ended_at FROM runs JOIN phases USING (run_id)").fetchone())
+
+        history.open_step("r1", "executor", 100)
+        with patch.object(waiter, "writing", watched), \
+                patch.object(history, "_connect", wraps=history._connect) as connect:
+            history.close_step("r1", 130, keep=True)
+            self.assertEqual((unlocked, connect.call_count), ([(30, 130)], 1))
+            sql("CREATE TRIGGER refuse BEFORE UPDATE ON phases BEGIN SELECT RAISE(ABORT, 'refused'); END")
+            log = []
+            history.close_step("r1", 160, keep=True, log=log.append)
+            self.assertEqual((unlocked[1:], log), ([(30, 130)], ["WARN history: refused"]))
+            sql("DROP TRIGGER refuse")
+            history.close_step("r1", 190)                   # counts what the failed checkpoint could not
+            self.assertEqual((unlocked[2:], connect.call_count), ([(90, 190)], 3))
+        sql("CREATE TRIGGER refuse BEFORE UPDATE ON phases BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        history.open_step("r1", "executor", 200)
+        self.assertEqual(history.close_step("r1", 230, log=log.append), "executor")
+        sql("DROP TRIGGER refuse")
+        self.assertIsNone(history.close_step("r1", 260))    # a close that failed still closed the step
+        self.assertEqual(pair(), (90, 200))
+
+        def overtaken(late, first):
+            """Run `late`, its write held before the writer's turn until `first` ran on another thread."""
+            write = history._write
+
+            def held(*args, **kwargs):
+                with patch.object(history, "_write", write), ThreadPoolExecutor(1) as pool:
+                    pool.submit(first).result()
+                return write(*args, **kwargs)
+
+            with patch.object(history, "_write", held):
+                late()
+
+        history.start_run("r2", repo="/home/fixture/code/acme", started_at=100)
+        # the step's own opening reaches the writer after its first checkpoint
+        overtaken(lambda: history.open_step("r2", "executor", 100),
+                  lambda: history.close_step("r2", 110, keep=True))
+        self.assertEqual(pair("r2"), (10, 110))
+        # a checkpoint that saw 130 reaches the writer after the loop's close at 160, and the reverse
+        overtaken(lambda: history.close_step("r2", 130, keep=True), lambda: history.close_step("r2", 160))
+        self.assertEqual(pair("r2"), (60, 160))
+        history.open_step("r2", "executor", 200)
+        overtaken(lambda: history.close_step("r2", 260),
+                  lambda: history.close_step("r2", 230, keep=True))
+        self.assertEqual(pair("r2"), (120, 260))
 
     def test_a_run_with_no_row_keeps_no_phases(self):
         history.open_step("r2", "executor", 100)
