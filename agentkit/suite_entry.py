@@ -4,6 +4,7 @@ Only this module knows the candidate paths and what qualifies. The reader suppli
 their bytes. Discovery runs no project code and returns only fixed commands.
 """
 
+import ast
 import configparser
 import json
 import re
@@ -31,11 +32,34 @@ if not status and not results.passed:
     sys.exit("pytest reported no passing test calls")
 sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
 
+UNITTEST = "python3 -B -I -c 'exec(" + json.dumps("""import os, sys, unittest
+
+class Results(unittest.TextTestResult):
+    passed = False
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.passed = True
+
+if not os.path.isdir("tests") or os.path.islink("tests"):
+    sys.exit("missing tests directory")
+sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
+top = "." if os.path.isfile("tests/__init__.py") else None
+try:
+    suite = unittest.defaultTestLoader.discover("tests", top_level_dir=top)
+    result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
+except SystemExit:
+    sys.exit(1)
+if not result.passed:
+    sys.exit("unittest reported no passing test calls")
+sys.exit(not result.wasSuccessful())
+""") + ")'"
+
 _PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
                ("tox.ini", "pytest"), ("setup.cfg", "tool:pytest"))
 
 
-def discover(read):
+def discover(read, fallback=None):
     shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh")
     files = read("package.json", *shell, *(path for path, _ in _PYTEST_INI), "pyproject.toml")
     commands = []
@@ -46,9 +70,101 @@ def discover(read):
         match = re.fullmatch(r"#!\s*(?:/(?:usr/)?bin/|/usr/bin/env\s+)(bash|sh)\s*", first)
         if match and "\0" not in body and any(_commands(body)):
             commands.append(f"{match[1]} {path}")
-    if not commands and _has_pytest(files):
+    if commands:
+        return commands[0] if len(commands) == 1 else None
+    if _has_pytest(files):
         return PYTEST
-    return commands[0] if len(commands) == 1 else None
+    return fallback() if fallback else None
+
+
+_OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|cy\.|e2e|package\.json"
+                          r"|check\b|verify\b|run\b)|(?:Tests?|Specs?)\.|\.(?:ba)?sh$")
+
+
+def unittest_paths(paths):
+    modules = []
+    for path in paths:
+        if re.fullmatch(r"tests/test_\w+\.py", path, re.ASCII):
+            modules.append(path)
+            continue
+        if path.startswith("tests/"):
+            path = path.removeprefix("tests/")
+            if not re.fullmatch(r"\w+\.py", path, re.ASCII):
+                return None
+        if _OTHER_SUITE.search(path):
+            return None
+    if modules and "tests/__init__.py" in paths:
+        modules.append("tests/__init__.py")
+    return modules
+
+
+def _inert(node):
+    return isinstance(node, ast.Pass) or (
+        isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
+
+
+def unittest_module(path, source):
+    try:
+        body = ast.parse(source).body
+        if path == "tests/__init__.py":
+            return all(map(_inert, body))
+        return _test_cases(body)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+
+
+def _test_cases(body):
+    # Accept only bindings we can account for. A later assignment or even a
+    # second definition can silently remove tests before the loader sees them.
+    imports, classes = {}, set()
+    for node in body:
+        if _inert(node):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            prefix = ""
+            if isinstance(node, ast.ImportFrom):
+                prefix = "." * node.level + (node.module or "") + "."
+            for item in node.names:
+                name = item.asname or item.name.split(".")[0]
+                origin = prefix + (item.name if item.asname else name)
+                if (name in classes or name in ("*", "load_tests") or name.startswith(("__", "test"))
+                        or name.startswith("Test") and origin != "unittest.TestCase"
+                        or origin.startswith("pytest")
+                        or name in imports and imports[name] != origin):
+                    return False
+                imports[name] = origin
+        elif isinstance(node, ast.ClassDef):
+            if (node.name in imports or node.name in classes or node.name == "load_tests"
+                    or node.name.startswith("__") or not _test_case(node, imports)):
+                return False
+            classes.add(node.name)
+        elif not (isinstance(node, ast.If) and not node.orelse
+                  and ast.unparse(node.test) == "__name__ == '__main__'"):
+            return False
+    return bool(classes)
+
+
+def _test_case(cls, imports):
+    if cls.keywords or cls.decorator_list or len(cls.bases) != 1:
+        return False
+    base = ast.unparse(cls.bases[0])
+    if not (base == "unittest.TestCase" and imports.get("unittest") == "unittest"
+            or base == "TestCase" and imports.get("TestCase") == "unittest.TestCase"):
+        return False
+    names = set()
+    for node in cls.body:
+        if _inert(node):
+            continue
+        if (not isinstance(node, ast.FunctionDef) or node.name in names or node.name.startswith("__")
+                or node.name in ("run", "_callTestMethod")):
+            return False
+        if node.name.startswith("test") and any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node)):
+            return False  # Calling a generator does not run its assertions.
+        if node.decorator_list and not (node.name in ("setUpClass", "tearDownClass")
+                                        and list(map(ast.unparse, node.decorator_list)) == ["classmethod"]):
+            return False
+        names.add(node.name)
+    return any(name.startswith("test") for name in names)
 
 
 def _has_pytest(files):

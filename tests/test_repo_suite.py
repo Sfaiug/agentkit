@@ -28,6 +28,10 @@ from agentkit import config, gate as check_gate, gc, gitcall, handback, host, ro
 from agentkit import suite_entry, verification_history
 
 SUITE = 'test -f AGENTS.md && printf "piece %s\\n" "${AK_SHARD:-all}"'
+CASE = """import unittest
+class Charge(unittest.TestCase):
+    def test_fee(self): self.assertEqual(4, 4)
+"""
 
 
 class RepoSuiteFixture:
@@ -318,6 +322,99 @@ def main(args=None, plugins=()):
         self.assertEqual(code("src", 2), 2)
         self.assertFalse((self.repo / "shadowed").exists())
         self.assertEqual(list(self.repo.rglob("__pycache__")), [])
+
+    def test_unittest_package_on_the_rules_tip_runs_at_landing(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        (tests / "__init__.py").write_text('"""Tests."""\n')
+        (tests / "helper.py").write_text("open('ran', 'w').close()\n")
+        module = tests / "test_fee.py"
+        module.write_text("from . import helper\nimport unittest.mock\n" + CASE + """
+class Pending(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): raise unittest.SkipTest("later")
+    def test_pending(self): self.fail()
+""")
+        self.git("add", "tests")
+        self.commit("---\nusers: none\nhealth: none\n---\nSuite-Passed-Tree\n")
+        head = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", head)
+        self.git("update-ref", config.RULES_REF, head)
+        module.write_text("def test_other(): assert False\n")
+        run.require_project_contract(self.repo)
+        self.assertEqual(gitcall.declared_suite(self.repo, "main"), suite_entry.UNITTEST)
+        self.assertIsNone(verification_history.subject(self.repo, head))
+        self.assertFalse((self.repo / "ran").exists())
+        self.git("restore", "tests")
+        self.launch("inferred", ["true"])
+        self.assertEqual(self.finals(), [["true"], [suite_entry.UNITTEST]])
+
+    def test_unittest_needs_a_success_and_no_errors(self):
+        tests = self.repo / "tests"
+        tests.mkdir()
+        (self.repo / "unittest.py").write_text("raise SystemExit(0)\n")
+        module = tests / "test_fee.py"
+
+        def run_suite():
+            return subprocess.run(suite_entry.UNITTEST, cwd=self.repo, shell=True, capture_output=True,
+                                  env={**os.environ, "PYTHONPATH": str(self.root / "other")})
+
+        module.write_text(CASE)
+        passed = run_suite()
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn(b"test_fee", passed.stderr)
+        for source in ("", "raise ImportError\n", CASE.replace("4, 4", "4, 5"),
+                       CASE + "    def test_tax(self): self.fail()\n",
+                       CASE.replace("class Charge", "@unittest.skip('later')\nclass Charge")):
+            with self.subTest(source=source):
+                module.write_text(source)
+                self.assertNotEqual(run_suite().returncode, 0)
+        self.assertFalse((tests / "__pycache__").exists())
+        module.write_text(CASE)
+        (tests / "__init__.py").touch()
+        (self.root / "other").mkdir()
+        tests.rename(self.root / "other/tests")
+        self.assertNotEqual(run_suite().returncode, 0)
+
+    def test_unittest_abstains_on_competing_collections_and_links(self):
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/test_fee.py").write_text(CASE)
+        (self.repo / "tests/latest.py").touch()
+        self.git("add", "tests")
+        self.commit("---\nusers: none\nhealth: none\n---\n")
+        self.assertEqual(gitcall.declared_suite(self.repo), suite_entry.UNITTEST)
+        for path in ("tests/nested/test_tax.py", "src/billing/tests/test_tax.py", "billing/tax_test.py",
+                     "tests/test-bad.py", "web/tax.test.js", "__tests__/tax.js", "web/tax.cy.js",
+                     "scripts/test", "bin/check", "runtests.py", "test.sh", "tests/test_link.py", "tests/__init__.py"):
+            with self.subTest(path=path):
+                target = self.repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if path in ("test.sh", "tests/test_link.py"):
+                    target.symlink_to("missing")
+                else:
+                    target.write_text("def load_tests(*args): return None\n")
+                self.git("add", path)
+                self.git("commit", "-qm", "competing suite")
+                self.assertIsNone(gitcall.declared_suite(self.repo))
+                self.git("rm", path)
+
+    def test_unittest_requires_plain_cases_without_hidden_or_replaced_tests(self):
+        def accepts(source):
+            return suite_entry.unittest_module("tests/test_fee.py", source.encode())
+
+        self.assertTrue(accepts(CASE + 'if __name__ == "__main__": unittest.main()\n'))
+        direct = CASE.replace("import unittest", "from unittest import TestCase").replace("unittest.TestCase", "TestCase")
+        self.assertTrue(accepts(direct))
+        for source in ("# import unittest\n# class Charge(unittest.TestCase): pass\n",
+                       direct.replace("from unittest", "from .unittest"),
+                       CASE.replace("import unittest", "from . import unittest"),
+                       CASE.replace("import unittest", "import unittest\nimport other as unittest"),
+                       "from helper import *\n" + CASE, CASE + "from helper import load_tests\n",
+                       CASE + "from helper import test_tax\n", CASE + "def test_tax(): assert False\n",
+                       CASE + "test_tax = lambda: False\n", CASE + CASE, CASE + "    def test_tax(self): yield 1\n",
+                       CASE + "    def test_fee(self): pass\n", CASE + "    test_fee = None\n"):
+            with self.subTest(source=source):
+                self.assertFalse(accepts(source))
 
     def test_inferred_suite_stops_a_broken_change(self):
         rules = "---\nusers: none\nhealth: none\n---\nSuite-Passed-Tree\n"
