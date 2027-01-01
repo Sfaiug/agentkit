@@ -10,7 +10,7 @@ is made final by a tick of the version it put live, as the next tick does (`vers
 test_go_live_retries_install's offline clone, its origin one commit ahead.
 """
 
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 import errno
 import importlib.util
 import io
@@ -319,6 +319,31 @@ class InstallSwitchesInOneStep(unittest.TestCase):
         self.assertFalse((config.STATE / update.PENDING).exists())
         self.assertIsNone(versions.kept())
         self.assertEqual(self.swapped_out(), [third])
+
+    def test_a_mac_clears_the_versions_it_replaced_once_a_move_is_final(self):
+        (config.STATE / "server").write_text("acme\n")
+        git(self.clone, "config", "status.showUntrackedFiles", "no")
+        (self.seed / "bin").mkdir()
+        (self.seed / "bin" / "ak").symlink_to("/bin/true")      # a version that starts
+        with patch.object(sys, "platform", "darwin"), redirect_stdout(io.StringIO()), \
+                patch.object(gc, "tmp_processes", return_value=(None, None)):
+            first, _ = self.push("first"), update.update_agentkit()
+            with chdir(self.clone):     # replaced next, and kept as the update works in it
+                second, _, used = self.push("second"), update.update_agentkit(), Path.cwd()
+            (used / "mine").touch()     # kept for this from here on
+            (used.parent / "link").symlink_to(self.wt)
+            (self.root / "broken").touch()
+            self.push("third"), update.update_agentkit()
+            self.assertEqual(git(versions.kept(), "rev-parse", "HEAD"), second)     # not final yet
+            (self.root / "broken").unlink()
+            fourth, _ = self.push("fourth"), update.update_agentkit()
+            self.live(fourth)
+            self.assertEqual(self.swapped_out(), sorted([self.old, self.old, first]))
+            self.assertTrue((versions.owned(used) / "locked").exists())
+            (used / "mine").unlink()
+            for live, stays in ((used, True), (self.clone, False)):     # ~/agentkit can link to one
+                versions.clear(live)
+                self.assertEqual(used.exists(), stays)
 
     def test_a_tick_completing_during_checkout_sets_the_new_way_back(self):
         self.go_live(final=False)

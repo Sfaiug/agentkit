@@ -872,6 +872,8 @@ def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
             if not versions.keeper():
                 # final, the link gone first: the next move keeps a link it finds as its way back
                 versions.keep_link().unlink(missing_ok=True)
+                if sys.platform == "darwin":
+                    cleanup.callback(versions.clear, directory)
         elif kept:
             # while the install is still owed, so no tick ending meanwhile makes the move final
             doctor = versions.run([ak, "doctor"], **PINS)[0]

@@ -7,7 +7,7 @@ whole beside it, under `VERSIONS`, as a worktree of ak's repository at `REPOSITO
 rename(2) exchanges the two directories: a move cut off anywhere before that leaves ~/agentkit
 as it was, and nothing after it matters to what runs.  Every path stays what it was -- the cron
 line, hooks, links and the project all name ~/agentkit -- and the version swapped out waits
-under `VERSIONS` until no process uses it.  ~/agentkit is ak's own, never edited: what git
+under `VERSIONS` until `tidy` or `clear` takes it.  ~/agentkit is ak's own, never edited: what git
 finds changed or added in a version swapped out keeps it there all the same.  Each version's
 record in the repository is locked: a `git worktree prune` that could not see ~/agentkit would
 take it, and without it no git works there and nothing moves it again.
@@ -24,7 +24,7 @@ step is one rename or one write, and one cut off is done again by the next move.
 """
 
 import ctypes
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import errno
 import fcntl
 import json
@@ -484,6 +484,24 @@ def _tidy(live):
         # re-resolve after status: a link can change to a held path while git runs
         if not changed and path != keep and not _busy(path, held):
             remove(path)
+
+
+def clear(live):
+    """Once a move is final on a Mac, where nothing says what a process uses: each version swapped
+    out removed but the one this process works in.  A Mac is only ever a client, which starts nothing
+    from a version swapped out.  Git removes each, unforced and by its own record of it, so one with
+    a change in it stays, as does the clone adopted, which has no record."""
+    with holding() as folder, suppress(OSError):
+        ours, here, folder = owned(live), Path.cwd(), folder.resolve()
+        for named in sorted((repository().resolve() / "worktrees").glob("*/gitdir")) if ours else ():
+            record = named.parent
+            path = Path(os.path.normpath(record / named.read_text().strip())).parent
+            if record == ours or path.parent != folder or path in (here, *here.parents):
+                continue
+            (record / "locked").unlink(missing_ok=True)
+            if git(repository(), "-c", "status.showUntrackedFiles=normal",
+                   "worktree", "remove", str(path))[0]:
+                (record / "locked").write_text(f"{LOCKED}\n")
 
 
 def keep_times(live, new, commit):
