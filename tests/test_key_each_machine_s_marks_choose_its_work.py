@@ -34,18 +34,12 @@ class EachMachinesMarks(unittest.TestCase):
                        extra=f"[machines.acme-linux]\n{marks}")
 
     def marks(self, row, *, keys=("Space",)):
-        """acme-linux's page flips a mark at `keys`, and Machines then shows its `row`."""
+        """acme-linux's row flips a mark at `keys` from `builds`, and then shows as `row`."""
         term = Terminal(self.home, size=(120, 35), env={"NO_COLOR": "1"})
         term.open("Machines")
         term.wait("config · machines")
-        term.keys("Down", "Enter")
-        term.wait("builds and reviews")
-        term.keys(*keys)
-        # The flip saves config.toml, and a save slower than a moment lets go of every key sent
-        # meanwhile (menu._saving): Esc waits for the flipped mark.
-        term.wait("○ off")
-        term.keys("Escape")
-        term.wait(lambda screen: row in " ".join(screen.split()))
+        term.keys("Down", "Left", "Left", *keys)      # the lit mark in brackets, with no colours
+        term.wait(lambda screen: row in " ".join(screen.translate({91: None, 93: None}).split()))
         term.keys("Escape", "Escape", "Escape")
         self.assertEqual(term.exit_code(), 0)
 
@@ -73,7 +67,7 @@ class EachMachinesMarks(unittest.TestCase):
         self.suite(True)
 
     def test_a_helper_unmarked_for_tests_still_takes_turns(self):
-        self.marks("acme-linux never answered – ■ builds □ tests", keys=("Down", "Space"))
+        self.marks("acme-linux never answered – ■ builds □ tests", keys=("Right", "Space"))
         self.assertEqual(akconfig.read(self.home)["machines"]["acme-linux"]["work"], ["turns"])
         self.turns("docker")
         self.suite(False)

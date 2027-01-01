@@ -54,10 +54,7 @@ class AMachineJoinsWithTheWorkItCanTake(unittest.TestCase):
         before = config.read_bytes()
         self.page(f"acme-box {USED} ■ builds ■ tests", f"acme-laptop {USED} □ builds ■ tests",
                   f"acme-mac {USED} □ builds ■ tests", "acme-new never answered – □ builds ■ tests")
-        self.term.keys("Down", "Enter")
-        self.term.wait(lambda screen: "config · machines · acme-box" in screen
-                       and "builds and reviews ● on" in " ".join(screen.split()))
-        self.leave(4)
+        self.leave()
         self.assertEqual(config.read_bytes(), before)
 
     def test_a_written_mark_keeps_a_linux_machine_at_tests(self):

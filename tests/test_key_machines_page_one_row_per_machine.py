@@ -1,11 +1,11 @@
 """Each machine's row on `config · machines` says how full its processor and memory are and what
 storage it has left, or why it takes no work, what holds it back in the warning colour, then has
 two marks (`■`/`□` under UTF-8, `#`/`-` under ASCII): `builds` on where `machines.work` holds
-`turns` and `tests` where it holds `tests`, in the styles a machine's own page draws its two marks
-with.  A stand-in that is not a listed machine has no marks.  The light moves no row, and on a
+`turns` and `tests` where it holds `tests`, in the light's accent or dim.  A stand-in that is not a
+listed machine has no marks.  The light moves no row, and on a
 narrower screen columns go, never a name or its marks.  Under the table stands the lit machine's
 history, for a day, a week or a month.
-Space does nothing on a row, and Enter still opens a machine's page.
+←→ or a click light a lit row's mark, and Space or a click then turns it; Enter does nothing there.
 
 Black-box: AK_BIN under a terminal in a temporary HOME with invented machines and recorded
 readings, the home's clocks from AK_NOW (`wall seconds-since-boot boot`).  No machine is asked
@@ -96,38 +96,27 @@ class OneTable(unittest.TestCase):
         before = self.config.read_bytes()
         screen = self.open_page()
         self.assertEqual(self.table(screen), TABLE)
-        # Space does nothing new and the key line names no mark; Enter opens the machine's page.
+        # Nothing on it lit yet, Space and Enter do nothing and the key line names neither.
         self.term.keys("Down")
         on_linux = self.term.wait("› acme-linux")
         self.assertEqual(self.table(on_linux), TABLE)       # the light moves no row
         keys = next(line for line in reversed(on_linux.splitlines()) if line.strip())
-        self.assertIn("⏎ open", keys)
-        self.assertNotIn("␣", keys)
-        self.term.keys("Space")
-        self.term.keys("Enter")
-        page = self.term.wait(lambda s: "config · machines · acme-linux" in s
-                              and "builds and reviews ● on" in " ".join(s.split())
-                              and "tests ○ off" in " ".join(s.split()))
-        self.assertIn("builds and reviews", page)
+        self.assertNotRegex(keys, "[⏎␣]")
+        self.term.keys("Space", "Enter", "Down")
+        self.term.wait("› acme-mac")
         self.assertEqual(self.config.read_bytes(), before)
-        self.leave(4)
+        self.leave()
 
-    def test_marks_match_the_machine_page_styles_and_ascii_fallback(self):
-        # Under colour, the on/off marks use the same styles as a machine's own page.
+    def test_marks_are_accent_or_dim_with_an_ascii_fallback(self):
         self.open_page(env={"TERM": "xterm-256color"})
+        # `this one` stays lit, so `acme-linux` is drawn unlit with both ■ and □.
         shown = settled(self.term, "› this one")
-        on, off = (look(shown, mark, "acme-linux") for mark in "■□")
-        self.assertNotEqual(on, off)
+        self.assertEqual([ink(look(shown, mark, on="acme-linux")) for mark in "■□"],
+                         [ink(look(shown, "›")) - {"1"}, ink(look(shown, "a test takes"))])
         inks = [ink(look(shown, text)) for text in (
             "124%", "━" * 10, "94%", " 9 GB", "48%", "12%", "50 GB", "111 GB")]
         self.assertEqual([one == inks[0] for one in inks], [True] * 4 + [False] * 4)
-        self.term.keys("Down", "Enter")
-        self.term.wait("› builds and reviews")
-        self.term.type(point(1, 1))     # off both rows, so neither mark is highlighted
-        page = settled(self.term, lambda s: "config · machines · acme-linux" in s and "›" not in s)
-        self.assertEqual(look(page, "●", "builds and reviews"), on)
-        self.assertEqual(look(page, "○", "tests"), off)
-        self.leave(4)
+        self.leave()
 
         # Without UTF-8, the marks are `#` and `-`.
         self.assertEqual(self.table(self.open_page(env=ASCII)),
@@ -139,10 +128,10 @@ class OneTable(unittest.TestCase):
         akconfig.write(self.home, ["fable"], extra=f'[machines."{host}"]\nwork = ["tests"]\n')
         self.term = Terminal(self.home, size=(40, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
         self.term.open("Machines")
-        for width, heads in ((40, ""), (75, "processor"), (80, "processor memory"),
-                             (100, "processor memory storage free")):
+        for width, heads in ((40, ""), (75, "processor"), (90, "processor memory"),
+                             (110, "processor memory storage free")):
             self.term.resize(width, 40)
-            screen = self.term.wait(lambda s: "config · machines" in s and host[:9] in s
+            screen = self.term.wait(lambda s: "config · machines" in s and host[:6] in s
                                     and " ".join(s.splitlines()[2].split()) == heads
                                     and "+ add a machine" in s and "esc back" in s)
             self.assertTrue(all(len(line) <= width for line in screen.splitlines()), screen)
@@ -152,6 +141,25 @@ class OneTable(unittest.TestCase):
                        and (tests := re.search(r"[■□] tests\b", line))]
             self.assertEqual(len(columns), 2, screen)
             self.assertEqual(len(set(columns)), 1, screen)
+        self.leave()
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class ChangedOnItsRow(unittest.TestCase):
+    setUp, open_page, leave = OneTable.setUp, OneTable.open_page, OneTable.leave
+
+    def test_a_click_on_a_mark_lights_its_row_and_only_there_turns_it(self):
+        lines = self.open_page().splitlines()
+        row = next(at for at, line in enumerate(lines, 1) if "acme-linux" in line)
+        press, before = click(lines[row - 1].index("□") + 1, row), self.config.read_bytes()
+        self.term.type(press)
+        self.term.wait("› acme-linux")
+        self.assertEqual(self.config.read_bytes(), before)
+        time.sleep(0.6)         # sooner, it may be meant for what stood there (terminal.MEANT)
+        self.term.type(press)
+        self.term.wait("■ builds [■ tests]")
+        self.assertEqual(akconfig.read(self.home)["machines"]["acme-linux"], {
+            "work": ["turns", "tests"]})
         self.leave()
 
 

@@ -1,7 +1,7 @@
-"""A press on Machines' home that changed something blinks its row while the clock stands (the
-owner, 28 Nov 2026: "Build it per screen"): on the page of a stand-in whose record takes over,
-Enter on `make this the home` blinks the row, config.toml then naming it `home`, and Enter on
-`becoming the home` blinks it again and takes `home` out.
+"""A press on Machines' home that changed something blinks its word while the clock stands (the
+owner, 28 Nov 2026: "Build it per screen"): on the row of a stand-in whose record takes over,
+Enter on `make home` blinks it, config.toml then naming it `home`, and Enter on
+`stay home` blinks it again and takes `home` out.
 Black-box (tests/fixtures/akterm.py): each screen whole from tmux, the clock in AK_MOTION_CLOCK,
 over the home of tests/test_key_the_home_is_picked_on_the_machines_page.py, a blink judged as
 tests/test_key_a_press_that_changes_a_value_flashes.py judges one."""
@@ -33,11 +33,12 @@ class TheHomePickedBlinksItsRow(unittest.TestCase):
     page = None         # at rest the header names `c`'s page (settled)
 
     def terminal(self):
-        """The stand-in's page, its row alone, in a terminal of its own, on the held clock."""
-        term = Terminal(self.home, size=(100, 30),
+        """The stand-in's row lit, in a terminal of its own, on the held clock, with no room for
+        the charts, as they move on."""
+        term = Terminal(self.home, size=(100, 20),
                         env={**COLOURED, "AK_NOW": LATER, "AK_MOTION_CLOCK": str(self.clock)})
         machine_page(term, 3, held=True)
-        term.wait(lambda screen: "+ add a machine" not in screen and "the home" in screen)
+        term.wait(lambda screen: "⏎ make home" in screen or "⏎ stay home" in screen)
         return term
 
     def test_enter_on_the_home_row_blinks_it_each_way(self):
@@ -47,16 +48,17 @@ class TheHomePickedBlinksItsRow(unittest.TestCase):
         self.term = self.terminal()
         pick = self.settled()
         row = next(n for n, line in enumerate(pick) if plain(line).startswith("›"))
-        self.assertEqual(" ".join(plain(pick[row]).strip("› ").split()), PICK)
+        self.assertTrue(plain(pick[row]).endswith(f"  {PICK} "))
+        word = range(98 - len(PICK), 100)       # and the cell either side of it
         # the accent, the `›`'s
         self.accent = next("48" + part[2:] for part in pick[row][0][1] if part.startswith("38;"))
         self.term.keys("Enter")
-        self.blinks(pick, row, range(100))
+        self.blinks(pick, row, word)
         picked = self.past(row)
-        self.assertEqual(" ".join(plain(picked[row]).strip("› ").split()), PICKED)
+        self.assertTrue(plain(picked[row]).endswith(f"  {PICKED} "))
         self.assertEqual(self.home_lines(), [('home = "acme-mini"', True)])
         self.term.keys("Enter")
-        self.blinks(picked, row, range(100))
+        self.blinks(picked, row, word)
         self.assertEqual(self.past(row), pick)
         self.assertEqual(self.home_lines(), [])
 

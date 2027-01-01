@@ -34,39 +34,43 @@ def clear(rows, words, width):
                                     for said in words)]) <= width
 
 
-def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=None, own=None,
+def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=None, own=(),
          runs=False):
     """(lines, `matrix_key`'s places) of `rows`, (row, a text a column), under the names `columns`,
     those numbered in `going` going in that order as `width` narrows.  Rows None, the last, are
     nobody's, as a sum is.  `by_row` maps rows to their words, (text, identity) pairs.  Each row
     ends in those that fit beside its name, over other cells, keeping what stood on `was` (the
-    previous places) while word `selected` of row `lit` is among them.  With `own`, a column,
-    the first word of the lit row is that cell itself.  With `runs`, a second cell before an empty
-    third is a text that runs on over the empty cells after it, cut with `…`, and the names take a
-    third at most.  A word with no identity only explains."""
+    previous places) while word `selected` of row `lit` is among them.  With `own`, columns, the
+    first words of the lit row are those cells themselves, the rest right of them alone.  One with
+    no identity only explains.  With `runs`, a second cell before an empty third is a text that runs
+    on over the empty cells after it, cut with `…`, and the names take a third at most, down to 7
+    once all of `going` is gone."""
     texts = {row: cells[1] for row, cells in rows if runs and not cells[2]}
     kept, rows = list(range(len(columns))), [(None, columns), *(
         (row, (cells[0], "", *cells[2:]) if row in texts else cells) for row, cells in rows)]
     wide = [max(terminal.cells(cells[n]) for _, cells in rows) for n in kept]
     wide[0] = min(wide[0], width // 3 if runs else width)
-    most = width - 4 - min(wide[0], width // 3)     # a name keeps its place, a third at most
     for n in going:
         if sum(wide[each] + 2 for each in kept) > width:
             kept.remove(n)
+    wide[0] = max(min(7, wide[0]), wide[0] - runs * max(0, sum(wide[n] + 2 for n in kept) - width))
     previous = {row: cells[0][4] for row, cells in (was or {}).values()
                 if cells and len(cells[0]) > 4}
     lines, places = [], {}
     for at, (row, cells) in enumerate(rows):
         active = row == lit is not None
         on = selected if active else None
+        # past its own cells and their light, else past its name, which keeps a third at most
+        most = (width - 1 - sum(wide[n] + 2 for n in kept if n <= max(own)) if active and own else
+                width - 4 - min(wide[0], width // 3))
         words = [(terminal.cut(word, most - 2), identity)
                  for word, identity in (by_row or {}).get(row, ())]
-        sizes = [terminal.cells(word) + 2 for word, _ in words]
-        if active and own is not None:
-            sizes[0] = 0
+        sizes = [terminal.cells(word) + 2 if word else 0 for word, _ in words]
+        if active:
+            sizes[:len(own)] = [0] * len(own)
         lo = next((n for n, (_, id_) in enumerate(words) if id_ == previous.get(row)), 0)
         shown = [n for n in _shown(sizes, most, on, lo) if sizes[n]]
-        cell, gap = None, "  "
+        mine, gap = [], "  "
         # each has a cell either side, which its light covers, so none moves as it is lit
         faces = [f"[{words[n][0]}]" if n == on and not terminal.colour_depth() else
                  f" {terminal.styled(words[n][0], 'muted')} " for n in shown]
@@ -85,9 +89,10 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
                 break
             line += gap + cells[n] + " " * (wide[n] - terminal.cells(cells[n]))
             gap = "  "
-            if n == own and active:
-                cell = (end := terminal.cells(line)) - wide[n], end + 1, 0, row, words[0][1]
-                if on == 0 and not terminal.colour_depth():
+            if n in own and active:
+                at_word, end = own.index(n), terminal.cells(line)
+                mine.append((end - wide[n], end + 1, at_word, row, words[at_word][1]))
+                if on == at_word and not terminal.colour_depth():
                     line = line[:-wide[n] - 1] + f"[{cells[n].strip()}".rjust(wide[n] + 1)
                     gap = "] "       # in the blank either side, so no column moves
         line, places[at] = (line + gap).rstrip(), (row, [(1, width, None)])
@@ -101,8 +106,8 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
             places[at][1].insert(-1, (start + 1, start + size, *(
                 (n, row, words[n][1]) if words[n][1] else (None, None))))
             start += size
-        if cell:
-            line = terminal.selected(line, *cell[:2]) if on == 0 else line
+        for cell in mine:
+            line = terminal.selected(line, *cell[:2]) if on == cell[2] else line
             places[at][1].insert(-1, cell)
         lines.append(line if at else terminal.styled(line, "dim"))
     places = {at: place for at, place in places.items() if place[0] is not None}

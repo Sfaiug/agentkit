@@ -19,6 +19,7 @@ line parts projects.
 
 Rows are fixed columns, sized once per draw, split by two-space gutters, never ` · `:
 number, first's `■` or blank, name, model, state, count, tasks, line.
+What can be done with a lit row stands at its right end, so no row changes size (`table.laid`).
 
 Nothing is cut inside a word, glyph or sentence. A column gives way first,
 long lines wrap at words; a cramped row folds onto an indented line. No
