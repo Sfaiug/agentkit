@@ -46,8 +46,8 @@ def _sentences(held):
     most = lambda key, words: ([cell(key, words)] if held[key] == "no limit" else
                                ["at most", cell(key)])
     return (["A builder adds", *most("executor_lines", "any number of"),
-             "lines in one task, an orchestrator", *most("orchestrator_lines", "any number"),
-             "itself."],
+             "lines in one task, an orchestrator",
+             *most("orchestrator_lines", "any number of lines"), "itself."],
             ["A task gets", cell("review_rounds"), "review" + "s" * (held["review_rounds"] != 1)
              + ", and", cell("extra_rounds"), "more when only one or two findings are left."],
             ["It is stopped and split when a review finds", cell("rescope_findings"), "or more."]

@@ -74,6 +74,8 @@ class SentencesOverOneTable(unittest.TestCase):
             "  A task gets  1  review, and  0  more when only one or two findings are left.",
             "  It is  never  stopped and split for its findings.",
             "  ○ tasks of 1100 lines", "  ● no limit"])
+        _, shown = self.c({"orchestrator_lines": "no limit"})
+        self.assertIn("an orchestrator  any number of lines  itself.", shown[3])
 
     def test_a_choice_is_saved_at_once_every_other_key_kept_and_two_more_stand_beyond_it(self):
         term, shown = self.c({"executor_lines": 275, "max_runs": 7})
