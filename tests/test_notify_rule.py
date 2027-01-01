@@ -319,15 +319,23 @@ class Rule(unittest.TestCase):
                 notify.transition("seat", seat=self.seat())
                 self.assertEqual(len(self.posts), sent, (found, self.log))
 
+        with patch.dict(os.environ, {notify.SINK_ENV: SINK}):       # what a test's sink took, the owner has yet to hear
+            looks((turn, 9, 0), (quiet, 9, 0), (quiet, 99, 1))
+        self.requests.clear()
         looks((turn, 9, 0), (asks, 9, 0), (asks, 99, 1), (turn, 9, 1), (quiet, 9, 1))
         unread, send = patch.object(notify, "last", return_value=None), notify._send_card
         with patch.object(notify, "_send_card", side_effect=lambda *args, **kw: unread(send)(*args, **kw)):
             looks((quiet, 99, 2))       # its notice cannot be read as it goes out, nor as that episode ends
+        shutil.rmtree(notify.outbox())      # another machine takes over: the outbox stays behind (`standby._kept`)
         with unread:
             looks((turn, 9, 2))
-        looks((quiet, 9, 2), (quiet, 99, 2), (spent, 9, 2), (quiet, 99, 2), (turn, 9, 2), (asks, 9, 2), (asks, 55, 2), (asks, 9, 3),
-              (turn, 9, 3), (quiet, 9, 3), (quiet, 99, 3), (asks, 99, 3), (turn, 9, 3), (moved, 9, 3), (moved, 99, 4), (turn, 9, 4),
-              (quiet, 99, 4))
+        looks((quiet, 9, 2), (quiet, 99, 2))
+        # a card of a version before this names no alert: the outbox tells it, once
+        notify._card_write("seat", {k: v for k, v in notify._card_read("seat").items() if k != "delivered_alert"})
+        looks((spent, 9, 2), (quiet, 9, 2), (quiet, 99, 2))
+        shutil.rmtree(notify.outbox())
+        looks((turn, 9, 2), (quiet, 99, 2), (turn, 9, 2), (asks, 9, 2), (asks, 55, 2), (asks, 9, 3), (turn, 9, 3),
+              (quiet, 9, 3), (quiet, 99, 3), (asks, 99, 3), (turn, 9, 3), (moved, 9, 3), (moved, 99, 4), (turn, 9, 4), (quiet, 99, 4))
         # what stalls there later is another, in the same words too, and has its turn once the card of the one before is over
         text = notify.last("seat")["text"]
         notify.clear("seat")

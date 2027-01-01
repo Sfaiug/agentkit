@@ -1075,6 +1075,9 @@ def _attempt(event, *, session=None, after=None):
         event["next_attempt"] = None
     _write_event(event)
     if paged_at is not None:
+        # The seat's card says it too: it goes where the seat does, and the outbox stays (`standby._kept`).
+        if event.get("alert") and (card := _card_read(session)):
+            _card_write(session, {**card, "delivered_alert": event["alert"]})
         # Persist the receipt first (and defer past outbox_lock when asked) so a history lookup
         # waiting on a harness lock cannot leave a delivered event pending on disk.
         if after is not None:
@@ -1420,6 +1423,8 @@ def _covered(current, delivered):
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
     carried = {"completed": card["completed"]} if card.get("completed") else {}
+    if alert := card.get("delivered_alert"):
+        carried["delivered_alert"] = alert
     went = {} if _queue_settled(card) else _retire(card)
     seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
             for q in ids if isinstance(q, str) and q]
@@ -1681,7 +1686,10 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
             or asking and any(answer.get(current) and _covered(answer[current], card.get(field))
                               for current, field in DELIVERED.items())):
         return 0
-    repeated = asking and _alerted(session, answer)     # its event stands here too, as one sent again would
+    # An alert of ak's own, and whether it goes to the owner or a test's sink.  It asks on through its seat's turns,
+    # waits and dialogs, each an episode of its own: one taken there before gets its event here, and no post.
+    alert = asking and "alert" in answer and [answer["alert"], sink() is not None]
+    repeated = alert and (alert == card.get("delivered_alert") or _alerted(session, alert, answer["reason"]))
     with ExitStack() as after, outbox_lock():
         event = _read_event(key)
         fresh = event is None
@@ -1693,6 +1701,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                      "status": "delivered" if repeated else "pending", "attempts": 0, "next_attempt": 0}
             if kind == "done" and completion:
                 event["completion"] = completion
+            if alert:
+                event["alert"] = alert
             if question_ids:
                 event["question_ids"] = question_ids
                 if "question_rule" in answer:       # confirmed on screen, not in the chat
@@ -1709,6 +1719,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                 event["current_form"] = [*event.get("current_form", [q for q in took if q in forms]), *left]
             _write_event(event)
         card["sent"] = True
+        if repeated:
+            card["delivered_alert"] = alert
         if kind == "done" and event.get("completion"):
             card["completed"] = event["completion"]
         _card_write(session, card)
@@ -1806,17 +1818,16 @@ def _carded(session, completion):
                  if event.get("completion") == completion), None)
 
 
-def _alerted(session, answer):
-    """Whether Discord took a card with the alert of ak's own that `answer` gives (`alert`, its
-    notice's date), which asks on through its seat's turns, waits and dialogs, each an episode
-    of its own.  A later stall's may say the same words, but only from its own date on.  What cannot
-    be read proves nothing: better told twice than never."""
+def _alerted(session, alert, reason):
+    """Whether the outbox holds a receipt for that alert where the card names none (`delivered_alert`):
+    a version before this one sent it, or ak was cut off between the two.  A later stall's may say
+    the same words, but only from its own date on."""
     from . import watch
-    alert = watch._stamp(answer.get("alert"))
-    return alert is not None and any(
-        event.get("status") == "delivered" and (watch._stamp(event.get("created_at")) or 0) >= alert
-        and question_key(str(event.get("text"))).startswith(answer["reason"])
-        for event in _seat_events(session, "needs"))
+    date, testing = alert
+    return any(event.get("status") == "delivered" and bool(event.get("sink")) == testing
+               and (watch._stamp(event.get("created_at")) or 0) >= date
+               and question_key(str(event.get("text"))).startswith(reason)
+               for event in _seat_events(session, "needs"))
 
 
 def _update_displayed(card, answer, now, *, disjoint_only=False):

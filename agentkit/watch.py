@@ -4757,9 +4757,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         last = None
 
     def notified():
-        """what its notice says, and for a card which alert of ak's own that is (`notify._alerted`)"""
-        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()), "since": last.get("time"),
-                **({"alert": last.get("time")} if card and not owner_question(last) else {})}
+        """what its notice says, and for a card the date of an alert of ak's own, which names it"""
+        since = last.get("time")
+        return {"word": "needs you", "reason": " ".join(str(last["text"]).split()), "since": since,
+                **({"alert": since} if card and not owner_question(last) and _stamp(since) is not None else {})}
 
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
