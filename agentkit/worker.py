@@ -368,6 +368,9 @@ def run_pids(run_id, exact=False):
                 env = fh.read()
         except OSError:
             continue
+        # Most processes belong to other runs. Only a possible match needs its entries split.
+        if want not in env:
+            continue
         for part in env.split(b"\0"):
             if part == want or (not exact and part.startswith(prefix)):
                 found.append(pid)
