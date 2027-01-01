@@ -207,6 +207,29 @@ provider = "acme"
                 self.assertIn("■ Opus 5.5", str(lines))
                 self.assertIn("  ↓ 2 more", lines)
 
+    def test_a_click_bringing_a_taller_line_back_leaves_the_count_of_the_rows_below(self):
+        more = [(name, name, ["high"]) for name in ("Nova", "Lyra", "Astra", "Vega", "Orion")]
+        longer = CHILD.replace(repr(CATALOGS), repr(
+            {**CATALOGS, "claude": CATALOGS["claude"] + more}))
+        token = longer.replace("# a login", '''from agentkit import watch
+watch.token_standing = lambda: "claude worker token expires 2027-01-10 (in 9 days)"
+# a login''')
+        for page, keys, child, rows, back in ((models_page, ENTER, longer, 14, "the config."),
+                                              (Screen.frame, UP + ENTER, token, 15, "token expires")):
+            with self.subTest(back=back):
+                screen = Screen(self, child=child, text=ONE, session=None, rows=rows, cols=60,
+                                metered=False)
+                page(screen)
+                # the harness's own listing landed, not the one held from before
+                screen.press(keys, lambda lines: "□ Sonnet 5.5" in str(lines))
+                lines = screen.press(SPACE, lambda lines: "  the config needs one model" in lines
+                                     and "  ↓ " in str(lines))
+                at, line = [(n, line) for n, line in enumerate(lines, 1) if "□" in line][-1]
+                name = line.partition("□ ")[2].split("  ")[0].split("│")[0].strip()
+                lines = screen.click(6, at, lambda lines: back in str(lines))
+                self.assertIn(f"■ {name}", str(lines))
+                self.assertTrue(any(line.startswith("  ↓ ") for line in lines), lines)
+
 
 if __name__ == "__main__":
     unittest.main()
