@@ -76,6 +76,11 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
         self.assertEqual(_chosen(wt, base, {peer: 1}, red=[new]), (LINE, [peer]))
         self.assertEqual(_chosen(wt, base, {peer: 1, held: 1}, red=[held]), (LINE, [new, peer]))
 
+        (wt / held).write_text(discount)
+        _git(wt, "mv", held, "tests/test_offer.py")
+        _git(wt, "commit", "-qam", "move the failing test elsewhere")
+        self.assertEqual(_chosen(wt, base, {peer: 1, held: 1}, red=[held]), (LINE, [new, peer]))
+
     def test_renaming_a_held_test_onto_its_link_keeps_it_out(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         old, new, peer = "old/test_price.py", "tests/test_price.py", "tests/test_volume.py"
@@ -99,8 +104,11 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
         _git(wt, "commit", "-qm", "keep a compatibility link")
         self.assertEqual(_chosen(wt, base, times, red=[old]), (LINE, [peer]))
         (wt / old).unlink()
-        (wt / old).write_text("from tests.test_price import *\n")
+        (wt / old).write_text('"""Tests moved to tests.test_price."""\nfrom tests.test_price import *\n')
         _git(wt, "commit", "-qam", "keep a forwarding module")
+        self.assertEqual(_chosen(wt, base, times, red=[old]), (LINE, [peer]))
+        (wt / old).write_text("def test_other(): pass\n")
+        _git(wt, "commit", "-qam", "reuse the old name")
         self.assertEqual(_chosen(wt, base, times, red=[old]), (LINE, [peer]))
 
     def test_only_new_tests_beside_timed_tests_join_the_edits_without_spending_time(self):

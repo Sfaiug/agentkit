@@ -105,12 +105,26 @@ def _whole_file(name):
             and not re.search(r"[\s:\\]", name))
 
 
-def _forwards(body, path):
-    """Only imports or exports remain, including a reference to the moved module."""
-    lines = [line for line in map(str.strip, body.splitlines()) if line and not line.startswith(("#", "//"))]
-    module = re.compile(rf"\b{re.escape(Path(path).stem)}\b")
-    return (all(line.startswith(("from ", "import ", "export ")) for line in lines)
-            and any(module.search(line) for line in lines))
+def _held_moves(lp, head, env, moves, sources):
+    """Git can call the closest match a copy and a shared fixture a rename.
+    Follow a failing test only to the path retaining the most bytes in unchanged
+    lines, counting each original line once and leaving ties undecided."""
+    paths = {old: {old} for old in sources}
+    for path, old in moves.items():
+        if old in paths:
+            paths[old].add(path)
+    base = gitcall.git(lp.wt, "merge-base", lp.base_sha, head, env=env)
+    before = gitcall._tracked_files(lp.wt, base, env, *sources, decode=bytes)
+    after = gitcall._tracked_files(lp.wt, head, env, *set().union(*paths.values()), decode=bytes)
+    for old, body in before.items():
+        original = Counter(body.splitlines())
+        scores = Counter()
+        for path in paths[old]:
+            shared = original & Counter(after.get(path, b"").splitlines())
+            scores[path] = sum(len(line) * count for line, count in shared.items())
+        (best, most), (_, second) = scores.most_common(2)
+        if most > second:
+            yield best
 
 
 def _new_tests(lp, head, timed, held, env):
@@ -131,15 +145,11 @@ def _new_tests(lp, head, timed, held, env):
     held = set(map(os.path.normpath, held))
     candidates.difference_update(held, map(os.path.normpath, timed))
     if held and (replaced := {path for path in candidates if added[path] is not None}):
-        # Split the type change so Git sees moves onto links. A copy can mean a
-        # forwarding stub at the old name, or just shared setup between two tests.
+        # Split type changes so Git sees moves onto links even if the old name stays.
         moves = origins("--break-rewrites", "--find-copies", "--diff-filter=CR")
-        sources = {path: moves[path] for path in replaced if moves.get(path) in held}
-        if sources:
-            kept = gitcall._tracked_files(lp.wt, head, env, *set(sources.values()))
-            for path, old in sources.items():
-                if not kept.get(old) or _forwards(kept[old], path):
-                    candidates.remove(path)
+        if sources := held.intersection(moves.get(path) for path in replaced):
+            moved = _held_moves(lp, head, env, moves, sources)
+            candidates.difference_update(replaced.intersection(moved))
     if not candidates:
         return set()
 
