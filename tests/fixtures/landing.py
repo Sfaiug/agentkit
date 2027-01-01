@@ -1,10 +1,34 @@
 """Land one crafted run through its saved line, with no real launches or process cleanup."""
 
+import secrets
+import time
 from unittest.mock import patch
 
-from agentkit import config, land, record, run, watch
+from agentkit import config, gitcall, history, land, landing_history, record, run, watch
 # Job tests install this fixture in place of the handoff itself.
 from agentkit.run import join_line
+
+
+def proven(repo, line, command):
+    """Record a clean two-piece pass before the fixture clocks start."""
+    if not (repo / ".git").exists():  # Only a commit says which project it is.
+        gitcall.git(repo, "init")
+        gitcall.git(repo, "-c", "user.name=acme", "-c", "user.email=", "commit", "--allow-empty", "-m", "start")
+    # Each run keeps the project key it started with.
+    split, head, tree = secrets.token_hex(12), "a" * 40, "b" * 40
+    directory = config.RUNS / f"proven-{split}"
+    repository = history.suite_repository(repo)
+    with patch.object(time, "time", return_value=0.5):
+        history.start_run(directory.name, repo=repo)
+        with landing_history.check(directory, {"waiting_on": {"line": line}},
+                                   {"head_sha": head, "tree_sha": tree}, "check", None,
+                                   shadow=("c" * 40, tree, (command,))) as result:
+            for k in (1, 2):
+                with history.check((directory, None, "landing", head, split),
+                                   f"AK_SHARD={k}/2 {command}", time.time()) as piece:
+                    piece.update(exit=0, repository_id=repository)
+            result.outcome, result.marks = "pass", [0]
+            result.evidence = [], [], [[0], [0]]
 
 
 def landing(lp, deliver=None, *, checked=lambda: None, consume=None):
