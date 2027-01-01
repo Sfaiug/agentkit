@@ -1,10 +1,9 @@
 """On `config · your runs` the key line names `␣ in the team or not` exactly while Space would turn
-the mark of the keys' row: on every row but the orchestrator in use, at every size, as the row's
-first line is always on the page (at 40 by 7 and 40 by 6 it alone is); Space, a click on those
-words and a click on the row then turn it.  They take no body line from the orchestrator in use on
-24 by 7, and the pointer on the key line, which puts the highlight out, leaves it as it was: a
-click on them there brings the highlight back, one on `esc back` goes back to `config`.  ↓ on the last row leaves it lit though a line under
-it is out of view.
+the mark of the keys' row: on every row but the orchestrator in use, at every size, its first line
+always on the page (at 40 by 7 and 40 by 6 it alone is).  Space, a click on those words and one on
+the row then turn it.  The pointer on the key line puts the highlight out and leaves the words: a
+click on them brings it back, one on `esc back` goes back to `config`.  ↓ on the last row leaves it
+lit though a line under it is out of view.
 config.toml is never written.
 
 Black-box: `AK_BIN` in a terminal in every colour over `tests/test_key_your_runs_screen.py`'s

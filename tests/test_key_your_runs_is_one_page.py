@@ -20,7 +20,7 @@ from test_key_models_own_tables import home_of
 from test_key_one_highlight import click, point
 from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import AT_100, AT_40, HEAD, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
-from test_key_your_runs_screen import BOLT_40, ECHO_40, FULL_40, KEYS_40, NOVA_40
+from test_key_your_runs_screen import BOLT_40, ECHO_40, KEYS_40, NOVA_40
 
 
 def titled(shown, title=HEAD):
@@ -74,25 +74,29 @@ class YourRunsIsOnePage(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), written)
 
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
-        term, title = self.open((40, FULL_40[1] - 3)), "agentkit · config · your runs"
-        settled(term, NOVA_40, body=AT_40[:-3], title=title, tail=ORCH_KEYS)
-        shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:-3], title=title, tail=KEYS_40)
-        low, echo = (shown.index(row) + 1 for row in (AT_40[7], ECHO_40[0]))
-        # the pointer turns no page to a row whose first line alone is on it, ↓ there does
-        term.type(point(1, echo))
-        settled(term, ECHO_40[:1], body=AT_40[:-3], title=title, tail=KEYS_40)
-        # where nova at low was, the turned page has the blank line over BUILDER
-        term.type("j" + click(1, low))
-        settled(term, ECHO_40, body=AT_40[3:], title=title, tail=KEYS_40)
+        term = self.open((40, 23))
+        settled(term, NOVA_40, body=AT_40[:17], tail=ORCH_KEYS)
+        shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:17], tail=KEYS_40)
+        # the pointer turns no page that holds its row's first line, here gale's alone
+        term.type(point(1, shown.index(AT_40[16]) + 1))
+        settled(term, AT_40[16:17], body=AT_40[:17], tail=KEYS_40)
+        # ↓ brings the rest of gale, then moves; where nova at low was is the blank line over REVIEWER
+        term.type("jjj" + click(1, shown.index(AT_40[7]) + 1))
+        settled(term, ECHO_40, body=AT_40[13:], tail=KEYS_40)
+        term.type(point(1, 3))      # on Bolt, its first line over the page
+        settled(term, BOLT_40, body=AT_40[12:-1], tail=KEYS_40)
 
-    def test_the_pointer_on_esc_back_lights_it_alone(self):
+    def test_enter_and_a_click_off_a_rows_mark_then_the_pointer_on_esc_back_light_it_alone(self):
         term = self.open()
         shown = settled(term, AT_100[3:4], tail=ORCH_KEYS)
-        # Enter and a click on the orchestrator in use turn nothing before it
+        row = shown.index(AT_100[3]) + 1
         term.keys("Enter")
-        term.type(click(4, shown.index(AT_100[3]) + 1)
-                  + point(ORCH_KEYS.index("esc back") + 1, shown.index(ORCH_KEYS) + 1))
-        settled(term, [ORCH_KEYS], tail=ORCH_KEYS)
+        # the pointer then onto `esc back`: its item lit, no row
+        term.type(click(4, row) + point(ORCH_KEYS.index("esc back") + 1, shown.index(ORCH_KEYS) + 1))
+        reads = []
+        term.wait(lambda _: reads.append(read(term.screen(colours=True)))
+                  or reads[-1][1] == [ORCH_KEYS] and titled(reads[-1][0]))
+        self.assertEqual(body_lines(reads[-1][0]), body_lines(shown))
 
 
 if __name__ == "__main__":
