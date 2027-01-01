@@ -41,6 +41,14 @@ class Charge(unittest.TestCase):
     def test_fee(self): os._exit(0)
     def test_total(self): self.assertEqual(99, 100)
 """
+INTERRUPTED = """import signal, unittest
+class Charge(unittest.TestCase):
+    def test_a(self):
+        unittest.installHandler()
+        signal.raise_signal(signal.SIGINT)
+        self.assertEqual(4, 4)
+    def test_b(self): self.assertEqual(99, 100)
+"""
 
 
 class RepoSuiteFixture:
@@ -486,7 +494,7 @@ class Pending(unittest.TestCase):
         passed = run_suite()
         self.assertEqual(passed.returncode, 0, passed.stderr)
         self.assertIn(b"test_fee", passed.stderr)
-        for source in ("", "raise ImportError\n", EARLY_EXIT, CASE.replace("4, 4", "4, 5"),
+        for source in ("", "raise ImportError\n", EARLY_EXIT, INTERRUPTED, CASE.replace("4, 4", "4, 5"),
                        CASE + "    def test_tax(self): self.fail()\n",
                        CASE.replace("class Charge", "@unittest.skip('later')\nclass Charge")):
             with self.subTest(source=source):
@@ -805,10 +813,7 @@ class Pending(unittest.TestCase):
                     EARLY_EXIT,
                     "import atexit, os, unittest\natexit.register(os._exit, 0)\n"
                     "class C(unittest.TestCase):\n    def test_b(self): self.assertEqual(99, 100)\n",
-                    "import signal, unittest\nclass C(unittest.TestCase):\n"
-                    "    def test_a(self):\n        unittest.installHandler()\n"
-                    "        signal.raise_signal(signal.SIGINT)\n        self.assertEqual(4, 4)\n"
-                    "    def test_b(self): self.assertEqual(99, 100)\n",
+                    INTERRUPTED,
                     "import unittest\nclass C(unittest.TestCase):\n"
                     "    async def test_fee(self): self.assertEqual(99, 100)\n",
                     "import unittest\nclass C(unittest.TestCase):\n"
@@ -1160,7 +1165,8 @@ class Pending(unittest.TestCase):
                                f"with patch('os.getcwd', side_effect=FileNotFoundError): exec({CASE!r})\n"))
         self.assertTrue(passes("import os, sys\nsys.path.insert(0, os.path.dirname(__file__) + '/..')\n"
                                "import test_smoke\n" + CASE))
-        for source in ("", skipped, failing, EARLY_EXIT, partial % "check, 5", partial % "test_smoke.Charge.test_fee",
+        for source in ("", skipped, failing, EARLY_EXIT, INTERRUPTED, partial % "check, 5",
+                       partial % "test_smoke.Charge.test_fee",
                        "import sys\nsys.argv[:] = ['x', '--help']\n" + failing,
                        "from test_smoke import Charge as Smoke\n" + skipped,
                        "import test_smoke, unittest\nclass Bulk(test_smoke.Charge):\n"
