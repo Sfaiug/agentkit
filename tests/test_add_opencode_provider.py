@@ -360,8 +360,13 @@ class AddOpenCodeProvider(unittest.TestCase):
         self.assertIn("config: provider refresh timed out", shown)
         self.assertNotIn("is not logged in", shown)
 
-        # the next key has it asked again: a service slow to start never reads as an empty list,
-        # and a redraw (None) before it leaves the catalog's one ask for when a provider is ready
+        # the next key has it asked again: a service slow to start never reads as an empty list
+        shown = run([config.Error("provider list timed out"), unlogged],
+                    lambda *a, **kw: [{"id": "acme/one", "label": "One", "efforts": ["none"]}],
+                    [terminal.Key("down"), terminal.Key("eof")])
+        self.assertIn("Acme", shown)
+
+        # a redraw (None) before that key leaves the catalog's one ask for when a provider is ready
         shown = run([config.Error("provider list timed out"), logged],
                     [[{"id": "acme/one", "label": "One", "efforts": ["none"]}]],
                     [None, terminal.Key("down"), terminal.Key("eof")])
