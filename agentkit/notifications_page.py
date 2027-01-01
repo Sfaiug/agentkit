@@ -243,5 +243,5 @@ def show():
                 channels.choose(here)
             except config.Error as exc:
                 said = str(exc)
-        elif act == "enter" and here in PLACES and channels.connected(data, here):
+        elif act == "enter" and here in PLACES and here not in asked and channels.connected(data, here):
             asked[name] = dict(data.get(name, {}))

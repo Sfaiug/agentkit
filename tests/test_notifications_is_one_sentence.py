@@ -220,6 +220,15 @@ class Notifications(unittest.TestCase):
                 term.keys("Up", "Up", "Right", "Right", "Enter")        # its steps again
         term.type("\r\rother@acme.test\r")      # whose password is not the one saved
         term.wait("settings\n\n\n  ⏎ connect")
+        term.keys("Escape", "Up", "Up")         # away to another place, and back by the pointer
+        shown = term.wait("open @BotFather").splitlines()
+        row = next(n for n, line in enumerate(shown, 1) if "Email" in line)
+        term.type(point(shown[row - 1].index("Email") + 1, row))
+        term.wait("[●] Email")
+        term.keys("Enter")
+        term.wait("1  Type the address to send to")
+        term.type("\r\r")
+        term.wait("for the same\n     other@acme.test\n")       # what was typed is still there
 
 
 if __name__ == "__main__":
