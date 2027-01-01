@@ -4,7 +4,7 @@ Baseline: a temporary HOME, a run record whose repository is only a path, and sh
 commands that count their own runs in a file; nothing touches the real ~/.agentkit.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
@@ -18,8 +18,8 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
-from fixtures.sandbox import account_home
-from agentkit import config, gate, gitcall, host, prompts, turns
+from fixtures.clock import Clock
+from agentkit import box, config, gate, gitcall, host, prompts, turns, worker
 from agentkit import record as run_record
 
 ACME = "/home/fixture/code/acme"        # the main checkout as the record names it; never opened
@@ -38,7 +38,24 @@ class FlakyRerun(unittest.TestCase):
         self.root = Path(tmp.name)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(account_home(self.root))
+        # Run the fixture shells directly. Starting a box for every go can spend the
+        # entire gate limit before bash starts. Keep the supervisor's raw exit report.
+        limited = worker.limited
+
+        def local(cmd, env, out_dir, **_kw):
+            return nullcontext((cmd, env, {"report": Path(out_dir) / box.PROCESSES}))
+
+        def launch(cmd, limit, *, report, **kw):
+            result = limited(cmd, limit, **kw)
+            report.write_text(json.dumps({"returncode": result[0]}))
+            return result
+
+        self.stack.enter_context(patch.object(box, "command", local))
+        self.stack.enter_context(patch.object(worker, "limited", launch))
+        self.clock = Clock(time.sleep)
+        self.clock.monotonic = lambda: 0.0
+        for module in (gate, worker):
+            self.stack.enter_context(patch.object(module, "time", self.clock))
         for name in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
             self.stack.enter_context(patch.object(config, name, self.root / name.lower()))
         # a worker running this file carries its run's marker, which the gate's end sweeps;
@@ -47,6 +64,7 @@ class FlakyRerun(unittest.TestCase):
             "HOME": str(self.root), "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
         self.stack.enter_context(patch.object(gitcall, "dirty_paths", return_value=[]))
+        self.stack.enter_context(patch.object(gitcall, "repository_ids", return_value=("acme", "acme")))
         config.RUNS.mkdir(parents=True)
         self.run_dir = config.RUNS / RUN_ID
         self.run_dir.mkdir()
@@ -376,13 +394,15 @@ class FlakyRerun(unittest.TestCase):
             return ('grep -vx gone "$AK_ONLY" >"$AK_RAN"\nif grep -qx gone "$AK_ONLY"; then '
                     f'{replay}echo gone >>"$AK_NOT_THERE"; exit 1; fi\n{clean}')
 
+        pace = 2
+
         def run(early, then, cut, heavy=False, only=both):
             goes.write_text("")
             (self.root / "suite.sh").write_text(
                 f'tr "\\n" " " <"$AK_ONLY" >>{q(str(goes))}; echo >>{q(str(goes))}\n'
                 f'if test "$(wc -l <{q(str(goes))})" = 1; then {early}\n{cut}\nfi\n{then}\n')
             flaky, exits = [], []
-            with patch.object(gate, "quiet_window", return_value=2):
+            with patch.object(gate, "quiet_window", return_value=pace):
                 ok, text = gate.run_done_when(
                     ["exec bash suite.sh"], self.root, self.run_dir / "donewhen.log", set(),
                     limit=30, heavy=heavy, shard="1/1", only=only, flaky=flaky, exits=exits,
@@ -445,11 +465,16 @@ class FlakyRerun(unittest.TestCase):
                 with self.subTest(cut=cut, early=early, then=then):
                     self.assertEqual(run(early, then, cut), (
                         answer, [[code, *later]], [both, both + parts, *after], []))
-        # stopped at its suite's pace, its re-run going on the rest of the silence limit
-        for early, then, answer, end in ((first, failing, False, 1), (named, needs, False, 1),
-                                         (lost, ran, True, 0)):
-            self.assertEqual(run(early, then, "echo hung; sleep 30", heavy=True),
-                             (answer, [[None, end]], [both, both], []))
+        # Spend the first go's silence window only after it has written all its reports.
+        # The real watchdog stops it and the re-run gets the rest of the silence limit.
+        hung = self.root / "hung"
+        self.clock.monotonic = lambda: pace if hung.exists() else 0
+        with patch.object(worker, "ACTIVITY_POLL", .01):
+            for early, then, answer, end in ((first, failing, False, 1), (named, needs, False, 1),
+                                             (lost, ran, True, 0)):
+                self.assertEqual(run(early, then, ": >hung; exec sleep infinity", heavy=True),
+                                 (answer, [[None, end]], [both, both], []))
+                hung.unlink()
         # a file named as run around a test it names as not there shows no run of that test
         gone = 'echo file::gone | tee "$AK_NOT_THERE" >"$AK_FAILED"'
         self.assertEqual(run(f'echo file >"$AK_RAN"; {gone}', f'echo live >"$AK_RAN"; grep -qx '
