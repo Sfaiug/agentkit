@@ -4764,6 +4764,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     refused = heard is not None and (_stamp(found.get("hooked_at")) or 0) <= heard
     if heard is not None and not refused and last and last.get("watcher"):
         last = None
+    handed_over = any(standing(name, each).get("told") for each in (stall, record.get("usage_refusal")))
 
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
@@ -4777,6 +4778,11 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             began = _stamp(mark.get("at"))
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
+        # So is one that failed on an error ak types past no longer, where no hook says that one failed.  Its record does,
+        # until the next began.
+        if (handed_over and heard is None and found.get("hooked") == "working"
+                and not marked_events(harness, "failed") and recorded_error(harness, name) != ""):
+            return
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
                     and at - began > TURN_SECS)
@@ -4830,9 +4836,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             "its login works again" if found.get("login") and stall.get("kind") == "login"
             and not stall.get("nudged_at") else None)
         if (error and not gone and not session.get("legacy")
-                and not seat_closed_by_owner(name) and not stall.get("told")
-                and not standing(name, seat_read(name).get("usage_refusal")).get("told")
-                and not done()):
+                and not seat_closed_by_owner(name) and not handed_over and not done()):
             return {"word": "working", "reason": f"retrying: {error}",
                     "since": found.get("began")}
 
