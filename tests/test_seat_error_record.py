@@ -308,13 +308,18 @@ class SeatErrorRecord(unittest.TestCase):
         state = watch.load_state()
         rest, quiet = "› Ask Codex\n  Astra high · /acme", "unexpected status 403 Forbidden"
         for kind, text, pane in ((CASES[5][1], CASES[5][3], rest), (CASES[7][1], CASES[7][3], rest),
-                                 ("other", quiet, f"■ {quiet}\n› half a line")):      # alerted of as `stuck:`
-            with self.subTest(text=text):
+                                 ("other", quiet, f"■ {quiet}\n› half a line"),
+                                 ("other", quiet, f"■ {quiet}\n{rest}")):      # alerted of as `stuck:`, composer too
+            with self.subTest(text=text, pane=pane):
                 name = self.record("codex", failed("codex", kind, None, text), pane)
                 path, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
                 hook("UserPromptSubmit")
                 refused = completed("turn-2", error={"message": text, "codex_error_info": kind})
                 self.assertEqual([look(0), look(watch.GIVE_UP)], ["working", "needs you"])
+                self.assertTrue(watch.notify.last(name))
+                if text == quiet:
+                    self.assertEqual((look(watch.GIVE_UP), bool(watch.notify.last(name)), self.typed),
+                                     ("needs you", True, []))
                 self.now += 60
                 write(started("turn-2"), refused)
                 self.assertEqual([word(), look(0)], ["working", "working"])
@@ -339,6 +344,15 @@ class SeatErrorRecord(unittest.TestCase):
               api_error("server_error", 500, "API Error: 500 upstream failed"))
         self.assertEqual([look(0), watch.notify.last(name), self.typed], ["working", None, []])
         self.assertEqual([look(watch.STALL_WAIT), self.typed], ["working", ["continue"]])
+        # A recorded 403 at Claude's empty prompt also escalates after an hour without typing.
+        name = self.record("claude", failed("claude", "other", 403, quiet), f"⎿  {quiet}\n❯")
+        hook("StopFailure")
+        self.assertEqual(look(0), "idle")
+        self.now += watch.GIVE_UP
+        watch.health(self.cfg, state, False, self.lines.append)     # persists told before save_state
+        self.assertEqual((word(), bool(watch.notify.last(name)), self.typed), ("needs you", True, []))
+        watch.save_state(state)
+        self.assertEqual((look(watch.GIVE_UP), bool(watch.notify.last(name)), self.typed), ("needs you", True, []))
 
     def test_a_safety_checks_refusal_is_told_by_its_kind_whatever_it_says(self):
         for said in (*(text for *_, text, _ in CASES), "", None):
