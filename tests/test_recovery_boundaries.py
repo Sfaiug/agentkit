@@ -146,7 +146,10 @@ class Recovery(unittest.TestCase):
         self.finds("kept checkout", (
             "state.update(checkout_kept=False)", 'if state.pop("checkout_kept", None): pass',
             "if not state.get('checkout_kept'): state['checkout_kept'] = True",
-            "state.get('a' if state.pop('checkout_kept') else 'checkout_kept')"), (
+            "state.get('a' if state.pop('checkout_kept') else 'checkout_kept')",
+            "state.get('a', 'checkout_kept')", "state.get(a or 'checkout_kept')",
+            "state.get(f'{a}checkout_kept')"), (
+            "dict.get(state, 'checkout_kept', False)",
             "state.get('a' if a else 'checkout_kept' if b else 'c')",
             """log(f"{label.replace('cleanup.log', 'log')}: checkout kept")""",
             'print("é", state.get(  # é\n"checkout_kept", 0), state.get("checkout_kept"))'))
@@ -156,7 +159,9 @@ class Recovery(unittest.TestCase):
             "staged.replace(jobs.receipt_path(job_dir))", "path = receipt_path(job_dir)",
             'fh = open(str(jobs.receipt_path(job_dir)), "w")', "asked = receipt_path(a).exists",
             "jobs.receipt_path(staged.replace(jobs.receipt_path(job_dir)).parent).exists()",
-            "os.path.exists(receipt_path(a) if os.stat(receipt_path(a)) else receipt_path(b))"), (
+            "os.path.exists(receipt_path(a) if os.stat(receipt_path(a)) else receipt_path(b))",
+            "os.path.exists(str(receipt_path(a)))"), (
+            "exists(receipt_path(a)), exists(path=receipt_path(a))",
             "os.path.exists(path=receipt_path(a) if a else receipt_path(b))",
             "(receipt_path(a) if a else receipt_path(b)).exists(follow_symlinks=False)",
             "receipt_path = Path(raw)", "jobs.read_job(job_dir)",

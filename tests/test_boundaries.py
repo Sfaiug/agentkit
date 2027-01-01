@@ -424,15 +424,18 @@ def results(node):
 def unasked(text, names):
     """Python's `text` without what only asks for one of `names`: the key of a `.get`, or the
     function whose path is asked if it `exists()`, each also as a branch of an `if`/`else` there.
-    A keyword so named is written `name=`."""
+    Any other spelling counts, a question too: it is asked one of these ways instead, as following
+    values through Python would have no end.  A keyword so named is written `name=`."""
     rows, spots = [row.encode() for row in text.split("\n")], []     # ast counts UTF-8 columns
     for node in ast.walk(ast.parse(text)) if any(name in text for name in names) else ():
         match node:
-            case ast.Call(ast.Attribute(attr="get"), [key, *_]):
+            case (ast.Call(ast.Attribute(ast.Name("dict"), "get"), [_, key, *_])
+                  | ast.Call(ast.Attribute(attr="get"), [key, *_])):
                 spots += [(asked.end_lineno, asked.end_col_offset, b"")
                           for asked in results(key) if isinstance(asked, ast.Constant)]
-            case (ast.Call(ast.Attribute(attr="exists"), [path])
-                  | ast.Call(ast.Attribute(attr="exists"), [], [ast.keyword("path", path)])
+            case (ast.Call(ast.Attribute(attr="exists") | ast.Name("exists"), [path])
+                  | ast.Call(ast.Attribute(attr="exists") | ast.Name("exists"), [],
+                             [ast.keyword("path", path)])
                   | ast.Call(ast.Attribute(path, "exists"), [])):
                 spots += [(asked.func.end_lineno, asked.func.end_col_offset, b"")
                           for asked in results(path) if isinstance(asked, ast.Call)]
