@@ -68,16 +68,16 @@ class LimitsKeepsALimitLit(unittest.TestCase):
     def test_pointer_off_a_lit_row_keeps_it_lit_and_space_chooses_it_at_once(self):
         self.settings()
         self.term.keys("Space", "Up")
-        back = self.off_to_header(self.calm(lambda s: "› ○ tasks of 250 lines" in lines(s)))
+        back = self.off_to_header(self.calm(lambda s: "› ○ tasks of 201 to 250 lines" in lines(s)))
         self.term.type(point(1, back[1] - 1))       # onto blank space above the key line
         self.term.keys("Space")
-        self.calm(lambda s: "› ● tasks of 250 lines" in lines(s))
+        self.calm(lambda s: "› ● tasks of 201 to 250 lines" in lines(s))
         self.assertEqual(akconfig.read(self.home)["executor_lines"], 250)
 
     def test_pointer_leaving_another_setting_keeps_it_lit_and_esc_click_leaves(self):
         column, row = self.row(self.settings(), "gets  3 ")
         self.term.type(point(column + 6, row))      # lights it, and a press would bring its table
-        shown = self.calm(lambda s: row in lit_rows(s) and "  ● tasks of 300 lines" in lines(s))
+        shown = self.calm(lambda s: row in lit_rows(s) and "  ● tasks of 251 to 300 lines" in lines(s))
         self.term.keys("z")            # an ignored key leaves the rows alone too
         back = self.off_to_header(shown)
         self.term.keys("Down")          # at once: to the setting under it, not back to this one

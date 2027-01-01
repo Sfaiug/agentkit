@@ -3186,6 +3186,8 @@ def _flat_suite(wt, oid, env):
     paths = suite_entry.unittest_paths(blobs)
     if not paths:
         return None
+    if any(path.endswith(".py") and not path.startswith(("tests/test_", "tests/__init__.py")) for path in paths):
+        return _background_suite(wt, oid, env)
     request = "".join(f"{blobs[path]}\n" for path in paths).encode()
     stream = io.BytesIO(git(wt, "cat-file", "--batch", env=env, data=request, decode=bytes))
     sources = {}
@@ -3197,6 +3199,34 @@ def _flat_suite(wt, oid, env):
         if stream.read(1) != b"\n":
             return None
     return suite_entry.flat_suite(sources)
+
+
+def _background_suite(wt, oid, env):
+    """The background check refuses some trees and rules that launch reads. Only tests/test_*.py
+    projects already rely on the difference, so for any other module name its rules decide."""
+    from . import verification_history     # verification_history imports this module
+
+    # Each read below stops on anything Git says on stderr, where a trace would go too. Git's own
+    # configuration can also ask for a trace2 one, and only these variables turn that off.
+    traces = {"GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF",
+              *(name for name in (*os.environ, *env) if name.startswith("GIT_TRACE"))}
+    quiet = {**env, **dict.fromkeys(traces, "0")}
+
+    def read(*args, input=b""):
+        code, out, err = tool_run(["git", "-C", str(wt), *args], env=quiet, decode=bytes, data=input)
+        # The background check takes a failed read for no suite, and then the checkout's own line
+        # would stand in. Git can exit 0 for a missing object or a broken object store.
+        missing, replies = False, io.BytesIO(out if input and code == 0 else b"")
+        for head in replies:
+            missing |= head.endswith(b" missing\n")
+            if "--batch" in args and not missing:
+                replies.seek(int(head.split()[2]) + 1, os.SEEK_CUR)     # a file's own text is no reply
+        if code != 0 or err or missing:
+            raise (Stopped if stopped(code, err) else config.Error)(
+                shown(f"cannot read {oid} in {wt}: {diagnostic(err.strip(), env) or 'missing objects'}"))
+        return subprocess.CompletedProcess(args, 0, out, b"")
+
+    return verification_history.tree_suite(read, git(wt, "rev-parse", "--verify", f"{oid}^{{tree}}", env=env))
 
 
 def _suite_at(wt, ref, env, *, checkout=False):

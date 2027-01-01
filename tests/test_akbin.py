@@ -139,10 +139,18 @@ class Runner(unittest.TestCase):
         built = self.home.log("built")
         bwrap = f'#!/bin/sh\necho box >>"{built}"\nexec {shutil.which("bwrap")} "$@"\n'
         case = self.home.path / "case.py"
-        case.write_text(f"""import sys
+        case.write_text(f"""import os, sys
 sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
-from fixtures.akbin import BOXED, rerun_boxed
+from fixtures.akbin import BOXED, Home, rerun_boxed
 rerun_boxed()
+if BOXED:
+    with Home() as home:
+        home.program = home.fake("ak", "#!/bin/sh\\nreadlink /proc/self/ns/net /proc/self/ns/pid\\n")
+        tick = home.tick()
+        assert tick.code == 0, tick.err
+        net, pid = tick.out.splitlines()
+        assert net == os.readlink("/proc/self/ns/net")
+        assert pid != os.readlink("/proc/self/ns/pid")
 print("boxed" if BOXED else "unboxed")
 sys.exit(int(sys.argv[1]))
 """)

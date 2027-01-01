@@ -22,7 +22,7 @@ class APressThatChangesNothingBlinksNothing(Screens):
         with patch.object(menu, "blink") as blinked, no_frame_passes():
             screens = run(lambda: menu.settings_page.show(self.cfg), b"", b" ", b" ", ESC, ESC)[1]
             self.assertEqual(blinked.call_args_list, [])
-            row = at(screens[0], "tasks of 250")[1]
+            row = at(screens[0], "tasks of 201 to 250")[1]
             run(lambda: menu.settings_page.show(self.cfg), b"", b" ", b"\x1b[A", b" ", ESC, ESC)
         self.assertEqual(blinked.call_count, 1)
         (cells,), _ = blinked.call_args

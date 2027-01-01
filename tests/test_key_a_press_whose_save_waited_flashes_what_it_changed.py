@@ -1,5 +1,5 @@
 """A press whose save waited flashes what it changed, as one saved at once does: Space on the
-second model's worker mark on `c`, and on Settings' `tasks of 250 lines`,
+second model's worker mark on `c`, and on Settings' `tasks of 201 to 250 lines`,
 each with the config lock (the directory config.toml is in) held, `saving config` standing in the
 page's key line's place; the lock let go, the mark or the row pressed is on the accent, on `c`
 every other row as before the press, and past motion.FADE the page as opened afresh shows the new
@@ -109,13 +109,13 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
                 plain(rows[keys])))
 
     def test_a_choice_whose_save_waited_flashes_its_row(self):
-        chosen = row_of(self.opened("settings"), "› ● tasks of 300") - 1
+        chosen = row_of(self.opened("settings"), "› ● tasks of 251 to 300") - 1
         self.term.keys("Up")
-        self.shows(lambda rows: plain(rows[chosen]).startswith("› ○ tasks of 250"))
+        self.shows(lambda rows: plain(rows[chosen]).startswith("› ○ tasks of 201 to 250"))
         with self.saving("Space"):
             pass
         self.shows(lambda rows: all(self.accent in look for _, look in rows[chosen][:100]))
-        self.assertIn("› ● tasks of 250", plain(self.past(chosen)[chosen]))
+        self.assertIn("› ● tasks of 201 to 250", plain(self.past(chosen)[chosen]))
         self.assertEqual(akconfig.read(self.home)["executor_lines"], 250)
 
     def test_a_wait_resized_away_and_back_flashes_nothing(self):

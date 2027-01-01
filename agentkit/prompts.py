@@ -651,13 +651,6 @@ def before_at_base(lp, row):
     return code == 0 and before in content
 
 
-def reviewed_before(lp, before, head):
-    """The commit the last review of this run judged (`before`), when `head` is a later one:
-    the delta from it is what a later round reviews.  None in round 1, in a scratch run, and
-    for a review of that same commit again."""
-    return before if before and not lp.scratch and before != head else None
-
-
 def earlier_findings(state):
     """The blocking findings the last review handed in, as weighed then: the copy this review
     took when it started (`review_pending`), which no dying attempt overwrites, else the records."""
@@ -668,17 +661,53 @@ def earlier_findings(state):
             if isinstance(row, dict) and row.get("kind") == "finding"]
 
 
-def inherited_section(lp):
-    """What a review of the whole change is told that earlier attempts at it were sent back for: each
-    finding their last reviews blocked on, as saved.  ak tries none again, as the branch may have mended it
-    or the task dropped it: it blocks once handed in.  Of 31 that relaunched tasks inherited 9 still
-    failed in what merged (Dec 2026)."""
-    left = [f"- {row['path']}:{row['line']} - {row['what']} - {row['why']}\n  proof: {row['evidence'].get('run', 'none')}"
-            for state in transitions.runs_on(pr=lp.state.get("review_pr"), change=transitions.change_of(lp.state),
-                                             exclude=lp.run_dir) for row in earlier_findings(state)]
-    return ("\n\n## What earlier attempts at this change were sent back for\n" + "\n".join(left)
-            + "\nTry each here, as it may be mended by now or dropped by the task. Hand in what still "
-              "holds, where it stands now." if left else "")
+def inherited_findings(lp):
+    """What the last reviews of the other attempts at this change proved and blocked on, as the newest of
+    them has it where two say the same with the same proof, failing alike, each marked by this run's own
+    task (`cite`): none from an attempt that passed, and none for a scratch run.  Read once and kept with
+    the run, as its task is: whoever goes on with its first turns gets the same."""
+    kept = [] if lp.scratch else lp.state.get("inherited")
+    if kept is not None:
+        return kept
+    found = {}
+    others = transitions.runs_on(pr=lp.state.get("review_pr") or lp.state.get("pr"),
+                                 change=transitions.change_of(lp.state),
+                                 exclude=lp.run_dir)
+    for state in sorted((each for each in others if each.get("verdict") != "PASS"),
+                        key=lambda state: state.get("started_at") or 0):
+        rows = {}
+        for row in earlier_findings(state):
+            proof = row["evidence"]
+            if "run" in proof:
+                rows.setdefault((row["path"], row["what"], row["why"], proof["run"], proof["returncode"]),
+                                []).append(row)
+        found.update(rows)
+    # what is asked again and how it failed: how that attempt weighed it, and what it read then, stays there
+    asked = "kind", "path", "line", "what", "why", "requirement"
+    lp.state["inherited"] = cite(lp, [
+        {**{key: row[key] for key in asked if key in row},
+         "evidence": {key: row["evidence"][key] for key in ("run", "returncode")}}
+        for rows in found.values() for row in rows])
+    lp.save()
+    return lp.state["inherited"]
+
+
+def inherited_section(rows, tried=(), handed=()):
+    """The builder gets the saved proofs. The reviewer gets each replay at its answer site.
+    Of 31 that relaunched tasks inherited 9 still failed in what merged (Dec 2026)."""
+    if not rows:
+        return ""
+    # Only failures as proven get an answer number, shared with the hand-in channel.
+    sites = {id(target["finding"]["evidence"]): site for site, target in hand_in.numbered(handed)}
+    lines = ["\n\n## What earlier attempts at this change were sent back for"]
+    for row, now, failing in tried or ((row, None, False) for row in rows):
+        site = sites.get(id(now), f"{row['path']}:{row['line']}")
+        result = " - " + replay_word(row, now, failing).removesuffix("; kept as a note") if now else ""
+        lines.append(f"- {site} - {row['what']} - {row['why']}\n  proof: {row['evidence']['run']}{result}")
+    lines.append("Each that still fails is left to you below: uphold it unless this task dropped it "
+                 "or it is no defect. Of the others hand in what still holds, where it stands now."
+                 if tried else "Mend each that still holds, unless this task drops it.")
+    return "\n".join(lines)
 
 
 def dispute_rows(lp):
@@ -776,9 +805,9 @@ def replay_section(replayed, since):
     return (f"## Earlier findings, re-proven by ak on this commit\n"
             + ("\n".join(lines) if lines else "(none)")
             + "\nA proof still failing as proven blocks. A passing proof is a note. "
-            + (f"A new finding blocks only inside the fix delta since {since[:12]}, or with a "
-               "proof that passes on that commit or on base: the change broke it. Any other is "
-               "a follow-up." if since else
+            + (f"A new finding blocks only on the line of an earlier blocking finding, inside the "
+               f"fix delta since {since[:12]}, or with a proof that passes on that commit or on "
+               "base: the change broke it. Any other is a follow-up." if since else
                "A new finding blocks wherever it is in the change."))
 
 
@@ -940,10 +969,11 @@ def dispute_section(disputes, handed):
     """Every proof names the same answer site as its finding, wherever the fix moved it."""
     lines = ["## Earlier findings left to you"]
     for site, target in hand_in.numbered(handed):
-        lines.append(f"- {site} - {target['what']} - disputed by the fixer")
-        for row in disputes.disputes:
-            if row["finding"] == target["finding"]:
-                row["answer_site"] = site
+        answered = [row for row in disputes.disputes if row["finding"] == target["finding"]]
+        lines.append(f"- {site} - {target['what']} - " + ("disputed by the fixer" if answered else
+                     "an earlier attempt at this change was sent back for it, and its proof still fails"))
+        for row in answered:
+            row["answer_site"] = site
     return "\n".join([*lines, command_help.ANSWER_DISPUTES, "", disputes.text()])
 
 

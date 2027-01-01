@@ -6,8 +6,8 @@ resumes, refusals, a killed turn and the owner opening the seat; it comes down o
 answers, or once no run it refused is going, and a later run it refuses before it answers raises
 it at once.  One refusal whose next turn is answered raises none.  Black-box against `AK_BIN`
 (tests/fixtures/akbin.py), on fakeadapter.py's harness, whose `auth` says yes while its turns say
-its logout words, from a seat of akseat.py paging tests/fixtures/sink.py, each tick in the box
-`home.tick()` builds.
+its logout words, from a seat of akseat.py paging tests/fixtures/sink.py.  All ticks share one
+network namespace so the file waits for the host's network lock only once.
 """
 
 import json
@@ -18,7 +18,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import BOXED, REAL_TMUX, Home, rerun_boxed
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 from fixtures.gitrig import Rig
@@ -32,7 +32,7 @@ KILLED = {"sh": "kill -TERM $PPID"}
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-@unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
+@unittest.skipUnless(BOXED, "no bwrap able to box the test here")
 class Refusals(unittest.TestCase):
     steps = ()
 
@@ -217,4 +217,5 @@ class EndsRefused(Refusals):
 
 
 if __name__ == "__main__":
+    rerun_boxed()
     unittest.main()

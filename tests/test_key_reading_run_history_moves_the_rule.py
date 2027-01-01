@@ -162,7 +162,7 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
     def test_settings_opens_while_nothing_can_read_the_history(self):
         term = self.config(self.home(held=True)[0])
         term.open("Settings")
-        self.assertIn("● tasks of 300 lines", term.wait("␣ choose"))
+        self.assertIn("● tasks of 251 to 300 lines", term.wait("␣ choose"))
 
 
 if __name__ == "__main__":

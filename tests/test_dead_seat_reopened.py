@@ -129,7 +129,7 @@ class V5s(Sandbox):
         self.assertEqual(jobs.read_job(job_dir)["handback_pending"], "its line")
         found = watch.session_state(SEAT, session=self.exited(), cfg=self.cfg, number=1)
         self.assertEqual((found["word"], found["reason"]),
-                         ("needs you", "session closed: press 1 to reopen"))
+                         ("needs you", "session closed: press 1 to reopen · 2 hand-backs waiting"))
 
     # (c) a seat that died mid-run is reopened by the tick once, with the marker
 
