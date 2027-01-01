@@ -6200,7 +6200,7 @@ def checkout_artifacts(cwd, artifacts):
 def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=None,
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
-                  took=None, absent=None, known=(), blamed=False, chosen=False,
+                  took=None, absent=None, known=None, blamed=False, chosen=False,
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
                   stop_after=None, seen=None, missing=None, failed=None, git_env=None,
@@ -6262,7 +6262,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     ({file: seconds}, piece count) from this pass alone, before that cap, and `took` its last
     go's seconds, charged to the ceiling as they are: its waits for a turn aside, and the
     local CPU seconds of every go in the list (`_local_cpu`), 0 where none is.  `absent` is
-    `run_suite`'s, for one command, and `known` its for every one.
+    `run_suite`'s, for one command, and `known`, a dict, its by command.
     With `chosen`, a round's (`roundloop.chosen_tests`), `only` lists the tests it chose
     from the time record (`round_tests.chosen`), which holds while the round goes: the check keeps
     no times, as a resumed round chooses from it again, and the re-run of a `shard` is handed them
@@ -6354,6 +6354,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
         for index, cmd in enumerate(cmds):
             # its own stops alone: a hang can end in tests that failed alone, and the list go on
             del reason[:], running[:]
+            own_known = (known or {}).get(cmd, ())
             first_span = None   # the gate log's byte span of a first run that failed, while its
                                 # re-run decides: the flaky diff reads whole runs
             named = []          # the tests this command's run named failed
@@ -6441,7 +6442,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing, failures=failures,
                         replayed=[] if night else replayed, used=ended,
-                        known=known, blamed=blamed, clean_timings=sample_clean,
+                        known=own_known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
                         helper_free=helper_free, clean_start=clean_start, split_attempts=split_attempts,
                         **({"git_env": git_env} if git_env is not None else {}))
@@ -6499,7 +6500,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         if flaky is not None:
                             flaky.extend(fresh)
                         if not split(cmd):
-                            history.test_reds(checked, {}, fresh, known)
+                            history.test_reds(checked, {}, fresh, own_known)
                         del flakes[:]
                     handed, whole, alone = (
                         whole, None, PASSED_WITH_UNRUN if chosen_go else PASSED_ALONE)
@@ -6620,7 +6621,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             if flaky is not None:
                 flaky.extend(fresh)
             if not split(cmd):
-                history.test_reds(checked, {} if blamed else reds, fresh, known)
+                history.test_reds(checked, {} if blamed else reds, fresh, own_known)
             if killed:
                 spent, kept = cmd, out
                 break

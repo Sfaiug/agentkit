@@ -195,7 +195,7 @@ class DeliveryCleanSample(unittest.TestCase):
                              ([SUITE], {"checked": (self.run_dir, None, "tip", SHA)}),
                              ([SUITE], {"blamed": False}), ([SUITE], {"chosen": True, "only": ["a"]}),
                              ([SUITE], {"shard": "1/2"}), ([SUITE], {"only": ["a"]}),
-                             ([SUITE], {"known": ("a",)})):
+                             ([SUITE], {"known": {SUITE: ("a",)}})):
                 self.assert_no_sample(cmds, expect_ok=None, **kw)
             with (patch.object(gate, "places", return_value=0),
                   patch.object(gate, "derived_heavy_limit", return_value=1)):
