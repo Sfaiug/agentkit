@@ -90,7 +90,7 @@ class HarnessAutoUpdate(unittest.TestCase):
             patch.object(update, "working_sessions", return_value=["atoll"]))
         # the detached child, run here and now instead
         self.start = self.stack.enter_context(
-            patch.object(update, "start", side_effect=update.background))
+            patch.object(update, "start", side_effect=lambda name, **_kw: update.background(name)))
         self.stack.enter_context(patch.object(watch, "after_merge_fallback", return_value=None))
         self.stack.enter_context(patch.object(orch, "user_manager", return_value=False))
 

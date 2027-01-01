@@ -98,10 +98,11 @@ class DecisionLine(Sandbox):
         for own, step in ((True, "split or redesign the task"), (False, "read the result")):
             self.assertEqual(handback.next_move({**review, "own_pr": own}, "")[0], step)
             self.assertEqual("reviews are spent" in stop.stop_line("late", {**review, "own_pr": own, "stop_kept": True}), own)
-        # a resume is named only while there is a checkout to go on in
-        for place in (directory, directory / "gone"):
-            named = "ak run resume late" in status._recovery_line({**state, "worktree": str(place)}, "late")
-            self.assertEqual(named, place.is_dir())
+        # a resume is named only while there is a checkout to go on in, a FAIL's by its `continue_line` alone
+        for ended, place, named in (("error", directory, True), ("error", directory / "gone", False),
+                                    ("fail", directory, False)):
+            line = status._recovery_line({**state, "state": ended, "worktree": str(place)}, "late")
+            self.assertEqual("ak run resume late" in line, named, line)
 
     def test_each_ending_is_one_line_cut_at_a_sentence_with_its_next_step(self):
         for name, spent, extra, word, starts, ends, move in ENDINGS:

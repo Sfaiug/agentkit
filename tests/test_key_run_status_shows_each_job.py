@@ -8,14 +8,16 @@ other word a task's run gave.  A job whose launcher is no longer alive says so o
 and whose it is to go on.  Then each task that has a verdict says it, indented: a task that
 ended reads its run as it stands now, a blocked one with the error its run recorded.  Blocks go
 newest started first; one that finished more than seven days ago is history, shown only with
-`--history`; and run from a seat, only that seat's jobs show.  With `--pending` only the jobs whose
-result still waits for their seat show, however old, each with why where its receipt says so.
+`--history`; and run from a seat, only that seat's jobs show.  A job whose result waits for its seat
+says so in every view, and why where its receipt does; with `--pending` only those jobs show,
+however old, and `--json` prints them too, each as it prints that job by its id.
 
 Black-box: runs and receipts are records written by hand where ak keeps them, and the program
 `AK_BIN` names runs from outside through tests/fixtures/akbin.py; this test fails against
 `/bin/false`.
 """
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -167,6 +169,27 @@ class RunStatusShowsEachJob(unittest.TestCase):
                          [("job 20261107-093000-ship-closed: 1 merged",
                            "  hand-back waiting: session closed by the owner"),
                           ("job 20261030-090000-ship-old: 1 merged", "  hand-back waiting")])
+
+        def printed(*args):
+            return json.loads(self.home.ak("run", "status", *args, "--json").out)
+        self.assertEqual(printed("--pending"), [printed("20261107-093000-ship-closed"),
+                                                printed("20261030-090000-ship-old")])
+
+    def test_a_job_whose_result_waits_says_why_in_every_view(self):
+        now = time.time()
+        busy, closed = "20261107-093000-ship-busy", "20261107-090000-ship-closed"
+        ended(self.home, busy, now - 5400, now - 4800, handback_pending="done")  # its seat is in a turn
+        ended(self.home, closed, now - 7200, now - 6000, handback_pending="done",
+              handback_wait_reason="session closed by the owner")
+        said = {busy: "  hand-back waiting", closed: "  hand-back waiting: session closed by the owner"}
+        for view in ((), ("--plain",), ("--why",), ("--history",), (busy,), (busy, "--pending"),
+                     (closed,), (closed, "--why")):
+            with self.subTest(view=view):
+                shown = self.status(*view)
+                jobs = [job for job in said if job in view] or list(said)
+                self.assertEqual(len(shown), len(jobs))
+                for job, block in zip(jobs, shown):
+                    self.assertIn(said[job], block)
 
     def test_run_from_a_seat_only_that_seats_jobs_show(self):
         now = time.time()

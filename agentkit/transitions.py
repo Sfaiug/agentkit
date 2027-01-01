@@ -438,10 +438,21 @@ def budget_failed_reviews(repo, budget, exclude=None):
         if state.get("merged"):
             merged.update(keys)
 
+    def can_defer(named):
+        if not named or named.get("state") not in run_record.ENDED:
+            return False
+        if named.get("state") != "fail" or not named.get("review_pr"):
+            return True
+        checkout = named.get("repo")
+        try:
+            return bool(checkout) and not same_repo(checkout, repo)
+        except (TypeError, ValueError, RuntimeError):
+            # The full record may show a merge, which needs no valid checkout.
+            return False
+
     others = []
     for run_dir, named in run_record.named_runs(exclude):
-        if named and named.get("state") in run_record.ENDED and not (
-                named.get("state") == "fail" and named.get("review_pr")):
+        if can_defer(named):
             others.append((run_dir, named))
             continue
         if not (state := run_record.read_state(Path(run_dir))):

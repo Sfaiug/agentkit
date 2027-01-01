@@ -905,10 +905,10 @@ class ObjectProof(Sandbox):
         digest = verification_service._digest
         run("checkout", "-q", fx["tip"])
         (repo / "AGENTS.md").write_text("---\nusers: none\nhealth: none\n---\n")
-        (repo / "test.sh").write_text("#!/bin/sh\necho ok\n")
+        (repo / "test.sh").write_text("#!/bin/sh\ntest -f AGENTS.md\n")
         run("add", "."); run("commit", "-qm", "sh")
         first = pair(run("rev-parse", "HEAD"))
-        (repo / "test.sh").write_text("#!/bin/bash\necho ok\n")
+        (repo / "test.sh").write_text("#!/bin/bash\ntest -f AGENTS.md\n")
         run("add", "test.sh"); run("commit", "-qm", "bash")
         second = pair(run("rev-parse", "HEAD"))
         rules = run("rev-parse", f"{first[0]}:AGENTS.md")

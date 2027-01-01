@@ -64,25 +64,9 @@ from .gitcall import (Stopped, TOOL_CAP, _RUN_CONTEXT, commit_identity,
 _PICKUP_START = None    # the version this queued launch was judged on
 _CHECKOUT_CHECKED_ENV = "AK_CHECKOUT_CHECKED"   # run_dir whose pre-slot checkout check already ran
 _RESUME_CHECKED_ENV = "AK_RESUME_CHECKED"   # run_dir whose launcher made `resume_run`'s check of its task
-_CHECKOUT_ENV = (*gitcall.WORKTREE_ENV, "GIT_CONFIG")
 
 
-@contextmanager
-def _run_env():
-    # Each run owns its process. Let Git discover each checkout from its cwd,
-    # including in worker threads and the copies used for proofs.
-    saved = {key: os.environ.pop(key) for key in _CHECKOUT_ENV if key in os.environ}
-    try:
-        yield
-    finally:
-        for key in _CHECKOUT_ENV:
-            if key in saved:
-                os.environ[key] = saved[key]
-            else:
-                os.environ.pop(key, None)
-
-
-def _run_repo_env(repo, *, exclude=_CHECKOUT_ENV):
+def _run_repo_env(repo, *, exclude=gitcall.CHECKOUT_ENV):
     return {key: value for key, value in config.repo_env(repo).items()
             if key not in exclude}
 
@@ -102,11 +86,10 @@ def _pr_repo(state):
 
 def _pr_env(fn):
     @functools.wraps(fn)
-    @_run_env()
     def wrapped(cfg, run_dir, url, opts, log):
         if hasattr(_RUN_CONTEXT, "pr_git"):
             return fn(cfg, run_dir, url, opts, log)
-        with gitcall.preserve_caller_controls() as caller:
+        with gitcall.run_env(), gitcall.preserve_caller_controls() as caller:
             _RUN_CONTEXT.pr_git = caller
             try:
                 _pr_git(_pr_repo(run_record.read_state(run_dir) or {}))
@@ -117,21 +100,25 @@ def _pr_env(fn):
     return wrapped
 
 
-def _load_repo_env(repo, log):
+def load_repo_env(repo, log=None, *, exclude=gitcall.CHECKOUT_ENV):
     # Workers and done-when commands inherit the project's test secrets via config.seatless_env().
-    if repo and (env := _run_repo_env(repo)):
+    env = _run_repo_env(repo, exclude=exclude) if repo else {}
+    env.pop(gitcall.PROJECT_ADDOPTS, None)
+    gitcall.set_addopts(os.environ, env)
+    if env:
         if hasattr(_RUN_CONTEXT, "pr_git"):
             _apply_pr_env(env)
         else:
             os.environ.update(env)
-        log(f"env: {config.ENV / f'{repo.name}.env'} -> {', '.join(sorted(env))}")
+        if log:
+            log(f"env: {config.ENV / f'{repo.name}.env'} -> {', '.join(sorted(env))}")
 
 
 def _run_env_if_pr(fn):
     @functools.wraps(fn)
     def wrapped(*args, **kwargs):
         opts = kwargs["opts"] if "opts" in kwargs else (args[1] if len(args) > 1 else None)
-        with _run_env() if isinstance(opts, dict) and opts.get("--review-pr") else nullcontext():
+        with gitcall.run_env() if isinstance(opts, dict) and opts.get("--review-pr") else nullcontext():
             return fn(*args, **kwargs)
     return wrapped
 
@@ -323,7 +310,7 @@ def require_checkout(state):
         raise Exhausted(msg if str(wt) in msg else f"{wt}: {msg}") from None
 
 
-@_run_env()
+@gitcall.run_env()
 @gitcall.preserve_caller_controls()
 def loop(cfg, run_dir, task_path, opts, log, prior=None):
     receipt = run_record.read_state(run_dir) or {}
@@ -537,7 +524,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     if not state.get("scratch"):
         exclude_junk(wt, log)
 
-    _load_repo_env(repo, log)
+    load_repo_env(repo, log)
 
     # Reject an explicit pair before even probing usage (some adapters make paid probes).
     workers, reviewers = config.role_groups(cfg, run_workers(cfg, state), state.get("reviewers"))
@@ -684,7 +671,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     lp = Loop(cfg, run_dir, state, opts, log, wt, body, cmds, "", handed=handed)
     target = state.get("target") or state.get("base")
     cmds = round_commands(cmds, wt, target, scratch=state.get("scratch"), landing=not state.get("no_merge"))
-    every, once = taskfile.group_commands(cmds)
+    lp.set_commands(cmds)
     body += linked_outcome(state, body) + repo_rules(wt, state.get("base_sha"))
     run_record.save_state(run_dir, state)
     # a scratch workspace never moves, so the task says it; a branch's base is each turn's to say
@@ -694,12 +681,11 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     context = (f"{where}{body}\n\n"
                f"{shell_foreground_note()}\n\n"
                f"Done-when commands, all must exit 0 (run them in {wt}):\n"
-               + "\n".join(f"  $ {c}" for c in every))
-    if once:
+               + "\n".join(f"  $ {c}" for c in lp.every))
+    if lp.once:
         context += ("\nThe loop runs these once your work is done; do not run them yourself:\n"
-                    + "\n".join(f"  $ {c}" for c in once))
-    lp.body, lp.cmds, lp.context = body, cmds, context
-    lp.every, lp.once = every, once
+                    + "\n".join(f"  $ {c}" for c in lp.once))
+    lp.body, lp.context = body, context
     try:
         if prior is None and fetched:
             check_fix_on_tip(lp)
@@ -2251,6 +2237,7 @@ def finish(state, run_dir, log, cfg=None):
     return 1 if state.get("merge_failed") else 0
 
 
+@gitcall.run_env(checkout=())
 @gitcall.preserve_caller_controls()
 def cmd_merge(argv):
     """Finish a saved PASS: retry its delivery PR, or the delivery that never reached one.
@@ -2332,7 +2319,7 @@ def cmd_merge(argv):
                 raise Exhausted("saved delivery SHA has no matching done-when and review; "
                                 "resume the run to obtain review")
             if state.get("repo"):
-                os.environ.update(_run_repo_env(Path(state["repo"]), exclude=gitcall.REDIRECTS))
+                load_repo_env(Path(state["repo"]), exclude=gitcall.REDIRECTS)
             if info is None:
                 log(f"no delivery PR: {stopped_on}; delivering again from integration")
                 merge(lp)
@@ -2783,7 +2770,7 @@ def resume_run(argv, seen=None):
                 run_record.save_state(run_dir, state)
             holds, launch = grant(state), guarded    # the queued receipt it wrote
         seen["granted"] = None      # its slot taken up, how it ends is drive's to write and say
-        with _run_env() if state.get("review_pr") else nullcontext():
+        with gitcall.run_env() if state.get("review_pr") else nullcontext():
             return launch(cfg, run_dir, opts, log, prior=state if wt and not job else None, job=job)
     active = not child and state.get("state") in run_record.ACTIVE
     # A receipt naming this pid is judged by this birth, read again where the first reading missed: unread, it is
@@ -2997,12 +2984,12 @@ def resume_run(argv, seen=None):
         if n_rounds is not None:
             opts["--rounds"] = str(n_rounds)
     if background:
-        with _run_env() if state.get("review_pr") else nullcontext():
+        with gitcall.run_env() if state.get("review_pr") else nullcontext():
             return spawn_bg(run_dir, ["resume", *requested], expected=expected, checked=unstarted)
     if (not child and not state.get("no_merge") and not state.get("scratch")
             and foreground_cli(run_dir)):
         offset = gate.log_end(run_dir)
-        with _run_env() if state.get("review_pr") else nullcontext():
+        with gitcall.run_env() if state.get("review_pr") else nullcontext():
             spawn_bg(run_dir, ["resume", *requested], expected=expected)
         return follow_run(run_dir, cfg, offset)
     with ExitStack() as held:
@@ -3081,7 +3068,7 @@ def resume_run(argv, seen=None):
         raise
 
     if state.get("review_pr"):
-        with _run_env():
+        with gitcall.run_env():
             return launch(cfg, run_dir, opts, log,
                           job=lambda: review_pr(cfg, run_dir, state["review_pr"], opts, log))
     return launch(cfg, run_dir, opts, log, prior=None if unstarted else state)
@@ -3896,7 +3883,7 @@ def review_pr_round(cfg, run_dir, url, opts, log):
     log(f"worktree {wt} on {branch}: PR #{number} by {info['author']} at {head[:12]}, "
         f"base origin/{base} ({base_sha[:12]})")
     exclude_junk(wt, log)
-    _load_repo_env(repo, log)
+    load_repo_env(repo, log)
 
     # preflight refuses these before the run waits for a slot; here again on the head checked
     # out, which may have moved since, as on a resume or a restart — checks-only runs too,
@@ -4268,7 +4255,7 @@ def already_under_way(task_path, repo, title, cmds, exclude=None):
     return matches
 
 
-@_run_env()
+@gitcall.run_env()
 def review_pr_main(cfg, opts, flags, argv, resumed):
     url = opts["--review-pr"]
     _, name, number = PR_PARTS.match(url).groups()

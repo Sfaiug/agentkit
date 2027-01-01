@@ -734,6 +734,8 @@ def _waits_for_tick():
     remains before `back.WAIT`: deferring another forward move lets a healthy tick finish
     on the folder it began in and confirm the install. Missing evidence never holds a move.
     """
+    if config.server_alias() or (config.STATE / PENDING).exists():
+        return False
     from . import watch
     try:
         info = versions.keep_link().lstat()
@@ -748,7 +750,7 @@ def _waits_for_tick():
     return pid > 0 and 0 <= held < watch.TICK_HUNG
 
 
-def update_agentkit(progress=None, pull=True, *, locked=False):
+def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
     """Move ~/agentkit forward and reinstall from it; the exit code.
 
     Forward on main only, the new version swapped in whole (`versions.switch`): a clone with
@@ -761,6 +763,8 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
     rule moves through the network wait.  The move goes to `live_target`, and with none
     nothing moves or reinstalls.  `pull=False` only reinstalls what is checked out; a commit
     moves to exactly it, already fetched, or nothing moves where it was put back or is held.
+    With `client_of`, move only while that alias is still recorded, and pass `--client ALIAS`
+    to install.sh both here and on the way back.  Otherwise install.sh decides the role.
     Once install.sh passed, a move not final yet is put back (`back.put_back`) where the new
     version's `ak doctor` fails and the kept one's passes on this home: it is the new program
     that reads the home wrongly, and its next tick would act on that reading.  A fault both
@@ -782,22 +786,26 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
             # test one commit from start to end; the next tick after it moves this one (go_live)
             say("update: agentkit: moves once the harness upgrade running now ends")
             return 0
+        alias = config.server_alias()
+        if client_of and client_of != alias:
+            say("update: agentkit: recorded home changed or disappeared")
+            return 0
         pending = config.STATE / PENDING
-        if config.server_alias() and pending.exists() and not versions.kept():
+        if alias and pending.exists() and not versions.kept():
             # before a move on from it, whose tidy would remove the version to put back
             versions.relink(directory)
-        if pull and config.server_alias() and versions.kept() and versions.keeper():
+        if pull and alias and versions.kept() and versions.keeper():
             # A standby waits for a successful pass of the version it copied.
             say("update: agentkit: moves once a pass of the version live now completes")
             if not pending.exists():
                 return 0
             pull = False
-        if pull and not config.server_alias() and not pending.exists() and _waits_for_tick():
-            # Late in the rollback window, let the running tick finish on this folder so
-            # sustained merges do not starve finalization until `back.WAIT`.
-            say("update: agentkit: moves once the tick running now completes")
+        wait = "update: agentkit: moves once the tick running now completes"
+        if pull and _waits_for_tick():
+            say(wait)
             return 0
-        install = [str(directory / "install.sh")]
+        role = ("--client", client_of) if client_of else ()
+        install = [str(directory / "install.sh"), *role]
         swap = ["swap"]     # to a commit known later, by `versions.switch`: no command of its own
         steps = ([["git", "-C", str(directory), "fetch", "--quiet", "origin", "main"], swap]
                  if pull is True else [swap] if pull else []) + [install]
@@ -825,8 +833,12 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
                         if hold else
                         "update: agentkit: no new version to move to")
                     return 0
+                why = versions.switch(directory, target)
+                if why is None:
+                    say(wait)
+                    return 0
                 say(f"update: {directory} goes to {target[:12]}")
-                if why := versions.switch(directory, target):
+                if why:
                     say(f"update: {why}")
                     return 1
                 if hold:    # this move holds the fix, so from here on nothing is held
@@ -854,7 +866,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
             for argv in ([ak, "--help"], [ak, "--dry-run"]):
                 code = versions.run(argv, **PINS)[0]
                 if code:
-                    back.put_back(f": its {shlex.join(argv)} exited {code}")
+                    back.put_back(f": its {shlex.join(argv)} exited {code}", role=role)
                     return 1
             if not versions.keeper():
                 # final, the link gone first: the next move keeps a link it finds as its way back
@@ -871,12 +883,13 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
         return 0
 
 
-def follow(alias, progress=None):
+def follow(alias, progress=None, *, client=False):
     """Move ~/agentkit, on a client of `alias`, to the commit ~/agentkit is at on that home, as
     every move of ak goes (`update_agentkit`), once the home's move there is final
     (`versions.final`), its install.sh run again while it is owed: (exit code, "") once ~/agentkit
     is that commit, its install.sh passed, else (exit code, why not).  Clients, including
-    standbys, follow the home's final moves even while its live checks are running."""
+    standbys, follow the home's final moves even while its live checks are running.
+    With `client=True` the Mac bridge installs and rolls back only as a client of `alias`."""
     # The home's own paths, which its shell resolves under its HOME: a Mac's under /Users follows
     # a Linux home's under /home.  The home is no client, so its keep link is where
     # `versions.keep_link` names it there.  A move links before it swaps, and a put-back swaps
@@ -917,11 +930,27 @@ def follow(alias, progress=None):
             _git("fetch", "--quiet", "origin", "main", timeout=FETCH_CAP)
     elif not owed.exists():
         return 0, ""
-    code = update_agentkit(progress, pull=commit)
+    code = update_agentkit(progress, pull=commit, client_of=alias if client else None)
     if _git("rev-parse", "HEAD")[1] == commit and not owed.exists():
         return code, ""
     return code, (f"{commit[:12]} is marked failed here" if commit in _failed()
                   else f"{commit[:12]} could not be had")
+
+
+def follow_recorded():
+    """The Mac bridge's detached update.  Its output goes to macbridge.log."""
+    alias = config.server_alias()
+    if not alias:
+        say("update: agentkit: no home recorded")
+    elif agentkit_dir().resolve() != config.REPO:
+        say(f"update: agentkit: bridge started outside {agentkit_dir()}")
+    elif why := left_as_is():
+        say(f"update: agentkit: left {agentkit_dir()} as it is: {why}")
+    else:
+        code, why = follow(alias, client=True)
+        say(f"update: agentkit: {alias}: {why or 'up to date'}")
+        return code
+    return 0
 
 
 def self_unavailable():
@@ -2005,11 +2034,11 @@ def background(name):
     return code
 
 
-def start(name):
-    """`background(name)`, detached: it outlives the tick that starts it, gates and all."""
+def start(name, *, log=subprocess.DEVNULL):
+    """Detach `background(name)` or `--follow` so it survives a restart of its caller."""
     subprocess.Popen([sys.executable, "-m", "agentkit.update", name], cwd=config.REPO,
                      env=owner.unmarked(config.child_env()), stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                     stdout=log, stderr=log, start_new_session=True)
 
 
 def _spent_path(name):
@@ -2519,7 +2548,10 @@ def upgrade(plan, before):
 
 
 if __name__ == "__main__":
-    agentkit = sys.argv[1:] == ["--agentkit"]
+    name = sys.argv[1]
+    agentkit = name in ("--agentkit", "--follow")
     # `start` and the menu's `update_first` start it unmarked: the mark is its own
     owner.mark("agentkit update" if agentkit else "harness update")
-    sys.exit(startup() if agentkit else background(sys.argv[1]))
+    if name == "--follow":
+        sys.exit(follow_recorded())
+    sys.exit(startup() if agentkit else background(name))

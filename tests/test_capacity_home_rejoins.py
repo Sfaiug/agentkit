@@ -209,9 +209,13 @@ class HomeRejoins(unittest.TestCase):
                     self.assertEqual(self.split(), 2 * (places + VMS))
                 # The rival ran on: no piece ran here, and nothing beside its turns was held.
                 self.assertEqual((self.here(), len(gate._heavy_held())), ([], 16))
-        # Four would fit at rest; beside a rival of dearer pieces the first look saw two.
-        with self.host(eight, rival=4, cpus=2) as rival, self.turn():
-            self.assertEqual((len(rival.slots), self.split()), (2, 2 * (2 + VMS)))
+        # Two places seen beside a dearer rival, four at rest. Two pairs already count on the helper.
+        with self.host(eight, rival=4, cpus=2) as rival:
+            self.assertEqual(len(rival.slots), 2)
+            for seconds, places in ((None, 2), (60, 2), (5999.9, 2), (6000, 3), (9000, 4)):
+                self.cost(SUITE, 2, green_seconds=seconds, green_cpus=1)
+                with self.subTest(seconds=seconds), self.turn():
+                    self.assertEqual((self.split(), self.here()), (2 * (places + VMS), []))
 
     def test_a_home_free_at_once_or_taking_no_tests_counts_as_before(self):
         with self.host({"cpus": 7, **ROOMY}), self.turn(), \
@@ -225,9 +229,10 @@ class HomeRejoins(unittest.TestCase):
                                                           'work = ["turns"]\n')
             return executor(**kw)
 
-        with self.host({"cpus": 7, **ROOMY}, rival=1), \
+        with self.host({"cpus": 7, **ROOMY}, rival=7), \
                 patch.object(gate, "ThreadPoolExecutor", side_effect=role_goes), \
                 patch.object(gate, "_Pieces", wraps=gate._Pieces) as dealt:
+            self.cost(SUITE, 1, green_seconds=7200, green_cpus=1)
             for looked in (True, False):    # the role goes after a first look here, then before it
                 with self.subTest(looked=looked), self.turn():
                     self.assertEqual(bool(gate._GATE_HELD.seen), looked)

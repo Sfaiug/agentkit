@@ -4,7 +4,7 @@ A temporary HOME holds config.toml and the secrets.  The matrix is driven in-pro
 `terminal.read_key` fed its keys and a keyboard that is always taken (tests/test_config_matrix.py
 drives it on a real pty), and the meters are an empty reading.  What is pinned is the round
 trip: a mark writes the seat `fix-api`'s record and never `[defaults]`, effort steps within its
-model's own words, `Models` ticks a whole block in off a list, and Version asks no harness
+model's own words, a harness's list ticks a whole block in, and Version asks no harness
 anything.
 """
 
@@ -68,7 +68,7 @@ class Editor(unittest.TestCase):
         self.stack.enter_context(patch.object(update, "agentkit_version",
                                               return_value="2816 · 2026-09-29"))
         # ... and waited for, so every draw has it
-        self.stack.enter_context(patch.object(menu.Fetch, "is_alive", return_value=False))
+        self.stack.enter_context(patch.object(menu.Fetch, "is_alive", menu.Fetch.join))
         self.path = self.home / "config.toml"
         self.path.write_text((REPO / "config.default.toml").read_text())
         config.ensure_dirs()
@@ -128,12 +128,12 @@ class Editor(unittest.TestCase):
                     self.assertEqual(effort, want)
 
     def test_add_model_writes_complete_entry(self):
-        # Models, then codex, and its one model, over astra, which it does not list, at astra's
+        # Codex's name, and its one model, over astra, which it does not list, at astra's
         # effort as near as it goes: nothing typed
         levels = [{"id": "gpt-x", "label": "GPT-X", "efforts": ["low", "high"]}]
         with patch.object(config, "catalog", return_value=levels), \
                 patch.object(menu, "read") as read:
-            self.drive(*["down"] * 12, "enter", "down", "enter", "up", "space", "esc", "esc")
+            self.drive("down", "down", "enter", "up", "space", "esc")
         self.assertEqual(read.call_count, 0)
         models = tomllib.loads(self.path.read_text())["models"]
         self.assertEqual(models["gpt-x"], {"harness": "codex", "model": "gpt-x",

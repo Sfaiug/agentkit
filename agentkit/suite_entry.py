@@ -8,14 +8,80 @@ import ast
 import configparser
 import json
 import re
+import shlex
 import tomllib
+from urllib.parse import quote
+
+# Node reports even an empty file as a passing test (sometimes with a relative name).
+# Only carry a leaf pass up through completed, unskipped parents to the final plan.
+_NODE_REPORTER = """\
+import {resolve} from 'node:path';
+import {tap} from 'node:test/reporters';
+
+export default async function* (source) {
+    const root = {count: 0};
+    const stack = [root];
+    function accept({type, data: d}) {
+        if (typeof type !== 'string' || !type.startsWith('test:') || !d || typeof d !== 'object') return false;
+        const validTodo = d.todo === true || typeof d.todo === 'string';
+        if (type === 'test:complete') return validTodo || d.details?.passed !== false;
+        if (type === 'test:summary') return d.success === true;
+        const current = stack.at(-1);
+        if (type === 'test:start') {
+            if (current.planned || d.nesting !== stack.length - 1) return false;
+            stack.push({name: d.name, file: d.file, count: 0});
+        } else if (type === 'test:plan') {
+            if (current.planned || d.nesting !== stack.length - 1 || d.count !== current.count) return false;
+            current.planned = true;
+        } else if (type === 'test:pass' || type === 'test:fail') {
+            stack.pop();
+            const parent = stack.at(-1);
+            if (!parent || d.nesting !== stack.length - 1 ||
+                d.name !== current.name || d.file !== current.file || (current.count && !current.planned) ||
+                !Number.isFinite(d.details?.duration_ms) || d.details.duration_ms < 0) return false;
+            // File results use the file index. Only the plan counts all results, including failed TODOs.
+            parent.count++;
+            if (d.todo !== undefined) return validTodo;
+            if (type === 'test:fail' || d.details.error) return false;
+            if (d.skip === undefined) {
+                parent.passed ||= current.passed || (!current.planned && d.file && d.name &&
+                    resolve(d.name) !== resolve(d.file) && [undefined, 'test'].includes(d.details.type));
+            }
+        }
+        return true;
+    }
+
+    let valid = true;
+    async function* evidence() {
+        for await (const event of source) {
+            valid &&= accept(event);
+            yield event;
+        }
+    }
+    let success = false;
+    try {
+        yield* tap(evidence());
+        success = valid && stack.length === 1 && root.planned && root.passed;
+        if (valid && !root.passed) yield 'No passing test\\n';
+    } finally {
+        if (!success) process.exitCode ||= 1;
+    }
+}
+"""
+NODE_TEST = shlex.join(["npm", "test", "--", "--test-reporter=data:text/javascript," + quote(_NODE_REPORTER)])
 
 # Load the installed runner before exposing the checkout and PYTHONPATH to test imports.
 # A project can rewrite what pytest.main returns, so the plugin keeps what pytest itself saw:
 # reports count as in pytest's own Session, and pytest_sessionfinish gets the original status.
 # A project hook can exit before a hook of ours runs; the plugin manager's monitor still hears it.
 # The shell sees only a status's low byte, so 256, a raw os.system() failure, would read as 0.
-PYTEST = """python3 -B -E -P -c $'import os, sys
+# A host's PYTEST_ADDOPTS can silently deselect tests. Keep only the value ak marked as the
+# project's own (gitcall.addopts_digest): a marker left from another value vouches for nothing.
+CONFIGURED_PYTEST = """python3 -B -E -P -c $'import hashlib, os, sys
+
+options = os.environ.pop("PYTEST_ADDOPTS", "")
+if hashlib.sha256(os.fsencode(options)).hexdigest() == os.getenv("AK_PROJECT_PYTEST_ADDOPTS_SHA256"):
+    os.environ["PYTEST_ADDOPTS"] = options
 
 class Results:
     passed = failed = stopped = False
@@ -58,6 +124,11 @@ if isinstance(status, int):
     status = status & 255 or bool(status)
 sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
 
+# Without local settings pytest searches parent directories, where even a home
+# pytest.ini can deselect failing tests. Keep discovery inside the checkout.
+PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTEST
+          + " -c /dev/null --rootdir=. --confcutdir=.")
+
 UNITTEST = "python3 -B -E -P -c 'exec(" + json.dumps("""import os, sys, unittest
 
 class Results(unittest.TextTestResult):
@@ -85,22 +156,43 @@ _PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
                ("tox.ini", "pytest"), ("setup.cfg", "tool:pytest"))
 _TASK_SETTING = re.compile(r"\b(tox|nox|testenv|scripts|tasks)\b", re.I)
 
+# Even a print can run tests through command substitution. Only discount
+# whole lines of known successes with literal arguments; a printf format can
+# also fail, so it takes only %s and plain escapes. To the shell only a space
+# or tab is blank: "true\r" is an unknown command, and so is "true#".
+_SHELL_LITERAL = r"""(?:[\w.,:!+/-]+|'[^']*'|"(?:[^"$`\\]|\\.)*")"""
+_SHELL_FORMAT = (r"""(?!['"]?-)(?:[\w.,:!+/-]+|%s|'(?:[^'%\\]|%[s%]|\\[nrt])*'"""
+                 r"""|"(?:[^"$`%\\]|%[s%]|\\[nrt])*")""")
+_SHELL_NOOP = (r"(?:true|:|exit[ \t]+0|set[ \t]+-(?:eu?|ue?)"
+               rf"|(?:echo|printf[ \t]+{_SHELL_FORMAT})(?:[ \t]+{_SHELL_LITERAL})*)")
+_SHELL_PLACEHOLDER = re.compile(
+    rf"(?:[ \t]*{_SHELL_NOOP}(?:[ \t]*(?:;|&&)[ \t]*{_SHELL_NOOP})*(?:[ \t]*;)?)?[ \t]*(?:(?<![^; \t])#.*)?")
 
-def discover(read, fallback=None):
+
+def discover(read, fallback=None, *, exists=None):
     shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh")
     files = read("package.json", *shell, *(path for path, _ in _PYTEST_INI), "pyproject.toml")
     commands = []
-    if "package.json" in files and _npm_test(files["package.json"]):
-        commands.append("npm test")
+    # Even a symlink can configure npm. Git readers check presence without reading the settings.
+    exists = exists or (lambda path: path in read(path))
+    if "package.json" in files and (npm := _npm_test(files["package.json"], exists)):
+        commands.append(npm)
     for path in shell:
         first, _, body = files.get(path, b"").decode(errors="replace").partition("\n")
         match = re.fullmatch(r"#!\s*(?:/(?:usr/)?bin/|/usr/bin/env\s+)(bash|sh)\s*", first)
-        if match and "\0" not in body and any(_commands(body)):
+        if match and "\0" not in body and not all(map(_SHELL_PLACEHOLDER.fullmatch, body.split("\n"))):
             commands.append(f"{match[1]} {path}")
+    # The native Node runner cannot collect pytest tests. Other scripts may already run both.
+    if commands == [NODE_TEST] and _python_suite(files) == CONFIGURED_PYTEST:
+        return f"{NODE_TEST} && {CONFIGURED_PYTEST}"
     if commands:
         return commands[0] if len(commands) == 1 else None
+    return _python_suite(files, fallback)
+
+
+def _python_suite(files, fallback=None):
     if any(path in files and _ini_section(files[path], section) for path, section in _PYTEST_INI):
-        return PYTEST
+        return CONFIGURED_PYTEST
     raw = files.get("pyproject.toml", b"")
     if b"\0" in raw:
         return None
@@ -111,7 +203,7 @@ def discover(read, fallback=None):
             return None
         pytest = tool.get("pytest")
         if isinstance(pytest, dict) and isinstance(pytest.get("ini_options", {}), dict):
-            return PYTEST
+            return CONFIGURED_PYTEST
         project = data.get("project", {})
         if not fallback or not isinstance(project, dict) or _task_settings(tool):
             return None
@@ -169,14 +261,54 @@ def _inert(node):
         isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
 
 
-def unittest_module(path, source):
+def flat_suite(sources):
+    commands = set()
     try:
-        body = ast.parse(source).body
-        if path == "tests/__init__.py":
-            return all(map(_inert, body))
-        return _test_cases(body)
+        for path, source in sources.items():
+            body = ast.parse(source).body
+            if path == "tests/__init__.py":
+                if not all(map(_inert, body)):
+                    return None
+            elif _test_cases(body):
+                commands.add(UNITTEST)
+            elif _test_functions(body):
+                commands.add(PYTEST)
+            else:
+                return None
     except (SyntaxError, ValueError, RecursionError):
-        return False
+        return None
+    return commands.pop() if len(commands) == 1 else None
+
+
+_COLLECTION_NAMES = {"*", "load_tests", "pytestmark", "pytest_plugins", "setup_module", "teardown_module",
+                     "setup_function", "teardown_function"}
+
+
+def _test_functions(body):
+    names = set()
+    for node in body:
+        if _inert(node):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for item in node.names:
+                for name in (item.name.split(".")[-1], item.asname or item.name.split(".")[0]):
+                    if name.startswith(("test", "Test", "__")) or name in _COLLECTION_NAMES:
+                        return False
+            continue
+        if (not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_")
+                or node.name in names or node.decorator_list or any(ast.iter_child_nodes(node.args))):
+            return False
+        # An annotation can rebind a previous test while the module loads.
+        if node.returns and not (isinstance(node.returns, ast.Constant) and node.returns.value is None):
+            return False
+        # A nested assertion may belong to a helper or a branch that never runs.
+        if not any(isinstance(stmt, ast.Assert) and not isinstance(
+                stmt.test, (ast.Constant, ast.Tuple, ast.List, ast.Set, ast.Dict)) for stmt in node.body):
+            return False
+        if any(isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)) for n in ast.walk(node)):
+            return False
+        names.add(node.name)
+    return bool(names)
 
 
 def _test_cases(body):
@@ -259,13 +391,19 @@ def _commands(text):
             yield line
 
 
-def _npm_test(raw):
+def _npm_test(raw, exists):
     try:
-        test = json.loads(raw.decode("utf-8-sig"))["scripts"]["test"]
+        package = json.loads(raw.decode("utf-8-sig"))
+        test = package["scripts"]["test"]
     except (ValueError, KeyError, TypeError, RecursionError):
-        return False
+        return None
     if not isinstance(test, str) or "\0" in test:
-        return False
+        return None
+    # npm appends arguments to the script. Even a trailing newline can start another command.
+    if (test.strip(" \t") == "node --test" and "workspaces" not in package
+            and "config" not in package and not exists(".npmrc")):
+        return NODE_TEST
     # npm init supplies an echo followed by exit 1.
     placeholder = r"(?:(?:echo|printf)\b[^;&|]*(?:(?:&&|;)\s*exit\s+\d+)?|exit\s+\d+|true|false|:);?"
-    return any(not re.fullmatch(placeholder, line) for line in _commands(test))
+    if any(not re.fullmatch(placeholder, line) for line in _commands(test)):
+        return "npm test"

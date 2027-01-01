@@ -108,6 +108,23 @@ class CheckOutputWhole(unittest.TestCase):
                 [path] = NAMED.findall(header)
                 self.assertEqual(Path(path).read_bytes(), raw)
 
+    def test_a_printed_flaky_line_is_indented_within_the_cap(self):
+        for raw, cap, expected, cut in (("flaky: x", 9, " flaky: x", False),
+                                        ("a\r\nflaky: x", 20, "a\r\n flaky: x", False),
+                                        ("a flaky: x", 20, "a flaky: x", False),
+                                        ("a\n\nflaky: x", 11, " flaky: x", True),
+                                        (".\n$ x\nflaky: x", 14, "$ x\n flaky: x", True),
+                                        ("✓\n$ x\nflaky: x", 16, "$ x\n flaky: x", True),
+                                        ("✓flaky: x\nflaky: x", 20, "laky: x\n flaky: x", True),
+                                        ("flaky: x", 8, "laky: x", True),
+                                        ("cut flaky: x", 8, "laky: x", True)):
+            with self.subTest(raw=raw, cap=cap):
+                text = turns.cut_file(io.BytesIO(raw.encode()), 0, self.run_dir, "fixture", cap)
+                self.assertEqual(text.partition("\n")[2] if cut else text, expected)
+                paths = NAMED.findall(text)
+                self.assertEqual([Path(path).read_bytes() for path in paths],
+                                 [raw.encode()] if cut else [])
+
     def test_each_long_suite_piece_names_its_own_whole(self):
         ok, text = self.check(PIECES)
         self.assertTrue(ok, text[:300])

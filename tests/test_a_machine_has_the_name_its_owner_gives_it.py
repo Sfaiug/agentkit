@@ -157,6 +157,7 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
         logs = []
         with patch.object(helper, "start", return_value=(away, "")), \
                 patch.object(helper, "piece", return_value=["true"]), \
+                patch.object(helper, "reports", return_value=(b"",) * 4), \
                 patch.object(helper, "finish"), \
                 patch.object(gate.worker, "limited", return_value=(0, "", False)):
             ok, text = gate.run_round(
@@ -170,7 +171,8 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
         (folder / standby.FAILING).write_text(f"{stamp}\n{stamp}\n")
         with patch.object(socket, "gethostname", return_value="acme-vm"), \
                 patch.dict(os.environ, {"AK_NOW": "1789002000 52000 b1"}), redirect_stdout(shown), \
-                patch.object(back, "put_back", side_effect=lambda why, wait=0: seen.append(why) or 0):
+                patch.object(back, "put_back",
+                             side_effect=lambda why, wait=0, **_kw: seen.append(why) or 0):
             standby._shown()
             standby._page("home-ssh", "ssh refused")
             standby._took_over(machines.label("home-ssh"), b"abc123")

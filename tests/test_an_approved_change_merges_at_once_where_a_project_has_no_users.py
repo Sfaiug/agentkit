@@ -224,6 +224,19 @@ class Join(JoinBench):
         with patch.object(gitcall, "git_bytes", side_effect=config.Error("unreadable")):
             self.assertFalse(self.decided(lp))
 
+    def test_a_regular_test_replacing_a_link_needs_proof_that_it_ran(self):
+        lp = self.passed()
+        name = "test_release.sh"
+        (self.owner / name).symlink_to("release.py")
+        self.advance()
+        run.git(lp.wt, "fetch", "origin")
+        run.git(lp.wt, "rebase", "origin/main")
+        (lp.wt / name).unlink()
+        (lp.wt / name).write_text("true\n")
+        self.commit(lp)
+        self.assertFalse(self.ahead(lp, "t/ok.sh"))
+        self.assertTrue(self.ahead(lp, name))
+
     def test_a_moved_test_waits_once_a_rebase_brings_it_the_targets_edits(self):
         lines = [f"echo {n}\n" for n in range(20)]
         lp = self.passed(kit="".join(lines))
@@ -279,6 +292,25 @@ class Join(JoinBench):
         next(lp.round_dir.glob("selection-*.json")).unlink()
         self.parked(lp)
 
+    def test_a_commit_while_waiting_for_the_merge_lock_needs_its_own_review(self):
+        lp = self.passed()
+        (self.owner / "other").write_text("another change")
+        self.advance()
+        lock = deliver.merge_lock
+        approved = {}
+
+        def wait(lp, upstream):
+            approved.update(lp.state["review"])
+            (lp.wt / "work.txt").write_text("unreviewed")
+            self.commit(lp)
+            return lock(lp, upstream)
+
+        with patch.object(deliver, "merge_lock", wait), self.assertRaises(deliver.turns.Exhausted):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        saved = record.read_state(lp.run_dir)
+        self.assertEqual(saved["review"], approved)
+        self.assertNotIn("waiting_on", saved)
+
     def test_a_green_selection_survives_a_clean_rebase_and_restart(self):
         lp = self.passed()
         (self.owner / "other").write_text("another change")
@@ -288,8 +320,96 @@ class Join(JoinBench):
         lp.state = record.read_state(lp.run_dir)
         review = lp.state["review"]
         self.assertNotEqual(review["head_sha"], review["reviewed_head_sha"])
+        (self.owner / "more").write_text("merged while waiting")
+        self.advance()
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertTrue(roundloop.current_review(lp))
+        self.assertEqual(lp.base_sha, run.git(self.owner, "rev-parse", "HEAD"))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def interrupted_integration(self, how, hook=None):
+        lp = self.passed()
+        with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        (self.owner / "other").write_text("another change")
+        self.advance()
+        lp.state["merge_method"] = how
+        integrate = getattr(gitcall, how)
+
+        def stop(wt, tip):
+            if hook:
+                # Stop Git at the hook, before it clears the operation.
+                path = wt / ".git/hooks" / hook
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("#!/bin/sh\nkill -9 $PPID\n")
+                path.chmod(0o755)
+                integrate(wt, tip)
+                path.unlink()
+            else:
+                run.git(wt, "rebase", "-x", "false", tip, check=False)
+            raise KeyboardInterrupt
+
+        with patch.object(gitcall, how, stop), self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        self.assertTrue(gitcall.in_progress(lp.wt, how))
+        lp.state = record.read_state(lp.run_dir)
+        return lp
+
+    def resumes_integration(self, how, hook=None):
+        lp = self.interrupted_integration(how, hook)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+        self.assertFalse(gitcall.in_progress(lp.wt, how, "cherry-pick"))
+        self.assertEqual(run.git(lp.wt, "diff", "--name-only", "origin/main", "HEAD"), "work.txt")
+
+    def test_an_interrupted_rebase_restarts_from_the_reviewed_branch(self):
+        self.resumes_integration("rebase")
+
+    def test_an_interruption_before_committing_a_rebase_pick_resumes(self):
+        self.resumes_integration("rebase", "prepare-commit-msg")
+
+    def test_an_interruption_after_committing_a_rebase_pick_resumes(self):
+        self.resumes_integration("rebase", "post-commit")
+
+    def test_an_interruption_in_post_rewrite_resumes(self):
+        self.resumes_integration("rebase", "post-rewrite")
+
+    def test_an_interruption_in_post_merge_resumes(self):
+        self.resumes_integration("merge", "post-merge")
+
+    def test_a_later_commit_is_not_reset_by_aborting_the_interrupted_rebase(self):
+        lp = self.interrupted_integration("rebase", "post-rewrite")
+        run.git(lp.wt, "commit", "--allow-empty", "-m", "unreviewed")
+        later = run.git(lp.wt, "rev-parse", "HEAD")
+        with self.assertRaises(config.Error):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        self.assertEqual(run.git(lp.wt, "rev-parse", "HEAD"), later)
+        self.assertFalse(roundloop.current_review(lp))
+
+    def interrupted_amend(self):
+        lp = self.passed()
+        lp.state["merge_method"] = "rebase"
+
+        def push():
+            with patch.object(deliver, "_finish_rewrite", side_effect=KeyboardInterrupt):
+                deliver.push(lp)
+
+        with self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, push)
+        lp.state = record.read_state(lp.run_dir)
+        self.assertNotEqual(run.git(lp.wt, "rev-parse", "HEAD"), lp.state["review"]["head_sha"])
+        return lp
+
+    def test_an_interrupted_trailer_amendment_keeps_its_review(self):
+        lp = self.interrupted_amend()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: roundloop.current_review(lp)))
+
+    def test_another_commit_after_the_interrupted_amendment_needs_review_even_on_the_same_tree(self):
+        lp = self.interrupted_amend()
+        approved = dict(lp.state["review"])
+        run.git(lp.wt, "commit", "--allow-empty", "-m", "unreviewed")
+        with self.assertRaises(deliver.turns.Exhausted):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        self.assertEqual(record.read_state(lp.run_dir)["review"], approved)
 
     def test_a_conflict_fix_cannot_use_the_previous_reviews_selection(self):
         lp = self.passed(shared="ours")

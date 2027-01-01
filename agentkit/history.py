@@ -375,13 +375,17 @@ _AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat
 _SCHEMA_INDEXES = frozenset((
     "finished_runs_by_repo", "checks_run_id", "checks_repository_id", "turn_usage_run_id",
     "checks_split_times", "checks_split_runs", "suite_keys_by_repo", "measured_peaks",
-    "findings_run_round", "running_runs",
+    "findings_run_round", "running_runs", "meter_readings_at",
 ))
 
 
 def path():
     """The history database follows the configured HOME, including test homes."""
     return config.HOME / "history.db"
+
+
+def _date_only_peaks(db):
+    return [row[2] for row in db.execute("PRAGMA index_info(measured_peaks)")] == ["finished_at"]
 
 
 def _connect(*, readonly=False):
@@ -429,8 +433,13 @@ def _connect(*, readonly=False):
                        "WHERE finished_at IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS running_runs ON runs(run_id) "
                        "WHERE final_state='running'")
-    connection.execute("CREATE INDEX IF NOT EXISTS measured_peaks ON runs(finished_at) "
-                       "WHERE finished_at IS NOT NULL AND peak_rss_mb > 0")
+    with connection:
+        if _date_only_peaks(connection):
+            connection.execute("BEGIN")  # sqlite3 doesn't start a transaction for DDL.
+            connection.execute("DROP INDEX measured_peaks")
+        connection.execute("CREATE INDEX IF NOT EXISTS measured_peaks "
+                           "ON runs(finished_at, run_id, peak_rss_mb, final_state, repo) "
+                           "WHERE finished_at IS NOT NULL AND peak_rss_mb > 0")
     connection.execute("CREATE INDEX IF NOT EXISTS suite_keys_by_repo "
                        "ON runs(repo, suite_repository_id) WHERE suite_repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
@@ -438,6 +447,9 @@ def _connect(*, readonly=False):
     # Keep whole-history reports from following this index back to every row.
     connection.execute("CREATE INDEX IF NOT EXISTS findings_run_round "
                        "ON findings(run_id, round) WHERE run_id IS NOT NULL")
+    # Expire readings under the writer lock without scanning five weeks of other logins.
+    connection.execute("CREATE INDEX IF NOT EXISTS meter_readings_at "
+                       "ON meter_readings(at) WHERE at IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
                        "WHERE repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_split_times "
@@ -2919,7 +2931,8 @@ def _needs_migration(connection, *, writing=False):
     if not (_SCHEMA_TABLES <= tables and _SCHEMA_INDEXES <= indexes
             and _shards_indexed(connection, indexes)):
         return True
-    if (connection.execute("PRAGMA user_version").fetchone()[0] < 3
+    if (_date_only_peaks(connection)
+            or connection.execute("PRAGMA user_version").fetchone()[0] < 3
             or not connection.execute("SELECT 1 FROM kept").fetchone()):
         return True
     dropped = set(DROPPED) if sqlite3.sqlite_version_info >= (3, 35) else set()

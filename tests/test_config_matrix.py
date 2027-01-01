@@ -544,6 +544,19 @@ class Matrix(unittest.TestCase):
         screen.saw("<left>")
         self.assertEqual(screen.proc.wait(15), 0)
 
+    def test_a_row_whose_keys_wrap_stays_under_the_pointer_for_the_click(self):
+        screen = Screen(self, cols=74, rows=18, session=None)
+        screen.frame()
+        lines = screen.through(UP)
+        number = next(n for n, line in enumerate(lines, 1) if line.startswith("  Haiku 4.5"))
+        self.assertRegex(lines[number], "^  ↓ [0-9]+ more$")
+        column = lines[number - 1].index("□", 30) + 1       # its builder mark
+        screen.press(f"\x1b[<35;{column};{number}M".encode(),
+                     lambda lines: lines[number - 1].startswith("› Haiku 4.5"))
+        screen.click(column, number, lambda lines: lines[number - 1][column - 1] == "■")
+        screen.leave()
+        self.assertIn("haiku", screen.saved()["defaults"]["workers"])
+
     def test_a_click_on_a_folded_role_acts_on_that_role(self):
         screen = Screen(self, rows=100, cols=32)      # every row
         lines = screen.frame()

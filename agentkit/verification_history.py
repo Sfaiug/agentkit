@@ -17,7 +17,7 @@ import tempfile
 from . import change_rules, config, gitcall, local_objects, retention, suite_entry
 
 CEILING = 10_000    # revisions one window reads at most, whatever limit its caller asks for
-RULE_BYTES = 1 << 20    # per rule or candidate blob, and for all unittest modules together
+RULE_BYTES = 1 << 20    # per rule or candidate blob, and for all test modules together
 TREE_BYTES = 1 << 20    # one tree read at most when scanning rules and candidates (ls-tree output stays ~2x)
 _BATCH_SIZE = 32    # Resolving ^{tree} can keep commit messages until Git exits.
 _REGULAR = ("100644 blob", "100755 blob")
@@ -136,15 +136,13 @@ def root(checkout, commit):
 
 
 def subject(checkout, commit):
-    """(root tree, AGENTS.md blob, suite command) as commit itself stores them: what a
-    verifier is about to check, never whether that rule is acceptable or enough.
+    """(root tree, rule source, suite command) from commit's own objects. The source is
+    the AGENTS.md blob ID or, only when that entry is absent, tree:<root tree ID>.
 
-    None unless commit is a full commit ID (a tag or tree is never peeled) whose root of at most
-    TREE_BYTES holds one regular AGENTS.md of at most RULE_BYTES, valid UTF-8 without NUL, declaring `tests:`
-    once and not as none or omitting `tests:` where `suite_entry.discover` finds one suite in
-    regular bounded blobs of commit's own tree; on another object format or Git trouble.  Only
-    commit's own objects are read, never the checkout's files, and nothing runs.  A git out of
-    time raises gitcall.Stopped.
+    A present AGENTS.md must be regular, at most RULE_BYTES, valid UTF-8 without NUL.
+    Only its omission of `tests:` or its absence allows suite_entry.discover to supply
+    the command. None on ambiguity, another object format or Git trouble. A git out
+    of time raises gitcall.Stopped.
     """
     return _stored(checkout, commit, rules=True)
 
@@ -202,59 +200,38 @@ def _listing(git, tree):
     listed = _checked(git, "ls-tree", "-z", tree)
     if listed and not listed.endswith(b"\0"):
         raise ValueError("malformed tree listing")
-    return listed[:-1].split(b"\0") if listed else []
-
-
-def _entries(listed, width, names=None):
-    seen = set()
-    for raw in listed:
+    entries = {}
+    for raw in listed.split(b"\0")[:-1]:
         meta, sep, name = raw.decode("utf-8", "surrogateescape").partition("\t")
         # A valid single-level tree entry never holds a path separator or dot segment.
         if not sep or not name or name in (".", "..") or "/" in name:
             raise ValueError("invalid tree entry")
-        if names is not None and name not in names:
-            continue
-        fields = meta.split()
-        if name in seen or len(fields) != 3 or not local_objects._oid(fields[2], width):
+        entry, _, oid = meta.rpartition(" ")
+        if name in entries or not local_objects._oid(oid, len(tree)):
             raise ValueError("invalid tree entry")
-        seen.add(name)
-        mode, kind, oid = fields
-        entry = f"{mode} {kind}"
         if entry not in (*_REGULAR, "120000 blob", "040000 tree", "160000 commit"):
             raise ValueError("unsupported tree entry")
-        yield name, entry, oid
+        entries[name] = entry, oid
+    return entries
 
 
-def _tree_blobs(listing, tree, paths):
-    """Map regular paths in a tree listing to their blob OIDs."""
-    groups = {}
-    for path in paths:
-        head, sep, tail = path.partition("/")
-        if not head or head in (".", "..") or (sep and not tail):
-            raise ValueError("invalid candidate path")
-        groups.setdefault(head, []).append(tail)
-    blobs, subtrees = {}, []
-    for name, entry, oid in _entries(listing(tree), len(tree), groups):
-        if "" in groups[name] and entry in _REGULAR:
-            blobs[name] = oid
-        nested = [tail for tail in groups[name] if tail]
-        if nested and entry == "040000 tree":
-            subtrees.append((name, oid, nested))
-    for name, oid, nested in subtrees:
-        children = _tree_blobs(listing, oid, nested)
-        blobs.update((f"{name}/{path}", blob) for path, blob in children.items())
-    return blobs
+def _tree_blob(listing, tree, path):
+    name, sep, tail = path.partition("/")
+    entry, oid = listing(tree).get(name, (None, None))
+    if sep and entry == "040000 tree":
+        return _tree_blob(listing, oid, tail)
+    return oid if not sep and entry in _REGULAR else None
 
 
 def _candidates(git, listing, tree, paths):
-    blobs = _tree_blobs(listing, tree, paths)
+    blobs = {path: oid for path in paths if (oid := _tree_blob(listing, tree, path))}
     data = {oid: _blob(git, oid) for oid in dict.fromkeys(blobs.values())}
     return {path: data[oid] for path, oid in blobs.items()}
 
 
 def _flat_blobs(listing, tree, prefix=""):
     blobs = {}
-    for name, entry, oid in _entries(listing(tree), len(tree)):
+    for name, (entry, oid) in listing(tree).items():
         if entry in _REGULAR:
             blobs[prefix + name] = oid
         elif not prefix and name == "tests" and entry == "040000 tree":
@@ -264,7 +241,7 @@ def _flat_blobs(listing, tree, prefix=""):
     return blobs
 
 
-def _unittest_suite(git, listing, tree):
+def _flat_suite(git, listing, tree):
     blobs = _flat_blobs(listing, tree)
     paths = suite_entry.unittest_paths(blobs)
     if not paths:
@@ -285,20 +262,25 @@ def _unittest_suite(git, listing, tree):
 
     request = "".join(f"{blobs[path]}\n" for path in paths).encode()
     stream = io.BytesIO(_checked(git, "cat-file", "--batch", input=request))
+    sources = {}
     for path in paths:
         oid = blobs[path]
         if stream.readline() != f"{oid} blob {sizes[oid]}\n".encode():
             return None
-        source = stream.read(sizes[oid])
-        if stream.read(1) != b"\n" or not suite_entry.unittest_module(path, source):
+        sources[path] = stream.read(sizes[oid])
+        if stream.read(1) != b"\n":
             return None
-    return suite_entry.UNITTEST if not stream.read(1) else None
+    return suite_entry.flat_suite(sources) if not stream.read(1) else None
 
 
 def _omits_tests(text):
-    """Whether AGENTS.md has one closed front-matter block with known keys and no `tests:`."""
+    """Whether AGENTS.md has one closed front-matter block with known keys and no `tests:`,
+    or is nonblank notes without `---` or the word test or tests anywhere."""
     front = gitcall.FRONT.match(text)
-    if not front or text[front.end():front.end() + 1] not in ("", "\n") or change_rules.unknown_front_lines(text):
+    if not front:
+        # Any mention counts: "- tests sh check.sh" could be prose or a misplaced declaration.
+        return bool(text.strip()) and not re.search(r"---|(?<![^\W_])tests?(?![^\W_])", text, re.I)
+    if text[front.end():front.end() + 1] not in ("", "\n") or change_rules.unknown_front_lines(text):
         return False
     for line in front.group(1).splitlines():
         body = line.strip()
@@ -315,24 +297,28 @@ def _subject(git, tree):
     def listing(oid):
         return _listing(git, oid)
 
-    blob = _tree_blobs(listing, tree, ["AGENTS.md"]).get("AGENTS.md")
-    if not blob:
-        return None
-    try:
-        raw = _blob(git, blob)
-        if b"\0" in raw:
+    root = listing(tree)
+    rules = f"tree:{tree}"
+    if "AGENTS.md" in root:
+        entry, rules = root["AGENTS.md"]
+        if entry not in _REGULAR:
             return None
-        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    except ValueError:
-        return None
-    suites = gitcall.front_values(text, "tests")
-    if suites:
-        return (tree, blob, suites[0]) if len(suites) == 1 and suites[0] else None
-    if not _omits_tests(text):
-        return None
+        try:
+            raw = _blob(git, rules)
+            if b"\0" in raw:
+                return None
+            text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        except ValueError:
+            return None
+        suites = gitcall.front_values(text, "tests")
+        if suites:
+            return (tree, rules, suites[0]) if len(suites) == 1 and suites[0] else None
+        if not _omits_tests(text):
+            return None
     try:
         command = suite_entry.discover(lambda *paths: _candidates(git, listing, tree, paths),
-                                       lambda: _unittest_suite(git, listing, tree))
+                                       lambda: _flat_suite(git, listing, tree),
+                                       exists=root.__contains__)
     except ValueError:
         return None
-    return (tree, blob, command) if command else None
+    return (tree, rules, command) if command else None

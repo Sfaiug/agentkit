@@ -2,9 +2,9 @@
 config.toml as another process saved it while they were open, on the draw the warm server's word
 wakes (`menu._HubWake`); `c` back holds it too, so its next save keeps it.  What a page made of
 the read before goes with it: an open list closes, a field's save is refused (`menu.Changed`) as
-a save read after a draw over a file changed since is, and Models keeps the new read's rows and
-providers and forgets what it took out of the old.  A config handed to a page that no screen
-holds is drawn as handed and left so.
+a save read after a draw over a file changed since is, and a harness's list keeps the new read's
+rows and providers and forgets what it took out of the old.  A config handed to a page that no
+screen holds is drawn as handed and left so.
 
 Offline: a throwaway HOME, every screen's key read (`menu.matrix_key`) a script, the other
 process's save made in one of them.
@@ -144,7 +144,7 @@ class ReloadOnWake(Sandbox):
         cfg = config.load()
         self.assertEqual((cfg["review_rounds"], cfg.get("audit")), (5, None))
 
-    def test_models_takes_its_harnesses_and_providers_from_the_read(self):
+    def test_c_takes_its_harnesses_and_providers_from_the_read(self):
         astra = dict(self.cfg["models"]["astra"], label="Acme external")
         table = self.cfg["providers"]["openai"]
         config.remove_provider(self.cfg, "openai")
@@ -154,27 +154,26 @@ class ReloadOnWake(Sandbox):
             cfg["providers"]["openai"], cfg["models"]["astra"] = table, astra
         listed = [{"id": astra["model"], "label": "Astra", "efforts": [astra["effort"]]}]
         with patch.object(menu, "_offered", return_value=listed):
-            drawn = self.keyed(key("enter", ("row", "Models")),
-                               key(None, first=lambda: saved(back)),
-                               lambda _, rows: ("enter", rows[-1]),    # Codex's, the last
+            drawn = self.keyed(key(None, first=lambda: saved(back)),
+                               key("enter", ("harness", astra["harness"])),
                                key("space"), key("space"),            # out, and in as it was
-                               key("back"), key("back"), key("back"))
-        self.assertIn(config.harness_name(astra["harness"]), drawn[2][1])
+                               key("back"), key("back"))
+        self.assertIn(config.harness_name(astra["harness"]), drawn[1][1])
         # named as every screen names it (model_name), which says its label as it says any
-        self.assertIn(config.model_name({"models": {"astra": astra}}, "astra"), drawn[2][1])
+        self.assertIn(config.model_name({"models": {"astra": astra}}, "astra"), drawn[1][1])
         self.assertEqual(config.load()["models"]["astra"]["provider"], "openai")
 
-    def test_models_forgets_what_it_took_out_of_the_read_before(self):
+    def test_a_list_forgets_what_it_took_out_of_the_read_before(self):
         entry = self.cfg["models"][self.first]
         reused = dict(entry, model="claude-acme-2", label="Acme 2")
         listed = [{"id": entry["model"], "label": "Acme choice", "efforts": ["high"]}]
         with patch.object(menu, "_offered", return_value=listed):
-            self.keyed(key("enter", ("row", "Models")), key("enter", ("row", 0)),
-                       key("space", ("listed", 0, 0)),      # the first model out
+            self.keyed(key("enter", ("harness", entry["harness"])),
+                       key("space", ("listed", entry["model"])),      # the first model out
                        key(None, first=lambda: saved(            # its name reused meanwhile
                            lambda cfg: cfg["models"].update({self.first: reused}))),
-                       key("enter"), key("space", ("listed", 0, 0)),  # it in again
-                       key("back"), key("back"), key("back"))
+                       key("space", ("listed", entry["model"])),      # it in again
+                       key("back"), key("back"))
         cfg = config.load()
         self.assertEqual(cfg["models"][self.first]["model"], reused["model"])
         self.assertEqual(len(config.running(cfg, entry["harness"], entry["model"])), 1)

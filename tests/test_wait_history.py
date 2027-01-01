@@ -124,7 +124,7 @@ class WaitHistory(unittest.TestCase):
                 (roundloop, "how_to_integrate", {"return_value": "rebase"}),
                 (roundloop, "passed_review_head", {"return_value": "reviewed"}),
                 (gitcall, "commit_identity", {"return_value": {
-                    "head_sha": "landed", "tree_sha": "checked-tree"}}),
+                    "head_sha": "reviewed", "tree_sha": "checked-tree"}}),
                 (gitcall, "declared_suite", {"return_value": ""}),
                 (local_clone, "origin_digests", {"return_value": ("0" * 64, "0" * 64)}),
                 (record, "process_active", {"return_value": False}),

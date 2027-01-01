@@ -1,4 +1,4 @@
-"""`Models` lists under a harness every model the config runs there, its catalog listing it or not.
+"""A harness's list on `c` holds every model the config runs there, its catalog listing it or not.
 
 A model the config runs that its harness's catalog does not list had no row, so nothing on the
 screen took it out though the page promises `■` for each model the config runs.  It is a `■` row
@@ -64,22 +64,17 @@ class ModelsListsWhatTheConfigRuns(unittest.TestCase):
         term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == MARK_KEYS and "› Fable 5.1" in screen)
-        term.keys("j", "j")
-        term.wait(lambda screen: "› Models" in lines(screen))
-        term.keys("Enter")
-        term.wait(lambda screen: "› Claude Code  Fable 5.1, Nova 7.1" in lines(screen))
-        term.keys("Enter")
-        term.wait(lambda screen: "›   ■ Fable 5.1" in lines(screen)
-                  and "    ■ Nova 7.1" in lines(screen))
+        term.drop("Claude Code")
+        term.wait(lambda screen: ticks(screen) == ["■ Fable 5.1", "■ Nova 7.1"])
         term.keys("j", "Space")
-        term.wait(lambda screen: "›   □ Nova 7.1" in lines(screen))
+        term.wait("│[□]Nova 7.1")
         self.assertNotIn("nova", akconfig.read(home)["models"])
         term.keys("Space")
-        term.wait(lambda screen: "›   ■ Nova 7.1" in lines(screen))
+        term.wait("│[■]Nova 7.1")
         self.assertEqual(akconfig.read(home)["models"], given["models"])
 
     def opencode(self):
-        """`Models` on `c`, OpenCode's list open: its home, fake and terminal."""
+        """`c`, OpenCode's list open: its home, fake and terminal."""
         home = Home()
         self.addCleanup(home.close)
         fake = fakeadapter.install(home, opencode="pass")["opencode"]
@@ -92,29 +87,25 @@ class ModelsListsWhatTheConfigRuns(unittest.TestCase):
         term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == MARK_KEYS and "› One 1" in screen)
-        term.keys("j")
-        term.wait(lambda screen: "› Models" in lines(screen))
-        term.keys("Enter")
-        term.wait(lambda screen: "› OpenCode  One 1" in lines(screen))
-        term.keys("Enter")
+        term.drop("OpenCode")
         term.wait(lambda screen: ticks(screen) == ["■ One 1", "□ Nova 7.1"]
-                  and "›   ■ One 1" in lines(screen))
+                  and "│[■]One" in screen)
         return home, fake, term
 
     def test_a_model_taken_in_keeps_its_row_once_a_login_leaves_it_unlisted(self):
         home, fake, term = self.opencode()
         term.keys("j", "Space")
-        term.wait(lambda screen: "›   ■ Nova 7.1" in lines(screen))
+        term.wait("│[■]Nova 7.1")
         term.keys("j")
-        term.wait(lambda screen: any(line.startswith("›   Bolt") for line in lines(screen)))
-        term.keys("Enter")
+        term.wait(lambda screen: "␣ log in" in key_line(screen))
+        term.keys("Space")
         term.wait(lambda screen: ticks(screen) == ["■ One 1", "■ Nova 7.1"]
                   and "log in" not in screen)
         self.assertTrue(fake.calls("login"))
         term.keys("Down")
-        term.wait(lambda screen: "›   ■ Nova 7.1" in lines(screen))
+        term.wait("│[■]Nova 7.1")
         term.keys("Space")
-        term.wait(lambda screen: "›   □ Nova 7.1" in lines(screen))
+        term.wait("│[□]Nova 7.1")
         self.assertEqual([entry["model"] for entry in akconfig.read(home)["models"].values()],
                          ["acme/one-1"])
 
@@ -132,18 +123,14 @@ class ModelsListsWhatTheConfigRuns(unittest.TestCase):
         term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == MARK_KEYS and "› Fable 5.1" in screen)
-        term.keys("j", "j", "j")            # past OpenCode and Nova
-        term.wait(lambda screen: "› Models" in lines(screen))
-        term.keys("Enter")
-        term.wait(lambda screen: "› Claude Code  Fable 5.1" in lines(screen))
-        term.keys("j", "Enter")
-        term.wait(lambda screen: "›   ■ Nova 7.1" in lines(screen)
-                  and "    config: opencode lists no provider" in lines(screen))
+        term.drop("OpenCode")
+        term.wait(lambda screen: "│[■]Nova 7.1" in screen
+                  and "  config: opencode lists no provider" in lines(screen))
         term.keys("Space")
-        term.wait(lambda screen: "›   □ Nova 7.1" in lines(screen))
+        term.wait("│[□]Nova 7.1")
         self.assertNotIn("nova", akconfig.read(home)["models"])
         term.keys("Space")
-        term.wait(lambda screen: "›   ■ Nova 7.1" in lines(screen))
+        term.wait("│[■]Nova 7.1")
         saved = akconfig.read(home)
         self.assertEqual((saved["models"], saved["providers"]),
                          (given["models"], given["providers"]))
@@ -151,21 +138,21 @@ class ModelsListsWhatTheConfigRuns(unittest.TestCase):
     def test_a_model_taken_in_and_out_keeps_its_row_once_a_login_leaves_it_unlisted(self):
         home, fake, term = self.opencode()
         term.keys("j", "Space")
-        term.wait(lambda screen: "›   ■ Nova 7.1" in lines(screen))
+        term.wait("│[■]Nova 7.1")
         given = akconfig.read(home)["models"]["nova"]
         term.keys("Space")
-        term.wait(lambda screen: "›   □ Nova 7.1" in lines(screen))
+        term.wait("│[□]Nova 7.1")
         self.assertNotIn("nova", akconfig.read(home)["models"])
         term.keys("j")
-        term.wait(lambda screen: any(line.startswith("›   Bolt") for line in lines(screen)))
-        term.keys("Enter")
+        term.wait(lambda screen: "␣ log in" in key_line(screen))
+        term.keys("Space")
         term.wait(lambda screen: ticks(screen) == ["■ One 1", "□ Nova 7.1"]
                   and "log in" not in screen)
         self.assertTrue(fake.calls("login"))
         term.keys("Down")
-        term.wait(lambda screen: "›   □ Nova 7.1" in lines(screen))
+        term.wait("│[□]Nova 7.1")
         term.keys("Space")
-        term.wait(lambda screen: "›   ■ Nova 7.1" in lines(screen))
+        term.wait("│[■]Nova 7.1")
         self.assertEqual(akconfig.read(home)["models"]["nova"], given)
 
 
