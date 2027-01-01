@@ -146,14 +146,16 @@ _PYTEST_INI = (("pytest.ini", "pytest"), (".pytest.ini", "pytest"),
 _TASK_SETTING = re.compile(r"\b(tox|nox|testenv|scripts|tasks)\b", re.I)
 
 # Even a print can run tests through command substitution. Only discount
-# whole lines of known successes with simple literal arguments. To the shell
-# only a space or tab is blank: "true\r" is an unknown command, and it fails.
-_STATUS_TEXT = r"(?:[\w .,:!?+/-]|%[s%]|\\[nrt])*"
-_STATUS_WORD = rf"""(?:[\w.,:!+/-]+|%s|'{_STATUS_TEXT}'|"{_STATUS_TEXT}")"""
+# whole lines of known successes with literal arguments; a printf format can
+# also fail, so it takes only %s and plain escapes. To the shell only a space
+# or tab is blank: "true\r" is an unknown command, and so is "true#".
+_SHELL_LITERAL = r"""(?:[\w.,:!+/-]+|'[^']*'|"(?:[^"$`\\]|\\.)*")"""
+_SHELL_FORMAT = (r"""(?!['"]?-)(?:[\w.,:!+/-]+|%s|'(?:[^'%\\]|%[s%]|\\[nrt])*'"""
+                 r"""|"(?:[^"$`%\\]|%[s%]|\\[nrt])*")""")
 _SHELL_NOOP = (r"(?:true|:|exit[ \t]+0|set[ \t]+-(?:eu?|ue?)"
-               rf"""|(?:echo|printf[ \t]+(?!['"]?-){_STATUS_WORD})(?:[ \t]+{_STATUS_WORD})*)""")
+               rf"|(?:echo|printf[ \t]+{_SHELL_FORMAT})(?:[ \t]+{_SHELL_LITERAL})*)")
 _SHELL_PLACEHOLDER = re.compile(
-    rf"[ \t]*(?:#.*|{_SHELL_NOOP}(?:[ \t]*(?:;|&&)[ \t]*{_SHELL_NOOP})*(?:[ \t]*;)?(?:[ \t]+(?:#.*)?)?)?")
+    rf"(?:[ \t]*{_SHELL_NOOP}(?:[ \t]*(?:;|&&)[ \t]*{_SHELL_NOOP})*(?:[ \t]*;)?)?[ \t]*(?:(?<![^; \t])#.*)?")
 
 
 def discover(read, fallback=None, *, exists=None):

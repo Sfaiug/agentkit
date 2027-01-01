@@ -172,16 +172,20 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         for body in ("true", ":", "set -eu", "echo ok", "true;  # no tests", "echo pending && exit 0",
                      "set -eu\n\n  # pending\n  echo \"no tests yet\"\nexit 0",
                      "printf 'nothing\\n'\nexit 0", "printf '%s\\n' 'no tests'", "", " \t\n\t# pending\r",
-                     "\ttrue \t", "true\t# comment", "# pending\u2028sh check.sh"):
+                     "\ttrue \t", "true\t# comment", "# pending\u2028sh check.sh",
+                     "true;# no tests", "exit 0;# TODO", "echo '[SKIP] No tests configured'",
+                     "printf '%s\\n' 'No tests (yet)'", "echo '$(sh check.sh) is 0% done'",
+                     'echo "There aren\'t any \\"real\\" tests; \\$0 spent"'):
             self.assertIsNone(discover(body), body)
         for body in ("exit 1", "false", "set -eu\ntest -f AGENTS.md", "echo ready; false",
                      "printf '%s\\n' result\nsh check.sh", 'echo "$(sh test-api.sh)"',
                      'printf "%s\\n" "$(sh check.sh)"', "echo ok && exit 1",
+                     r'echo "\\$(sh check.sh)"', "echo 'ok' $(sh check.sh)", "echo 'ok'; sh 'check.sh'",
                      "echo `sh check.sh`", "echo ok > result", "echo ok | grep ok"):
             self.assertEqual(discover(body), "bash tests/run.sh", body)
         # Bash fails each of these, most because only a newline, space or tab separates its words.
         for body in ("true\r", "\r", "true\xa0", "true\u2028# notes", "set -eu\ntrue\x1c", "true\x85", "\ftrue",
-                     "exit 0\v", "exit +1", "printf --"):
+                     "exit 0\v", "exit +1", "printf --", "true#TODO", "echo 'ok';#\nfalse", "printf '%d' none"):
             self.assertEqual(discover(body, {"pytest.ini": b"[pytest]\n"}), "bash tests/run.sh", repr(body))
         self.assertEqual(discover("true", {"test.sh": b"#!/bin/sh\nexit 1\n"}), "sh test.sh")
         self.assertEqual(discover("echo ok", {"pytest.ini": b"[pytest]\n"}), suite_entry.PYTEST)
