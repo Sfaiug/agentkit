@@ -71,9 +71,10 @@ class Line:
         self.line = f".merge-{name}.lock"
         self.base = self.rig.head()
         self.members = []
-        suite = re.search("^tests: (.*)$", files["AGENTS.md"], re.M)[1]
-        if "AK_SHARD" in suite:
-            self.proven(suite)
+        # the front matter's `tests:` line alone, and a split only where it names the whole word
+        suite = re.match(r"---\n(?:(?!---$).*\n)*?tests:(.*\bAK_SHARD\b.*)", files["AGENTS.md"], re.M)
+        if suite:
+            self.proven(suite[1].strip())
 
     def proven(self, command):
         """Put on record, as an older ak left it, that the split `command` passed whole on this
@@ -81,7 +82,10 @@ class Line:
         tag = uuid.uuid4().hex[:24]
         run, head, tree = f"passed-{tag}", "a" * 40, "b" * 40
         here = hashlib.sha256(os.fsencode(self.rig.path.resolve())).hexdigest()[:12]
-        repository = self.rig.git("config", "--local", "--default", here, "--get", "ak.repository")
+        # as ak reads it: a borrowed clone names its suite's repository beside its helper's
+        repository = here
+        for name in ("ak.repository", "ak.suiteRepository"):
+            repository = self.rig.git("config", "--local", "--default", repository, "--get", name)
         seal = json.dumps({"v": 1, "base": "c" * 40, "tree": tree,
                            "commands": hashlib.sha256(json.dumps([command]).encode()).hexdigest()})
         started(self.home, run)

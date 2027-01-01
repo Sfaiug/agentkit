@@ -80,6 +80,16 @@ class RepairArrivalLine(unittest.TestCase):
             self.assertFalse(passed(line))
             line.proven(SUITE)
             self.assertTrue(passed(line))
+            line.rig.git("config", "ak.suiteRepository", "ba9876543210")
+            self.assertFalse(passed(line))
+            line.proven(SUITE)
+            self.assertTrue(passed(line))
+            for n, (front, suite, split) in enumerate((
+                    ("health: none", SUITE, False), (f"tests:   {SUITE} ", SUITE, True),
+                    ("tests: sh suite.sh # AK_SHARD_COUNT", "sh suite.sh # AK_SHARD_COUNT", False))):
+                with self.subTest(front):
+                    text = f"---\n{front}\n---\ntests: {SUITE}\n"
+                    self.assertEqual(passed(Line({"AGENTS.md": text}, home=line.home, name=f"gear-{n}"), suite), split)
 
     def test_eligible_repair_joins_next_pass_after_green_prefix(self):
         for linked in (False, True):
