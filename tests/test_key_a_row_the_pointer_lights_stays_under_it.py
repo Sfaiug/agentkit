@@ -3,8 +3,8 @@
 docs/cli-design.md, Keys: "The pointer lights what a click acts on".  At 27×13 on
 `config · machines`, the keys on a stand-in Enter does nothing on, the pointer lights
 `+ add a machine`, the key line naming `⏎ open` and wrapping onto a second line; every row
-stays on its line.  At 23×19 without UTF-8 on `config · models`, a click on `Claude Code` opens its
-list, the key line wrapping onto four lines, and the page stays on the screen: a click on
+stays on its line.  At 23×19 without UTF-8 on `c`, a click on `Claude Code` drops its list open,
+the key line wrapping onto four lines, and the page stays on the screen: a click on
 `Opus 4.6` there takes it in beside `Fable 5.1`.  Black-box on `AK_BIN` over
 faked harnesses (tests/fixtures/fakeadapter.py), the
 pointer typed as the SGR reports a terminal sends (tests/test_key_one_highlight.py's).  This
@@ -35,7 +35,9 @@ class ARowThePointerLightsStaysUnderIt(unittest.TestCase):
         self.term.open("Machines")
         steady(self.term, "+ add a machine")
         self.term.resize(27, 13)
-        self.term.keys(*["Down"] * 4, "Up")     # the last row on the page, the keys above it
+        self.term.keys(*["Down"] * 4)
+        self.term.wait("› + add a machine")     # the last row on the page, the keys above it
+        self.term.keys("Up")
         shown = steady(self.term, lambda screen: len(screen.splitlines()[1]) == 27
                        and "› acme-mini" in screen).splitlines()
         row = next(number for number, line in enumerate(shown, 1) if "+ add a machine" in line)
@@ -63,21 +65,15 @@ class AListAClickOpensStaysOnTheScreen(unittest.TestCase):
         steady(term, "esc leave")
         term.keys("c")
         steady(term, "> Fable 5.1")
-        term.keys("Down", "Down", "Down")
-        steady(term, "> Models")
-        term.keys("Enter")
-        steady(term, "> Claude Code")
         term.resize(23, 19)
-        shown = steady(term, lambda screen: "> Claude Code" in screen
-                       and len(screen.splitlines()[1]) == 23).splitlines()
-        term.type(click(3, next(number for number, line in enumerate(shown, 1)
-                                if line.startswith("> Claude Code"))))
-        opened = steady(term, lambda screen: "enter close" in screen
-                        and "- Opus 4.6" in screen).splitlines()
+        shown = steady(term, lambda screen: ":" in screen.split("\n")[0]).splitlines()  # redrawn
+        term.type(click(3, shown.index("Claude Code") + 1))
+        opened = steady(term, lambda screen: "close" in screen
+                        and ". Opus 4.6" in screen).splitlines()
         self.assertTrue(opened[0].startswith("agentkit"), opened)   # the header on its row
         term.type(click(5, next(number for number, line in enumerate(opened, 1)
-                                if "- Opus 4.6" in line)))
-        steady(term, "# Opus 4.6")
+                                if ". Opus 4.6" in line)))
+        steady(term, "x]Opus 4.6")
         self.assertLessEqual({"claude-fable-5-1", "claude-opus-4-6"},
                              {entry["model"] for entry in akconfig.read(home)["models"].values()})
 

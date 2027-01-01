@@ -1,5 +1,5 @@
-"""A provider's models are the ones its subscriptions' logins list: `Models` on `c` offers
-every model each of them lists, each once, and none only the usual login lists where no
+"""A provider's models are the ones its subscriptions' logins list: a harness's list on `c`
+offers every model each of them lists, each once, and none only the usual login lists where no
 subscription is that login.  A subscription just signed in is listed by its own login, even
 when the harness was listed moments before.
 
@@ -38,8 +38,10 @@ esac
 
 
 def ticks(screen):
-    """The models `Models` lists under a harness, each as `■ label` or `□ label`."""
-    return [line.lstrip("› ") for line in lines(screen) if line.lstrip("› ")[:2] in ("■ ", "□ ")]
+    """The models a harness's list shows, each as `■ label` or `□ label`."""
+    rows = [" ".join(line.split("│")[1].translate({91: 32, 93: 32}).split())
+            for line in lines(screen) if line.count("│") == 2]
+    return [row for row in rows if row[:2] in ("■ ", "□ ")]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -66,7 +68,8 @@ class ModelsFromOwnLogin(unittest.TestCase):
         """The highlight moved, a line at a time, onto the line that reads `row`."""
         for _ in range(20):
             shown = lines(self.term.screen())
-            now = next(n for n, line in enumerate(shown) if line.startswith("› "))
+            now = next(n for n, line in enumerate(shown)
+                       if line.startswith("› ") or line.endswith(" ›"))
             if shown[now].startswith(f"› {row}"):
                 return
             there = next(n for n, line in enumerate(shown) if line.startswith(f"  {row}"))
@@ -74,30 +77,24 @@ class ModelsFromOwnLogin(unittest.TestCase):
             self.term.wait(lambda screen: lines(screen)[now] != shown[now])
         self.fail(f"the highlight never reached {row}")
 
-    def models(self):
-        """What `Models` lists under Claude Code, and back on `c`."""
-        self.to("Models")
-        self.term.keys("Enter")
-        self.term.wait("› Claude Code")
-        self.term.keys("Enter")
-        listed = ticks(self.term.wait(lambda screen: "■ Fable 5.1" in ticks(screen)))
+    def models(self, listed):
+        """Claude Code's list on `c` once it shows `listed`, and closed."""
+        self.term.drop("Claude Code")
+        self.term.wait(lambda screen: ticks(screen) == listed)
         self.term.keys("Escape")
-        self.term.wait(lambda screen: "› Claude Code" in screen and "■" not in screen)
-        self.term.keys("Escape")
-        self.term.wait("› Models")
-        return listed
+        self.term.wait(lambda screen: "│" not in screen)
 
     def test_a_named_subscription_lists_its_own_models_and_not_the_usual_logins(self):
         self.open(["pro"])
-        self.assertEqual(self.models(), ["■ Fable 5.1", "□ Argon"])
+        self.models(["■ Fable 5.1", "□ Argon"])
 
     def test_two_subscriptions_list_both_each_model_once(self):
         self.open(["pro", "max"])
-        self.assertEqual(self.models(), ["■ Fable 5.1", "□ Argon", "□ Nova"])
+        self.models(["■ Fable 5.1", "□ Argon", "□ Nova"])
 
     def test_a_subscription_just_signed_in_lists_its_own_models(self):
         self.open(["pro"])
-        self.assertEqual(self.models(), ["■ Fable 5.1", "□ Argon"])
+        self.models(["■ Fable 5.1", "□ Argon"])
         self.to("Subscriptions")
         self.term.keys("Enter")
         self.term.wait(lambda screen: title(screen) == PAGE and "+ add a subscription" in screen)
@@ -110,7 +107,7 @@ class ModelsFromOwnLogin(unittest.TestCase):
         self.term.wait(lambda screen: title(screen) == PAGE and "Claude II" in screen)
         self.term.keys("Escape")
         self.term.wait("› Subscriptions")
-        self.assertEqual(self.models(), ["■ Fable 5.1", "□ Argon", "□ Vela"])
+        self.models(["■ Fable 5.1", "□ Argon", "□ Vela"])
 
 
 if __name__ == "__main__":

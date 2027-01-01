@@ -1,4 +1,4 @@
-"""A model added on `Models` reads on every screen as its listing named it there.
+"""A model added from its harness's list on `c` reads on every screen as its listing named it.
 
 The owner (10 Nov 2026): "Every single time we add a new model, it should be added and named
 correctly."  A model is named off its id wherever no listing is at hand, and for a maker that
@@ -6,8 +6,8 @@ spells its name its own way that is another name: OpenCode lists `longcat-2.5-fr
 2.5 Free`, which its id reads as `Longcat 2.5 Free`.  So the entry added keeps the listing's name
 as `label` where its id says another, and every screen reads that `label` by the same rule.
 
-Black-box: `AK_BIN` in a person's terminal (tests/fixtures/akterm.py) adds models on `c`'s
-`Models` off its harnesses' fakes' listings (tests/fixtures/fakeadapter.py), then from a pipe,
+Black-box: `AK_BIN` in a person's terminal (tests/fixtures/akterm.py) adds models from `c`'s
+harness lists off its harnesses' fakes' listings (tests/fixtures/fakeadapter.py), then from a pipe,
 where every seat's row opens, names them on a seat's row; judged by the screens and
 config.toml.  Fails against /bin/false.
 """
@@ -22,6 +22,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
+from test_key_models_from_own_login import ticks
 
 CLAUDE = ("claude-fable-5-1\tFable 5.1\tlow medium high xhigh max\n"
           "acme/longcat-2.5-free\tLongCat 2.5 Free\tlow medium high\n")
@@ -54,27 +55,15 @@ class AModelKeepsItsListedName(unittest.TestCase):
         self.assertIsNotNone(at, done.out)
         return shown[at + 1]
 
-    def to(self, term, row):
-        """The highlight moved down, a line at a time, onto the line that starts `› {row}`."""
-        for _ in range(20):
-            shown = lines(term.screen())
-            if any(line.startswith(f"› {row}") for line in shown):
-                return
-            lit = next(line for line in shown if line.startswith("› ") or line.endswith(" ›"))
-            term.keys("Down")
-            term.wait(lambda screen: lit not in lines(screen))
-        self.fail(f"the highlight never reached {row}")
-
     def tick(self, term, harness, label):
-        """`label` taken in under `harness`'s row of `Models`, and that row closed again."""
-        self.to(term, harness)
-        term.keys("Enter")
-        term.wait(f"□ {label}")
-        self.to(term, f"  □ {label}")
-        term.keys("Space")
-        term.wait(lambda screen: f"›   ■ {label}" in lines(screen))
+        """`label` taken in by a click in `harness`'s list on `c`, and the list closed again."""
+        term.drop(harness)
+        shown = lines(term.wait(lambda screen: f"□ {label}" in ticks(screen)))
+        at = next(n for n, line in enumerate(shown, 1) if "│" in line and label in line)
+        term.type("\033[<0;{0};{1}M\033[<0;{0};{1}m".format(shown[at - 1].index(label) + 1, at))
+        term.wait(lambda screen: f"■ {label}" in ticks(screen))
         term.keys("Escape")
-        term.wait(lambda screen: "■" not in screen)
+        term.wait(lambda screen: "│" not in screen)
 
     def test_a_model_added_on_models_reads_as_listed_and_one_whose_id_says_it_keeps_no_label(self):
         home = self.home({"fable": {"harness": "claude", "effort": "high"},
@@ -85,9 +74,6 @@ class AModelKeepsItsListedName(unittest.TestCase):
         term.wait("esc leave")
         term.keys("c")
         term.wait("› Fable 5.1")
-        self.to(term, "Models")
-        term.keys("Enter")
-        term.wait("› Claude Code")
         self.tick(term, "Claude Code", "LongCat 2.5 Free")
         self.tick(term, "Codex", "7.2 Vega")
         models = akconfig.read(home)["models"]

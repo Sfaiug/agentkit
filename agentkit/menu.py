@@ -5678,7 +5678,7 @@ def release_notice(cfg):
         newer = marked_releases(cfg, harness)
         if newer:
             old, new = next(iter(newer.values()))
-            return f"{old}  newer: {new}  c then Models"
+            return f"{old}  newer: {new}  c then {config.harness_name(harness)}"
     return ""
 
 

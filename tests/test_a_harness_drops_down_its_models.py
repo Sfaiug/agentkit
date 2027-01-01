@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from test_a_long_models_list_says_what_it_hides import hidden
 from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen, highlighted
-from test_models_page import CHILD, ONE, TWO, models_page, opened
+from test_models_page import CHILD, ONE, TWO, shown
 from agentkit import config, menu, terminal
 
 SLOW = CHILD.replace("config.catalog = lambda harness, cfg=None: ",
@@ -20,10 +20,6 @@ SLOW = CHILD.replace("config.catalog = lambda harness, cfg=None: ",
 OLDER = TWO.replace("[models.flash]", "".join(
     f'{name} = {{harness = "claude", model = "claude-opus-5-{n}", provider = "acme"}}\n'
     for name, n in (("a", 4), ("b", 3))) + "[models.flash]")
-
-
-def shown(lines):
-    return [" ".join(line.split("│")[1].split()) for line in lines if line.count("│") == 2]
 
 
 class DropsItsModels(unittest.TestCase):
@@ -80,11 +76,8 @@ class DropsItsModels(unittest.TestCase):
         screen.press(ENTER + SPACE, lambda lines: "□ DeepSeek V4.1 Flash Free" in shown(lines))
         self.assertEqual(acmes(screen.through(ESC)), ["Acme", "Acme ›"])
         self.assertNotIn("opencode", screen.saved()["providers"])
-        models_page(screen)
-        self.assertEqual(opened(screen, DOWN + ENTER, "□ DeepSeek"), "□ DeepSeek V4.1 Flash Free")
-        opened(screen, SPACE, "■ DeepSeek")
+        screen.press(ENTER + SPACE, lambda lines: "■ DeepSeek V4.1 Flash Free" in shown(lines))
         self.assertEqual(screen.saved(), tomllib.loads(TWO))
-        self.assertEqual(highlighted(screen.through(ESC)), "› Acme  DeepSeek V4.1 Flash Free")
         screen.through(ESC)
         screen.leave()
 
@@ -92,8 +85,10 @@ class DropsItsModels(unittest.TestCase):
         """On its line, where the other comes up, or on `␣ on or off`, which the other is lit for."""
         clock = Path(self.enterContext(tempfile.TemporaryDirectory())) / "clock"
         clock.write_text("1000")        # held: no time passes between the two presses
-        for rows, on in (30, "■ Opus 5.4"), (20, "␣ on or off"):    # so few that the key line stays
-            screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER,
+        dated = OLDER.replace("claude-opus-5-3", "claude-opus-5-4-20260115")     # both one label
+        for text, rows, on in ((OLDER, 30, "■ Opus 5.4"), (dated, 30, "■ Opus 5.4"),
+                               (OLDER, 20, "␣ on or off")):         # so few that the key line stays
+            screen = Screen(self, child=CHILD, session=None, rows=rows, text=text,
                             env={"AK_MOTION_CLOCK": str(clock)})
             lines = screen.press(UP + ENTER, shown)
             while "■ Opus 5.4" not in lines[lines.lit[0]]:
@@ -110,26 +105,23 @@ class DropsItsModels(unittest.TestCase):
             screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER)
             screen.press(UP + ENTER, shown)
             for name in every:
-                lines = screen.frame(lambda lines: name in lines[lines.lit[0]]
-                                     and {*shown(lines)} <= {*every})       # asked again
+                lines = screen.frame(lambda lines: name in lines[lines.lit[0]]      # asked again
+                                     and len(shown(lines)) + sum(hidden(lines)) == len(every))
                 first, *others = map(every.index, shown(lines))
                 self.assertLess(len(others) + 1, len(every))
                 self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
                 screen.through(DOWN)
 
     def test_an_open_list_alone_is_counted_down_to_its_last_model(self):
-        plain = lambda lines: [line[4:] for line in lines if line[4:5] in tuple("■□")]
         every = ["■ Opus 5.5", "□ Sonnet 5.5", "□ Haiku 5", "■ Opus 5.4", "■ Opus 5.3"]
-        for rows, page, listed in (18, None, shown), (12, models_page, plain):
-            screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER)
-            page and page(screen)
-            screen.press(ENTER if page else UP + ENTER, listed)
-            for name in every:
-                lines = screen.frame(lambda lines: name in lines[lines.lit[0]]
-                                     and {*listed(lines)} <= {*every})      # asked again
-                first, *others = map(every.index, listed(lines))
-                self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
-                screen.through(DOWN)
+        screen = Screen(self, child=CHILD, session=None, rows=18, text=OLDER)
+        screen.press(UP + ENTER, shown)
+        for name in every:
+            lines = screen.frame(lambda lines: name in lines[lines.lit[0]]
+                                 and {*shown(lines)} <= {*every})      # asked again
+            first, *others = map(every.index, shown(lines))
+            self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
+            screen.through(DOWN)
 
     def test_a_model_listed_since_is_counted_with_the_pointer_on_the_last_one_shown(self):
         child = CHILD.replace("# a login", """catalog, asked = config.catalog, os.path.expanduser("~/asked")
