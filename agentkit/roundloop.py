@@ -52,10 +52,8 @@ class Loop:
         self.run_dir, self.state, self.opts, self.log = run_dir, state, opts, log
         path = run_dir / "task.md"
         self.files = taskfile.task_files(path) if path.is_file() else []
-        self.wt, self.body, self.cmds, self.context = wt, body, cmds, context
-        # the per-round commands and the ones that run at landing; without a
-        # `# once` line the two are the list and the empty one
-        self.every, self.once = taskfile.group_commands(cmds)
+        self.wt, self.body, self.context = wt, body, context
+        self.set_commands(cmds)
         self.base, self.rounds = state["base"], state["rounds"]
         # where the PR goes, which is not always where the branch came from
         self.target = state.get("target") or state["base"]
@@ -77,6 +75,17 @@ class Loop:
         if state.get("probe_checkout"):
             log("--- resuming: restoring the interrupted probe's checkout")
             gitcall.restore_probe_checkout(self)
+
+    def set_commands(self, cmds):
+        self.cmds = cmds
+        self.every, self.once = taskfile.group_commands(cmds)
+        # Replay the reviewer's proof as proof_on ran it, even if its fixture names AK_SHARD.
+        followup = self.state.get("followup")
+        check = followup.get("check") if isinstance(followup, dict) else None
+        if (isinstance(check, str) and self.every == [check.strip()]
+                and not any(map(self.state.get, ("repair", "night", "split_suite", "tidy_suite")))):
+            from . import gate  # here, not at the top: it reaches run
+            self.every[0] = gate.Unsharded(self.every[0])
 
     # The task's `files:` scope closes what every worker is first told, however late the body or
     # the context is set: a fresh run writes its context only once the loop exists.

@@ -3821,8 +3821,12 @@ def flaky_key(line):
                   r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", "<varying>", line, flags=re.I)
 
 
+class Unsharded(str):
+    """Run locally with AK_SHARD unset. Even a single piece on the helper gets 1/1."""
+
+
 def names_shard(command):
-    return re.search(r"\bAK_SHARD\b", command) is not None
+    return not isinstance(command, Unsharded) and re.search(r"\bAK_SHARD\b", command) is not None
 
 
 EXPORTS = "export AK_ONLY="
@@ -4822,7 +4826,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         return code, text, killed
     if not split:
         if log is not None:
-            log("check runs here: command is not sent to the suite helper (does not name AK_SHARD)")
+            why = "requires AK_SHARD unset" if isinstance(command, Unsharded) else "does not name AK_SHARD"
+            log(f"check runs here: command is not sent to the suite helper ({why})")
         path, _, planned = suite_cost(command, cwd, run_dir) if measure else (None,) * 3
         measured = _SuiteMeasure(run_dir) if measure else None
         aborting = kwargs.pop("abort", None)
@@ -6592,7 +6597,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
     `run_done_when` takes it: the list on the helper leaves one row."""
     say, there, asked = log or (lambda line: None), "", time.time()
     snapshot = check_activity.worker_state(run_dir)
-    if cmds and not any(map(names_shard, cmds)):
+    if cmds and not any(isinstance(cmd, Unsharded) or names_shard(cmd) for cmd in cmds):
         cost = suite_cost(gitcall.declared(cwd, "tests") or "", cwd, run_dir)[1:]
         from . import nightly
         # A night's check is its list's one command: beside it, another would read its names.
