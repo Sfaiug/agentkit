@@ -857,6 +857,56 @@ class SuitePieces(unittest.TestCase):
         self.assertIn("not finished, AK_SHARD=1/4's failed tests having failed again alone: "
                       "AK_SHARD=3/4 AK_SHARD=4/4", text)
 
+    def test_two_confirmed_pieces_spare_a_replay_but_leave_the_landing_unfinished(self):
+        slots = [self.stack.enter_context((self.root / str(i)).open("a")) for i in range(3)]
+        hold = gate._GateHold(ExitStack(), slots)
+        ready, held = threading.Barrier(3, timeout=10), threading.Event()
+        raw, pieces, confirmed, flaky, spared = {}, {}, {}, [], []
+        names = {"1/6": "price.py", "2/6": "changed.py", "3/6": "tax.py"}
+
+        class Queue(gate._Pieces):
+            def hold_back(self, on):
+                super().hold_back(on)
+                if on:
+                    held.set()
+
+        def boxed(*_args, env, only, ran, failed, output, **_kw):
+            if only:
+                ran.extend(only)
+                if only == ["changed.py"]:
+                    return 0, "", False
+                failed.extend(only)
+            else:
+                shard = env["AK_SHARD"]
+                if shard in raw:
+                    return 0, "", False
+                ready.wait()
+                if shard != "1/6":
+                    self.assertTrue(held.wait(10))
+                ran.append(names[shard])
+                failed.append(names[shard])
+            output.write(f"FAIL {failed[0]}\n".encode())
+            return 1, "", False
+
+        with patch.object(gate._GATE_HELD, "hold", hold, create=True), \
+                patch.object(gate, "_Pieces", Queue), patch.object(host, "cpu_room", return_value=0), \
+                patch.object(worker, "boxed", boxed):
+            code, text, killed = gate.run_suite(
+                SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log", output=BytesIO(),
+                checked=(self.run_dir, None, "landing", "a" * 40), blamed=True,
+                raw=raw, pieces=pieces, confirmed=confirmed, flaky=flaky,
+                spare_replay=lambda tests: lambda: spared.extend(tests))
+        self.assertEqual((code, killed), (1, False), text)
+        self.assertCountEqual(spared, ["price.py", "tax.py"])
+        self.assertEqual(confirmed, {"1/6": ["price.py"], "3/6": ["tax.py"]})
+        self.assertEqual(raw, {"1/6": [1, 1, 1], "2/6": [1, 0], "3/6": [1, 1, 1]})
+        self.assertEqual(pieces, dict.fromkeys(names, 1))
+        self.assertEqual(flaky, ["changed.py"])
+        self.assertIn("whole replay was omitted", text)
+        self.assertIn("FAIL changed.py", text)
+        self.assertIn("not finished, AK_SHARD=1/6's failed tests having failed again alone: "
+                      "AK_SHARD=4/6 AK_SHARD=5/6 AK_SHARD=6/6", text)
+
     def test_only_one_repeat_gets_a_turn_ahead_of_waiting_pieces(self):
         # Another suite holds the second turn for the entire split.
         hold = gate._GateHold(ExitStack(), [object()], pieces=2)

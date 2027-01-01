@@ -5844,7 +5844,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     """The confirmed tests beside which the remaining whole goes decide nothing.
                     A tip check that keeps `split_attempts` may excuse a single red for a repair
                     merged meanwhile (`land._one_confirmed_piece`), which needs the replays."""
-                    if known or doubtful or None in results:
+                    if known or doubtful:
+                        return []
+                    if unrun and not (full_landing and pieces_left.stopped and stopped_by
+                                      and len(confirmed) > 1 and stopped_by.issubset(
+                                          confirmed.get(f"{pieces_left.early + 1}/{count}", ()))):
                         return []
                     if blamed and len(confirmed) == 1:
                         tests, = confirmed.values()
