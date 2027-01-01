@@ -103,3 +103,25 @@ def counted(launches):
             at.setdefault(key, Counter()).update(took[ends[key]])
     hours = sum(_hours([span]) for spans in sessions.values() for span in spans)
     return list(teams.values()), hours / sum(map(_hours, sessions.values())) if hours else 1
+
+
+def summed(teams, setting, values):
+    """What `teams`, `counted`'s as kept, took at each of `setting`'s `values`, together."""
+    sums = Counter()
+    for team in teams:
+        for value in values:
+            sums.update(team["at"].get((setting, value), ()))
+    return sums
+
+
+def done(sums, at_once, lines):
+    """What `lines` merged lines take at the rate of `sums`: launches, those not merged, hours
+    until all of it landed with so many running `at_once` or all of them where fewer, the share
+    of them those not merged took, usage by plan; None where no line merged."""
+    if not sums["lines"]:
+        return None
+    each = lines / sums["lines"]
+    launches = each * sums["launches"]
+    return (launches, each * (sums["launches"] - sums["merged"]),
+            each * sums["hours"] / min(at_once, launches), sums["lost"] / (sums["hours"] or 1),
+            {key: each * used for key, used in sums.items() if isinstance(key, tuple)})

@@ -1,7 +1,9 @@
-"""What launches took at each value of a setting, as kept with the hourly count."""
+"""What launches took at each value of a setting: kept with the hourly count, told by Settings."""
 
+from collections import Counter
 from contextlib import closing
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -11,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, kept_count, ledger, matrix, same_work
+from agentkit import config, kept_count, ledger, matrix, same_work, settings_page, terminal
 from agentkit.rates import Usage
 from test_key_models_json_counts_tasks_by_team import FAILED, NOW, raw_history, run
 
@@ -159,7 +161,72 @@ class SameWork(Sandbox):
                          launch("fix-docs", (0,), **{"session": session, **other}))
             kept = json.loads((config.STATE / kept_count.SAME_WORK).read_text())
             self.assertEqual(kept["at_once"], at_once)
-        self.assertEqual(same_work.counted([]), ([], 1))
+
+
+class SameWorkAtEachValue(unittest.TestCase):
+    def test_lines_take_their_share_of_launches_their_hours_over_how_many_ran_at_once(self):
+        at = lambda value, n, merged, lines, hours: {("executor_lines", value): Counter({
+            "launches": n, "merged": merged, "lines": lines, "hours": hours, "lost": n - merged,
+            ("acme", "x"): 2 * n})}
+        teams = [{"at": at(40, 3, 2, 100, 6)}, {"at": {**at(50, 2, 2, 100, 4), **at(60, 1, 0, 0, 2)}}]
+        sums = same_work.summed(teams, "executor_lines", [40, 50])
+        self.assertEqual(same_work.done(sums, 2, 1000), (25, 5, 25, 0.1, {("acme", "x"): 50}))
+        self.assertEqual(same_work.done(sums, 40, 1000)[2], 2)      # all at once, as one takes
+        self.assertIsNone(same_work.done(same_work.summed(teams, "executor_lines", [60]), 1, 1000))
+        self.assertEqual(same_work.counted([]), ([], 1))     # none ran: not tried, yet counted
+
+
+class TablesAtEveryWidth(Sandbox):
+    def test_a_count_of_a_wrong_type_or_none_of_this_version_reads_as_none(self):
+        text = ('{"at_once":2,"teams":[{"orchestrator":null,"executor":null,"reviewer":null,"at":[['
+                '"lines",300,[["merged",30],[["a","b"],9]]]]}],"version":%d}') % kept_count.VERSION
+        for old, new in (("", ""), ("300", '"300"'), ("300", "null"), ("30]", "NaN]"), ("null", "3"),
+                         ("2,", "0,"), ('"at_once":2,', ""), ('"version":', '"version":1'), ("}]", "")):
+            (self.root / "kept.json").write_text(text.replace(old, new, 1))
+            self.assertEqual(kept_count._same_work(self.root / "kept.json") is None, bool(old), new)
+
+    def test_hours_money_and_their_heading_stand_the_rest_goes_bars_held_up_tasks_go_through(self):
+        took = lambda n, merged, hours, lost, *plan: Counter(
+            dict(plan), launches=n, merged=merged, lines=100 * merged, hours=hours, lost=lost)
+        pro = ("openai", "pro"), 9
+        at = {("executor_lines", size): took(*figures) for size, *figures in (
+            (150, 30, 20, 42, 20, (("acme", "x"), 5)), (200, 30, 20, 42, 20),
+            (300, 30, 15, 63, 30, pro), (360, 19, 10, 9, 1), (2000, 1, 1, 1, 1))}
+        at["review_rounds", 3] = took(30, 20, 22, 10, pro)
+        held = {**config.host_policy({}), settings_page.PAUSE: False}
+        team = {**dict.fromkeys(("orchestrator", "executor", "reviewer")), "at": at}
+        tables, bare = (settings_page._tables(self.cfg, held, kept) for kept in (([team], 2), None))
+        styled = lambda text, kind: text and f"\x1b[{31 + (kind == 'amber')}m{text}\x1b[0m"
+        plain = lambda line: re.sub(r"\x1b\[[0-9;]*m", "", line)
+        for utf8, sign in ((True, "$"), (True, "€"), (False, "EUR")):
+            seen, fill = 4, "━" if utf8 else "="
+            for width in range(120, 39, -1):
+                with patch.object(terminal, "utf8", return_value=utf8), \
+                        patch.object(terminal, "styled", styled), self.subTest(sign, width=width):
+                    drawn = {key: settings_page._table(key, tables, held, width, sign)
+                             for key in settings_page.COUNTED}
+                    rows = {key: [plain(line) for line in lines] for key, (_, lines) in drawn.items()}
+                    heads = {" ".join(map(plain, heading)) for heading, _ in drawn.values()}
+                    self.assertEqual(len(heads), 1)         # as tall, each column in its place
+                    head, coloured = heads.pop().split(), drawn["executor_lines"][1][5]
+                    there = [name in head for name in ("through", "tasks", "held")]
+                    there.append(fill in rows["executor_lines"][5])
+                    self.assertEqual(there, sorted(there, reverse=True))
+                    self.assertLessEqual(sum(there), seen)      # none comes back
+                    seen = sum(there)
+                    self.assertLessEqual({*"all of it done after".split(), sign}, {*head})
+                    self.assertLessEqual(max(terminal.cells(line) for key, (heading, _) in
+                                             drawn.items() for line in (*heading, *rows[key])), width)
+                    self.assertEqual([rows["executor_lines"][n].split()[-3:] for n in (0, 2, 5, 7)], [
+                        ["not", "tried", "yet"], [*rows["executor_lines"][3].split()[-3:-2], "10.5", "h"],
+                        ["21.0", "h", "2.77"], ["too", "few", "yet"]])
+                    if bar := rows["executor_lines"][5].count(fill):    # 21.0 h, 10 of them held up
+                        self.assertEqual(len("".join(re.findall(f"\x1b\\[32m({fill}+)", coloured))),
+                                         round(10 * bar / 21))
+                        self.assertEqual(max(row.count(fill) for row in rows["review_rounds"]), bar)
+                    said = settings_page._table("executor_lines", bare, held, width, sign)[0]
+                    self.assertLessEqual({"not", "counted", "yet", sign},
+                                         {*" ".join(map(plain, said)).split()})
 
 
 if __name__ == "__main__":
