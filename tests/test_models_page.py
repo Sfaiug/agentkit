@@ -230,6 +230,31 @@ watch.token_standing = lambda: "claude worker token expires 2027-01-10 (in 9 day
                 self.assertIn(f"■ {name}", str(lines))
                 self.assertTrue(any(line.startswith("  ↓ ") for line in lines), lines)
 
+    def test_a_click_wrapping_the_keys_leaves_the_count_of_the_efforts_below(self):
+        refused = CHILD.replace("# a login", '''def refused(*_a, **_kw):
+    raise OSError("Read-only file system")
+config.save = refused
+# a login''')
+        keeps = "Keep an orchestrator selected."
+        for child, before, hover, done in (
+                (refused, "", False, lambda lines: "Read-only file system" in str(lines)),
+                (refused, "", True, lambda lines: "Read-only file system" in str(lines)),
+                (CHILD, keeps, False, lambda lines: keeps not in str(lines))):
+            with self.subTest(before=before, hover=hover):
+                screen = Screen(self, child=child, text=ONE.replace("xhigh", "low"), session=None,
+                                rows=16, cols=45, metered=False)
+                screen.frame()
+                lines = screen.press(ENTER, lambda lines: "  ↓ 2 more" in lines)
+                if before:
+                    lines = screen.press(SPACE, lambda lines: f"  {before}" in lines)
+                at = max(n for n, line in enumerate(lines, 1) if "│ □" in line)
+                if hover:       # its keys wrap already, its row held on the count's line
+                    screen.press(f"\x1b[<35;21;{at}M".encode(),
+                                 lambda lines: "  esc back" in lines)
+                lines = screen.click(21, at, done)
+                self.assertIn("  esc back", lines)
+                self.assertTrue(any(line.startswith("  ↓ ") for line in lines), lines)
+
 
 if __name__ == "__main__":
     unittest.main()

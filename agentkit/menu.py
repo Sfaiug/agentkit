@@ -5953,7 +5953,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `held_cells`), the read then ending None so it is drawn again.  `decorate` may change the
     displayed text given the lines and their places once the page is known.  A click on nothing
     else is Enter on `beside`, where given.  `hold` is matrix_page's,
-    false on the draw a note said or cleared takes more lines from the page, as no hover does.
+    false on the draw that says or clears a note, which no hover does.
     """
     # the key line the room is sized by, one a hover does not change, so hover never scrolls
     # rows; the drawn one longer by more than the line page_room leaves spare sizes it, as the
@@ -6132,7 +6132,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     presses = _Presses()
     if under:
         _presses = presses
-    heard = "", 0     # the note and the lines under the rows as last drawn (matrix_key's `hold`)
+    heard = ""        # the note as last drawn (matrix_key's `hold`)
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
             clock.forget()
@@ -6283,8 +6283,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             # what moves on a line it covers would be drawn over it
             moves = [move for move in moves if move[0] < 0 or body[move[0]] == before[move[0]]]
         keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
-        first, foot = top, len(below) + len(note_lines(told))
-        hold, heard = note == heard[0] or foot <= heard[1], (note, foot)
+        first, hold, heard = top, (note or "") == heard, note or ""
         if on_model:
             first, room = matrix_page(body, places, here, top, [*below, *note_lines(told)], keys,
                                       over, keyed=keyed, hold=hold)
@@ -6310,7 +6309,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             here = was if here == drop_list.BESIDE else here    # the pointer off an open list
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a tick, a resize or the pointer: drawn again
-        note = ""
+        note, heard = "", None if note else ""      # the same words said again are news too
         if listed and act != "space":     # Enter, Esc or a click beside it closes it, no more
             if act in ("enter", "back"):
                 here, column = (("model", opened[0]), opened[1]) if opened else (
@@ -7563,7 +7562,7 @@ def config_page(name, page, move=True):
 def _config_page(name, page, move, hub):
     """config_page's page, drawn again, its rows asked anew, on `hub`'s word."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
-    heard = "", 0                     # `said` and the lines under the rows as last drawn
+    heard = ""                        # `said` as last drawn (matrix_key's `hold`)
     flash = None                      # row identity (`who`) whose field just saved a new value
     rows, listed, placed = [], [], {}  # the page and open list's choices, and the last draw's spots
     sized = None                       # the key line the page's room is sized by (matrix_key)
@@ -7675,7 +7674,7 @@ def _config_page(name, page, move, hub):
                            else None), None
         if opened:                    # a list is over the page: never fade rows under it
             placed.clear()
-        hold, heard = said == heard[0] or len(below) <= heard[1], (said, len(below))
+        hold, heard = said == heard, said
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
                                         clock=clock, moves=moves, under=below, room_keys=sized,
                                         flash=flashing, placed=None if opened else placed,
@@ -7687,7 +7686,7 @@ def _config_page(name, page, move, hub):
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a resize or the pointer: drawn again
-        said, (space, enter) = "", does(here)
+        said, heard, (space, enter) = "", None if said else "", does(here)
         if act == "back":
             if not opened:
                 return
