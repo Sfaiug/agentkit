@@ -139,7 +139,10 @@ class TwoWriters(unittest.TestCase):
             """A real move and `ak back`: its exit code, whether it went back, what was kept."""
             move = switches.InstallSwitchesInOneStep()
             self.addCleanup(move.doCleanups)
-            move.setUp()
+            # an install.sh that finds itself on a server clears the alias of the one it copied
+            with patch.object(switches.base, "INSTALL", switches.base.INSTALL
+                              + '\nrm -f "$HOME/.agentkit/state/server"\n'):
+                move.setUp()
             move.go_live(final=False)
             move.age_keep(age, time.time())
             self.merge("mine", move.new, repo=move.clone)
@@ -152,6 +155,8 @@ class TwoWriters(unittest.TestCase):
                     patch.object(history, "_connect", connect), \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 code = back.main(list(argv))
+            self.assertIsNone(config.server_alias())
+            self.assertFalse((config.HOME / "history.log").exists())    # opening it could block
             kept = [(run, type(at), sha == move.old, *rest) for run, at, sha, *rest in self.rollbacks()]
             went = switches.git(move.clone, "rev-parse", "HEAD") == move.old
             move.doCleanups()

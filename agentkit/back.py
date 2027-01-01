@@ -47,6 +47,8 @@ def put_back(why, wait=0, *, role=()):
     `--client ALIAS` for the Mac bridge.  The caller holds `update.MOVING`.  Return the exit code.
     """
     live, link = update.agentkit_dir().resolve(), versions.keep_link()
+    # a home's own watchdog, not a hand; read now, as the install.sh put back may clear the alias
+    watchdog = wait and not config.server_alias()
     with versions.holding():    # as a tick making the move final holds it
         kept = versions.kept()
         if not kept:
@@ -75,8 +77,9 @@ def put_back(why, wait=0, *, role=()):
         link.unlink()
     said = f"went back from {moved[:12]} to {back[:12]}{why}"
     code = _restored(live, moved, said, kept=kept, role=role)
-    if wait and not code and not config.server_alias():     # a home's own watchdog, not a hand
-        _measure(live, moved, back)
+    if watchdog and not code:
+        # said where this command's own lines go: opening history.log can wait for ever, as on a pipe
+        _measure(live, moved, back, lambda line: print(line, file=sys.stderr))
     return code
 
 
@@ -99,7 +102,7 @@ def regression(commit, target, titles, output, log):
     return True
 
 
-def _measure(live, moved, restored, log=None):
+def _measure(live, moved, restored, log):
     """Keep a completed automatic rollback beside the merge it reversed, if that can be kept."""
     try:    # runs are kept under the name of the checkout a link at ~/agentkit names
         history.rolled_back(live.resolve(), moved, restored, time.time(), log=log)
