@@ -145,6 +145,18 @@ class DropsItsModels(unittest.TestCase):
             self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
             self.assertIn("■ Sonnet", lines[row - 1])      # where it was clicked
 
+    def test_the_model_after_one_held_at_the_top_shows_and_not_the_harness_over_it(self):
+        """As a click that saves gives back the lines a failed save's words took, under the pointer."""
+        child = CHILD.replace("# a login", """def once(*_a, save=config.save, **_kw):
+    config.save = save
+    raise OSError("cannot save config\\nresource temporarily unavailable")
+config.save, config.catalog_held = once, lambda *a, **_kw: config.catalog(*a)
+# a login""")
+        screen = Screen(self, child=child, session=None, rows=10, cols=100, text=TWO)
+        screen.press(UP + ENTER + DOWN + SPACE, lambda lines: "cannot save" in " ".join(lines))
+        lines = screen.click(6, 3, lambda lines: "■ Sonnet 5.5" in shown(lines))
+        self.assertEqual((shown(lines), hidden(lines)), (["■ Sonnet 5.5", "□ Haiku 5"], (1, 0)))
+
     def test_a_model_listed_since_is_counted_with_the_pointer_on_the_last_one_shown(self):
         child = CHILD.replace("# a login", """catalog, asked = config.catalog, os.path.expanduser("~/asked")
 config.catalog_held = lambda *a, **_kw: catalog(*a)[:2]
