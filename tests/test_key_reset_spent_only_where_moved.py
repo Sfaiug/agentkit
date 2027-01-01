@@ -23,7 +23,7 @@ from fixtures.measured import measured_menu
 from test_key_log_in_again_only_when_needed import acts
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-UNLIT, LIT = "  ↑↓←→ move   esc back", "  ↑↓←→ move   ⏎ {}   esc back"
+UNLIT, LIT = "  ↑↓←→ move   + add   esc back", "  ↑↓←→ move   ⏎ {}   + add   esc back"
 PAGE = "agentkit · config · subscriptions"
 
 

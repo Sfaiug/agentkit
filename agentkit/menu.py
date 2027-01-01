@@ -5767,7 +5767,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     # the key line the room is sized by, one a hover does not change, so hover never scrolls
     # rows; the drawn one longer by more than the line page_room leaves spare sizes it, as the
     # frame would pass the terminal's last line and scroll from under what a click is read on
-    sized = (room_keys if room_keys and len(terminal.key_line(keys, first=lead))
+    sized = (room_keys if room_keys is not None and len(terminal.key_line(keys, first=lead))
              <= len(terminal.key_line(room_keys, first=lead)) + 1 else keys)
     said = note_lines(note)
     waits = spinner_lines(doing, began, len(over) + len(body) + len(under) + len(said),
@@ -5824,7 +5824,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
                     "→": "right", ">": "right"}.get(spot.cell, spot.cell or "")
             act = (item if item in ("back", "enter", "space", "left", "right")
                    or len(item) == 1 and item.isalpha()
-                   else None)
+                   or item == "+" else None)
             here, act = (beside, "enter") if act is None and beside else (here, act)
         else:
             act = "enter" if here[0] in ("row", "usage", "harness", "listed") else None   # its step
@@ -6669,57 +6669,41 @@ def _add_subscription(cfg, keyboard, provider, listed, picked):
     return _saved(cfg, cfg, before)
 
 
+def addable(cfg):
+    """What `+ add a subscription` offers, {(how, whose): name}: one `more` of each provider the
+    config has whose harness keeps more than one login, in the order `Subscriptions` lists them;
+    each `new` one ak ships and the config has not; and `through` each harness that runs any
+    provider it can log in to (config.provider_hosts), standing in for those shipped on it."""
+    shipped, hosts = config.shipped(), config.provider_hosts()
+    return {**{("more", name): config.provider_name(cfg, name) for name in cfg["providers"]
+               if not any(map(config.one_login, config.provider_harnesses(cfg, name)[:1]))},
+            **{("new", name): config.provider_name(shipped, name)
+               for name in shipped.get("providers") or {} if name not in cfg["providers"]
+               and hosts.keys().isdisjoint(config.provider_harnesses(shipped, name))},
+            **{("through", harness): "another provider" for harness in hosts}}
+
+
+def _one_more(cfg, provider, fresh):
+    """`provider`'s subscriptions with `fresh` one more, and its label (`Zeta II`)."""
+    listed = [*(config.accounts(cfg, provider) or [config.DEFAULT_ACCOUNT]), fresh]
+    return listed, config.account_label({"providers": {provider: {
+        "name": config.provider_name(cfg, provider), "accounts": listed}}}, provider, fresh)
+
+
 @terminal.clicks_its_own
 def config_add_provider(cfg, keyboard):
     """`+ add a subscription` on `c`, read as `Subscriptions` is: each company's name bold over
-    what it adds (company_name), each row named as `Subscriptions` will name it once added, and
-    Enter or a click adding it.  First one more subscription of each provider the config has, in
-    the order `Subscriptions` lists them (`Zeta II`, config.account_label), which is only
-    logged in and listed (_add_subscription), where its harness keeps more than one login
-    (config.one_login); then each provider the shipped default has and the config has not, put
-    in the way it ships, so nothing is typed; then `another provider` under each harness that
-    runs any provider it can log in to (config.provider_hosts), standing in for those shipped on
-    it: picked, it is installed where its program is missing, then `config_add` through it
-    picks the provider, logs it in, and adds the model, Esc there coming back here.  Each is
-    signed in under a new random account name (`fresh`), so its login starts empty and the
-    owner picks the account signed in to; one that does not finish leaves nothing of it
-    (_adapter_verbs), and a bare Esc at it comes back here.
-
-    A new provider's harness, the shipped default's for it, is installed when its program is
-    nowhere to be found, then logged in: each its adapter's own verb, run as install.sh runs
-    them, with the terminal given back for it and taken again after.  Then its shipped
-    [providers.*] table goes in, listing that one account,
-    with the first model its harness's catalog offers (_offered),
-    under the name and at the effort the shipped default gives that provider's first model --
-    `spark`, and the effort or the nearest one it takes -- so a `usage_model` in that table
-    names it.  It holds no seat's role until it is marked there.  Where a model of that name
-    is here already nothing is installed or added, since the table would name that model
-    instead.  A verb that fails adds nothing, and waits until what it said has been read.  Esc
-    goes back with nothing done.  It comes up as a page does.  What to say under the matrix, or
-    "".
-    """
-    shipped, hosts = config.shipped(), config.provider_hosts()
-    # Random, never `default` nor the next free name: a login once on disk under either would
-    # call the new subscription logged in, on an account nobody chose.
-    fresh = os.urandom(3).hex()
-    offers = []       # (company, row, what it adds), one row a company, as the page lists them
-    for name in cfg["providers"]:
-        harnesses = config.provider_harnesses(cfg, name)
-        if harnesses and config.one_login(harnesses[0]):
-            continue                  # _add_subscription's login would be refused
-        listed = [*(config.accounts(cfg, name) or [config.DEFAULT_ACCOUNT]), fresh]
-        offers.append((company_name(cfg, name), config.account_label({"providers": {name: {
-            "name": config.provider_name(cfg, name), "accounts": listed}}}, name, fresh),
-            ("more", name, listed)))
-    offers += [(company_name(shipped, name), config.provider_name(shipped, name),
-                ("new", name, None)) for name in shipped.get("providers") or {}
-               if name not in cfg["providers"]
-               and hosts.keys().isdisjoint(config.provider_harnesses(shipped, name))]
-    offers += [(label, "another provider", ("through", harness, None))
-               for harness, label in hosts.items()]
+    what it adds (company_name), each row of `addable` named as `Subscriptions` will name it once
+    added, and Enter or a click adding it (_add_picked), called off coming back here.  Esc goes
+    back with nothing done.  It comes up as a page does.  What to say under the matrix, or ""."""
+    shipped, hosts, offers = config.shipped(), config.provider_hosts(), []
+    for (how, name), row in addable(cfg).items():       # one row a company, as the page lists them
+        offers.append((hosts[name] if how == "through" else
+                       company_name(shipped if how == "new" else cfg, name),
+                       _one_more(cfg, name, "+")[1] if how == "more" else row, (how, name, row)))
     rows, here, top = [("row", number) for number in range(len(offers))], ("row", 0), 0
     clock = motion.Clock(page=True)
-    while True:       # Esc in a harness's list comes back here, that harness highlighted
+    while True:
         body, places, at = [], {}, None if terminal.away() else here
         room = terminal.layout_width()
         # wrapped, so a line the terminal would wrap never moves the next under another's place
@@ -6736,41 +6720,65 @@ def config_add_provider(cfg, keyboard):
             return ""
         if act != "enter" or not offers:
             continue
-        _, picked, (kind, name, listed) = offers[here[1]]
-        if kind == "through":
-            failed = _adapter_verbs(keyboard, name, () if config.harness_present(name)
-                                    else ("install",), picked)
-            if not failed:
-                try:
-                    config_add(cfg, keyboard, through=name)
-                except Back:
-                    continue
-            return failed
-        fresh = os.urandom(3).hex()   # another each try: a `forget` that failed left the last one's login
-        if kind == "more":
-            failed = _add_subscription(cfg, keyboard, name, [*listed[:-1], fresh], picked)
-        else:
-            try:
-                harness, first = config.provider_harness(shipped, name)
-            except config.Error as exc:
-                return f"config: {exc}"
-            if first in cfg["models"]:
-                return f"{picked} adds its model as {first}, and a model has that name; nothing added"
-            verbs = () if config.harness_present(harness) else ("install",)
-            failed = _adapter_verbs(keyboard, harness, (*verbs, "login"), picked, fresh, name,
-                                    new=True, cfg=cfg)
-            if not failed:
-                break
-        if failed is not _CANCELLED:
-            return failed
+        said = _add_picked(cfg, keyboard, *offers[here[1]][2])
+        if said is not _CANCELLED:
+            return said
         clock.forget()                # the login's screen: the list back from it is as it is
+
+
+@terminal.clicks_its_own
+def _add_picked(cfg, keyboard, how, name, picked):
+    """Add `picked`, one of `addable`'s: `more` is only logged in and listed (_add_subscription),
+    `new` put in the way it ships, so nothing is typed; `through` a harness, installed where its
+    program is missing, `config_add` picks the provider, logs it in and adds the model.  Each is
+    signed in under a new random account name (`fresh`), so its login starts empty and the
+    owner picks the account signed in to; one that does not finish leaves nothing of it
+    (_adapter_verbs).
+
+    A new provider's harness, the shipped default's for it, is installed when its program is
+    nowhere to be found, then logged in: each its adapter's own verb, run as install.sh runs
+    them, with the terminal given back for it and taken again after.  Then its shipped
+    [providers.*] table goes in, listing that one account,
+    with the first model its harness's catalog offers (_offered),
+    under the name and at the effort the shipped default gives that provider's first model --
+    `spark`, and the effort or the nearest one it takes -- so a `usage_model` in that table
+    names it.  It holds no seat's role until it is marked there.  Where a model of that name
+    is here already nothing is installed or added, since the table would name that model
+    instead.  A verb that fails adds nothing, and waits until what it said has been read.  "" once
+    added, why not, or _CANCELLED by an Esc on the way, with nothing added.
+    """
+    # Random, never `default` nor the next free name: a login once on disk under either would
+    # call the new subscription logged in, on an account nobody chose.
+    shipped, fresh = config.shipped(), os.urandom(3).hex()
+    if how == "through":
+        failed = _adapter_verbs(keyboard, name, () if config.harness_present(name)
+                                else ("install",), picked)
+        if not failed:
+            try:
+                config_add(cfg, keyboard, through=name)
+            except Back:
+                return _CANCELLED
+        return failed
+    if how == "more":
+        return _add_subscription(cfg, keyboard, name, *_one_more(cfg, name, fresh))
+    try:
+        harness, first = config.provider_harness(shipped, name)
+    except config.Error as exc:
+        return f"config: {exc}"
+    if first in cfg["models"]:
+        return f"{picked} adds its model as {first}, and a model has that name; nothing added"
+    verbs = () if config.harness_present(harness) else ("install",)
+    failed = _adapter_verbs(keyboard, harness, (*verbs, "login"), picked, fresh, name,
+                            new=True, cfg=cfg)
+    if failed:
+        return failed
     table, seen = {**shipped["providers"][name], "accounts": [fresh]}, []
     try:              # its models are the ones its new login lists
         models = _offered(harness, "config · add a subscription", provider=name,
                           cfg={**cfg, "providers": {**cfg["providers"], name: table}},
                           seen=seen)
     except Back:
-        return ""                     # Esc while its catalog was asked: nothing added
+        return _CANCELLED             # Esc while its catalog was asked: nothing added
     if not models:
         return (f"no model to offer for {picked}; {picked} is not added" if seen
                 else f"the {harness} catalog names no model; {picked} is not added")
@@ -6914,7 +6922,9 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None, price=None):
 def config_subscriptions(cfg, keyboard, whose=None):
     """`Subscriptions` on `c`: a table (`tables.laid`) of each subscription, then in as many lines
     whichever is lit what else its login says, then `+ add a subscription`
-    (config_add_provider), opened on the row of subscription `whose`, wherever that is in
+    (config_add_provider), which `+` opens on what can be added (`addable`) in its own line, till
+    one is (_add_picked), Esc or another row lit; opened on the row of subscription `whose`,
+    wherever that is in
     usage_rows order, as Enter or a click on its meter opens it, on the ak screen, `c` and a
     new seat's models alike, else on the first.  The row the keys or the pointer are on shows
     its meter, then its acts (subscription_acts), ←/→ or the pointer moving, Enter or a click
@@ -6954,13 +6964,14 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             here = ("sub", metered(mine, usage_rows(cfg)) or here[1])
         subs, width = usage_rows(cfg), terminal.layout_width()
         terminal.rows_are({("sub", number): subscription(sub) for number, sub in enumerate(subs, 1)})
-        ids = [*(("sub", number) for number in range(1, len(subs) + 1)), ("row", "add")]
+        ids = [*(("sub", number) for number in range(1, len(subs) + 1)),
+               here if here == tables.OPEN else ("row", "add")]
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
         runs = [run for run in run_records(rest_may_lag=True) if "login_wait" in run[1]]
         if here[0] != "sub":
-            opened, on = None, None
+            opened, on = None, on if here == tables.OPEN else None
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
@@ -7004,7 +7015,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 def draw(line, empty=False):      # a resize too, whatever `body` was drawn for
                     size, room = terminal.cells(line), terminal.layout_width()
                     lines, spots = drawn(cells, typed=" " * (wide - size) + line, empty=empty)
-                    lines += [text for text in footer() if terminal.cells(text) <= room]
+                    lines += [text for text in footer()[0] if terminal.cells(text) <= room]
                     first, room = matrix_page(lines, spots, here, top, (), keys)
                     terminal.frame("config · subscriptions", lines[first:first + room], keys)
                     return 3 + lit - first, spots[lit][1][0][1] - size * empty
@@ -7035,19 +7046,23 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         if not priced or len(named + total) + tall + 3 > page_room(note_lines(said), "esc back"):
             total = []
         acts = {}
-        if lit:
-            asked, key, acts = offers[lit - 1]
+        if whose:     # keep Enter's word so `+ add` stays under the pointer as it leaves the row
+            asked, key, acts = offers[here[1] - 1]
             # its price's cell comes before its words; gone, only one asked for is offered, a word
             acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
                     if priced or asked or act[0] != "price"}
-            line = whose, at in visible     # the question and the usual acts each open once
+            line = whose, here in visible     # the question and the usual acts each open once
             if not opened or line != opened[0]:
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
             elif (on and on[0] == "login") or (on is None and key and key != opened[1]):
                 on = ("login", key)     # a new key request lights sign-in only once
             opened = line, key
             on = on if on in acts else None
-            visible[at] = acts
+            if lit:
+                visible[at] = acts
+        elif here == tables.OPEN:
+            acts = addable(cfg)
+            on = on if on in acts else next(iter(acts), None)
         choices, lights, coming = list(acts), {}, set()
         # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there
         def drawn(cells, was=None, typed=None, empty=False):
@@ -7109,18 +7124,29 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
 
         def footer():
             lines = ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] if subs else []
-            add = "  + add a subscription"
-            return [*lines, "", terminal.highlight(add) if at == ("row", "add") else add]
-        body += footer()
-        places[len(body) - 1] = (("row", "add"), [(1, width, None)])
-        keys = terminal.keys("esc back", enter="open" if here[0] == "row" else
+            if here == tables.OPEN:
+                adding, spots = tables.offered("Add", [(acts[act], act) for act in choices], width,
+                                               choices.index(on) if at and acts else None)
+            else:
+                add = "  + add a subscription"
+                adding = [terminal.highlight(add) if at == ("row", "add") else add]
+                spots = {0: (("row", "add"), [(1, width, None)])}
+            return [*lines, "", *adding], spots
+        below, spots = footer()
+        body += below
+        places.update({len(body) - len(spots) + line: spot for line, spot in spots.items()})
+        keys = terminal.keys(*["+ add"] * (here[0] == "sub"), "esc back", enter="open"
+                             if here[0] == "row" else "add" if here == tables.OPEN and acts else
                              "change the " * (priced and on[0] == "price") + act_word(on)
                              if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
-        # shows, gliding there
+        # shows, gliding there. When the choices wrap, let the keys take the frame's spare line.
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
+                                              room_keys="" if len(spots) > 1 else None,
                                               clock=clock, moves=moves, wake=hub.fd,
+                                              keyed=next((line for line, (_, words) in spots.items()
+                                                          for word in words if word[-1] == on), 0),
                                               flash=(here, choices.index(on))
                                               if flash and on in acts else None)
         # a spend's light and an added login's rise are the page back's, kept while each draw
@@ -7131,7 +7157,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              if (key[0] != "spent" or key in lights)
                              and (key[0] != "added" or key in coming)}
         if clicked is not None:
-            if moved != at:           # a standing answer can be pressed from another row
+            if moved != at and moved in visible:    # a standing answer, pressed from another row
                 at, lit, acts = moved, moved[1], visible[moved]
                 visible = {at: acts}
                 choices = list(acts)
@@ -7142,16 +7168,23 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a resize or the pointer: drawn again
         said = ""
-        if act == "back":
+        if act == "back" and here != tables.OPEN:
             return ""
-        if act in ("left", "right") and acts:
+        if act == "back":
+            here = ("row", "add")
+        elif act == "+":
+            here, on = tables.OPEN, None
+        elif act in ("left", "right") and acts:
             step = 1 if act == "right" else -1
             on = terminal.moved(on, [None, *choices], (), step)     # None, the login itself, first
         elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):
             before, seen = list(map(subscription, subs)), clock.seen
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
-            said = acts[on]() if here[0] == "sub" else config_add_provider(cfg, keyboard)
-            flash, said = isinstance(said, New), said or ""
+            said = (acts[on]() if here[0] == "sub" else config_add_provider(cfg, keyboard)
+                    if here[0] == "row" else _add_picked(cfg, keyboard, *on, acts[on]))
+            # called off or failed, the line stands open on what was picked
+            here = ("row", "add") if here == tables.OPEN and said == "" else here
+            flash, said = isinstance(said, New), "" if said is _CANCELLED else said or ""
             rows = usage_rows(cfg)
             after = list(map(subscription, rows))
             added = [number for number, login in enumerate(after, 1) if login not in before]
