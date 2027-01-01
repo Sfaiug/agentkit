@@ -6,8 +6,8 @@ model's orchestrator mark asks under the
 matrix first, as the owner said on 24 Oct ("when pressing a different orch, it should ask me
 to confirm. As this restarts the session."): Esc keeps the record and the pane as they were,
 and `Restart` moves the seat, its record naming the new orchestrator and its tmux session running
-that model's harness, config.toml as it was; and `Models` opens
-a harness's row onto the models its adapter lists, `□` one the config does not run: Space ticks
+that model's harness, config.toml as it was; and a harness's name
+drops open the models its adapter lists, `□` one the config does not run: Space ticks
 it in, `■`, config.toml rewritten at once, whole, with the menu's header, every other value
 and an unknown key kept, the model under its provider, and out again, config.toml as it was.
 Black-box: the program `AK_BIN` names, as the menu over a seat as ak leaves it
@@ -29,6 +29,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import models_page
 from fixtures import akconfig, fakeadapter
+from test_key_models_from_own_login import ticks
 
 SEAT = "atoll-ask"
 # `x_custom` is a key ak does not know; config.toml is the owner's, so a save must keep it.
@@ -40,7 +41,6 @@ CATALOG = "m1\tModel One\tlow medium high\nclaude-fable-5-1\tFable 5.1\tlow medi
 HEADER = "# agentkit's config, written by the menu's `c` screen."
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # on a mark
 ORCH_KEYS = "  ↑↓←→ move   esc back"   # on the orchestrator in use
-PAGE_KEYS = "  ↑↓←→ move   ⏎ open   esc back"   # a page under it
 
 def rows(screen):
     return [line.rstrip() for line in screen.split("\n")]
@@ -48,20 +48,6 @@ def rows(screen):
 
 def key_line(screen):
     return next((line for line in reversed(rows(screen)) if line), "")
-
-
-def body(screen):
-    """What the frame holds between its rule and its key line, blank lines at either end left
-    out."""
-    lines = rows(screen)
-    while lines and not lines[-1]:
-        lines.pop()
-    block = lines[2:-1]
-    while block and not block[-1]:
-        block.pop()
-    while block and not block[0]:
-        block.pop(0)
-    return block
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -162,21 +148,12 @@ class ConfigScreenEdits(unittest.TestCase):
         self.fakes["claude"].answer("models", CATALOG)
         self.term.keys("Escape")
         self.term.wait("c config")
-        self.term.keys("c", "j", "j", "j")
-        self.term.wait(lambda screen: "› Models" in rows(screen))
-        self.term.keys("Enter")
-        self.term.wait(lambda screen: rows(screen)[0].startswith("agentkit · config · models")
-                       and body(screen)[:2] == ["› Claude Code  Fable 5.1",
-                                                "  Codex        6 Astra"]
-                       and key_line(screen) == PAGE_KEYS)
-        # its list draws once the harness's models are asked of it, the highlight on the one marked
-        self.term.keys("Enter")
-        self.term.wait(lambda screen: body(screen)[:4] == ["  Claude Code  Fable 5.1",
-                                                           "    □ Model One",
-                                                           "›   ■ Fable 5.1",
-                                                           "  Codex        6 Astra"])
+        self.term.keys("c")
+        self.term.drop("Claude Code")
+        # what it lists asked of it behind the list
+        self.term.wait(lambda screen: ticks(screen) == ["□ Model One", "■ Fable 5.1"])
         self.term.keys("Up", "Space")
-        self.term.wait(lambda screen: "›   ■ Model One" in rows(screen))
+        self.term.wait("│[■]Model One")
         text = self.config.read_text()
         self.assertTrue(text.startswith(HEADER), text)
         models = tomllib.loads(text)["models"]
@@ -187,7 +164,7 @@ class ConfigScreenEdits(unittest.TestCase):
                                                "label": "Model One"})
         self.assertEqual({name: models[name] for name in MODELS}, self.given["models"])
         self.term.keys("Space")
-        self.term.wait(lambda screen: "›   □ Model One" in rows(screen))
+        self.term.wait("│[□]Model One")
         self.assertEqual(tomllib.loads(self.config.read_text()),
                          {**self.given, "removed_models": {"model-one": ["anthropic", "claude", "m1"]}})
         self.assertTrue(self.fakes["claude"].calls("models"))

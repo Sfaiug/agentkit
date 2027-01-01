@@ -1745,7 +1745,7 @@ def page_cannot_run(lp, model, detail):
             name = config.model_name(lp.cfg, model)
             _, cause = harness.load(config.model(lp.cfg, model)["harness"]).failure(detail, ran=False)
             line = (f"{name} {detail}\nak goes on with your other models when available. "
-                    "Press c and open Models to switch.")
+                    "Press c to switch.")
             notify.page(f"cannot-run:{model}:{cause or detail}", name, line, line=line, happened=True)
 
 
