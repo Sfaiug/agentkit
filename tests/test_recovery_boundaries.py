@@ -137,28 +137,34 @@ class Recovery(unittest.TestCase):
         """In a module outside its home, `rule` counts each of `lines`, a wrapped one as one, and
         none of `others`."""
         with tempfile.TemporaryDirectory() as tmp, patch.object(boundaries, "REPO", Path(tmp)):
-            write(Path(tmp), {"agentkit/acme.py": "\n".join((*lines, *others)), "skipped": ""})
+            write(Path(tmp), {"agentkit/acmé.py": "\n".join((*lines, *others)), "skipped": ""})
             track(tmp, "skipped")
             self.assertEqual([line.split(":", 2)[2] for line in counts()[rule]],
                              [re.sub(r"\n\s*", " ", line) for line in lines])
 
     def test_kept_checkout(self):
         self.finds("kept checkout", (
-            "state.update(checkout_kept=False)", 'if state.pop("checkout_kept", None): pass'), (
-            """log(f"{label.replace('cleanup.log', 'log')}: checkout kept")""",))
+            "state.update(checkout_kept=False)", 'if state.pop("checkout_kept", None): pass',
+            "if not state.get('checkout_kept'): state['checkout_kept'] = True"), (
+            """log(f"{label.replace('cleanup.log', 'log')}: checkout kept")""",
+            'print("é", state.get(  # é\n"checkout_kept", 0), state.get("checkout_kept"))'))
 
     def test_job_receipt_write(self):
         self.finds("job receipt path", (
             "staged.replace(jobs.receipt_path(job_dir))", "path = receipt_path(job_dir)",
-            'with open(str(jobs.receipt_path(job_dir)), "w") as fh:'), (
-            "receipt_path = Path(raw)", "jobs.read_job(job_dir)"))
+            'fh = open(str(jobs.receipt_path(job_dir)), "w")', "asked = receipt_path(a).exists",
+            "jobs.receipt_path(staged.replace(jobs.receipt_path(job_dir)).parent).exists()"), (
+            "receipt_path = Path(raw)", "jobs.read_job(job_dir)",
+            'os.path.exists(receipt_path(a)), jobs.receipt_path(b.get(" (").strip()).exists()'))
 
     def test_wait_completion(self):
         self.finds("how a wait ended", (
             "wait['told'] = now", 'seat["wait"].update(over=reason)', "ended = dict(wait, told=now)",
             "watch.seat_write(name, wait=ended)", 'watch._seat_put(name, data, {"wait": ended})',
             "watch.seat_write(name, stopped_at=None,\n                 wait=ended)",
-            "ended = dict(\n    wait,\n    told=now)"), (
+            "ended = dict(\n    wait,\n    told=now)", "wait.update(told = now)",
+            "wait.update(told# isn't\n            = wait.get('told') or now)"), (
+            "told = wait.get(  # has it ended?\n    'over') or wait.get('told', False)",
             "watch.seat_write(name, usage_wait=wait_until)", "wait = None", "seen['told'] = now",
             "with lock(name, wait=False): over = wait()"))
 
