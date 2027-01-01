@@ -464,6 +464,8 @@ def _launch(module, request):
         return
 
 
+# A tick started below one project's run polls them all: that project's options are no other's.
+@gitcall.run_env()
 def poll(registered):
     """Consume at most one measured compatible default-branch check on a spare turn."""
     if not _allowed():

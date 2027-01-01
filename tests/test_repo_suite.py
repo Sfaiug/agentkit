@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
 from agentkit import config, gate as check_gate, gc, gitcall, handback, host, roundloop, run, worker
-from agentkit import suite_entry, verification_history
+from agentkit import suite_entry, verification, verification_history, verification_service
 
 SUITE = 'test -f AGENTS.md && printf "piece %s\\n" "${AK_SHARD:-all}"'
 CASE = """import unittest
@@ -135,6 +135,21 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
             self.assertIsNone(check_gate.suite_env().get("PYTEST_ADDOPTS"))
             with gitcall.run_env():
                 self.assertIsNone(check_gate.suite_env().get("PYTEST_ADDOPTS"))
+
+    def test_a_background_check_gets_no_other_projects_pytest_options(self):
+        command = 'test -z "$PYTEST_ADDOPTS"'
+        self.commit(f"---\ntests: {command}\n---\n")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
+        check_gate.checked_green(self.repo, {command: (4, 4)})
+        verification.publish({self.repo: {}})
+        (config.ENV / "other.env").write_text("PYTEST_ADDOPTS=-k smoke\n")
+        run.load_repo_env(self.root / "other")
+        self.assertEqual(check_gate.suite_env()["PYTEST_ADDOPTS"], "-k smoke")
+        with patch.object(check_gate, "_spare_hold"), patch.object(verification_service, "_allowed", return_value=True):
+            verification_service.poll([self.repo])
+        attempts = json.loads((config.STATE / "verification-ledger.json").read_text())["attempts"]
+        self.assertEqual(attempts[str(self.repo)]["report"]["outcome"], "pass")
 
     def test_one_tracked_shell_suite_runs_at_landing(self):
         self.git("symbolic-ref", config.RULES_REF, "refs/remotes/origin/main")
