@@ -56,9 +56,9 @@ def local_adapters(case, adapters, turn):
 
 
 class ScriptedRuns(Sandbox):
-    def setUp(self):
+    def setUp(self, **kwargs):
         now = time.time
-        super().setUp()
+        super().setUp(**kwargs)
         enter = self.stack.enter_context
         enter(patch.object(time, "time", now))  # run deadlines need a moving clock
         tools = self.root / "bin"
