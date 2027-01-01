@@ -5625,16 +5625,14 @@ def page_said(body, places, top, room, here=None):
     # whether the first line is theirs, what a list hangs from over it covering rows of it too
     lead = bool(names or not short and counted & rows(0, top + len(hung)))
     kept = [line for at, line in enumerate(hung[:room - 1])      # a line left for the lit row
-            if line < top + lead + at]
+            if line < top + lead + at < min([*lit, end])]        # and none of it under that
     shows, below = top + lead + len(kept), counted & rows(last + 1, end)
     # and what the count itself covers: a list's last row too, as its box's side is under it
     if (below or hung) and not short:
         below |= counted & rows(last, end, lit)
-    # and what a list hangs from, drawn under the lit row, covers of the rows after that
-    above, past = rows(0, shows, lit), rows(min([shows, *lit]), shows, lit)
-    below |= counted & past
+    above = rows(0, shows, lit)
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
-                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (counted & above - past, below)))
+                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (counted & above, below)))
     nameless = above - {places[line][0] for line in hung}
     said = {line - top: "" for line in range(top, last + short)
             if places.get(line, (None,))[0] in nameless}

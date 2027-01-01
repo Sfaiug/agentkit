@@ -1,9 +1,6 @@
 """`ak models` prints a line on the team now and a table per role as `your runs` opens it.
-It asks no board and needs none held.  The line on top of `ak models`: the team now's tasks, those that merged and per merged task the
-time its three roles took and their price, a share of a week where a plan has none, all
-in one clause; under it, one indented line for each role that took usage (a role
-that took none left out), with a bar of its share of the largest role's money where every plan is
-priced (dropped first on a narrow width) and its price; then each
+It asks no board and needs none held.  On top, in two lines, what the team now merged and what a
+merged task took, in all and by role; then each
 role's rows in `own`'s order, those in use marked, each with its tasks, the share that merged
 then the range its true rate lies in, 95% sure (the Wilson score interval, in whole percents),
 its role's own numbers, and per merged task the time and price of what it did in that role (the
@@ -62,11 +59,11 @@ HEADS = {"ORCHESTRATOR": "tasks  merged  missed asks  time  $",
          "BUILDER": "tasks  merged  passed 1st review  reviews  time  $",
          "REVIEWER": "tasks  merged  issues  false alarms  broke later  time  $"}
 # The team now: the first two teams, 23 of 44 live, 44 h of building and 22 h of reviewing
-TEAM = ["Your team now: 23 of 44 tasks merged,", "2.9 h per merged task"]
+TEAM = ["  Your team   44 tasks    52% merged", "  2.9 h of work a merged task"]
 # The widest page ak draws, on which the three tables fit as columns with each row's range bar;
 # `OWN` is the same tables without the bar, as on 100 cells (and `tests/test_key_your_runs_screen.py`)
 WIDE = 120
-OWN = [" ".join(TEAM), "",
+OWN = [f"{TEAM[0]}  {TEAM[1]}", "",
        f"ORCHESTRATOR{' ' * 13}tasks     merged  missed asks  time  $",
        f"● {NOVA} high     24  75% 55–88            –     -  -",
        "",
@@ -161,7 +158,7 @@ def used_home(*second, merged=20):
 
 
 # used_home's team now, before what it cost
-USED_TEAM = "Your team now: 20 of 20 tasks merged, 1.9 h and"
+USED_TEAM = "  Your team   20 tasks    100% merged    1.9 h of work and"
 
 
 class ModelsOwnTables(unittest.TestCase):
@@ -244,10 +241,10 @@ class ModelsOwnTables(unittest.TestCase):
         # leaves -1.1 h
         for fields, said in (
                 ({"executor_seconds": float("inf")}, ""),
-                ({"executor_seconds": -5760}, ", -1.1 h per merged task")):
+                ({"executor_seconds": -5760}, "    -1.1 h of work a merged task")):
             with home_of([("now", 20, 20, fields)]) as home:
                 shown = self.own(WIDE, home)
-            self.assertEqual(shown[0], f"Your team now: 20 of 20 tasks merged{said}")
+            self.assertEqual(shown[0], f"  Your team   20 tasks    100% merged{said}")
 
     def test_false_alarms_count_conceded_and_dropped_out_of_all_findings(self):
         # crux's 20 tasks each fail once on 2 issues, of its 20 findings one conceded, one dropped
@@ -270,7 +267,7 @@ class ModelsOwnTables(unittest.TestCase):
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):
         with home_of(TEAMS[2:3]) as home:
             self.assertEqual(self.own(WIDE, home), [
-                "Your team now has no task yet", "",
+                "  Your team   no tasks yet", "",
                 f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
                 f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}0", "",
                 f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0"])
@@ -280,14 +277,14 @@ class ModelsOwnTables(unittest.TestCase):
                       ("reviewed", 1, 1, {})],
                      lambda run_id, *_: [] if run_id.startswith("fix-alone-") else
                      [(run_id, 1, "medium")]) as home:
-            self.assertEqual(self.own(WIDE, home)[0], "Your team now: 1 task")
+            self.assertEqual(self.own(WIDE, home)[0], "  Your team   1 task")
             path = akconfig.write(home, MODELS, orchestrator="nova", workers=["bolt"])
             # the fixture leaves an empty list out, which reads as reviewers = workers
             path.write_text(path.read_text().replace("[defaults]\n",
                                                      "[defaults]\nreviewers = []\n"))
             shown = self.own(WIDE, home)
         self.assertEqual(shown[:7], [
-            "Your team now: 2 tasks", "",
+            "  Your team   2 tasks", "",
             f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      2", "",
             f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}2"])
 
@@ -306,32 +303,27 @@ class ModelsOwnTables(unittest.TestCase):
         # crux reviewing 3 of the $500 plan's 4 points: 3 * $500 / 20 tasks / 100 * 12 / 52 to
         # the cent; the sum is the cents shown, though all of it, $0.669..., would read $0.67
         with used_home("executor", *["reviewer"] * 3) as home:
-            self.assertEqual(self.priced(home=home)[:4], [
-                f"{USED_TEAM} $0.66 per merged task",
-                "  orchestrating  ━━━━━╸─────  $0.16",
-                "  building       ━━━━━━━━━━━  $0.33",
-                "  reviewing      ━━━━━╸─────  $0.17"])
-            # on 34 cells the bars drop first and the team line breaks between its clauses
+            self.assertEqual(self.priced(home=home)[:3], [
+                f"{USED_TEAM} $0.66 a merged task",
+                "  orchestrating  ━━━╸──────────    $0.16  building       ━━━━━━━───────    $0.33  "
+                "reviewing      ━━━╸──────────    $0.17", ""])
+            # the bars drop first, then the lines break between their clauses
+            self.assertEqual(self.priced(columns=80, home=home)[1:3], [
+                "  orchestrating $0.16   building $0.33   reviewing $0.17", ""])
             self.assertEqual(self.priced(columns=34, home=home)[:6], [
-                "Your team now:", "20 of 20 tasks merged,",
-                "1.9 h and $0.66 per merged task",
-                "  orchestrating  $0.16",
-                "  building       $0.33",
-                "  reviewing      $0.17"])
+                "  Your team   20 tasks", "  100% merged", "  1.9 h of work and $0.66 a merged",
+                "  task", "  orchestrating $0.16", "  building $0.33   reviewing $0.17"])
 
-    def test_a_role_that_took_no_points_is_left_out_of_the_team_s_line(self):
-        self.assertEqual(self.priced()[:4], [
-            f"{USED_TEAM} $0.67 per merged task",
-            "  orchestrating  ━━━╸───────  $0.16",
-            "  building       ━━━━━━━━━━━  $0.51",
-            ""])
+    def test_a_role_that_took_no_points_says_so_in_the_team_s_line(self):
+        self.assertEqual(self.priced()[:3], [
+            f"{USED_TEAM} $0.67 a merged task",
+            "  orchestrating  ━━━╸──────────    $0.16  building       ━━━━━━━━━━╸───    $0.51  "
+            "reviewing      ──────────────        -", ""])
 
     def test_a_plan_with_no_price_leaves_the_team_s_line_a_share(self):
-        self.assertEqual(self.priced("EUR")[:4], [
-            f"{USED_TEAM} 1.2% per merged task",
-            "  orchestrating  €0.15",
-            "  building       0.8%",
-            ""])
+        self.assertEqual(self.priced("EUR")[:3], [
+            f"{USED_TEAM} 1.2% a merged task",
+            "  orchestrating €0.15   building 0.8%   reviewing -", ""])
 
 
 if __name__ == "__main__":

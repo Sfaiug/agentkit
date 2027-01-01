@@ -42,13 +42,13 @@ class YourRunsListsOnlyWhatAkRecordedEnoughOf(unittest.TestCase):
         return term
 
     def test_hidden_builders_count_for_the_reviewer_once_no_builder_is_marked(self):
-        term = self.open("Your team now: 20 of 30", "●30 ■30 ■30")
+        term = self.open("Your team: 20 of 30", "●30 ■30 ■30")
         counted(term, "Marked together: 35 of 65", "●65 □30 ■65", "Down", "Space")
 
     def test_a_builder_of_few_tasks_marked_in_the_config_keeps_its_row(self):
         akconfig.write(self.home, {**MODELS, "gale": "codex"}, orchestrator="nova",
                        workers=["bolt", "gale"], reviewers=["crux"])
-        self.open("Your team now: 25 of 35", "●35 ■30 ■5 ■35")
+        self.open("Your team: 25 of 35", "●35 ■30 ■5 ■35")
 
 
 if __name__ == "__main__":

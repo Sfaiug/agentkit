@@ -1470,6 +1470,41 @@ class SuitePieces(unittest.TestCase):
                                       "ORDER BY rowid", (tree,)).fetchall()
                 self.assertEqual(rows, [(cmd, -9, None), (cmd, last, None)])
 
+    def test_whole_command_confirms_only_matching_failures_from_completed_attempts(self):
+        history.start_run(self.run_dir.name, repo=self.root)
+        price, tax = "test_price.py", "test_tax.py"
+        cmd = gate.Unsharded(SUITE)
+        cases = [
+            ([(1, price), (1, tax)], []),
+            ([(0, price, tax), (0, tax)], []),
+            ([(1,), (1, tax)], []),
+            ([(143, tax), (1, tax)], []),
+            ([(1, tax), (124, tax)], []),
+            ([(143, tax)], []),
+            ([(1, tax)], [tax]),
+            ([(0, price, tax), (2, tax, price)], [tax, price]),
+        ]
+        for index, (attempts, expected) in enumerate(cases):
+            with self.subTest(attempts=attempts):
+                reports = iter(attempts)
+
+                def boxed(*_args, failed, **_kw):
+                    code, *names = next(reports)
+                    failed.extend(names)
+                    return code, "", False
+
+                exits, confirmed, flaky = [], {}, []
+                with patch.object(worker, "boxed", side_effect=boxed):
+                    ok, text = self.check([cmd], checked=(self.run_dir, None, "tip", str(index)),
+                                          retry_commands=len(attempts) > 1, exits=exits,
+                                          confirmed=confirmed, flaky=flaky)
+                self.assertFalse(ok, text)
+                self.assertEqual(exits, [[a[0] for a in attempts]])
+                self.assertEqual((confirmed[cmd]["1/1"], flaky), (expected, []))
+                with closing(history._connect(readonly=True)) as db:
+                    rows = db.execute("SELECT test FROM test_reds WHERE tree=?", (str(index),))
+                    self.assertCountEqual([test for test, in rows], expected)
+
     def test_whole_local_command_naming_failure_fails_even_on_zero_exit(self):
         for name in ("test_price.py", "test_ok.py"):
             (self.root / name).touch()

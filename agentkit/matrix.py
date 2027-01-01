@@ -154,13 +154,13 @@ def main(argv):
         raise config.Error(f"usage: ak models [--json]  (got {argv!r})")
     cfg = config.load()
     seat = config.active_session(cfg) or cfg["defaults"]     # the seat it runs in, else new seats
-    from . import menu, own
+    from . import menu, own, your_runs_page
     now, marked = menu.team_over(cfg, seat)
     runs, plans, paid, own_teams, worked, _ = counted(cfg, with_own=True)
     as_json = "--json" in flags
     mine = own.by_role(own_teams, marked, worked, cfg, now, all_rows=as_json)
     if not as_json:
-        print("\n".join(own.lines(mine, cfg, terminal.layout_width(), paid)[0]))
+        print("\n".join(your_runs_page.laid(mine, cfg, paid, terminal.layout_width())[0][1:]))
         return 0
     sys.stdout.write(dumped({
         # `name @ effort`, the name alone for no effort, a name's own @ doubled so that a
