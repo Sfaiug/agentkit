@@ -4972,7 +4972,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # nothing at all
     if last:
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
-                "since": last.get("time")}
+                "since": last.get("time"), **({"alert": last.get("source")} if card else {})}
     asked = " ".join(str(found.get("evidence") or "").split()) if found.get(
         "state") == "asking" else ""
     if asked:

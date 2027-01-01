@@ -275,6 +275,26 @@ class Rule(unittest.TestCase):
         self.stall_tick("at_prompt")
         self.assertEqual(len(self.posts), 1, self.posts)
 
+    def test_a_stall_s_alert_goes_out_once_whatever_its_seat_does_meanwhile(self):
+        """Each row: what a look finds, how long after the last one, and the alerts sent so far."""
+        self.stack.enter_context(patch.object(watch, "seat_model",
+                                              return_value=("claude", "anthropic")))
+        quiet = {"state": "at_prompt", "hooked": "at_prompt", "usage_wait": None}
+        turn = {**quiet, "state": "working", "hooked": "working"}
+        asks = {**quiet, "state": "asking", "authority": "hook", "evidence": "Make a.txt?"}
+        spent = {**quiet, "usage_wait": {"reason": "out of usage", "since": 9, "until": 9e9}}
+        clock = self.stack.enter_context(patch.object(time, "time", return_value=time.time()))
+        with patch("urllib.request.urlopen", side_effect=OSError):      # Discord takes none yet
+            self.stall_tick("at_prompt")
+        for found, after, sent in (
+                (turn, 9, 0), (quiet, 9, 0), (quiet, 99, 1), (turn, 9, 1), (quiet, 9, 1),
+                (quiet, 99, 1), (spent, 9, 1), (quiet, 9, 1), (quiet, 99, 1), (turn, 9, 1),
+                (asks, 9, 1), (asks, 99, 2), (turn, 9, 2), (quiet, 9, 2), (quiet, 99, 2)):
+            clock.return_value += after
+            watch.seat_write("seat", **found)
+            notify.transition("seat", seat=self.seat())
+            self.assertEqual(len(self.posts), sent, (found, self.log))
+
     def test_v5d_an_hour_of_stall_on_a_working_seat_asks_once(self):
         state = self.stall_tick("working")
         # the seat is mid-turn, so the word is working: the question is asked and

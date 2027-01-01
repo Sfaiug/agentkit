@@ -1650,12 +1650,25 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     return bool(ids) and delivered.isdisjoint(ids)
 
 
+def _next_card(session, card, answer, since):
+    """The card of the episode `answer` opens, in place of `card`. An alert of ak's own (`alert`) is
+    one episode however often its seat works, waits or asks in between, so it goes out once."""
+    return {"word": answer["word"], "since": since, "episode": answer.get("alert") or secrets.token_hex(16),
+            "sent": False, **_carry_card(session, card)}
+
+
+def _queued(key):
+    """That card's event, or None: one withdrawn before it went out is queued anew, as it asks again."""
+    event = _read_event(key)
+    return None if event and event["status"] == "disabled" and event.get("error") else event
+
+
 def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
     covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed."""
     from . import watch
     key = _card_key(card["episode"])
-    asking = kind == "needs" and _read_event(key) is None
+    asking = kind == "needs" and _queued(key) is None
     # A crash can leave an event queued before the card is marked sent. Never delay its retry.
     if asking and hold:
         return 0
@@ -1682,7 +1695,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                               for current, field in DELIVERED.items())):
         return 0
     with ExitStack() as after, outbox_lock():
-        event = _read_event(key)
+        event = _queued(key)
         fresh = event is None
         if fresh:
             event = {"id": key, "source": "card:" + card["episode"], "episode": card["episode"],
@@ -1868,8 +1881,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         # A question left standing gets its minute from the answer, a new one from when
         # it was asked. A replacement only the screen says starts at this look.
         since = max(answered_at, declared.get("time", 0)) if answered_here and chat else now
-        card = {"word": "needs you", "since": since,
-                "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
+        card = _next_card(session, card, answer, since)
     elif card.get("sent"):
         return 0
     card = _update_displayed(card, answer, now)
@@ -1986,8 +1998,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                     word == "done" and completion and card.get("completed") and card.get("sent")
                     and card.get("completed") != completion)
             if opened:
-                card = {"word": word, "since": since, "episode": secrets.token_hex(16),
-                        "sent": False, **_carry_card(name, card)}
+                card = _next_card(name, card, answer, since)
             if answer.get("form_since") and not card.get("sent"):
                 # its list was unread meanwhile, whether or not a look saw it: its minute starts again
                 card["since"] = max([card["since"], *(t for t in (answer.get("since") or 0, answer["form_since"]) if t <= at)])
