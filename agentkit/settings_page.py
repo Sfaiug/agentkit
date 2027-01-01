@@ -34,12 +34,17 @@ def value(cfg):
             f", {config.whole(reviews)} review{'s' * (reviews != 1)}")
 
 
+def _counted(key, value):
+    """A typed limit inside a ten can be chosen, but the count cannot split that ten."""
+    return key not in STEPS or value == "no limit" or value % same_work.LINES == 0
+
+
 def _label(key, value, under):
-    """The name of `value`'s row under `key`'s sentence, `under` the value of the row above it."""
+    """The name of `value`'s row under `key`'s sentence, `under` the preceding counted value."""
     if value == "no limit" or not value and key != "review_rounds":
         return {"extra_rounds": "none more", "rescope_findings": "never"}.get(key, value or "off")
     said = config.whole(value)
-    if key in STEPS:        # its figures are of the sizes over those of the row above
+    if key in STEPS:
         said = f"{config.whole(under + 1)} to {said}" if under > 0 else f"up to {said}"
     return ROWS[key].format(said) + "s" * (
         value != 1 and key in ("review_rounds", "rescope_findings"))
@@ -57,8 +62,14 @@ def _rows(key, held, tried=()):
     top = max(first, _up(min(max(tried, default=0), 20 * step), step),
               20 * step if now == "no limit" else _up(now, step))
     values = sorted({*range(max(first, top - 20 * step), top + 2 * step + 1, step), now}, key=_rank)
-    return [(value, _label(key, value, under))
-            for under, value in zip([values[0] - step, *values], values)]
+    rows, under = [], values[0] - step
+    for value in values:
+        if _counted(key, value):
+            rows.append((value, _label(key, value, under)))
+            under = value
+        else:
+            rows.append((value, f"{config.whole(value)} line{'s' * (value != 1)}"))
+    return rows
 
 
 def _tables(cfg, held, kept):
@@ -82,8 +93,7 @@ def _tables(cfg, held, kept):
             key, ((key, mine, ("by your team", "by every team"), at_once, 1000),))]
         # Both sides count today's marks, or both everyone's: today's builders beside any
         # orchestrator would set today's reviewers beside all those of 30 days.
-        # A typed limit can split a step, and "no limit" can put many in one row. The
-        # comparison needs adjacent recorded sizes on each side regardless of those rows.
+        # "no limit" can put several sizes in one row. Compare adjacent recorded sizes.
         step = same_work.LINES
         ours = all(_enough(([at - step], [at], [at + step]) if key == ITSELF else groups.values(),
                            at, setting, some) for groups, at, setting, some, *_ in shown)
@@ -100,7 +110,7 @@ def _groups(key, held, rows, tried):
     even outside the rows shown; and that last tried."""
     step, now = STEPS.get(key, 1), _rank(held[key])
     at = max((size for size in tried if size <= now), default=min(tried, default=0))
-    edges = {rows[0][0] - step, *(_rank(value) for value, _ in rows)}
+    edges = {rows[0][0] - step, *(_rank(value) for value, _ in rows if _counted(key, value))}
     if now != math.inf:
         end = _up(at, step)
         edges.update((end - 2 * step, end - step, end, end + step))
@@ -121,6 +131,9 @@ def _figures(price, rows, groups, setting, teams, *of):
     or why it says nothing."""
     figures = []
     for value, _ in rows:
+        if _rank(value) not in groups:
+            figures.append("")
+            continue
         sums = same_work.summed(teams, setting, groups[_rank(value)])
         got = sums["launches"] >= own.FEW and same_work.done(sums, *of)
         if got:

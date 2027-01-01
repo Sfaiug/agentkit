@@ -294,11 +294,25 @@ class TablesAtEveryWidth(Sandbox):
             hours = lambda figures: next(row[3] for row in figures if type(row) is tuple)
             self.assertEqual([(whose, own.fixed(hours(figures), 1)) for whose, figures in sides], said)
 
-    def test_an_orchestrator_s_rows_are_the_sizes_between_its_steps_and_the_value_in_force(self):
+    def test_a_typed_limit_cannot_split_a_count_of_ten_lines(self):
+        held = {**config.host_policy({}), settings_page.PAUSE: False,
+                "orchestrator_lines": 45, "executor_lines": 275}
+        team = {**dict.fromkeys(("orchestrator", "executor", "reviewer")), "at": {
+            (key, ledger._upto(size, same_work.LINES)): Counter(
+                launches=30, merged=24, lines=24 * size, hours=60)
+            for key, size in (("orchestrator_lines", 42), ("executor_lines", 272))}}
+        tables = settings_page._tables(self.cfg, held, ([team], 1))
+        for key, draw, name in (("orchestrator_lines", settings_page._beside, "41 to 50 lines"),
+                                ("executor_lines", settings_page._table, "tasks of 251 to 300 lines")):
+            with patch.object(terminal, "colour_depth", return_value=0):
+                lines = draw(key, tables, held, 120, "$")[1]
+            self.assertIn(f"{held[key]} lines", [line[4:] for line in lines])
+            counted, = [line for line in lines if "80%" in line]
+            self.assertIn(name, counted)
+
+    def test_an_orchestrator_s_rows_are_the_sizes_between_its_steps(self):
         names = lambda now: [name for _, name in settings_page._rows(
             "orchestrator_lines", {"orchestrator_lines": now})]
-        self.assertEqual(names(15), ["up to 10 lines", "11 to 15 lines", "16 to 20 lines",
-                                     "21 to 30 lines", "31 to 40 lines"])
         self.assertEqual(names(0), ["off", "up to 10 lines", "11 to 20 lines", "21 to 30 lines"])
         self.assertEqual(names(310)[::22], ["101 to 110 lines", "321 to 330 lines"])
 

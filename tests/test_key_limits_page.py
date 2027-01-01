@@ -124,9 +124,8 @@ class FourSentencesOverOneTable(unittest.TestCase):
     def test_a_choice_is_saved_at_once_every_other_key_kept_and_two_more_stand_beyond_it(self):
         term, shown = self.c({"executor_lines": 275, "max_runs": 7})
         self.assertEqual(rows(shown)[4:], [
-            "  ○ tasks of 201 to 250 lines", "  ● tasks of 251 to 275 lines",
-            "  ○ tasks of 276 to 300 lines",
-            *(f"  ○ tasks of {n - 49} to {n} lines" for n in (350, 400))])
+            "  ○ tasks of 201 to 250 lines", "  ● 275 lines",
+            *(f"  ○ tasks of {n - 49} to {n} lines" for n in (300, 350, 400))])
         term.keys("Space", "Down", "Down", "Space")
         shown = lines(term.wait("  ○ tasks of 401 to 450 lines"))
         self.assertEqual(shown[3], SAID[0].replace("[300]", " 350 "))
