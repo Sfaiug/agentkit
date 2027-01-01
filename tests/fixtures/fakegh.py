@@ -76,8 +76,11 @@ class GitHub:
         self.home, self.file = home, home.root / "github.json"
         _save(self.file, {"login": login, "remotes": str(home.root / "remotes"), "prs": [],
                           "ids": 0, "access": {}, "replies": [], "checks": {}, "required": {}})
+        # imported, not run as a script: a run asks it some fifty times, each compiling it anew
+        start = "import sys; sys.path.append(sys.argv.pop(1)); import fakegh; sys.exit(fakegh.main(*sys.argv[1:]))"
         home.fake("gh", "#!/bin/sh\nexec " + shlex.join(
-            [sys.executable, "-IS", __file__, str(self.file), str(home.log("gh"))]) + ' "$@"\n')
+            [sys.executable, "-IS", "-c", start, str(Path(__file__).parent), str(self.file),
+             str(home.log("gh"))]) + ' "$@"\n')
 
     def prs(self):
         """Every PR, oldest first: gh's fields for it, its `repo`, its `head` as
@@ -634,7 +637,3 @@ def main(file, log, *argv):
     sys.stdout.write(out)
     sys.stderr.write(err)
     return code
-
-
-if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:]))

@@ -43,7 +43,9 @@ PLAN_LINE = plan_line("test -f retry.txt", "The work is done")
 
 class Seat:
     """`model` names a [models.*] entry of the Home's config; `record` adds to or replaces the
-    record's fields; `alive=False` leaves only the record, as a seat tmux lost; `planned=True`
+    record's fields; `alive=False` leaves only the record, as a seat tmux lost, which the end of a
+    run it launched reopens, waiting INBOX_WARMUP for it; `asleep=True` the record of one an older ak
+    put to sleep, where that end waits for a tick and its run is over at once; `planned=True`
     gives its plan PLAN_LINE, or an iterable gives it a line per check; `asks` maps a line's
     start to the card its harness asks before taking it (akpane.py); `program` names the pane's
     process as a harness's program is named, by a link to akpane.py; `editor=True` hands its
@@ -52,7 +54,7 @@ class Seat:
 
     def __init__(self, home, name="acme", *, model="opus", screen="claude-prompt-pane.txt",
                  cwd=None, record=None, alive=True, composer="❯", planned=False, asks=None,
-                 program=None, editor=False):
+                 program=None, editor=False, asleep=False):
         self.home, self.name, self.composer, self.editor = home, name, composer, editor
         self.state_file = home.path / f".agentkit/state/seat-{name}.json"
         self.cwd = Path(cwd or home.path / "code" / name)
@@ -74,7 +76,7 @@ class Seat:
         self.record = {"orchestrator": model, "workers": [model], "cwd": str(self.cwd),
                        "created": int(time.time()) - 600, "conversation": f"conv-{name}",
                        "id_source": "launcher", "resumable": True, "session_title": name,
-                       **(record or {})}
+                       **({"asleep": time.time()} if asleep else {}), **(record or {})}
         home.write(f".agentkit/state/session-{name}.json", self.record)
         if planned:
             lines = [PLAN_LINE] if planned is True else map(plan_line, planned)
@@ -82,7 +84,7 @@ class Seat:
         self.pane = None
         self.screen = self._text(screen)
         self.screen_file.write_text(self.screen, encoding="utf-8")
-        if alive:
+        if alive and not asleep:
             self.start()
 
     def hold_slots(self):
