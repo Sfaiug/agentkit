@@ -49,7 +49,7 @@ class Phone(Cards):
         self.assertEqual(channels.configured(), phone)
         self.assertFalse(channels.settings()["needs"])
         self.api.script(403)
-        self.assertIn("403", channels.sample("push"))
+        self.assertIn("403", channels.sample("push", "Needs you"))
         self.assertEqual(self.api.requests[0].path, "/" + phone.topic)
         self.assertEqual(self.err.getvalue(), "")
 

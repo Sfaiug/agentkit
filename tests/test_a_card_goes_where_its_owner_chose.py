@@ -218,7 +218,7 @@ class Chosen(Cards):
     def test_a_sample_reports_failure_only_to_the_page(self):
         self.api.script(REFUSED, 403)
         for name in ("telegram", "discord"):
-            self.assertIn("403", channels.sample(name))
+            self.assertIn("403", channels.sample(name, "Needs you"))
         self.assertEqual(self.err.getvalue(), "")
 
     def test_check_proves_both_bot_and_chat_without_posting_a_card(self):
@@ -299,8 +299,8 @@ class Mailbox(Cards):
         starttls = HELLO, "STARTTLS", *(login := (f"TLS {self.host}", HELLO, LOGIN))
         self.assertEqual(self.box.heard, [*login, "quit", *starttls, "quit", *starttls,
                                           f"MAIL FROM:<{ADDRESS}>", f"RCPT TO:<{TO}>", "DATA", "quit"])
-        self.assertEqual((self.event()["status"], channels.sample("email"), len(self.box.mails)),
-                         ("delivered", "", 2))
+        self.assertEqual((self.event()["status"], channels.sample("email", "Needs you"),
+                          len(self.box.mails)), ("delivered", "", 2))
         hosts = [{"type": 15, "data": f"{each}.test."} for each in ("20 b.spare", "5 a_1.mx.Host", "1 acme")]
         self.connect(404, (200, {}, {"Status": 0, "Answer": hosts}), 404, 404, 404, self.entry(
             username="%EMAILLOCALPART%.%EMAILDOMAIN%"), password="üb!d\xa0efgh ijkl\xa0mnop")

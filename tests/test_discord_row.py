@@ -1,4 +1,5 @@
-"""The `c` screen's Notifications row names who a card pings and which webhook it goes to. Offline.
+"""Notifications' steps for Discord name who a card pings and which webhook it goes to; its row on
+`c` says Discord. Offline.
 
 The name is learned from Discord itself, with no bot: a delivered card's receipt, the created
 message, carries the mentioned user in `mentions`. A local webhook answers the way Discord does,
@@ -100,11 +101,12 @@ class DiscordRow(unittest.TestCase):
         self.assertEqual(receipt["status"], "delivered")
 
     def test_the_name_is_learned_from_a_receipt_and_drawn_with_the_webhook_tail(self):
-        self.assertEqual(self.row(), "id …5678 · webhook …a1B2c3")   # no card delivered yet
+        self.assertEqual(self.row(), "Discord")
+        self.assertEqual(channels.discord_shown(), ("id …5678", "…a1B2c3"))   # no card delivered yet
         self.deliver()
         self.assertEqual(self.requests[0][0], "/api/webhooks/42/tokena1B2c3?wait=true")
         self.assertEqual(self.requests[0][1]["content"], f"🙋 Needs you · seat <@{USER}>")
-        self.assertEqual(self.row(), "@acme-owner · webhook …a1B2c3")
+        self.assertEqual(channels.discord_shown(), ("@acme-owner", "…a1B2c3"))
         shown = self.page("", "")
         self.assertRegex(shown, "(?s)Paste its link\n     …a1B2c3\n.* Enter\n     @acme-owner\n")
         self.assertNotIn("tokena1B2c3", shown)
@@ -112,18 +114,18 @@ class DiscordRow(unittest.TestCase):
         self.assertIn("acme-owner", state)
         self.assertNotIn("a1B2c3", state)            # none of the URL is kept, not even its tail
 
-    def test_changing_the_secrets_on_the_page_changes_the_row_at_once(self):
+    def test_changing_the_secrets_on_the_page_changes_what_it_names_at_once(self):
         self.deliver()
-        # another user: not the one named; the page says so at once, as the row does
+        # another user: not the one named; the page says so at once
         self.page("", "987654321098765432")
         self.assertRegex(self.page("", ""), "\n     …a1B2c3\n(?s:.*)\n     id …5432\n")
-        self.assertEqual(self.row(), "id …5432 · webhook …a1B2c3")
+        self.assertEqual(channels.discord_shown(), ("id …5432", "…a1B2c3"))
         self.page(self.base + "tokenZ9y8x7", USER)    # the named user again, a new webhook
-        self.assertEqual(self.row(), "@acme-owner · webhook …Z9y8x7")
+        self.assertEqual(channels.discord_shown(), ("@acme-owner", "…Z9y8x7"))
         for name in ("discord_webhook", "discord_user_id"):    # their owner's alone to read
             self.assertEqual(stat.S_IMODE((config.SECRETS / name).stat().st_mode), 0o600)
         self.page("", "")                             # Enter with nothing typed keeps both
-        self.assertEqual(self.row(), "@acme-owner · webhook …Z9y8x7")
+        self.assertEqual(channels.discord_shown(), ("@acme-owner", "…Z9y8x7"))
         for no_id in "@acme-owner", "12a4", "12\t4":  # refused, as is what is no link: no message
             self.assertIn("a user id is only digits", self.page("", no_id))
         self.assertEqual((config.SECRETS / "discord_user_id").read_text(), USER + "\n")
@@ -131,7 +133,7 @@ class DiscordRow(unittest.TestCase):
                         "https://a:port/a", "ftp://a/a", "https://a/x y", "https://a/x\ty"):
             self.assertIn("a webhook's link reads like https://discord.com", self.page(no_link))
         self.assertRaises(config.Error, channels.keep_discord, "discord_webhook", f"https://a:{'9' * 5000}/a")
-        self.assertEqual((self.row(), len(self.requests)), ("@acme-owner · webhook …Z9y8x7", 5))
+        self.assertEqual((*channels.discord_shown(), len(self.requests)), ("@acme-owner", "…Z9y8x7", 5))
 
     def test_a_field_opened_on_a_short_screen_stays_on_it(self):
         frames, rows = [], []
@@ -159,13 +161,13 @@ class DiscordRow(unittest.TestCase):
 
     def test_no_webhook_is_not_connected_and_no_user_id_names_no_one(self):
         (config.SECRETS / "discord_user_id").unlink()
-        self.assertEqual(self.row(), "webhook …a1B2c3")
+        self.assertEqual((self.row(), *channels.discord_shown()), ("Discord", "", "…a1B2c3"))
         (config.SECRETS / "discord_webhook").unlink()
         self.assertEqual(self.row(), "not connected")
         (config.SECRETS / "notify.json").write_text('{"on": "push"}')
         self.assertIn("✓ sent", self.page(self.url, ""))    # typed under its step it is, and chosen
-        self.assertEqual((self.row(), self.requests[-1][1]["content"]),
-                         ("webhook …a1B2c3", "🙋 Needs you · agentkit"))
+        self.assertEqual((self.row(), *channels.discord_shown(), self.requests[-1][1]["content"]),
+                         ("Discord", "", "…a1B2c3", "🙋 Needs you · checkout-speed"))
 
 
 if __name__ == "__main__":

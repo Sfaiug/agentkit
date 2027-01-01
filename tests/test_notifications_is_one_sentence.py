@@ -11,6 +11,7 @@ from fixtures.akterm import Terminal
 from fixtures.sink import Sink
 import test_a_card_goes_where_its_owner_chose as cards
 from test_a_telegram_bot_is_connected_by_two_calls import TOKEN, Telegram, message, ok
+from test_key_one_highlight import click, point
 
 AK_AT = """import runpy, ssl, sys, types; sys.path[:0] = [{!r}]; from agentkit import channels
 channels.TELEGRAM_API = channels.MAIL_DIRECTORY = channels.MAIL_EXCHANGERS = {!r}
@@ -40,13 +41,15 @@ class Notifications(unittest.TestCase):
             term.keys("Right", "Space", "Down", "Left", "Space")
             term.wait("✅ Done · checkout-speed")
             term.keys("Right", "Space")
-            term.wait("No notifications selected")
+            self.assertNotIn("send me one now", term.wait("No notifications selected"))
             self.assertEqual(json.loads(path.read_text()), {
                 "on": "discord", "telegram": login, "needs": False, "done": False})
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            term.keys("Down", "Space")      # the last row yet: the light stays on it
+            term.wait("✅ Done · checkout-speed")
             term.keys("Down", "Enter")
             term.wait("✓ sent")
-            self.assertEqual(sink.pages(), ["🙋 Needs you · agentkit"])
+            self.assertEqual(sink.pages(), ["✅ Done · checkout-speed"])
             for height in (16, 12):     # with and without room for the whole card
                 term.resize(100, height)
                 term.wait("⏎ send")
@@ -57,10 +60,36 @@ class Notifications(unittest.TestCase):
                 refused = term.wait("Could not send the message (HTTP 403).")
                 self.assertTrue(refused.startswith("agentkit · config · notifications"), refused)
 
+    def test_the_pointer_alone_brings_nothing_under_the_places(self):
+        with Home() as home, Sink(home):
+            login = {"chat": 77, "token": "123:acme"}
+            path = home.write(".agentkit/secrets/notify.json", {"on": "telegram", "telegram": login})
+            term = Terminal(home, size=(50, 24), env={"NO_COLOR": "1"})
+            term.open("Notifications")
+            shown = term.wait("│ Telegram").splitlines()
+            row = next(n for n, line in enumerate(shown, 1) if "[●] Telegram" in line)
+            at = shown[row - 1].index("Email") + 1
+            term.type(point(at, row))
+            pointed = term.wait(lambda s: "⏎ connect" in s and "␣ choose" not in s)
+            self.assertIn("│ Telegram", pointed)
+            term.type(point(1, 1) + click(at, row))     # pressed, its steps come, and nothing else
+            self.assertNotIn("│ Telegram", term.wait("1  Type the address to send to"))
+            self.assertEqual(json.loads(path.read_text())["on"], "telegram")
+            # below the places is what the one in use has, its button a key away
+            term.keys("Down", "Down")
+            term.wait("│ Telegram")
+            term.keys("Down")
+            term.wait("⏎ send")
+            term.keys("Enter")
+            term.wait("✓ sent")
+            term.type(point(at, row))       # nor does it take away what was said
+            self.assertIn("✓ sent", term.wait("⏎ connect"))
+
     def test_a_phone_is_connected_by_its_steps_and_gets_a_first_message(self):
         with Home() as home, Sink(home) as sink:
             term = Terminal(home, size=(100, 16), env={"NO_COLOR": "1"})
             term.open("Notifications")
+            self.assertNotIn("●", term.wait("Paste its link"))      # none is connected yet
             term.keys("Left", "Left")       # from Discord, where cards go until one is connected
             topic = re.search(r"  1  Install the app ntfy on your phone\n\n  2  Subscribe in it to "
                               r"(ak(-\w{4}){3})\n\n  3  Press", term.wait("Enter for a first"))[1]
@@ -70,7 +99,7 @@ class Notifications(unittest.TestCase):
             term.wait(lambda s: "✓ sent" in s and "│ Phone push" in s)
             self.assertEqual(json.loads(path.read_text()), {
                 "on": "push", "push": {"topic": topic}, "needs": True, "done": True})
-            self.assertEqual(sink.pages(), ["🙋 Needs you · agentkit"])
+            self.assertEqual(sink.pages(), ["🙋 Needs you · checkout-speed"])
             term.keys("Up", "Up", "Right", "Enter")     # its steps again, for a second phone
             term.wait(f"  2  Subscribe in it to {topic}\n")
             term.keys("Escape")     # its message again
@@ -94,7 +123,7 @@ class Notifications(unittest.TestCase):
                 term.keys("Enter")
                 term.wait("✓ sent")
                 self.assertEqual(json.loads(path.read_text())["push"], {"topic": topic[0]})
-                self.assertEqual(sink.pages(), ["🙋 Needs you · agentkit"])
+                self.assertEqual(sink.pages(), ["🙋 Needs you · checkout-speed"])
 
     def test_a_phone_connected_in_another_window_stays(self):
         with Home() as home, Sink(home) as sink:
@@ -159,7 +188,7 @@ class Notifications(unittest.TestCase):
         self.assertFalse(path.exists())
         api.waiting = [message(2, f"/start {code}", 77)]
         term.wait(lambda s: "✓ sent" in s and "│ Telegram" in s)
-        self.assertEqual(api.requests[-1].json, {"chat_id": 77, "text": "🙋 Needs you · agentkit"})
+        self.assertEqual(api.requests[-1].json, {"chat_id": 77, "text": "🙋 Needs you · checkout-speed"})
 
     def test_a_mailbox_is_connected_by_its_steps_and_gets_a_first_mail(self):
         path, term, api, box = self.loopback()

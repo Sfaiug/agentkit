@@ -24,14 +24,15 @@ STEPS = {       # what connects a place
 def value():
     try:
         data = channels.settings()
-        if not channels.connected(data, data["on"]):
-            return "not connected"
+        return PLACES[data["on"]] if channels.connected(data, data["on"]) else "not connected"
     except config.Error as exc:
         return str(exc)
-    if data["on"] != "discord":
-        return PLACES[data["on"]]
-    who, hook = channels.discord_shown()
-    return terminal.separator().join(filter(None, (who, f"webhook {hook}"))) if hook else "Discord"
+
+
+def example(data):
+    """The message on the page's card, which SEND sends: a session's that needs you, or is done
+    where that alone is selected."""
+    return notify.title(next((key for key in WHEN if data[key]), "needs"), "checkout-speed")
 
 
 def body(data, name, here, steps=()):
@@ -41,7 +42,8 @@ def body(data, name, here, steps=()):
     def choices(prompt, options, marks):
         line, cells = "  " + prompt, []
         for key, word in options.items():
-            on = data["on"] == key if key in PLACES else data[key]
+            on = (data["on"] == key and bool(channels.connected(data, key)) if key in PLACES
+                  else data[key])
             mark, kind = marks[not on], "accent" if on else "dim"
             if terminal.cells(line) + len(word) + 5 > width:
                 spots[len(lines)] = None, cells
@@ -73,13 +75,11 @@ def body(data, name, here, steps=()):
             if here == SEND:
                 lines[at] = terminal.highlight(lines[at], mark=at == begins, band=False)
         return lines, spots, moves
-    kind = next((key for key in WHEN if data[key]), None)
-    if kind:
-        message = notify.title(kind, "checkout-speed")
-        if not utf:
-            message = message.split(" ", 1)[1].replace(" · ", terminal.separator())
-    else:
+    told, message = any(data[key] for key in WHEN), example(data)
+    if not told:
         message = "No notifications selected."
+    elif not utf:
+        message = message.split(" ", 1)[1].replace(" · ", terminal.separator())
     a, b, c, d, bar, side = "┌┐└┘─│" if utf else "++++-|"
     size = min(36, width - 6)
     edge = terminal.styled(side, "border")
@@ -88,6 +88,8 @@ def body(data, name, here, steps=()):
                   f"  {edge} {header} {edge}", f"  {edge} {' ' * size} {edge}",
                   f"  {edge} {terminal.pad(message, size)} {edge}",
                   "  " + terminal.styled(c + bar * (size + 2) + d, "border")])
+    if not told:
+        return lines, spots, moves
     at = len(lines) - 2
     if width < size + 12 + len(SEND):
         at = len(lines)
@@ -178,22 +180,23 @@ def show():
     dot = "•" if terminal.utf8() else "*"
     clock, top, said = motion.Clock(page=True), 0, ""
     here = name = channels.settings()["on"]
-    asked, rows = {}, [*PLACES, *WHEN, SEND]
+    asked = {}
     while True:
         data = channels.settings()
-        if here in PLACES:
-            name = here
         connected = channels.connected(data, name)
         # A topic shown may be subscribed to, so it stays until Enter, whatever is saved since.
         if not connected and name not in asked:
             asked[name] = channels.new_phone() if name == "push" else {}
         steps = [step.format(**asked[name]) for step in STEPS[name][:3] if name in asked]
+        rows = [*PLACES, *WHEN, *[SEND] * bool(steps or data["needs"] or data["done"])]
+        here = here if here in rows else rows[-1]
         lines, spots, moves = body(data, name, here, steps)
-        space = "mark" if here in WHEN else "choose" if here in PLACES and not steps else None
+        space = "mark" if here in WHEN else "choose" if (
+            here in PLACES and here not in asked and channels.connected(data, here)) else None
         enter = "connect" if here in PLACES or steps else "send" if here == SEND else None
         keys = sized = terminal.keys("esc back", space=space, enter=enter)
         below = 0       # where the steps go on, on a screen too short for them all
-        if steps:
+        if steps and here in (name, *WHEN, SEND):
             start, room = menu.matrix_page(lines, spots, here, top, menu.note_lines(said), sized)
             if start + room < len(lines):
                 below, keys = start + room, terminal.keys("esc back", space=space, enter="next")
@@ -203,7 +206,12 @@ def show():
             if not connected or name not in asked:
                 return
             del asked[name]     # its message again
-        if act or here != SEND:
+        elif act and (here in PLACES or here in WHEN and act != "enter"):
+            # a key or a press brings what the lit place has, off them the one in use has; the
+            # pointer alone brings nothing, as it would swap what it is on its way to
+            shown, name = name, here if here in PLACES else data["on"]
+            steps = steps if name == shown else []
+        if act:
             said = ""
         if act == "enter" and steps:      # wherever the light is, as its last step says
             here = SEND
@@ -225,7 +233,8 @@ def show():
                 said = str(exc)
         if here == SEND and act in ("space", "enter") and not steps:
             try:
-                error = menu.waited(lambda name=name: channels.sample(name), TITLE, sending, doing="sending")
+                error = menu.waited(lambda name=name, line=example(data): channels.sample(name, line),
+                                    TITLE, sending, doing="sending")
                 said = error or ("✓ sent" if terminal.utf8() else "sent")
             except menu.Back:
                 pass
@@ -234,5 +243,5 @@ def show():
                 channels.choose(here)
             except config.Error as exc:
                 said = str(exc)
-        elif act == "enter" and here in PLACES:
+        elif act == "enter" and here in PLACES and channels.connected(data, here):
             asked[name] = dict(data.get(name, {}))
