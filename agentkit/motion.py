@@ -475,7 +475,7 @@ class Clock:
         for line, key, _, start in moves:
             if key in news and row(line) is not None:
                 self.begin(key, start, row(line), *news[key])
-        if began is not None:
+        if began is not None and not terminal.BOX:      # no rule there for it to glide along
             fetching(self, began)
         elif self.swept is not None:
             now = moment()
