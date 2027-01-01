@@ -90,16 +90,54 @@ class PushLease(unittest.TestCase):
                 with self.subTest(method=method, step=step):
                     run.git(self.wt, "reset", "--hard", reviewed)
                     lp.state["merge_method"] = method
-                    real = getattr(deliver, step)
-
-                    def late(*args, **kw):
-                        run.git(self.wt, "commit", "--allow-empty", "-m", "draft")
-                        return real(*args, **kw)
-
-                    with patch.object(deliver, step, side_effect=late):
+                    with patch.object(deliver, step, side_effect=self.draft_before(getattr(deliver, step))):
                         self.assertTrue(run.push(lp), lp.state.get("merge_note"))
                     self.assertNotEqual(run.git(self.wt, "rev-parse", "HEAD"), reviewed)
                     self.assertEqual((self.on_origin(), lp.state["delivery_sha"]), (reviewed, reviewed))
+
+    def draft_before(self, real):
+        def late(*args, **kw):
+            run.git(self.wt, "commit", "--allow-empty", "-m", "draft")
+            return real(*args, **kw)
+        return late
+
+    def test_a_commit_made_since_the_review_never_reaches_a_fork(self):
+        lp, _, _ = make_loop(self.root, self.wt)
+        reviewed = run.git(self.wt, "rev-parse", "HEAD")
+        fork = self.root / "fork.git"
+        run.git(self.root, "init", "--bare", str(fork))
+
+        def gh(_cwd, *args, **_kw):
+            if args[:2] == ("repo", "fork"):
+                self.draft_before(run.git)(self.wt, "remote", "add", "fork", str(fork))
+            return 0, "acme" if args[:2] == ("api", "user") else "https://github.com/acme/widgets/pull/1"
+
+        with patch.object(gitcall, "gh", side_effect=gh):
+            deliver.fork_and_pr(lp, "main", "acme/widgets", "READ")
+        self.assertFalse(lp.state["merge_failed"], lp.state["merge_note"])
+        self.assertEqual(self.on_origin(str(fork)), reviewed)
+        self.assertEqual(run.git(self.wt, "rev-parse", "--abbrev-ref", "ak/test@{upstream}"), "fork/ak/test")
+
+    def test_a_commit_made_since_the_review_never_reaches_a_pr(self):
+        url = "https://github.com/acme/widgets/pull/1"
+        reviewed, base = (run.git(self.wt, "rev-parse", ref) for ref in ("HEAD", "origin/main"))
+        # as the PR is read, before the delivery is recorded, and at the push
+        for step in ("pr_head", "git_push"):
+            with self.subTest(step=step):
+                run.git(self.wt, "reset", "--hard", reviewed)
+                run.git(self.wt, "push", "--force", "origin", "origin/main:refs/heads/ak/test")
+                lp, _, _ = make_loop(self.root, self.wt)
+                lp.state.pop("delivery_sha")
+                lp.state.update(head_sha=base, review_pr=url)
+                current = {"state": "open", "base": {"ref": "main"}, "head": {
+                    "sha": base, "ref": "ak/test", "repo": {"full_name": "acme/widgets", "clone_url":
+                                                            run.git(self.wt, "remote", "get-url", "origin")}}}
+                with patch.multiple(deliver, pr_head=lambda *_a, **_kw: current, wait_checks=lambda *_a: False,
+                                    join_line=lambda _lp, _up, work: work()):
+                    with patch.object(deliver, step, side_effect=self.draft_before(getattr(deliver, step))):
+                        deliver.merge_own_pr(lp, url)
+                self.assertNotEqual(run.git(self.wt, "rev-parse", "HEAD"), reviewed)
+                self.assertEqual((self.on_origin(), lp.state["delivery_sha"]), (reviewed, reviewed))
 
     def stale_branch(self):
         lp = self.reuse_branch()
