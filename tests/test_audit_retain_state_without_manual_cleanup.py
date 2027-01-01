@@ -4,7 +4,7 @@ All writable state, fake adapters and socket directories live inside this checko
 collector is ever pointed at the owner's ~/.agentkit, and no real model or account is used.
 """
 
-from contextlib import ExitStack, redirect_stdout, suppress
+from contextlib import ExitStack, nullcontext, redirect_stdout, suppress
 import errno
 import fcntl
 import gzip
@@ -573,39 +573,93 @@ if not review:
         prefix = b"x" * (1024 * 1024)
         data = prefix + b"original"
         replacement = gzip.compress(prefix + b"modified")
-        sync, link = os.fsync, os.link
-        for stage in ("replace-part", "overwrite-part", "replace-published", "unchanged"):
+        sync, rename, copy = os.fsync, retention.rename_noreplace, shutil.copyfileobj
+        # What each stage leaves under .gz.part and .gz; None is no file.
+        for stage, kept, published in (
+                ("replace-part", replacement, None), ("change-source", replacement, None),
+                ("shared-writer", b"child", None), ("compete", b"", replacement),
+                ("unsupported", b"", None), ("replace-at-rename", None, replacement),
+                ("replace-published", None, replacement), ("interrupted", None, data),
+                ("unchanged", None, data)):
             with self.subTest(stage=stage):
-                log, part, dest = (self.root / (stage + suffix) for suffix in ("", ".gz.part", ".gz"))
+                work = self.root / stage
+                work.mkdir()
+                log, part, dest, other = (work / n for n in ("log", "log.gz.part", "log.gz", "other"))
                 log.write_bytes(data)
                 part.write_bytes(b"interrupted")
-                other = self.root / "other.gz"
                 other.write_bytes(replacement)
+                source = data + b"later" if stage in ("change-source", "shared-writer") else data
+
+                def copy_then_share(plain, packed):
+                    copy(plain, packed)
+                    if stage == "shared-writer":
+                        output = packed.fileobj
+                        flush = output.flush
+
+                        def write_as_child():
+                            output.flush = flush
+                            flush()
+                            with os.fdopen(os.dup(output.fileno()), "wb") as child:
+                                os.pwrite(child.fileno(), b"child", 0)
+
+                        output.flush = write_as_child
 
                 def change_output(fd):
                     sync(fd)
                     if stat.S_ISREG(os.fstat(fd).st_mode):
-                        if stage == "replace-part":
+                        if stage in ("replace-part", "change-source"):
                             other.replace(part)
+                        elif stage == "compete":
+                            other.replace(dest)
+                        log.write_bytes(source) if source != data else None
                     elif stage == "replace-published":
                         other.replace(dest)
 
-                def change_before_link(*args, **kwargs):
-                    if stage == "overwrite-part":
-                        part.write_bytes(replacement)
-                    link(*args, **kwargs)
+                def publish(parent, *names):
+                    self.assertEqual(names, (part.name, dest.name))
+                    if stage == "unsupported":
+                        raise OSError(errno.EINVAL, "no such rename here")
+                    if stage == "replace-at-rename":
+                        other.replace(part)
+                    rename(parent, *names)
+                    self.assertEqual((part.exists(), dest.stat().st_nlink), (False, 1))
+                    if stage == "interrupted":
+                        raise KeyboardInterrupt
 
-                with patch.object(os, "fsync", change_output), patch.object(os, "link", change_before_link):
-                    done = retention.compress(log, retention.fingerprint(log))
-                self.assertFalse(part.exists())
-                if stage == "unchanged":
-                    self.assertTrue(done)
-                    self.assertFalse(log.exists())
+                raises = {"compete": FileExistsError, "unsupported": OSError,
+                          "interrupted": KeyboardInterrupt}.get(stage)
+                with patch.object(os, "fsync", change_output), \
+                        patch.object(shutil, "copyfileobj", copy_then_share), \
+                        patch.object(retention, "rename_noreplace", publish), \
+                        self.assertRaises(raises) if raises else nullcontext():
+                    self.assertEqual(retention.compress(log, retention.fingerprint(log)), stage == "unchanged")
+                self.assertEqual(log.read_bytes() if log.exists() else None,
+                                 None if stage == "unchanged" else source)
+                if kept is None:
+                    self.assertFalse(part.exists())
+                else:
+                    self.assertEqual(part.read_bytes()[:len(kept) if stage == "shared-writer" else None], kept)
+                if published is None:
+                    self.assertFalse(dest.exists())
+                elif published == data:
                     self.assertEqual(gzip.decompress(dest.read_bytes()), data)
                 else:
-                    self.assertFalse(done)
-                    self.assertEqual(log.read_bytes(), data)
-                    self.assertEqual(dest.read_bytes(), replacement)
+                    self.assertEqual(dest.read_bytes(), published)
+                if stage != "unchanged":
+                    # A quiet retry finishes unless another archive holds the name.
+                    done = published != replacement
+                    self.assertEqual(retention.compress(log, retention.fingerprint(log)), done)
+                    self.assertEqual(log.exists(), not done)
+                    self.assertEqual(gzip.decompress(dest.read_bytes()),
+                                     source if done else gzip.decompress(replacement))
+
+        # Two names for one archive may be somebody's own: neither goes.
+        log, part, dest = (self.root / ("pair" + suffix) for suffix in ("", ".gz.part", ".gz"))
+        log.write_bytes(data)
+        dest.write_bytes(gzip.compress(data))
+        os.link(dest, part)
+        self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+        self.assertTrue(log.exists() and part.samefile(dest))
 
     def test_named_archive_keeps_source_on_verification_error(self):
         log, dest = self.root / "log.txt", self.root / "log.txt.gz"

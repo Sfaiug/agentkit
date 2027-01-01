@@ -660,6 +660,8 @@ def _watch_tmp_opens(stack, libc, parent, name):
 def rename_noreplace(parent, source, target):
     """Claim a name or put it back without overwriting a concurrent publication."""
     libc = ctypes.CDLL(None, use_errno=True)
+    if not hasattr(libc, "renameat2"):
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), source, None, target)
     if libc.renameat2(parent, os.fsencode(source), parent, os.fsencode(target), 1):  # RENAME_NOREPLACE
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), source, None, target)
@@ -1378,7 +1380,7 @@ def _checked_part(part, fd, expected):
         return info
 
 
-def _write_named(source, name, part, previous):
+def _publish_named(path, expected, parent, source, part, dest, previous):
     try:
         writer = _open_part(part, "x" if previous is None else "w")
     except (FileExistsError, BlockingIOError):
@@ -1400,12 +1402,17 @@ def _write_named(source, name, part, previous):
         try:
             output = io.BufferedWriter(raw)
             with _closing(output.close):
-                packed = gzip.GzipFile(filename=name, mode="wb", fileobj=output, mtime=0)
+                packed = gzip.GzipFile(filename=path.name, mode="wb", fileobj=output, mtime=0)
                 with _closing(packed.close):
                     shutil.copyfileobj(source, packed)
                 output.flush()
             before_sync = os.fstat(fd)
             os.fsync(fd)
+            # Anything else now under either name stays; a later pass reuses our own partial.
+            if fingerprint(path) != expected or not _checked_part(part, fd, None):
+                return False
+            # One rename: an interruption never leaves two names for one archive.
+            rename_noreplace(parent, part.name, dest.name)
         except BlockingIOError:
             return False                # another opener broke the lease: the partial is theirs
         except OSError:
@@ -1413,7 +1420,7 @@ def _write_named(source, name, part, previous):
             with suppress(OSError, MemoryError):
                 raw.reclaim(part, writer, before_sync or os.fstat(fd))
             raise
-        return _write_leased(fd)
+        return True
 
 
 def compress(path, expected):
@@ -1434,7 +1441,7 @@ def compress(path, expected):
             return done
     elif not safe(part):
         return False
-    with reading(path) as fd:
+    with reading(path.parent, directory=True) as parent, reading(path) as fd:
         # Named compression requires leases both to guard .part and to finish publication.
         # Probe on the source before creating a fresh .part on a filesystem without them.
         try:
@@ -1443,13 +1450,8 @@ def compress(path, expected):
             return False
         fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
         with os.fdopen(fd, "rb", closefd=False) as source:
-            if not _write_named(source, path.name, part, previous):
+            if not _publish_named(path, expected, parent, source, part, dest, previous):
                 return False
-            if fingerprint(path) != expected:
-                part.unlink()
-                return False
-            os.link(part, dest)         # publish only if nobody created an archive meanwhile
-            part.unlink()
     return _finish_named_archive(path, expected, dest)
 
 
