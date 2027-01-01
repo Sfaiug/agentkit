@@ -68,6 +68,13 @@ class ModelsOpenOverIt(unittest.TestCase):
         term.wait("■ max")
         self.assertEqual(self.efforts(name, 0), {})
 
+    def pick(self, term):
+        """The orchestrator's effort after `step`, picked in its list."""
+        term.keys("Left", "Left", "Space")
+        term.wait("○ max")
+        term.keys("Down", "Space", "Enter")
+        term.wait(lambda screen: "● max" in screen and "○ low" not in screen)
+
     def efforts(self, name="night-charts", bound=600):
         """`name`'s efforts, once no box of it is left running."""
         for _ in range(bound):
@@ -87,7 +94,7 @@ class ModelsOpenOverIt(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(term.screen().splitlines()[-1].rstrip()[-len(bar.BUTTONS):], bar.BUTTONS)
         self.step(term)
-        term.keys("Left", "Left", "Space")      # and its orchestrator's own, typed into it
+        self.pick(term)     # and its orchestrator's own, typed into it
         term.keys("Escape")
         term.wait(lambda screen: "esc close" not in screen)
         self.assertEqual(self.efforts(), {"opus": {"effort": "max", "exec_effort": "max",
@@ -162,8 +169,7 @@ class ModelsOpenOverIt(unittest.TestCase):
         self.home.tmux("set-environment", "-g", "AGENTKIT_ADAPTER_DIR", self.home.env["AGENTKIT_ADAPTER_DIR"])
         term = self.boxed()
         self.step(term)
-        term.keys("Left", "Left", "Space")
-        term.wait("● max")
+        self.pick(term)
         term.keys("C-d")
         term.wait(lambda screen: "esc close" not in screen and "┌" not in screen)
         self.assertEqual(self.efforts(), HELD)
