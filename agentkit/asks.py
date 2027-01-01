@@ -261,7 +261,9 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
         # An empty list in `gaps` is an unchecked or dropped line, not a gap the check before named.
         row["again"] = any(was["gaps"].get(lines[m - 1]) for m in numbers if m == n or _mended(lines[m - 1], owner))
         for m in numbers:
-            on.setdefault(m, []).append([row["what"], row["why"], commits])
+            gap = [row["what"], row["why"], commits]
+            if gap not in on.setdefault(m, []):     # two labs can say one thing in the same words
+                on[m].append(gap)
     held, gaps = {}, {}
     where = ", ".join(f"{Path(project).name} {commit.split()[0]}" for project, commit in dict(fetched).items())
     for n, line in enumerate(lines, 1):

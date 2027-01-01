@@ -330,6 +330,9 @@ class EveryAskIsAnswered(unittest.TestCase):
                 counted, *missing, said = done.out.splitlines()
                 self.assertEqual((counted, {line[2:] for line in missing}, said),
                                  ("acme: 1 thing its owner asked not in its work", whats, f"  the owner: {words}"))
+        # what both said in the same words, the next check reads once on each line it is on
+        gaps = json.loads((self.home.path / ".agentkit/state/answers-acme.json").read_text())["gaps"]
+        self.assertEqual([[what for what, *_ in rows] for rows in gaps.values()], [["no paper"]] * 2)
 
     def test_a_turn_sees_no_others_answers_and_points_to_its_own_gap_alone(self):
         # outside /tmp, which a turn's box shows empty in any case
