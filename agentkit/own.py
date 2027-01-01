@@ -44,8 +44,7 @@ PAIR = ("executor", "reviewer")
 
 def share(part, whole, least=1):
     """A row's `part` of its `whole` as a whole percent, `–` where it counts fewer than `least`."""
-    return lambda row, _=None: (f"{round(100 * row[part] / row[whole])}%" if row[whole] >= least
-                                else dash())
+    return lambda row: f"{round(100 * row[part] / row[whole])}%" if row[whole] >= least else dash()
 
 
 TENTHS = 10     # cells of a row's `merged` bar
@@ -63,13 +62,6 @@ def missed_asks(row):
     """What a row's jobs' first done checks found missing, per job, to a tenth; `–` below JOBS
     (`ledger.own_work`)."""
     return fixed(Fraction(row["gaps"], row["checks"]), 1) if row["checks"] >= JOBS else dash()
-
-
-def false_alarms(row):
-    """Of the findings a row's reviews handed in, the share false (`ledger.counted`), a whole
-    percent; `–` below FEW of them."""
-    return (f"{round(100 * row['false_alarms'] / row['findings'])}%" if row["findings"] >= FEW
-            else dash())
 
 
 def dash():
@@ -91,7 +83,8 @@ MERGED = "merged"
 COLUMNS = {"orchestrator": {"missed asks": missed_asks},
            "executor": {"passed 1st review": share("first_pass", "tasks"),
                         "reviews": per_task("reviews")},
-           "reviewer": {"issues": per_task("issues"), "false alarms": false_alarms,
+           "reviewer": {"issues": per_task("issues"),
+                        "false alarms": share("false_alarms", "findings", FEW),
                         "broke later": share("broke", "live", FEW)}}
 
 
@@ -354,20 +347,19 @@ def lines(own, cfg, room, amounts, at=None):
     widths = {role: [*lead, *sized[len(lead):]] for role, sized in widths.items()}
     # where a table has a row saying its share, give it a bar cell after `merged` if every
     # table still fits (a table with none reserves none); drop all bars first when width is short
-    ranged = {role: any(row["tasks"] >= FEW for row in own[role]) for role in ROLES}
-    barred = (any(ranged.values())
-              and all(sum(widths[role]) + 2 * (len(widths[role]) - 1)
-                      + (TENTHS + 2) * ranged[role] <= room for role in ROLES))
-    folded = not barred and any(sum(sized) + 2 * (len(sized) - 1) > room
-                                for sized in widths.values())
+    spare = {role: room - sum(sized) - 2 * (len(sized) - 1) for role, sized in widths.items()}
+    folded = min(spare.values()) < 0
+    barred = {role for role, rows in tables.items() if any(texts[1] for _, texts in rows)}
+    if folded or any(spare[role] < TENTHS + 2 for role in barred):
+        barred.clear()
     for role, rows in tables.items():
         heads, sized = headed[role], widths[role]
         if folded:      # an amount names its own currency
             heads = [*heads[:-1], ""]
-        if barred and ranged[role]:
+        if role in barred:
             heads = (*heads[:2], "", *heads[2:])
             sized = (*sized[:3], TENTHS, *sized[3:])
-            rows = [(label, (*texts[:2], "" if row["tasks"] < FEW else terminal.share_line(
+            rows = [(label, (*texts[:2], "" if not texts[1] else terminal.share_line(
                                  row["live"] / row["tasks"], TENTHS,
                                  "accent" if row["in_use"] else "dim"),
                              *texts[2:]))
@@ -499,8 +491,8 @@ class UsageAmounts:
         plans = [part for role in ROLES if (part := self.priced(team, (role,)))]
         divisor = per_merged(team)[0]
         if not plans:
-            return dash()
-        if all(price is not None for part in plans for _, price in part):
+            amount = dash()
+        elif all(price is not None for part in plans for _, price in part):
             amount = money(sum(round(cost(part, divisor), 2) for part in plans), self.paid)
         else:
             share = sum(round(sum(points for points, _ in part) / divisor, 1) for part in plans)

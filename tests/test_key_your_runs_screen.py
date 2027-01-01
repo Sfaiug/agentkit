@@ -155,6 +155,11 @@ class OwnTimeAndPrice(unittest.TestCase):
                    [["0.5 h", "0.4%"], ["1.2 h", "0.7%"], ["0.6 h", "0.2%"]],
                    "UPDATE meter_readings SET plan = 'team'")
 
+    def test_without_rates_the_team_and_each_role_show_a_marked_dash(self):
+        self.check("2.3 h of work and –* a merged task",
+                   [["0.5 h", "–*"], ["1.2 h", "–*"], ["0.6 h", "–*"]],
+                   "DELETE FROM meter_readings")
+
 
 class FalseAlarmsAndMissedAsks(unittest.TestCase):
     """Of the findings crux's reviews handed in, ak's replays none, the false are the notes whose

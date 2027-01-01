@@ -2,7 +2,7 @@
 It asks no board and needs none held.  On top, in two lines, what the team now merged and what a
 merged task took, in all and by role; then each
 role's rows in `own`'s order, those in use marked, each with its tasks, the share that merged
-then the range its true rate lies in, 95% sure (the Wilson score interval, in whole percents),
+in whole percents with a ten-cell bar where it fits,
 its role's own numbers, and per merged task the time and price of what it did in that role (the
 share of a week alone where a plan it took points of has no price, a dash where it holds
 none): an orchestrator's `missed asks` per job (a dash below 10 jobs), a builder's share that

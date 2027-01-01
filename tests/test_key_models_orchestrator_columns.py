@@ -1,6 +1,6 @@
 """`ak models`'s ORCHESTRATOR table shows `missed asks`, and each orchestrator row of
 `ak models --json`'s `own` carries its `checks` and `gaps`: the asks its done checks found missing
-per check to a tenth, `-` below 20 checks; a row below 20 tasks shows its tasks alone.
+per job to a tenth, `–` below 10 jobs; a row below 20 tasks shows its tasks alone.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_own_tables.py sets it up,
 with `done_checks` in the Home's history.db; judged by the output and exit code.
