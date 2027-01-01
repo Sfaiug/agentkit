@@ -397,10 +397,10 @@ def deliver_next(turn, log=lambda _: None, launched=None, members=None):
     from . import host, watch
     try:
         members = line(turn) if members is None else members
-        anew = landing_anew()
-        green = [(directory, state) for directory, state in members
-                 if green_delivery(state["waiting_on"])
-                 and anew.isdisjoint(state["waiting_on"].get("after", ()))]
+        ready = [(d, s) for d, s in members if green_delivery(s["waiting_on"])]
+        # A long check wakes every WAKE seconds. Only a predecessor can justify a second scan.
+        anew = landing_anew() if any(s["waiting_on"].get("after") for _, s in ready) else set()
+        green = [(d, s) for d, s in ready if anew.isdisjoint(s["waiting_on"].get("after", ()))]
         if not green:
             return False
         head, state = green[0]
