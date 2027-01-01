@@ -444,9 +444,10 @@ def _busy(path, held):
 
 def tidy(live, last=None):
     """Each version under `VERSIONS` no process uses, on a Mac each but `last`, the one just
-    swapped out, and the one this process works in, that is not `live`, that no move keeps (`kept`) and that holds nothing git finds changed or added in
-    it, gone.  Each worktree's record of where it is is put right first: one swap cut off before it
-    left the two crossed, and git would remove the wrong one's."""
+    swapped out, and the one this process works in, gone: where it is not `live`, no move keeps it
+    (`kept`) and it holds nothing git finds changed or added in it.  Each worktree's record of
+    where it is is put right first: one swap cut off before it left the two crossed, and git would
+    read the wrong one's."""
     with holding():
         _tidy(live, last)
 
@@ -465,7 +466,7 @@ def _tidy(live, last):
     from . import gc
     found = _repair_all(live)
     if found is None:
-        return      # a record still crossed would have git remove the live one's
+        return      # a record still crossed has git look at the wrong version
     held, keep = gc.tmp_processes()[0], kept()
     if held is None and last and sys.platform == "darwin":
         # No /proc says here what is in use.  But a Mac is only ever a client, which starts nothing
