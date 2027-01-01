@@ -1508,11 +1508,11 @@ class SuitePieces(unittest.TestCase):
                        'if [ -n "$AK_ONLY" ]; then cp "$AK_ONLY" "$AK_RAN"; '
                        'elif [ ! -e once ]; then touch once; '
                        f'{fast}; echo "PASS  test_tax.py::case (2s)"; '
-                       'echo ./test_tax.py >"$AK_FAILED"; fi')
+                       'echo test_tax.py::case >"$AK_FAILED"; fi')
                 timings, flaky = {}, []
                 ok, text = self.check([fast, slow, cmd], shard=shard, timings=timings, flaky=flaky)
                 self.assertTrue(ok, text)
-                self.assertEqual(flaky, ["./test_tax.py"])
+                self.assertEqual(flaky, ["test_tax.py::case"])
                 self.assertEqual(timings[cmd][0], {})
                 self.assertEqual(timings[slow][0], {"test_tax.py": 15})
                 self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": 15})

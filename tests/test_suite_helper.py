@@ -289,32 +289,34 @@ class SuiteHelper(unittest.TestCase):
         run_dir = config.RUNS / "acme"
         run_dir.mkdir()
         history.start_run(run_dir.name, repo=self.repo)
-        passes = 'echo "$AK_SHARD"; [ -z "$AK_ONLY" ] || cp "$AK_ONLY" "$AK_RAN"'
-        fails = f'{passes}; [ "$AK_SHARD" != 1/6 -a -z "$AK_ONLY" ] || echo t_tax >"${{AK_FAILED:-/dev/null}}"'
+        passes = ('if [ "$AK_SHARD" = 1/6 ] && [ -z "$AK_FAILED" ]; then echo "PASS  t_tax (3s)"; fi; '
+                  '[ -z "$AK_ONLY" ] || cp "$AK_ONLY" "$AK_RAN"')
+        fails = passes + '; [ -z "$AK_FAILED" ] || echo t_tax >"$AK_FAILED"'
         named = (b"t_tax", b"t_tax", b"", b"")
         red, gone = [("acme-mac", 1)], [("acme-mac", helper.LOST)]
-        for name, suite, report, code, rows, exits, flakes in (
-                ("passes again here", passes, named, 0, red + [("here", 0)] * 2, [0] * 3, ["t_tax"]),
-                ("fails again here", fails, named, 1, red + [("here", 1)] * 2, [0] * 3, []),
-                ("unread, passes here", passes, None, 0, gone + [("here", 0)], [0] * 2, []),
-                ("unread, fails here", fails, None, 1, gone + [("here", 1)] * 3, [0] * 4, [])):
+        for name, suite, report, rows, flakes in (
+                ("passes again here", passes, named, red + [("here", 0)] * 2, ["t_tax"]),
+                ("fails again here", fails, named, red + [("here", 1)] * 2, []),
+                ("unread, passes here", passes, None, gone + [("here", 0)], []),
+                ("unread, fails here", fails, None, gone + [("here", 1)] * 3, [])):
             with self.subTest(name):
-                raw, flaky, asked = {}, [], []
+                raw, flaky, asked, timings = [], [], [], {}
 
                 def reports(_away, shard):
                     asked.append(shard)
                     return report if shard == "1/6" else (b"",) * 4
 
-                # Only an unread report is asked for again, list by list.
                 with patch.object(helper, "reports", reports), patch.object(
                         helper, "failed", return_value=None) as separate:
-                    got, text, _ = gate.run_suite(
-                        suite, 30, cwd=self.repo, activity=run_dir / "live.log", output=io.BytesIO(),
-                        stderr=subprocess.STDOUT, raw=raw, flaky=flaky, blamed=True,
-                        split_attempts=[], checked=(run_dir, name, "landing", "a" * 40))
-                self.assertEqual((got, raw["1/6"], flaky), (code, exits, flakes), text)
+                    ok, text = gate.run_done_when(
+                        [suite], self.repo, run_dir / "live.log", None, exits=raw, flaky=flaky,
+                        timings=timings, blamed=True, split_attempts=[],
+                        checked=(run_dir, name, "landing", "a" * 40))
+                self.assertEqual((ok, flaky), (suite == passes, flakes), text)
+                self.assertCountEqual(raw, [[0]] * 5 + [[0] * len(rows)])
+                self.assertEqual(timings, {suite: ({}, 6)} if ok else {})
                 self.assertCountEqual(asked, [f"{index}/6" for index in range(1, 7)])
-                self.assertEqual(separate.called, report is None)
+                self.assertEqual(separate.call_count, 4 if report is None else 0)
                 with closing(history._connect(readonly=True)) as db:
                     self.assertEqual([
                         (place if place == "acme-mac" else "here", exit_) for place, exit_ in db.execute(
