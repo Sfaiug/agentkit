@@ -23,7 +23,7 @@ time goes to no other.
 Left out are other untimed tests, one whose file is gone, and one the
 target is red on now by its landing line's record (`land.red_tests`), a file by a test of it,
 which no round can fix, an edited one too (a renamed one by its old name): the change's own edits
-to it are checked by the whole suite at landing; one it was red on and repaired runs again.  A
+to it are checked by the whole suite; one it was red on and repaired runs again.  A
 project with no record runs none: only a runner that reports to ak keeps one, and nothing is
 declared. Landing still runs the suite even when every timed test fit in the round.
 
@@ -639,7 +639,7 @@ def chosen(lp):
     held = red_files.union(red)
     # Owner, 6 Dec 2026, asked whether the quick set should still run an edited test file the
     # target is red on now: "Leave it out".  No round can fix what the target already fails; the
-    # change's own edits to it are checked by the whole suite at landing.
+    # change's own edits to it are checked by the whole suite.
     # Names are compared as the two records spell them: a red the line names otherwise than the
     # time record does (a `#` block of the file, `tests/a.sh` for `./tests/a.sh`) holds nothing
     # here and counts toward no stopper below.  Two builds that matched other spellings failed

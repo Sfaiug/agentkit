@@ -19,7 +19,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
 from fixtures.hand_in import scripted, stateful
 from fixtures.rounds import fixture_workers
-from agentkit import config, deliver, gitcall, handback, notify, run, stop, task, worker
+from agentkit import config, deliver, gitcall, handback, notify, run, stop, worker
 from agentkit import record
 
 

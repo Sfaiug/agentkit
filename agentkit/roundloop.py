@@ -541,7 +541,8 @@ def replay_checkout(lp, head=None, paths=(), *, base=None):
 def regression_reads(lp):
     """What the run's regression.sh reads on base: base, the script with the files beside it, and
     the changed checks overlaid; None without a script. Kept as `regression_checked` once it failed
-    there, it stands for no other base, script or checks.
+    there, it stands for no other base, script or checks, nor for another `exit`: a run resumed from
+    an ak that took any failure there has a record without one, and is probed again.
 
     A branch that changes only checks fixes a defect in a check itself; overlaying them
     would make base the branch, so its regression runs on base as it is.
@@ -557,7 +558,7 @@ def regression_reads(lp):
     beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
     files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
              if path.is_file() and "__pycache__" not in path.parts]
-    return {"base_sha": lp.base_sha,
+    return {"base_sha": lp.base_sha, "exit": 1,
             "script_sha256": hashlib.sha256(repr(files).encode()).hexdigest(),
             "tests_sha256": hashlib.sha256(repr(overlaid).encode()).hexdigest() if overlaid else None}
 
@@ -565,8 +566,9 @@ def regression_reads(lp):
 def regression_fails_before(lp):
     """Require the run's regression to fail on base with only its changed checks overlaid.
 
-    Only a script that ran to its own end there and failed earns the record. The probe's edits
-    belong to neither commit.
+    Only exit 1 there earns the record: a runner that finds no test on base ends otherwise
+    (`python3` on a missing file with 2, pytest with 4 or 5). The probe's edits belong to neither
+    commit.
     """
     from . import gate  # here, not at the top: it reaches run
     script, base = turns.regression_script(lp.run_dir), lp.base_sha
@@ -584,6 +586,8 @@ def regression_fails_before(lp):
                 f"({'killed' if code is None else f'exit {code}'}): it does not show the defect")
     if code == 0:
         return f"regression.sh passes on base {base}: it does not show the defect"
+    if code != 1:
+        return f"regression.sh ends with exit {code} on base {base}: only exit 1 there shows the defect"
     lp.state["regression_checked"] = reads
     lp.save()
     return ""
@@ -1842,6 +1846,14 @@ def execute(lp, role, text, name):
         base = None if lp.scratch else ((getattr(lp, "integration_tip", None) or lp.base_sha)
                                         if integrating else lp.base_sha)
         upstream = "" if integrating and not lp.scratch else getattr(lp, "upstream", None)
+        landing = integrating or (lp.state.get("review_pending") or {}).get("record") is False
+        # until the first review every turn is told the ceiling and what the branch already adds
+        lines, adds = (run_record.policy_of(lp.state)["executor_lines"]
+                       if first_review_due(lp) and not landing else "no limit"), None
+        if lines != "no limit" and base and (branch := lp.state.get("branch")):
+            with suppress(config.Error, OSError):    # by name, as HEAD is on no branch amid a rebase
+                adds, _ = transitions.seat_lines(lp.wt, gitcall.integrated_base(lp.wt, base, upstream),
+                                                 f"refs/heads/{branch}", lines)
         try:
             code, summary, lp.exec_sid, dead = turns.call_retrying(lp.cfg, lp.executor, body, lp.wt,
                                                              out, lp.role(role), lp.exec_sid,
@@ -1854,10 +1866,7 @@ def execute(lp, role, text, name):
                                                                      "files": getattr(lp, "files", ()),
                                                                      "scratch": lp.scratch,
                                                                      "artifacts": sorted(getattr(lp, "artifacts", ())),
-                                                                     # done counts a first build as the gate after it will
-                                                                     "lines": (run_record.policy_of(lp.state)["executor_lines"]
-                                                                               if role == "executor" and first_review_due(lp)
-                                                                               else "no limit"),
+                                                                     "lines": lines, "adds": adds,
                                                                      "limit": lp.done_when_limit,
                                                                      "silence": lp.turn_limit},
                                                              handover=handover,

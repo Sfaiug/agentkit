@@ -206,5 +206,32 @@ class SubscriptionsPage(unittest.TestCase):
         self.term.wait("━━━━━━━───────  50%")
 
 
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class UsedBefore(unittest.TestCase):
+    setUp = SubscriptionsPage.setUp
+
+    def test_what_the_four_weeks_before_took_stands_last_and_goes_first(self):
+        def table(screen):
+            return [line.removesuffix("remove").rstrip() for line in body(screen)[:4]]
+        before, took = table(self.page), (
+            "% used before", " 94  100    –   88", "  –    –    –    –", "  –    3   90    0")
+        weeks = [94.4, 100, None, 88]
+        for width, read in ((120, weeks), (120, ["94", *weeks[1:]]), (120, weeks),
+                            (120, weeks[1:]), (120, weeks), (90, weeks), (120, weeks)):
+            shown = [f"{row:<62}{used}" for row, used in zip(before, took)]
+            self.home.write(".agentkit/state/your-runs.json", {"before": {"anthropic": {
+                "default": read}, "openai": {"default": [None, 3, 90, 0]}}})
+            self.term.resize(width, 40)
+            self.term.wait(lambda screen: "a month" in screen and table(screen) == (
+                shown if (width, read) == (120, weeks) else before))
+        self.term.keys("Enter", "1", "5")
+        self.term.wait("[15]")
+        self.term.resize(70, 40)               # while a price is typed too
+        self.term.wait(lambda screen: "[15] " in screen and "% used" not in screen
+                       and lines(screen)[2].endswith(" new week"))
+        self.term.resize(45, 40)
+        self.term.wait("› Claude I         [15] ━━━━━━━━━━━━──  84%\n")
+
+
 if __name__ == "__main__":
     unittest.main()

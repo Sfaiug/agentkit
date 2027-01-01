@@ -5,6 +5,7 @@ login of that plan once priced; on drawn screens with invented readings.
 
 from contextlib import redirect_stdout
 import io
+import itertools
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from unittest.mock import Mock, patch
 
 from fixtures.sandbox import Sandbox
 from fixtures.subscriptions import number
-from agentkit import config, history, logins, menu, money, terminal, usage
+from agentkit import config, history, kept_count, logins, menu, money, terminal, usage
 
 DAY = 86400
 WEEK = {"name": "weekly", "resets_at": 10000 + 3 * DAY, "window_secs": 604800, "used": 50}
@@ -188,7 +189,8 @@ class SubscriptionPriceQuestion(Sandbox):
                 self.assertEqual(money.typed(config.load(), "anthropic", plan, "EUR"), left)
 
     def test_a_login_just_added_asks_only_whether_its_price_is_right(self):
-        self.stack.enter_context(patch.object(terminal, "width", return_value=80))
+        self.stack.enter_context(patch.object(kept_count, "used_before", return_value={
+            "anthropic": {"default": [94, 100, None, 88]}}))
         asks, first = "is what I pay another price", {"default": ("pro", None)}
         buttons = {"add": "+ add a subscription", "keep": "is what I pay", "other": "another price"}
 
@@ -199,15 +201,16 @@ class SubscriptionPriceQuestion(Sandbox):
                 config.save(c)
 
         self.cfg["providers"]["anthropic"]["accounts"] = [*first]
-        for plan, cost, keys, paid, waits in (
+        for wide, (plan, cost, keys, paid, waits) in itertools.product((80, 110), (
                 ("max 5x", 90, "enter", None, None), ("max 5x", 90, "right enter 9 5 enter", 95, None),
                 ("free", 0, "enter", None, None), ("pro", 18, "enter", None, None),
                 ("max 5x", 90, "left enter right enter", None, None),
                 ("max 5x", 90, "down up enter", None, None),
                 ("max 5x", 90, "add keep", None, None),
                 ("pro", 18, "up other 1 5 enter", 15, None),
+                ("pro", 18, "120 up enter 95 esc down enter", None, None),  # resized as one is typed
                 ("Max 40x", None, "", None, None),              # a plan of no known price
-                ("max 5x", None, "", None, "claude")):          # a run waits for its security key
+                ("max 5x", None, "", None, "claude"))):         # a run waits for its security key
             config.save(self.cfg)
             self.write_state(first, [])
             lines, frame = [], terminal.frame
@@ -220,6 +223,7 @@ class SubscriptionPriceQuestion(Sandbox):
                 return terminal.plain(" ".join(lines))
 
             def keyed():
+                nonlocal wide
                 yield from map(terminal.Key, ("down", "enter"))
                 if paid:                            # its plan named by its first reading alone
                     self.assertNotIn(asks, shown())
@@ -235,8 +239,13 @@ class SubscriptionPriceQuestion(Sandbox):
                 else:
                     self.assertNotIn("is what I pay", shown())
                 self.assertIn("€ a month", shown())       # what is asked about
+                self.assertEqual("% used before" in shown(), wide > 80 and not keys)     # nor covered by it
                 for k in f"{keys} esc".split():
-                    if k in buttons:
+                    if k in ("120", "95"):
+                        wide = int(k)
+                        yield terminal.Key("resize")
+                        self.assertEqual("% used before" in shown(), wide == 120)
+                    elif k in buttons:
                         word = buttons[k]
                         yield next(terminal.Key("click", col=line.index(word) + 1, row=row)
                                    for row, line in enumerate(lines, 3) if word in line)
@@ -249,8 +258,9 @@ class SubscriptionPriceQuestion(Sandbox):
                     if k == "other":
                         self.assertIn("› Claude II", shown())
                         self.assertIn("⏎ save", shown())
-            with self.subTest(plan=plan, keys=keys, waits=waits), redirect_stdout(io.StringIO()), \
-                    patch.multiple(terminal, frame=drawn, read_key=Mock(side_effect=keyed())), \
+            with self.subTest(wide=wide, plan=plan, keys=keys, waits=waits), redirect_stdout(io.StringIO()), \
+                    patch.multiple(terminal, frame=drawn, read_key=Mock(side_effect=keyed()),
+                                   width=lambda: wide), \
                     patch.object(menu, "config_add_provider", add), \
                     patch.object(menu, "config_remove_provider", return_value=""), \
                     patch.object(menu, "key_harness", lambda login, _: waits if login == (

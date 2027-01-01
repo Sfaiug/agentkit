@@ -593,8 +593,9 @@ def owner_files(workspace, owner):
 
 
 def gaps(cfg, name, launch, *, asks_only=False):
-    """The findings that quote the owner, the checker with what its turns `spent`, and the
-    fingerprint of what it read.  Where no turn on a line ended in its `done`, the gaps the others
+    """What its owner asked that this check found not in the work, one a line of the list: (their words,
+    what is missing, whether an earlier check left it open), the checker with what its turns `spent`, and
+    the fingerprint of what it read.  Where no turn on a line ended in its `done`, the gaps the others
     found are left; with none found nothing was checked.
     Only a check that found no gap counts towards a done (`keep`).  With `asks_only` it ends once
     the list holds all the owner said."""
@@ -842,7 +843,11 @@ def gaps(cfg, name, launch, *, asks_only=False):
         digest = fingerprint(owner, planned)
         if not found:
             clean = digest
-        return found, identity, digest if saved is not None else None
+        missing = {}
+        for row in found:
+            quote, whats, again = missing.get(row["first"], (row["evidence"]["quote"], {}, False))
+            missing[row["first"]] = (quote, {**whats, row["what"]: None}, again or row["again"])
+        return [missing[n] for n in sorted(missing)], identity, digest if saved is not None else None
     finally:
         if not asks_only:
             keep(name, clean, launch)
@@ -874,21 +879,21 @@ def check(name, launch):
             print(f"ak orch check: waiting for the list of what {name}'s owner asked", file=sys.stderr)
             with listing(name):
                 pass        # it saves this check a turn of its own
-        found, identity, digest = gaps(config.load(), name, launch)
+        missing, identity, digest = gaps(config.load(), name, launch)
     except config.Error as exc:
         return FAILED, str(exc)
     except (OSError, ValueError) as exc:    # a record ak cannot read leaves the seat unchecked
         return FAILED, f"could not check {name}: {exc}"
-    history.done_check(name, time.time(), len(found), checker=identity,
+    history.done_check(name, time.time(), len(missing), checker=identity,
                        seconds=time.monotonic() - started, fingerprint=digest,
                        seat=history.seat_key(launch))
-    if not found:
+    if not missing:
         return 0, f"{name}: its work holds everything its owner asked"
-    lines = [f"{name}: {len(found)} thing{'s' if len(found) > 1 else ''} its owner asked "
+    lines = [f"{name}: {len(missing)} thing{'s' if len(missing) > 1 else ''} its owner asked "
              "not in its work"]
-    for row in found:
-        quote = row["evidence"]["quote"].replace("\n", "\n  ")
-        lines.append(f'- {row["what"]}\n  the owner: "{quote}"')
+    for quote, whats, again in missing:
+        words = f'the owner: "{quote}"' + ", open since an earlier check" * again
+        lines.append("- " + "\n".join([*whats, words]).replace("\n", "\n  "))
     return GAPS, "\n".join(lines)
 
 

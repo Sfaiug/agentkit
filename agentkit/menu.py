@@ -5764,7 +5764,7 @@ def page_room(under, keys, over=(), lead=None):
     return terminal.height() - 5 - len(terminal.key_line(keys, first=lead)) - len(under) - len(over)
 
 
-LISTS = ("effort", "listed", "login")    # what a row of a list open over the models table is
+LISTS = ("effort", "listed", "login")    # what a row of an open list is
 
 
 def page_least(body, places):
@@ -5828,40 +5828,35 @@ def page_said(body, places, top, room):
     `body`, by its line there: on the first the column names (Heads) while a model, or a list
     over it, shows under them and how many rows have a line out of view above, on the last how
     many below, `↓ 4 more`, both counts under the last on a short page (page_least) and an open
-    list's own where it is cut, what that hangs from over it (drop_list.Over), and nothing on the
-    lines left of a row whose name is out of view."""
+    list's own alone, what that hangs from over it (drop_list.Over), and nothing on the lines
+    left of a row whose name is out of view."""
     if not (least := page_least(body, places)):
         return {}
     short, last, end = room < least, top + room - 1, len(body)
 
-    def rows(first, end, listed=False):
-        return {row for line in range(first, end) for row in rows_on(places, line)
-                if (row[0] in LISTS) == listed}
+    def rows(first, end):
+        return {row for line in range(first, end) for row in rows_on(places, line)}
+    # the keys move in an open list alone, so its rows are all that is counted
+    counted = {row for row in rows(0, end) if row[0] in LISTS} or rows(0, end)
     hung = drop_list.hung(body)
-    owner = {places[line][0] for line in hung}      # its name always shows, so it is never hidden
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
                   and any(row[0] in ("model", *LISTS) for at in range(top + 1, end)
                           for row in rows_on(places, at))), "")
-    lead = bool(names or not short and rows(0, top))    # whether the first line is theirs
+    # whether the first line is theirs, what a list hangs from over it covering rows of it too
+    lead = bool(names or not short and counted & rows(0, top + len(hung)))
     kept = [line for at, line in enumerate(hung[:room - 1])      # a line left for the lit row
             if line < top + lead + at]
-
-    def hidden(listed):
-        above = rows(0, top + lead + len(kept), listed) - owner
-        below = rows(last + 1, end, listed) - owner
-        # and what the count itself covers: a list's last row too, as the list's side is under it
-        if (below or listed) and not short:
-            below |= rows(last, end, listed) - owner
-        # a list open, no row of the page is lit, so one out of view both ways is hidden, once
-        return above, below - above if hung else below
-    above, below = counted = hidden(False)
-    if any(own := hidden(True)):
-        counted = own       # the keys move in the list alone, so what it hides is what they reach
+    shows, below = top + lead + len(kept), counted & rows(last + 1, end)
+    # and what the count itself covers: a list's last row too, as its box's side is under it
+    if (below or hung) and not short:
+        below |= counted & rows(last, end)
+    above = rows(0, shows)
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
-                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", counted))
+                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (counted & above, below)))
+    nameless = above - {places[line][0] for line in hung}
     said = {line - top: "" for line in range(top, last + short)
-            if places.get(line, (None,))[0] in above}
+            if places.get(line, (None,))[0] in nameless}
     if short:
         said[room] = up + down
     else:
@@ -6026,7 +6021,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
                    else None)
             here, act = (beside, "enter") if act is None and beside else (here, act)
         else:
-            act = "enter" if here[0] in ("row", "usage", "harness") else None   # runs its step
+            act = "enter" if here[0] in ("row", "usage", "harness", "listed") else None   # its step
             if column in ("left", "right"):
                 act = column          # an arrow drawn on a row (config_page's step)
             elif column is not None:
@@ -7171,7 +7166,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         told, beside, offers, none = [], [], [], "–" if terminal.utf8() else "-"
         costs, total = plan_costs(cfg, subs, ending)
         prices, total = price_cells(cfg, [plan for *_, plan in ending], costs, total, none)
-        named, visible = [("", "plan", prices[0])], {}
+        named, visible, took = [("", "plan", prices[0])], {}, kept_count.used_before()
         for number, sub in enumerate(subs, 1):
             name, label, prov, _ = sub
             login, (week, why, *_) = subscription(sub), reading(cfg, name, prov, now)
@@ -7182,7 +7177,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             plan = terminal.plain(plan_name(cfg, name, raw_plan) if raw_plan else none)
             month = bool(week and (usage._number(week.get("window_secs")) or 0) > week_meters.WEEK)
             named.append((terminal.cut(label, 12), plan, prices[number]))
-            beside.append((ends or was_plan, month, usage.reset_when(week, now) or none))
+            beside.append((ends or was_plan, month, usage.reset_when(week, now) or none, "  ".join(
+                (none if points is None else f"{points:.0f}").rjust(3)
+                for points in took.get(name, {}).get(login[1], [None] * 4))))
             notes = [note.removeprefix(terminal.plain(why or resets_note(week, now)))
                      .removeprefix(" · ") for _, note in limit_notes(cfg, name, prov, now)]
             says = [(waits and "physical security key required", "amber"),
@@ -7222,12 +7219,12 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                                          price=(raw_plan, enter_price) if raw_plan else None)
             offers.append((was_plan, waits, acts))
 
-        def filled(cells, last=3):        # `last` of the columns before its bar
-            return [(*named[0][:last], "left this week", "new week"), *(
-                (*name[:last], week_cell(*cell[2:], warn, month), when)
-                for name, cell, (warn, month, when) in zip(named[1:], cells, beside))]
+        def filled(cells, last=3, used=False):       # `last` of the columns before its bar
+            return [(*named[0][:last], "left this week", *("new week", "% used before")[:1 + used]),
+                    *((*name[:last], week_cell(*cell[2:], warn, month), *after[:1 + used])
+                      for name, cell, (warn, month, *after) in zip(named[1:], cells, beside))]
         # a price is pressed in its own cell; its column goes before `new week` does or any row's
-        # words cover its bar, but for the question's, which ask about it, and the sum before the
+        # words cover its bar, but for the question's, which ask about it; the sum before the
         # page is too short for the lines under it
         priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] not in (
             "price", "keep", "other")] for _, _, acts in offers], width)
@@ -7251,17 +7248,22 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         choices, lights, coming = list(acts), {}, set()
         # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there
         def drawn(cells, was=None, typed=None, empty=False):
-            last = 3 if priced or typed else 2
-            head, *rows = filled(cells, last)
+            last, room = 3 if priced or typed else 2, terminal.layout_width()
+            # `% used before` goes first, before any row's words cover it, a resize while typing too
+            used = bool(took) and tables.clear(
+                [(*row, "") for row in filled(cells, used=True)],
+                [[act_word(act) for act in acts if act[0] != "price"] for *_, acts in offers], room)
+            head, *rows = filled(cells, last, used)
             words = {row: [(act_word(act), (subscription(subs[row[1] - 1]), act)) for act in offered]
                      for row, offered in visible.items()}
             if typed:
                 rows[lit - 1] = (*rows[lit - 1][:2], typed, *rows[lit - 1][3:])
                 words[at] = words[at][:1]
             return tables.laid(
-                head, (last + 1, 1, *[3] * bool(typed)),
-                [*zip(ids, rows), *((None, ("", "", text, "", "")) for text in total)],
-                terminal.layout_width(), at, words, None if empty else 0 if typed else
+                head, (*[last + 2] * used, last + 1, 1, *[3] * bool(typed)),
+                [*zip(ids, rows), *((None, ("", "", text, "", "", "")[:len(head)])
+                                    for text in total)],
+                room, at, words, None if empty else 0 if typed else
                 choices.index(on) if on in acts else None, was,
                 own=2 if typed or priced and choices and choices[0][0] == "price" else None)
         body, places = drawn(cells, places)
@@ -7639,9 +7641,9 @@ def _config_page(name, page, move, hub):
                        and not terminal.away() else (note, ()))
         names = {("row", number): row for number, row in enumerate(now)}
         if opened:
-            drawn[opened[0] + 1:opened[0] + 1] = [(("row", opened[0], number), None, value)
+            drawn[opened[0] + 1:opened[0] + 1] = [(("listed", opened[0], number), None, value)
                                                   for number, (value, *_) in enumerate(listed)]
-            names |= {("row", opened[0], number): what for number, (*_, what) in enumerate(listed)}
+            names |= {("listed", opened[0], number): what for number, (*_, what) in enumerate(listed)}
         terminal.rows_are({**names, None: names[here]})     # the key line's act on the one lit
         # with a list open its choices are what the keys move through, else the rows
         ids = [row for row, _, _ in drawn if (len(row) == 3) == bool(opened)]
@@ -7659,9 +7661,9 @@ def _config_page(name, page, move, hub):
                   for line, (row, cells) in places.items()}
         # the pointed row's lines under the rows, its own: ↓ and ↑ turn their pages before they
         # leave it, as a tall row's (matrix_key), from the row each time the pointer comes to it
-        top = min(top, next(line for line, (row, _) in places.items() if row[:2] == here[:2])
+        top = min(top, next(line for line, (row, _) in places.items() if row[1] == here[1])
                   ) if here[1] != pointed else top
-        places.update((len(body) + number, (here[:2], [(1, terminal.layout_width(), None)]))
+        places.update((len(body) + number, (("row", here[1]), [(1, terminal.layout_width(), None)]))
                       for number in range(len(under)))
         body, pointed = [*body, *under], here[1]
         moves += [(line, ("came", now[row[1]]), None, motion.fading(body[line]))
@@ -7712,7 +7714,7 @@ def _config_page(name, page, move, hub):
                         and terminal.on_screen() == up:
                     blink(held_cells(places, here))
             if act == "enter" and space:
-                here, opened = here[:2], None
+                here, opened = ("row", here[1]), None
             else:
                 listed = opened[1]()
                 # a login's list asked again can be shorter: the highlight stays on a choice
@@ -7726,8 +7728,8 @@ def _config_page(name, page, move, hub):
             clock.forget()            # what it asks may draw a screen: the page back is up
             listed = opened[1]()
             clock.touch(("opened",))  # news: the list comes up
-            here = (*here, next((number for number, (_, _, mark, _) in enumerate(listed)
-                                 if mark is True), 0))
+            here = ("listed", here[1], next((number for number, (_, _, mark, _) in enumerate(listed)
+                                             if mark is True), 0))
         else:
             # typed in, the arrows move nothing: Enter saves what was typed
             opened, at = None, here[1]
@@ -8803,7 +8805,9 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
         proposed, refused = current_roles.batch(cfg, checked_records, checked_records, original, draft, included)
         sheet.kept = {(m, n): e for n, role in enumerate(config.ROLE_EFFORTS) if n
                       for m, e in current_roles.kept(cfg, checked_records, proposed, role).items()}
-        sheet.rest = () if proposed else current_roles.unticked(cfg, checked_records, original, draft, included)
+        others = () if proposed else current_roles.unticked(cfg, checked_records, original, draft, included)
+        sheet.rest = "" if proposed else apply_panel.rest(
+            others, current_roles.own(cfg, checked_records, draft, others), refused)
         if not proposed:
             question, work, restarted = None, {}, frozenset()
             return None
@@ -8897,7 +8901,7 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
                 said["no session to apply them to"] = []
                 return None
             moving = [m for m in work.values() if not isinstance(m, str)]
-            what = apply_panel.change(moving, labels, sheet.rest)
+            what = sheet.rest or apply_panel.change(moving, labels)
             panel, hits, targets = apply_panel.render(
                 cfg, included, seats, selection.checked, len(moving), expanded=opened,
                 labels=labels, what=what, at=None if terminal.away() else here)
