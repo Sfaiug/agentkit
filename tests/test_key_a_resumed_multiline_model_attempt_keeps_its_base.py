@@ -20,104 +20,76 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
-from fixtures.akbin import Home
-from fixtures.gitrig import Rig
+from fixtures.akbin import Home, rerun_on_tmpfs
 from test_key_a_failed_reviewer_keeps_no_reviewer_out import NO_VERDICT
-from test_key_writer_reviews_only_without_room import OFFLINE, meter, record, staged
+from test_key_writer_reviews_only_without_room import OFFLINE, meter, record, until_true
 
 MULTILINE = "acme\n[blue]"
+MODELS = {"bolt": {"harness": "codex", "model": "bolt-3"},
+          MULTILINE: {"harness": "claude", "model": "claude-acme-2"}}
 
 
-def run_until_killed(home, args, marker, spawn_index, env=None):
-    """Run `ak *args`, wait for `marker` to appear, then SIGKILL the process group."""
-    proc = home.spawn(*args, env=env)
-    deadline = time.monotonic() + 120
-    try:
-        while not marker.exists():
-            if proc.poll() is not None or time.monotonic() > deadline:
-                raise AssertionError(f"ak {args} never reached {marker.name}: "
-                                     + home.log(f"spawn-{spawn_index}.err").read_text())
-            time.sleep(0.05)
-    finally:
-        if proc.poll() is None:
+class ResumedMultilineAttempt(unittest.TestCase):
+    def setUp(self):
+        self.home = self.enterContext(Home())
+        self.home.env.update(OFFLINE)
+        self.hits = [self.home.root / "adapters" / f"hit-{i}" for i in (1, 2)]
+        # The fake writes session_id before the marker. Hold the turn open until killed,
+        # however long the host takes to schedule the test again.
+        self.held = [{"write": {str(hit): ""}, "sh": "kill -STOP $$"} for hit in self.hits]
+
+    def resume_twice(self, flag, claude, codex):
+        home = self.home
+        fakes = fakeadapter.install(home, claude=claude, codex=codex)
+        week = json.dumps({"meters": [meter(10, time.time() + 86400)], "error": None})
+        for fake in fakes.values():
+            fake.answer("usage", week)
+        # A scratch task exercises the same turn directories without replaying Git base
+        # checks on every interrupted review.
+        task = taskfile.write(home, "none")
+        args = ("run", str(task), "--no-merge", flag, "bolt")
+        for index, hit in enumerate(self.hits, 1):
+            proc = home.spawn(*args)
+            until_true(lambda: hit.exists() or proc.poll() is not None)
+            if not hit.exists():
+                self.fail(f"ak {args} never reached {hit.name}: "
+                          + home.log(f"spawn-{index}.err").read_text())
             os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
+            proc.wait()
+            self.run_dir = taskfile.only_run(home)
+            args = ("run", "resume", self.run_dir.name)
+        done = home.ak(*args, timeout=300)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        state = record(self.run_dir)
+        self.assertEqual((state["state"], state["verdict"]), ("pass", "PASS"))
+        return fakes["claude"].runs()
 
-
-class ResumedMultilineFallbackReview(unittest.TestCase):
-    """bolt fails the review; fallback reviewer `acme\\n[blue]` is cut off on attempts 1 and 2."""
-
-    @classmethod
-    def setUpClass(cls):
-        models = {"nova": {"harness": "claude", "model": "claude-nova-2"},
-                  MULTILINE: {"harness": "claude", "model": "claude-acme-2"},
-                  "bolt": {"harness": "codex", "model": "bolt-3"}}
-        week = [meter(10, time.time() + 86400)]
-        home = staged(cls, models, ["bolt", MULTILINE], {"claude": week, "codex": week},
-                      workers=("nova",), claude="work", codex=NO_VERDICT)
-        hit1 = home.root / "adapters" / "review-hit-1"
-        hit2 = home.root / "adapters" / "review-hit-2"
-        cls.fakes["claude"].behave("work", {"sh": f"touch {hit1}; sleep 60"},
-                                   {"sh": f"touch {hit2}; sleep 60"}, "pass")
-        task = taskfile.write(home, cls.rig.path)
-        run_until_killed(home, ("run", str(task), "--no-merge", "--review", "bolt"), hit1, 1)
-        cls.run_dir = taskfile.only_run(home)
-        run_until_killed(home, ("run", "resume", cls.run_dir.name), hit2, 2)
-        cls.done = home.ak("run", "resume", cls.run_dir.name, timeout=300)
-        cls.state = record(cls.run_dir)
-
-    def test_third_attempt_uses_base_and_resumes_saved_conversation(self):
-        self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
+    def check_attempt(self, run, session):
+        base = f"{run['role']}-{MULTILINE}"
         rd = self.run_dir / "round-1"
-        self.assertTrue((rd / f"reviewer-{MULTILINE}-attempt3").is_dir())
-        self.assertFalse((rd / f"reviewer-{MULTILINE}-attempt2-attempt2").exists())
-        claude = self.fakes["claude"].runs()
+        self.assertEqual((rd / f"{base}-attempt2/session_id").read_text(), session)
+        third = rd / f"{base}-attempt3"
+        self.assertTrue(third.is_dir())
+        self.assertFalse((rd / f"{base}-attempt2-attempt2").exists())
+        self.assertEqual(run["argv"][4:], [str(third), session])
+
+    def test_fallback_reviewer_resumes_its_saved_conversation(self):
+        models = {**MODELS, "nova": {"harness": "claude", "model": "claude-nova-2"}}
+        akconfig.write(self.home, models, workers=["nova"], reviewers=["bolt", MULTILINE])
+        claude = self.resume_twice("--review", ["work", *self.held, "pass"], NO_VERDICT)
         self.assertEqual([(run["role"], run["argv"][0]) for run in claude],
                          [("executor", "claude-nova-2"), ("reviewer", "claude-acme-2")])
-        self.assertEqual(claude[-1]["argv"][5:], ["sid-claude-2"])
-        self.assertEqual((self.state["state"], self.state["verdict"]), ("pass", "PASS"))
+        self.check_attempt(claude[-1], "sid-claude-2")
 
-
-class ResumedMultilineHandoverExecutor(unittest.TestCase):
-    """bolt runs dry; handover executor `acme\\n[blue]` is cut off on attempts 1 and 2."""
-
-    @classmethod
-    def setUpClass(cls):
-        home = Home()
-        cls.addClassCleanup(home.close)
-        home.env.update(OFFLINE)
-        rig = Rig(home, "widgets")
-        models = {"bolt": {"harness": "codex", "model": "bolt-3"},
-                  MULTILINE: {"harness": "claude", "model": "claude-acme-2"},
-                  "mist": {"harness": "claude", "model": "claude-mist-2"}}
-        akconfig.write(home, models, workers=["bolt", MULTILINE], reviewers=["mist"])
-        hit1 = home.root / "adapters" / "exec-hit-1"
-        hit2 = home.root / "adapters" / "exec-hit-2"
-        cls.fakes = fakeadapter.install(
-            home, codex="dead",
-            claude=[{"sh": f"touch {hit1}; sleep 60"}, {"sh": f"touch {hit2}; sleep 60"},
-                    "work", "pass"])
-        week = json.dumps({"windows": [meter(10, time.time() + 86400)]})
-        for fake in cls.fakes.values():
-            fake.answer("usage", week)
-        task = taskfile.write(home, rig.path)
-        run_until_killed(home, ("run", str(task), "--no-merge", "--exec", "bolt"), hit1, 1)
-        cls.run_dir = taskfile.only_run(home)
-        run_until_killed(home, ("run", "resume", cls.run_dir.name), hit2, 2)
-        cls.done = home.ak("run", "resume", cls.run_dir.name, timeout=300)
-        cls.state = record(cls.run_dir)
-
-    def test_third_attempt_uses_base_and_resumes_saved_conversation(self):
-        self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
-        rd = self.run_dir / "round-1"
-        self.assertTrue((rd / f"executor-{MULTILINE}-attempt3").is_dir())
-        self.assertFalse((rd / f"executor-{MULTILINE}-attempt2-attempt2").exists())
-        claude = self.fakes["claude"].runs()
+    def test_handover_executor_resumes_its_saved_conversation(self):
+        models = {**MODELS, "mist": {"harness": "claude", "model": "claude-mist-2"}}
+        akconfig.write(self.home, models, workers=["bolt", MULTILINE], reviewers=["mist"])
+        claude = self.resume_twice("--exec", [*self.held, "work", "pass"], "dead")
         self.assertEqual([(run["role"], run["argv"][0]) for run in claude],
                          [("executor", "claude-acme-2"), ("reviewer", "claude-mist-2")])
-        self.assertEqual(claude[0]["argv"][5:], ["sid-claude-1"])
-        self.assertEqual((self.state["state"], self.state["verdict"]), ("pass", "PASS"))
+        self.check_attempt(claude[0], "sid-claude-1")
 
 
 if __name__ == "__main__":
+    rerun_on_tmpfs()
     unittest.main()
