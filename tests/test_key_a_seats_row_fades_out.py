@@ -1,8 +1,8 @@
 """A past session removed from `past sessions` fades out where it stood before it goes: `x` on
 `theta` over `beta` and `yes` picked, part way through `motion.LEAVES` `theta`'s row and the
 question in it stand as they were, each in an ink and background between its own and the screen's
-background, `beta`'s row as it was; past it no line names `theta` and `beta` has its row.  A key
-typed meanwhile is let go; a resize under the question ends nothing, one meanwhile the fade.
+background, `beta`'s row as it was; past it no line names `theta` and `beta` has its row.  What
+is typed meanwhile is let go; a resize under the question ends nothing, one meanwhile the fade.
 At 8 colours nothing fades.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) on the

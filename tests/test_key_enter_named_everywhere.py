@@ -81,7 +81,6 @@ class EnterNamedEverywhere(unittest.TestCase):
         self.menu.wait(ends("  ⏎ save   esc back"))
 
     def test_a_card_over_a_screen_of_pages_turns_none(self):
-        # seats more than a page: the card shows no `←  1 / N  →`
         for number in range(14):
             Seat(self.home, f"acme-{number:02d}", screen="claude-working-pane.txt")
         self.menu.keys("Escape")
