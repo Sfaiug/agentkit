@@ -1781,6 +1781,8 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
     count = landing_count(failure)
     if not wait.get("fixing"):
         lp.state[count] = lp.state.get(count, 0) + 1
+        if count == "landing_reds":
+            lp.state["landing_red"] = failure["line"]   # what the result names where its repair fails
         if suite_red(lp.state, failure):
             lp.state.setdefault("landing_red_patches", []).append(roundloop.patch_id(lp.wt, lp.base_sha))
         lp.state["waiting_on"] = {**wait, "fixing": True}

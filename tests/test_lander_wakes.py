@@ -282,7 +282,7 @@ class LanderWakes(Sandbox):
         self.assertNotIn("fix", state["waiting_on"])
         self.assertNotIn("land", state["waiting_on"])
         self.assertEqual(self.events, [("final-fixer", 3), ("reviewer", "round-3")])
-        self.assertEqual(state["landing_reds"], 1)
+        self.assertEqual((state["landing_reds"], state["landing_red"]), (1, wait["fix"]["line"]))
         # Its red stays unjudged while the run has not merged.
         self.assertEqual(history.get(self.directory.name)["landing_breaks"], 0)
         self.assertEqual([directory.name for directory, _ in land.line(self.turn)], ["run", "other"])
