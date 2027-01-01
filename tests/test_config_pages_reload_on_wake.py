@@ -118,7 +118,7 @@ class ReloadOnWake(Sandbox):
             around("19")
             return "19"
         with patch.object(terminal, "field", side_effect=typed), patch.object(
-                menu, "login_notes", lambda subs, _now: [("", "", "acme")] * len(subs)):
+                menu, "login_notes", lambda subs, _now=None: [("", "", "acme")] * len(subs)):
             drawn = self.keyed(key("enter", ("row", "Subscriptions")), key("enter", ("sub", 1)),
                                key("back"))
         self.assertIn(menu.CHANGED, drawn[-1][1])           # the page closed, `c` says why

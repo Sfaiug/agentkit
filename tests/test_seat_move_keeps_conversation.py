@@ -442,6 +442,22 @@ class SeatMove(Sandbox):
         self.assertEqual((self.respawned, self.record()), ([], before))
         self.assertEqual(self.move("astra"), "")
 
+    def test_out_of_usage_it_moves_on_past_a_side_chat_and_back_only_without_one(self):
+        config.update_session(SEAT, continue_with={"orchestrator": ["astra"]})
+        with patch.object(harness.Harness, "side_chat_open", return_value=True) as side, \
+                patch.object(orch, "launch") as launch, \
+                patch.object(watch.usage, "collect", return_value={}), \
+                patch.object(watch.usage, "read_since", return_value=True), \
+                patch.object(watch, "between_turns", return_value=True):
+            moves = lambda waiting: watch.restart_elsewhere(self.cfg, SEAT, print, waiting)
+            self.assertTrue(moves(True))
+            self.assertEqual(self.record()["orchestrator"], "astra")
+            config.update_session(SEAT, auto_moved_at=1)    # long ago
+            self.assertFalse(moves(None))
+            side.return_value = False
+            self.assertTrue(moves(None))
+            self.assertEqual((self.record()["orchestrator"], launch.call_count), ("opus", 2))
+
     def test_a_launch_that_fails_leaves_the_record_as_it_was(self):
         self.refused = "tmux refused; the old pane is still running"
         self.ended = True

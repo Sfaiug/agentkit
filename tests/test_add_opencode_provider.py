@@ -276,7 +276,7 @@ class AddOpenCodeProvider(unittest.TestCase):
     def test_clicking_ascii_enter_key_opens_and_adds(self):
         screen = Screen(self, child=CHILD, text=ONE, env={"LANG": "C", "LC_ALL": "C"})
         screen.press(b"", lambda lines: "Subscriptions" in str(lines))
-        screen.press(DOWN * 2, lambda lines: "> Subscriptions" in lines)
+        screen.press(DOWN * 2, lambda lines: "> Subscriptions" in str(lines))
         screen.press(ENTER, lambda lines: "+ add a subscription" in str(lines))
         screen.press(DOWN, lambda lines: "> + add a subscription" in lines)
         screen.press(ENTER, lambda lines: "another provider" in str(lines))
@@ -287,7 +287,7 @@ class AddOpenCodeProvider(unittest.TestCase):
         screen.click(lines[-1].index("enter add") + 1, len(lines),
                      lambda lines: "+ add a subscription" in str(lines))
         self.assertEqual(screen.saved()["models"]["rocket"]["model"], "opencode/rocket-1")
-        screen.press(ESC, lambda lines: "> Subscriptions" in lines)
+        screen.press(ESC, lambda lines: "> Subscriptions" in str(lines))
         screen.leave()
 
     def test_failed_refresh_after_login_keeps_its_error(self):

@@ -447,7 +447,7 @@ class Cards(unittest.TestCase):
 
         # another seat's merge of its title; one nobody attends to or the suite's replaces nothing
         for extra, by in (({}, "twin"), ({"unattended": True}, None),
-                          ({"repo": str(config.TMP / "smoke-1" / "acme")}, None)):
+                          ({"task": str(config.TMP / "smoke-1" / "acme")}, None)):
             with self.subTest(extra):
                 self.run_file("twin", "other", at=6, title="fix-api", merged=True, **extra)
                 self.assertEqual(self.decided()[:2], ("needs you" if by is None else "idle",
@@ -460,7 +460,7 @@ class Cards(unittest.TestCase):
         link.symlink_to(self.root)
         for seat in ("first", "second"):
             self.run_file(f"{seat}-run", seat, title="fix-api")
-        self.run_file("twin", "other", at=5, title="fix-api", merged=True, repo=str(link))
+        self.run_file("twin", "other", at=5, title="fix-api", merged=True, task=str(link))
         self.assertEqual(self.decided("first")[1], [("first-run", "twin", "twin")])
         link.unlink()
         link.symlink_to(smoke)
@@ -468,7 +468,7 @@ class Cards(unittest.TestCase):
         link.unlink()
         link.symlink_to(self.root)
         self.assertEqual(self.decided("first")[1], [("first-run", "twin", "twin")])
-        self.run_file("twin", "other", at=5, title="fix-api", state="fail", repo=str(link))
+        self.run_file("twin", "other", at=5, title="fix-api", state="fail", task=str(link))
         self.assertEqual(self.decided("second")[1], [("second-run", None, None)])
 
     def test_a_card_builds_paths_only_for_candidates(self):

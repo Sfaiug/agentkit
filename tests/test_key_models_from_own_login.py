@@ -66,10 +66,11 @@ class ModelsFromOwnLogin(unittest.TestCase):
         """The highlight moved, a line at a time, onto the line that reads `row`."""
         for _ in range(20):
             shown = lines(self.term.screen())
-            if f"› {row}" in shown:
-                return
             now = next(n for n, line in enumerate(shown) if line.startswith("› "))
-            self.term.keys("Down" if shown.index(f"  {row}") > now else "Up")
+            if shown[now].startswith(f"› {row}"):
+                return
+            there = next(n for n, line in enumerate(shown) if line.startswith(f"  {row}"))
+            self.term.keys("Down" if there > now else "Up")
             self.term.wait(lambda screen: lines(screen)[now] != shown[now])
         self.fail(f"the highlight never reached {row}")
 
@@ -99,7 +100,7 @@ class ModelsFromOwnLogin(unittest.TestCase):
         self.assertEqual(self.models(), ["■ Fable 5.1", "□ Argon"])
         self.to("Subscriptions")
         self.term.keys("Enter")
-        self.term.wait(lambda screen: title(screen) == PAGE)
+        self.term.wait(lambda screen: title(screen) == PAGE and "+ add a subscription" in screen)
         self.to("+ add a subscription")
         self.term.keys("Enter")
         rows = offered(self.term.wait(lambda screen: title(screen) == ADD

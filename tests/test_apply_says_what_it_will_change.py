@@ -1,9 +1,10 @@
-"""Apply (`a` on new seats' `c`) says what Enter will change and to whom, and starts on the role
-last worked in.  Black-box: `AK_BIN` in a person's terminal over `Sessions`
+"""Apply (`a` on new seats' `c`) says what Enter will change and to whom, and starts on the roles
+changed on `c`.  Black-box: `AK_BIN` in a person's terminal over `Sessions`
 (tests/test_key_apply_to_all_lists_its_sessions.py); fails on main, which only counts."""
 
 from pathlib import Path
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from test_key_apply_to_all_lists_its_sessions import Sessions
 from test_key_defaults_apply_to_all import CALM, MODELS, key_line, lines
+import test_key_removed_subscription_signs_out as signs_out
 
 NAMES = ("acme-a", "acme-b", "acme-c")
 BOTH = {**CALM, "workers": ["opus", "fable"]}
@@ -108,10 +110,81 @@ class ApplySaysWhatItWillChange(Sessions):
         self.says("Up to date except builds and reviews")   # never up to date while a session has others
         self.term.keys("Escape")
         self.term.wait("a apply to current sessions")
-        self.click("Opus 5.5 ", "□", 2)
-        self.term.wait(lambda screen: next(
-            line for line in lines(screen) if "Opus 5.5 " in line).count("■") == 1)
+        self.opus("□", 2, 1)
         self.term.keys(*["Down"] * 5, "a")
+        self.term.wait("□ orchestrates   □ builds › ■ reviews")
+
+    def opus(self, mark, nth, ticked):      # click its `nth` `mark`, until its row has `ticked` marks on
+        self.click("Opus 5.5 ", mark, nth)
+        self.term.wait(lambda s: [n.count("■") for n in lines(s) if n[2:].startswith("Opus 5.5 ")] == [ticked])
+
+    def test_a_model_taken_out_ticks_the_roles_it_was_in_alone(self):
+        spare = {name: {"harness": "claude", "label": label} for name, label in (
+            ("neon", "4 Neon"), ("cafe", "3 Cafe"))}
+        akconfig.write(self.home, {**MODELS, **spare}, workers=["opus", "fable"], reviewers=["opus", "astra"],
+                       extra='[defaults.continue_with]\nworkers = ["cafe"]')
+        self.up({"acme-a": {"model": "fable", "record": CALM}})
+        self.term.keys("Enter")             # the orchestrator's efforts looked at first: worked in before
+        self.term.wait("■ xhigh")
+        self.term.keys("Escape")
+        self.term.wait("a apply to current sessions")
+        for label, ticked in (("4 Neon", "› □ orchestrates   □ builds   □ reviews"),     # in no role
+                              ("3 Cafe", "□ orchestrates › ■ builds   □ reviews"),      # continued with
+                              ("Opus 5.5", "□ orchestrates › ■ builds   ■ reviews")):
+            self.click("Claude Code", "Claude Code")
+            self.term.wait(f"■ {label}")
+            self.click(f"■ {label}", f"■ {label}")
+            self.term.wait(f"[□]{label}")
+            self.term.keys("Escape")
+            self.term.wait("a apply to current sessions")
+            self.term.keys("a")
+            self.term.wait(ticked)
+            self.term.keys("Escape")
+            self.term.wait("a apply to current sessions")
+
+    def test_a_provider_removed_on_subscriptions_ticks_the_roles_it_was_in_alone(self):
+        week = {"meters": [{"name": "weekly", "used": 40, "window_secs": 604800}], "error": None}
+        for name, opened_on in ("acme-a", "Subscriptions"), ("acme-b", "ChatGPT"):    # its row, then a meter
+            with self.subTest(opened_on):
+                self.home.write(".agentkit/state/usage.json", {
+                    "fetched_at": time.time(), "providers": {"anthropic": week, "openai": week}})
+                akconfig.write(self.home, MODELS, workers=["astra", "fable"], reviewers=["opus"])
+                self.up({name: {"model": "opus", "record": CALM}})
+                self.term.wait(opened_on)
+                self.click(opened_on, opened_on)
+                self.term.wait("+ add a subscription")
+                # another window's save, read on that page, is no press
+                akconfig.write(self.home, MODELS, workers=["astra", "fable"], reviewers=["fable"])
+                signs_out.Subscriptions.remove(self, "ChatGPT", "  Remove ChatGPT and its models?")
+                self.term.keys("Escape")
+                self.term.wait("a apply to current sessions")
+                self.term.keys("a")
+                self.term.wait("□ orchestrates › ■ builds   □ reviews")
+
+    to = signs_out.Subscriptions.to
+
+    def test_a_starts_on_every_role_this_visit_changed(self):
+        marks = {"workers": ["opus", "fable"], "reviewers": ["astra"]}
+        akconfig.write(self.home, MODELS, **marks)
+        self.up({"acme-a": {"model": "fable", "record": {**CALM, **marks}}}, own=False)
+        self.opus("■", 0, 0)                # Opus from builds to reviews
+        self.opus("□", 2, 1)
+        for said in ("1 session updated", "Already up to date"):    # an Enter may leave a session out
+            self.term.keys("a")
+            self.term.wait("□ orchestrates   ■ builds › ■ reviews")
+            self.term.keys("Enter")
+            self.term.wait(said)
+            self.click("6 Astra ", "□", 0)      # a role changed in Apply joins them
+            self.term.wait("■ orchestrates   ■ builds   ■ reviews")
+            self.term.keys("Escape")
+            self.term.wait("a apply to current sessions")
+        self.assertEqual(self.records()["acme-a"]["workers"], ["fable"])
+        self.opus("□", 1, 2)                # builds put back; another window changes it and who orchestrates
+        akconfig.write(self.home, MODELS, orchestrator="astra", workers=["fable"],
+                       reviewers=["astra", "opus"])
+        self.term.wait("6 Astra              ■")
+        self.opus("■", 0, 0)
+        self.term.keys("a")
         self.term.wait("□ orchestrates   □ builds › ■ reviews")
 
 

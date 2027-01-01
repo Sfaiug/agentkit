@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 import suite_shares
-from agentkit import gitcall, run
+from agentkit import gate, gitcall, run
 
 SMOKE = (REPO / "tests/smoke.sh").read_text()
 
@@ -79,7 +79,8 @@ class LandingSuiteOffline(unittest.TestCase):
             with self.subTest(verdict=verdict, required=required):
                 work = self.root / f"work-{verdict}-{required}"
                 work.mkdir()
-                env = dict(os.environ, ACME_LOG=str(self.log), ACME_WORK=str(work),
+                env = {k: v for k, v in os.environ.items() if k not in gate.SUITE_CONTROLS}
+                env.update(ACME_LOG=str(self.log), ACME_WORK=str(work),
                            ACME_VERDICT=verdict, AGENTKIT_ACCEPTANCE_REQUIRED=required)
                 env.pop("AGENTKIT_SMOKE_LIVE", None)
                 proc = subprocess.run(["bash", "tests/live.sh"], cwd=self.root, env=env,
@@ -93,13 +94,16 @@ class LandingSuiteOffline(unittest.TestCase):
         self.assertIn("AGENTKIT_ACCEPTANCE_REQUIRED=1", line)
         tools = self.root / "bin"
         tools.mkdir()
-        # a host that allows the namespace, unless ACME_NO_NAMESPACE says it does not
-        tool(tools, "unshare", '[ "$1 $2 $3 $4" = "--user --map-current-user --net --keep-caps" ] '
-             '&& [ -z "${ACME_NO_NAMESPACE:-}" ] || exit 1\nshift 4; ACME_NS=1 exec "$@"\n')
+        # The stand-in unshare leaves /proc pointing at the host.
+        (self.root / "qlen").write_text("37\n")
+        line = line.replace("/proc/sys/net/unix/max_dgram_qlen", "qlen")
+        tool(tools, "unshare", 'echo namespace >>"$ACME_LOG"\n'
+             '[ "$1 $2 $3 $4" = "--user --map-current-user --net --keep-caps" ] '
+             '&& [ -z "$ACME_NO_NAMESPACE" ] || exit 1\nshift 4; ACME_NS=1 exec "$@"\n')
         tool(tools, "ip", '[ "$*" = "link set lo up" ] && [ "${ACME_NS:-}" = 1 ] || exit 1\n'
-             'echo "lo up" >>"$ACME_LOG"\n')
+             '[ -z "$ACME_NO_IP" ] || exit 1\necho "lo up" >>"$ACME_LOG"\n')
         tool(tools, "setpriv", '[ "$1 $2" = "--inh-caps=-all --ambient-caps=-all" ] || exit 1\n'
-             'shift 2; ACME_CAPS=dropped exec "$@"\n')
+             '[ -z "$ACME_NO_CAPS" ] || exit 1\nshift 2; ACME_CAPS=dropped exec "$@"\n')
         said = '"ns=${ACME_NS:-} caps=${ACME_CAPS:-} required=${AGENTKIT_ACCEPTANCE_REQUIRED:-}"'
         (self.root / "tests/smoke.sh").write_text(
             suite_shares.SETUP + f'echo "smoke "{said} >>"$ACME_LOG"\nexit "${{ACME_SMOKE:-0}}"\n')
@@ -109,27 +113,24 @@ class LandingSuiteOffline(unittest.TestCase):
             "    fh.write(f\"every_file ns={e('ACME_NS', '')} caps={e('ACME_CAPS', '')} \"\n"
             "             f\"required={e('AGENTKIT_ACCEPTANCE_REQUIRED', '')}\\n\")\n"
             "sys.exit(int(e('ACME_EVERY', '0')))\n")
-        cases = (({}, 0, "ns=1 caps=dropped"), ({"ACME_SMOKE": "3"}, 3, "ns=1 caps=dropped"),
-                 ({"ACME_SMOKE": "3", "ACME_EVERY": "1"}, 1, "ns=1 caps=dropped"),
-                 # a host refusing the namespace runs no suite at all
-                 ({"ACME_NO_NAMESPACE": "1", "ACME_SMOKE": "3"}, 1, None))
-        for extra, code, where in cases:
+        setup = ["namespace", "lo up"]
+        suite = [f"{part} ns=1 caps=dropped required=1" for part in ("smoke", "every_file")]
+        cases = (({}, 0, setup + suite), ({"ACME_SMOKE": "3"}, 3, setup + suite),
+                 ({"ACME_SMOKE": "3", "ACME_EVERY": "1"}, 1, setup + suite),
+                 ({"ACME_NO_NAMESPACE": "1"}, 1, ["namespace"]),
+                 ({"ACME_NO_IP": "1"}, 1, ["namespace"]),
+                 ({"ACME_NO_CAPS": "1"}, 1, setup))
+        for extra, code, expected in cases:
             with self.subTest(**extra):
                 self.log.unlink(missing_ok=True)
-                env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+                env = {k: v for k, v in os.environ.items() if k not in gate.SUITE_CONTROLS}
+                env.update(PATH=f"{tools}:{os.environ['PATH']}",
                            ACME_LOG=str(self.log), **extra)
                 env.pop("AGENTKIT_ACCEPTANCE_REQUIRED", None)
                 proc = subprocess.run(["bash", "-c", line], cwd=self.root, env=env,
                                       capture_output=True, text=True, timeout=60)
                 self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
-                ran = self.ran()
-                if where is None:
-                    self.assertEqual(ran, [])
-                    continue
-                self.assertCountEqual([entry for entry in ran if entry != "lo up"],
-                                      [f"smoke {where} required=1", f"every_file {where} required=1"])
-                # the probe and the suite each bring loopback up in their own namespace
-                self.assertEqual(ran.count("lo up"), 2)
+                self.assertCountEqual(self.ran(), expected)
 
 
 if __name__ == "__main__":

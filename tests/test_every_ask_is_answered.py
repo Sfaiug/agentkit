@@ -7,6 +7,7 @@ from pathlib import Path
 import shlex
 import sqlite3
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -245,6 +246,21 @@ class EveryAskIsAnswered(unittest.TestCase):
             self.assertIn("line by line, none open,", told)
             self.assertEqual(unseen in told, named, told)
 
+    def test_a_merge_its_whole_suite_has_not_passed_since_says_so(self):
+        app, now = Rig(self.home), time.time()
+        self.home.write(".agentkit/runs/app/run.json", {"run_id": "app", "launched_session": "acme", "merged": True,
+                                                        "merge_sha": app.head(), "project": str(app.path)})
+        owed, since = {"commit": app.head(), "run": "app", "at": now - 60}, "whole_suite: not passed since the merge"
+        failed = f"{since}, last failed {time.strftime('%Y-%m-%d %H:%M', time.gmtime(now))}\n"
+        for merge, line in ((owed, since + "\n"), ({**owed, "failed_at": now}, failed),
+                            ({**owed, "failed_at": 1e99}, since + "\n"), ({**owed, "proven": True}, "")):
+            self.home.write(f".agentkit/runs/.merge-{'a' * 64}.behind", json.dumps([merge]))
+            (self.home.path / ".agentkit/state/answers-acme.json").unlink(missing_ok=True)
+            done = self.check("Retry.", [("Retry.", "a button")],
+                              f"""echo '1 | pressed it' > "$holds"; grep '^whole_suite' runs/app.md > {self.dir}/suite
+                              {HAND_IN} done""")
+            self.assertEqual((done.code, (self.dir / "suite").read_text()), (0, line), done.out + done.err)
+
     def test_a_line_holds_once_a_model_of_each_of_two_labs_says_so(self):
         akconfig.write(self.home, {"opus": "claude", "astra": "codex", "sol": "codex"},
                        orchestrator="opus", workers=["opus"])
@@ -398,8 +414,8 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.fake.behave(
             {"sh": f"""cp {listed} asks.md; echo '{{"auth":["signed out",1]}}' > {self.dir}/claude.answers""",
              "events": usage, "hand_in": [["done"]]},
-            {"sh": f"""{TOLD}echo '1 | sent' > "$holds" """, "events": usage, "hand_in": [["done"]],
-             "stderr": "Your access token could not be refreshed. Please log out and sign in again."},
+            {"sh": f"""{TOLD}echo '1 | sent' > "$holds"; {HAND_IN} done
+             echo 'Your access token could not be refreshed. Please log out and sign in again.' >> "${{holds%/*}}/stderr.log" """, "events": usage},
             asks=True)
         done = self.home.ak("orch", "check", "acme")
         self.assertEqual(done.code, 0, done.out + done.err)

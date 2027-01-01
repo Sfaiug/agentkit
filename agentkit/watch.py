@@ -1795,6 +1795,32 @@ def side_chat(harness, pane):
     return bool(side and side.fullmatch(strip_sgr(pane).split("\n", 1)[0].rstrip()))
 
 
+def _side_by_side(harness, pane):
+    """The seat's own chat and the side chat beside it, a capture each, or None where that pane
+    draws no two.  A bar parts them on every row, in the column it has on the tabs' row; a draft
+    can hold bars too, so each row is cut at the one nearest that column.  Each keeps the other's
+    escapes, as tmux writes an attribute only where it changes.  The harness draws the one
+    without the keys all faint, its prompt mark and a draft left in it too, and no placeholder:
+    that one comes plain, so what stands in its composer reads as typed."""
+    if not side_chat(harness, pane):
+        return None
+    chats, edge = ([], []), None
+    for row in pane.splitlines():
+        # where each bar stands: its place in the row, its column on the screen
+        bars = [(bar.start(), terminal_mod.cells(strip_sgr(row[:bar.start()])))
+                for bar in re.finditer("│", row)]
+        if not bars:
+            return None
+        edge = bars[-1][1] if edge is None else edge
+        at = min(bars, key=lambda bar: abs(bar[1] - edge))[0]
+        own, side = row[:at], row[at + 1:]
+        chats[0].append(own + "".join(SGR_ALL.findall(side)))
+        chats[1].append("".join(SGR_ALL.findall(own)) + side)
+    faint = screen(harness)["faint"]
+    return ["\n".join(rows) if prompt_rows(_bright_drawn(rows, faint)) else strip_sgr("\n".join(rows))
+            for rows in chats]
+
+
 def pane_capture(session, *, timeout=None):
     """The whole pane, "" where it shows nothing, or None where tmux gives no capture.  Its first
     row keeps its indentation, which can be all that tells a dialog's choice from a draft."""
@@ -2261,6 +2287,8 @@ def seat_fact(name, harness, record=None):
     """That seat's hook fact, or the question card its harness recorded since, as the fact that
     card's going up or settling writes: a card no hook of the seat's launch hears, in a
     conversation the harness opened after it, still blocks it, and its settling still ends that.
+    A fact naming its `conversation` can be heard late (`looker.record`): the newest card of that
+    same conversation stands against it, another's only as against any fact.
     With either, the forms its launch lists open in tabs it left (`aside`).
     Read on `record` as `interrupted_at` reads it."""
     fact = hook_facts(name)
@@ -2274,6 +2302,7 @@ def seat_fact(name, harness, record=None):
         return fact
     standing = _stamp(fact.get("at"))
     if card and (standing is None or card["at"] > standing
+            or fact.get("conversation") and fact["conversation"] == plugin.conversation(record, cwd)
             or hook_state(harness, card)[1] in marked_events(harness, "current")
             and hook_state(harness, fact)[1] in marked_events(harness, "queued")):
         fact = {"session": name, **card}
@@ -5487,9 +5516,16 @@ def _shown(text):
     return " ".join(text[:60].splitlines())
 
 
-def _wait_framed(session, held, harness, pane, text, read):
+def _reads_undrawn(pane, harness, lines):
+    """Does that pane, read as `lines` (`composer_lines`), show the seat's own composer empty?"""
+    return lines == [] and not side_chat(harness, pane)
+
+
+def _wait_framed(session, held, harness, pane, text, read, undrawn):
     """Wait once more while the last prefix holds or grows. Return the check a newer
-    capture must pass too. A wrapped prefix can already match the line's ending."""
+    capture must pass too. A wrapped prefix can already match the line's ending.
+    `undrawn` says every poll so far read the composer empty: with the line's keys still
+    unread, its harness is only slow to take them, and the prefix may start as none."""
     def draft(pane, *, initial=False):
         if not pane or side_chat(harness, pane):
             return None
@@ -5499,16 +5535,27 @@ def _wait_framed(session, held, harness, pane, text, read):
         if state == "draft" or not initial and state == "at_prompt":
             return read(pane)
 
+    def ready(pane):
+        # Keys unread beside a line drawn whole are not the line's: Enter would follow them.
+        return draft(pane) == whole and not (undrawn and pane_unread(session))
+
     whole = re.sub(r"\s+", "", text)
-    prefix = draft(pane, initial=True)
-    if not prefix or prefix == whole or not whole.startswith(prefix):
+    prefix = "" if undrawn else draft(pane, initial=True)
+    if undrawn:
+        if not pane_unread(session):
+            return None
+    elif not prefix or prefix == whole or not whole.startswith(prefix):
         return None
     for _ in range(int(SENT_WAIT / SENT_POLL)):
-        shown = draft(pane_text(session))
-        if not shown or not shown.startswith(prefix) or not whole.startswith(shown):
+        pane = pane_text(session)
+        shown = draft(pane)
+        if not shown and not prefix and _reads_undrawn(
+                pane, harness, composer_lines(held, session, text, harness=harness, pane=pane)):
+            shown = ""
+        elif not shown or not shown.startswith(prefix) or not whole.startswith(shown):
             return None
         if shown == whole:
-            return lambda pane: draft(pane) == whole
+            return ready if ready(pane) else None
         prefix = shown
         time.sleep(SENT_POLL)
     return None
@@ -5732,8 +5779,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     The owner can type in the seat: each Enter goes only while the locked read
     (`composer_lines` or the whole frame) shows the line -- whitespace never compared, and
     whole where the line is `pending`: no key of this call is proof it is ak's -- and the
-    first waits up to SENT_WAIT for that, once more for a visibly unfinished line
-    (`_wait_framed`). Read as anything else, the line gets no Enter and
+    first waits up to SENT_WAIT for that, once more for a visibly unfinished line or one
+    whose keys are still unread (`_wait_framed`). Read as anything else, the line gets no Enter and
     stays in the composer with what joined it, none of it removed, and this answers False as
     for any line not sent: only a later pass that knows the line sends it (`finish_own_lines`),
     and any other is the owner's to send or delete.
@@ -5757,13 +5804,15 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     lines = None        # what the composer held at the check an Enter goes on
     last = ""
     framed = confirm = None
+    undrawn = True      # no poll has read anything but an empty composer
 
     def alone(held):
-        nonlocal lines, last
+        nonlocal lines, last, undrawn
         last = pane_text(seat)
         if confirm:
             return held == who and confirm(last)
         lines = composer_lines(held, seat, text, exact=pending, harness=harness, pane=last)
+        undrawn = undrawn and _reads_undrawn(last, harness, lines)
         return bool(lines)
 
     with guard() as held:
@@ -5790,7 +5839,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             time.sleep(KEY_GAP)
         if not _wait_ready(alone, who):
             framed = None if pending else harness_load(harness)._hook("framed_draft")
-            confirm = framed and _wait_framed(seat, who, harness, last, text, framed)
+            confirm = framed and _wait_framed(seat, who, harness, last, text, framed, undrawn)
             if not confirm:
                 return _no_enter(who, text, log)
             lines = [text]
@@ -5888,8 +5937,12 @@ def _composer_rows(harness, pane, *, exact=False, _whole=True):
     Read on any turn, from its prompt row down to the chrome under it: a wrap or a newline
     puts text on the rows below.  Found the way the draft rule finds it: where the harness
     rules its composer only a prompt row that rule closes is one -- a user's status line under
-    the rule never is, whatever its mark.
+    the rule never is, whatever its mark.  Two chats side by side have a composer each: the rows
+    of both, None where either is not found.
     """
+    if chats := _side_by_side(harness, pane):
+        own, side = (_composer_rows(harness, chat, exact=exact) for chat in chats)
+        return None if own is None or side is None else own + side
     chrome = screen(harness)
     pane = _boxed(pane) if chrome["boxed"] else pane
     if (shaded := _shaded_composer(chrome, pane)) is not None:
@@ -8618,7 +8671,9 @@ def restart_elsewhere(cfg, name, log, waiting=True):
         # main has usage."  The owner's move, asking nothing; one onto its main keeps none.
         # And approved, 8 Dec 2026, that one waiting for nothing "moves back only between turns,
         # so nothing is cut": a waiting one's turn is cut already, or over with a line owed it.
-        if config.paused(name) or not (waiting or paused()):
+        # A side chat ends with the program it is open in: it keeps the one that waits for
+        # nothing, while the other would stand still until its provider's reset.
+        if config.paused(name) or not (waiting or paused() and not orch.side_chat_kept(name)):
             return False
         try:
             said = orch.switch_orchestrator(
@@ -12719,9 +12774,11 @@ def local_passes(state, dry_run, log):
                      else usage.collect(config.load(), refresh=True))
 
     return (
-        # First, and outside the `gh api user` gate: a merged change's `health:` needs no GitHub,
-        # and the seats' passes below read its `live_at` this tick (`awaiting_live`).  The pass's
-        # own gh calls fail on their own, and the next tick asks again.
+        # Merge checks can wait on a history writer throttled by the runs' old MemoryHigh.
+        ("seat headroom", lambda: run.give_way(state, log), False),
+        # A merged change's `health:` needs no GitHub, and the seats' passes below read its
+        # `live_at` this tick (`awaiting_live`).  The pass's own gh calls fail on their own,
+        # and the next tick asks again.
         ("merge checks", lambda: after_merge_checks(state, dry_run, log), True),
         # Up before the seats a reboot closed are back, though no menu was opened since: each event
         # of theirs would else be looked at by a Python of its own, which reads every run.
@@ -12750,7 +12807,6 @@ def local_passes(state, dry_run, log):
         # Silent runs are recovered from outside the loop, whatever it is doing: nothing new
         # has to be started.
         ("stall recovery", lambda: recover_runs(config.load(), dry_run, log), True),
-        ("seat headroom", lambda: run.give_way(state, log), False),
         # A seat whose own shell holds a core is owed a line saying so, before "owed lines".
         ("seat cores", lambda: cores.tell(state, log), False),
         ("state save", lambda: save_state(state), False),
@@ -12931,6 +12987,12 @@ def main(argv):
             pid, started = tick_holder()
             holding = max(0.0, time.time() - started)
             minutes = int(holding // 60)
+            # before any line or page, whose own locks a throttled process may hold
+            try:
+                from . import run
+                run.ease_memory(load_state, log)
+            except Exception as exc:    # whatever it was, this firing still ends as a skipped tick
+                log(f"WARN seat headroom did not run: {exc}")
             log(f"tick already running (pid {pid}, for {minutes} min)")
             if holding >= TICK_HUNG:
                 log(f"WARN the tick holding the lock has been running for {minutes} min; "

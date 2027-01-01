@@ -91,6 +91,25 @@ class CheckLookup(Sandbox):
         history.start_run("fix-web", repo="acme")
         self.assert_bounded(self.first)
 
+    def test_one_pull_request_skips_unrelated_findings(self):
+        insert = "INSERT INTO findings (run_id, round, line) VALUES (?, ?, ?)"
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(history.FINDINGS_SCHEMA)
+            db.executemany(insert, [("old", 1, n) for n in range(500)])
+        self.assertEqual(len(history.run_findings("old")), 500)  # before the first upgrade
+        with closing(history._connect()) as db, db:
+            db.execute("ANALYZE findings")  # every row still belongs to one run
+            db.executemany(insert, [("fix-api", 2, 1), ("fix-api", 1, 7), ("fix-api", 1, 4)])
+
+        def lookup():
+            self.assertEqual([row["line"] for row in history.run_findings("fix-api")], [7, 4, 1])
+            self.assertEqual(history.run_findings("fix-web"), [])
+
+        small = steps(lookup)
+        with closing(history._connect()) as db, db:
+            db.executemany(insert, ((f"other-{n}", 1, n) for n in range(9500)))
+        self.assertLess(steps(lookup), 4 * small)
+
     def previous_splits(self):
         with closing(sqlite3.connect(history.path())) as db, db:
             old_history(db)

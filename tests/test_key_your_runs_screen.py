@@ -3,7 +3,9 @@ lines for new seats' team now, folded to the screen's width, asking
 no board, the highlighted first row kept on a page too short for them.
 Black-box: `AK_BIN` in a terminal over TEAMS, with a dead proxy; fails against /bin/false."""
 
+from contextlib import closing
 import re
+import sqlite3
 import sys
 from pathlib import Path
 import unittest
@@ -14,7 +16,8 @@ from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 import test_key_a_seats_own_changes_take_their_share_of_its_usage as owned
 from test_key_models_json_counts_tasks_by_team import history, run
-from test_key_models_own_tables import FOLDED, NOVA, OWN, home_of
+import test_key_models_own_tables as tables
+from test_key_models_own_tables import FOLDED, NOVA, OWN, home_of, used_home
 from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ mark   esc back"
@@ -26,15 +29,14 @@ TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}),
          ("gale", 20, 10, OWN_TEAMS[2][3]), OWN_TEAMS[3]]
 # `ak models` on 100 cells and on 40 over TEAMS, as the screen draws it
 AT_100 = [*OWN[:4],
-          f"○ {NOVA} low      20  25% 11–47            -  6.0 h  5.0 h  -",
+          f"○ {NOVA} low      20  25% 11–47            -     -  -",
           *OWN[4:7],
-          f"□ gale high{' ' * 17}20  50% 30–70                35%      2.1  3.0 h  2.5 h  -",
+          f"□ gale high{' ' * 17}20  50% 30–70                35%      2.1  2.0 h  -",
           *OWN[7:]]
-AT_40 = [*FOLDED[:9], f"○ {NOVA} low", "  tasks 20  merged 25% 11–47",
-         "  missed asks -  work 6.0 h  wait 5.0 h", "  -",
-         *FOLDED[9:15], "□ gale high", "  tasks 20  merged 50% 30–70",
-         "  passed 1st review 35%  reviews 2.1", "  work 3.0 h  wait 2.5 h  -", *FOLDED[15:]]
-NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[5:9], AT_40[15:19], AT_40[25:29], AT_40[29:33]
+AT_40 = [*FOLDED[:7], f"○ {NOVA} low", "  tasks 20  merged 25% 11–47", "  missed asks -  time -  -",
+         *FOLDED[7:13], "□ gale high", "  tasks 20  merged 50% 30–70",
+         "  passed 1st review 35%  reviews 2.1", "  time 2.0 h  -", *FOLDED[13:]]
+NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[4:7], AT_40[12:16], AT_40[22:26], AT_40[26:30]
 FULL_40 = (40, len(AT_40) + 6)
 
 
@@ -107,6 +109,24 @@ class EndsWithItsTables(owned.WeekMeters):
         history(self.home, [*tasks, *(owned.own(f"pr-{n}", 10) for n in range(10))], [])
         self.answer(owned.TABLES)
         self.assertIn("  orchestrating  1.0%", self.home.ak("models", env=ENV).out.splitlines())
+
+
+class OwnTimeAndPrice(unittest.TestCase):
+    """Over used_home's team now, each row says the time and price of its role alone, and the three
+    as they show them add up to the team's line."""
+    def check(self, team, cells, sql):
+        with used_home("reviewer", merged=17) as home:
+            with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
+                db.executescript(sql)
+            shown = tables.ModelsOwnTables().priced(home=home)
+        self.assertEqual(shown[0], f"Your team now: 17 of 20 tasks merged, {team}")
+        self.assertEqual([line.split("  ", 1)[1].split("  ")[-2:] for line in shown
+                          if line.startswith(("●", "■"))], cells)
+
+    def test_the_roles_week_shares_add_up_to_the_team(self):
+        self.check("2.3 h and 1.3% per merged task",
+                   [["0.5 h", "0.4%"], ["1.2 h", "0.7%"], ["0.6 h", "0.2%"]],
+                   "UPDATE meter_readings SET plan = 'team'")
 
 
 if __name__ == "__main__":

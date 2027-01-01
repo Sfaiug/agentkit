@@ -147,7 +147,9 @@ def record(seat, event, kind, text, said=""):
     """The moment that seat heard an event neither a prompt nor a Stop (`config.heard_at`),
     taken first, its fact then put in place of the one standing (`config.record_hook_fact`)
     unless that one is kept.  A failed turn hands over its payload as what it `said`: its fact
-    holds the words and type `lifecycle.failure_fields` reads there.
+    holds the words and type `lifecycle.failure_fields` reads there.  So does a tool batch, whose
+    hook Muse does not wait for: on a busy machine one card's answer is heard after the next card
+    went up, so its fact names the `conversation` whose record says which stands (`watch.seat_fact`).
 
     Claude says its prompt is idle a minute after a turn ends whether or not background work is
     in flight: a seat waiting on work it started is not idle, and the Stop that said so stands
@@ -164,11 +166,13 @@ def record(seat, event, kind, text, said=""):
     at = config.heard_at(seat)      # before the classifier's imports, however long they take
     row = config.resolve_session(seat)
     fact = {"session": seat, "event": event, "kind": kind, "text": text, "at": at}
-    if event == "StopFailure" and said:
+    if event in ("StopFailure", "PostToolBatch") and said:
         import json
         from . import lifecycle
         payload = json.loads(said)
-        if payload == {"child": True}:
+        if event == "PostToolBatch":
+            fact["conversation"] = payload.get("session_id")
+        elif payload == {"child": True}:
             fact["child"] = True
         else:
             fact.update(lifecycle.failure_fields(payload))

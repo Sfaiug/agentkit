@@ -2,8 +2,9 @@
 
 The tick is a cron line every three minutes whatever the last one is doing, and two at once
 would read the same panes and type into the same seats.  So a tick that finds the lock held
-leaves everything as it was, asks nothing of GitHub or a harness and exits 0, a normal event
-for cron; it names the holder's pid and how long it has held the lock, and from 30 minutes
+leaves everything as it was, but for a memory mark the runs stand still at
+(tests/test_key_runs_give_way_to_seats.py), asks nothing of GitHub or a harness and exits 0, a
+normal event for cron; it names the holder's pid and how long it has held the lock, and from 30 minutes
 calls it hung for the person reading the log.  `ak doctor` names the holder in its `tick`
 line, before the last tick's end and the size of the tick's log, and calls a lock nobody holds
 free whatever its file says; none of these ticks has ended, which it exits 1 for

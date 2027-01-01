@@ -25,6 +25,7 @@ whether to build exactly this: "Build it".
 """
 
 import codecs
+from collections import Counter
 from fractions import Fraction
 import math
 import re
@@ -32,7 +33,7 @@ from statistics import NormalDist
 import sys
 
 from . import config, menu, terminal, usage
-from .ledger import HOURS, OWN_COUNTS, ROLES, own_work, recorded, total
+from .ledger import HOURS, OWN_COUNTS, ROLES, own_work, recorded, same_release, total
 from .rates import Usage
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
@@ -98,21 +99,15 @@ def taken_back(row, _):
     return f"{row['taken_back']}/{row['disputed']}" if row["disputed"] else "-"
 
 
-# Models are compared on work (building and reviewing) and wait (the task's own checks and
-# waiting), ledger.HOURS' four parts two and two (the owner, 1 Dec 2026: "Work and wait"), not on
-# each model's own time a round as the screen of 24 Nov drew it: asked on 16 Dec 2026 whether a
-# row should show that instead, the owner: "Leave all four".
-WORK, WAIT = ("build", "review"), ("checks", "waiting")
-# The last column, headed by its currency's sign (`lines`): one price.  The owner, 25 Dec 2026, of
-# two in a row: "why do we have two separate ones? I don't understand that."
-PRICE = "price"
+# Each role says the time and the price of what it did alone.  The owner, 25 Dec 2026: "I think
+# waiting time is just like that's a hard question that is not necessary data to be shown here";
+# of two prices in a row: "why do we have two separate ones? I don't understand that."
+PRICE = "price"     # the last column, headed by the currency's sign (`lines`)
 
 
 def last(role):
-    """Work, wait and the price of what the model did in `role` per merged task, or in all
-    (`per_merged`)."""
-    return {"work": lambda row, _: per_live(row, WORK),
-            "wait": lambda row, _: per_live(row, WAIT),
+    """The time and price of `role` alone per merged task, or in all (`per_merged`)."""
+    return {"time": lambda row, _: time_of(row, (role,)),
             PRICE: lambda row, amounts: amounts.took(row, (role,))}
 
 
@@ -147,8 +142,9 @@ def usage_of(found):
 
 def summed(found):
     """The counts, hours and usage of the teams `found` together, exact: what a row sums."""
+    parts = found[0]["hours"] if found else HOURS   # the kept count needs only build and review
     return {**{key: sum(team[key] for team in found) for key in OWN_COUNTS},
-            "hours": {part: total(team["hours"][part] for team in found) for part in HOURS},
+            "hours": {part: total(team["hours"][part] for team in found) for part in parts},
             "usage": usage_of(found)}
 
 
@@ -275,9 +271,13 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # turn kept no effort to say which.  It stays in the team's line and on Limits.  Asked on
         # 15 Dec 2026 whether to record each turn's effort and count it in that model's row, or
         # leave it, the owner: "Leave it".
-        for (_, model, name, _), row in rows.items():
+        # A turn counts by the release it recorded, one that recorded none in each row it wrote for.
+        for (harness, model, name, _), row in rows.items():
+            used = row["usage"][role]
             if name is None:
-                row["usage"][role] = row["usage"][role].by_model()[model]
+                row["usage"][role] = used.by_model()[model]
+            row["usage"][role].seconds = Counter({ran: took for ran, took in used.seconds.items()
+                if ran[1] is None or name is None and same_release(ran, (harness, model))})
         own[role] = [*(rows.pop(one) for one in lead), *(rows[one] for one in sorted(
             rows, key=lambda one: (-total.get(one, 0), one[1], *(
                 (part is None, part or "") for part in (one[0], one[2], one[3])))))]
@@ -350,9 +350,7 @@ def lines(own, cfg, room, paid, at=None, together=False):
     team, tasks = own["team"], own["team"]["tasks"]
     amounts = UsageAmounts(paid)
     lead = "Marked together" if together else "Your team now"
-    said = [f"{team['live']} of {tasks} tasks merged",
-            f"{per_live(team, WORK)} of work and {per_live(team, WAIT)} of wait "
-            f"{per_merged(team)[1]}", *amounts.spent(team)] if tasks >= FEW else [
+    said = [f"{team['live']} of {tasks} tasks merged", *amounts.spent(team)] if tasks >= FEW else [
         f"{tasks} task{'s' * (tasks > 1)}"]
     # a line too wide breaks between its clauses, each ending in `,` or `:`
     shown = menu.packed(re.split(r"(?<=[,:]) ", f"{lead}: {', '.join(said)}")
@@ -478,11 +476,18 @@ def per_merged(counts):
     return (counts["live"], "per merged task") if counts["live"] else (1, IN_ALL)
 
 
-def per_live(counts, parts):
-    """`2.7 h`: the hours a row's or the team's tasks spent on `parts` per merged task, or in
-    all (`per_merged`), exact to a tenth (`fixed`); `-` where one is unknown (`ledger.total`)."""
-    hours = total(counts["hours"][part] for part in parts)
-    return "-" if hours is None else f"{fixed(hours / per_merged(counts)[0], 1)} h"
+def time_of(counts, roles):
+    """`2.7 h`: the hours `roles` themselves took of a row's or the team's tasks per merged task,
+    or in all (`per_merged`), exact to a tenth (`fixed`): an orchestrator's own turns, a builder's
+    builds, a reviewer's reviews; `-` where none is recorded or one is unknown (`ledger.total`)."""
+    hours = {"orchestrator": Fraction(counts["usage"]["orchestrator"].seconds.total()) / 3600,
+             "executor": counts["hours"]["build"], "reviewer": counts["hours"]["review"]}
+    parts = [hours[role] for role in roles]
+    if not total(parts):
+        return "-"
+    divisor = per_merged(counts)[0]
+    # Like cents, add the tenths each role shows.
+    return f"{fixed(sum(round(part / divisor, 1) for part in parts), 1)} h"
 
 
 class UsageAmounts:
@@ -520,19 +525,20 @@ class UsageAmounts:
                 for (provider, plan), points in row["usage"][role].plans().items()]
 
     def spent(self, team):
-        """The roles' prices summed as each shows its own, so the line adds up from the role
-        lines, per merged task or in all (`per_merged`): a share of a week where a plan drawn on
-        has no price."""
+        """Sum the three roles' time and price at the precision each shows, per merged task
+        or in all (`per_merged`)."""
         plans = [part for role in ROLES if (part := self.priced(team, (role,)))]
-        if not plans:
-            return []
+        said = [time_of(team, ROLES)]
         divisor, words = per_merged(team)
-        if all(price is not None for part in plans for _, price in part):
-            amount = money(sum(round(cost(part, divisor), 2) for part in plans), self.paid)
-        else:
-            share = sum(round(sum(points for points, _ in part) / divisor, 1) for part in plans)
-            amount = f"{fixed(share, 1)}%"
-        return [f"{self.marked(amount, team, ROLES)} {words}"]
+        if plans:
+            if all(price is not None for part in plans for _, price in part):
+                amount = money(sum(round(cost(part, divisor), 2) for part in plans), self.paid)
+            else:
+                share = sum(round(sum(points for points, _ in part) / divisor, 1) for part in plans)
+                amount = f"{fixed(share, 1)}%"
+            said.append(self.marked(amount, team, ROLES))
+        said = " and ".join(text for text in said if text != "-")
+        return [f"{said} {words}"] if said else []
 
     def roles(self, team, room):
         """One indented line for each role of `team` that took usage: its name, a `BAR`-cell bar

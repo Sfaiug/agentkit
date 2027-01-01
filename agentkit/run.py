@@ -11,6 +11,7 @@ PR merges on PASS with green checks; anyone else's asks the inbox. With review o
 both enter the landing line on their checks.
 """
 
+import codecs
 import errno
 import functools
 import json
@@ -1161,6 +1162,24 @@ def give_way(state, log):
     _give_way_tasks(log)
 
 
+def _memory_turn(wait=True):
+    """One decision on the runs' MemoryHigh at a time, the tick's or `ease_memory`'s, from its
+    measuring to its setting.  Held for nothing else, so the tick waits seconds here at most."""
+    return config.seat_file_lock(config.STATE / "runs-memory.lock", wait)
+
+
+def _memory_room(state):
+    """(ak's slice's ceiling, what the seats hold, what they and their margin leave the runs) in MB,
+    or None where no ceiling is set or its use is unread.  `state` holds the last tick's measure."""
+    ceiling = orch.slice_memory_max_mb()
+    held = host.charged_mb(orch.slice_cgroup())
+    if ceiling is None or held is None:
+        return None
+    seats = int(held - (host.charged_mb(orch.run_slice_cgroup()) or 0))
+    grown = seats - state.get("seats_mb", seats)
+    return ceiling, seats, ceiling - seats - max(ceiling // 20, grown)
+
+
 def _give_way_memory(state, log):
     """Hold the runs under what ak's slice's ceiling leaves once the seats have theirs.
 
@@ -1173,15 +1192,41 @@ def _give_way_memory(state, log):
     Never under one run's cap, so an admitted run can always finish; past that, seats can wait
     again.  Set for this boot only, since the value is only true now; no ceiling sets nothing.
     """
-    ceiling = orch.slice_memory_max_mb()
-    held = host.charged_mb(orch.slice_cgroup())
-    if ceiling is None or held is None:
-        return
-    seats = int(held - (host.charged_mb(orch.run_slice_cgroup()) or 0))
-    grown = seats - state.get("seats_mb", seats)
-    state["seats_mb"] = seats
-    high = max(memory_cap_mb(ceiling), ceiling - seats - max(ceiling // 20, grown))
-    set_property(orch.run_slice_name(), "MemoryHigh", f"{high}M", log)
+    with _memory_turn():
+        measured = _memory_room(state)
+        if measured is None:
+            return
+        ceiling, state["seats_mb"], room = measured
+        high = max(memory_cap_mb(ceiling), room)
+        set_property(orch.run_slice_name(), "MemoryHigh", f"{high}M", log)
+
+
+def ease_memory(load_state, log):
+    """Raise a MemoryHigh the runs stand still at, from a firing that finds another tick at work.
+
+    That tick may itself be waiting on a run the mark throttles, and then never reaches
+    `_give_way_memory`: a run entirely in swap held history.lock, the tick and thirty more
+    processes behind it, until the mark was set anew (Dec 2026).  So this waits for nothing, and
+    leaves the runs to that tick unless every reading is there and says they hold more than the
+    mark with no cache left to give, and stall past admission's limit.  It only raises, and never
+    into the seats' margin or the host's reserve: no floor of one run's cap here, as the next tick
+    sets that.  A mark still under what the runs hold would free nothing, so none is set.
+    """
+    with _memory_turn(wait=False) as ours:
+        if not ours:
+            return
+        state = load_state()    # once the turn is ours: a tick may just have saved its measure
+        held, high, stalled = host.memory_throttle(orch.run_slice_cgroup())
+        free, total = host.memory_mb("MemAvailable"), host.memory_mb("MemTotal")
+        if not (all(map(host._usable_mb, (state.get("seats_mb"), held, high, stalled, free, total)))
+                and held > high > 0 and total > 0 and stalled > gate.MEMORY_PRESSURE_LIMIT):
+            return
+        measured = _memory_room(state)
+        if measured is None or measured[1] < 0:     # a slice holding less than its runs: misread
+            return
+        raised = int(min(measured[2], high + free - config.min_free_mb(total)))
+        if raised > held:
+            set_property(orch.run_slice_name(), "MemoryHigh", f"{raised}M", log)
 
 
 def _give_way_tasks(log):
@@ -2355,7 +2400,7 @@ def cmd_merge(argv):
     write_result(run_dir, state, cmds, log, cfg)
     if state.get("state") == "waiting" and (state.get("waiting_on") or {}).get("line"):
         follow = foreground_cli(run_dir)
-        offset = (run_dir / "log.txt").stat().st_size if follow else 0
+        offset = gate.log_end(run_dir) if follow else 0
         release_line(run_dir, note_in(run_dir / "log.txt") if follow else log)
         return follow_run(run_dir, cfg, offset) if follow else 0
     result = finish(state, run_dir, log, cfg)
@@ -2956,7 +3001,7 @@ def resume_run(argv, seen=None):
             return spawn_bg(run_dir, ["resume", *requested], expected=expected, checked=unstarted)
     if (not child and not state.get("no_merge") and not state.get("scratch")
             and foreground_cli(run_dir)):
-        offset = (run_dir / "log.txt").stat().st_size
+        offset = gate.log_end(run_dir)
         with _run_env() if state.get("review_pr") else nullcontext():
             spawn_bg(run_dir, ["resume", *requested], expected=expected)
         return follow_run(run_dir, cfg, offset)
@@ -3191,13 +3236,16 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
 
 def follow_run(run_dir, cfg, offset=0):
     """A foreground terminal follows the record and log, outside the worker's scope."""
-    with (run_dir / "log.txt").open() as output:
-        output.seek(offset)
-        def show():
-            print(output.read(), end="", flush=True)
+    decoder = codecs.getincrementaldecoder("utf-8")()
 
-        state = jobs.job_await(run_dir, poll=show)
-        show()
+    def show(final=False):
+        nonlocal offset
+        data = gate.log_since(run_dir, offset)
+        offset += len(data)
+        print(decoder.decode(data, final), end="", flush=True)
+
+    state = jobs.job_await(run_dir, poll=show)
+    show(final=True)
     if state.get("state") == "error":
         return 2
     if state.get("state") == "not_needed":
@@ -4272,7 +4320,7 @@ def review_pr_main(cfg, opts, flags, argv, resumed):
     if not resumed and foreground_cli(run_dir):
         # as a task run: a worker reviews the PR and parks it in its line, processless, and
         # this terminal follows the record to its real ending
-        offset = (run_dir / "log.txt").stat().st_size
+        offset = gate.log_end(run_dir)
         spawn_bg(run_dir, argv)
         return follow_run(run_dir, cfg, offset)
     opts = dict(opts, **flags)
@@ -4504,7 +4552,7 @@ def main(argv):
             return rc
 
     if not resumed and not opts["--no-merge"] and foreground_cli(run_dir):
-        offset = (run_dir / "log.txt").stat().st_size
+        offset = gate.log_end(run_dir)
         spawn_bg(run_dir, argv)
         return follow_run(run_dir, cfg, offset)
     log = logger(run_dir)

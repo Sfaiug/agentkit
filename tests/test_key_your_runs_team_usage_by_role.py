@@ -42,14 +42,14 @@ class YourRunsTeamUsageByRole(unittest.TestCase):
             narrow = self.run_models(home, columns=34)
             plain = self.run_models(home, env=ASCII)
         self.assertEqual(wide[:5], [
-            f"{USED_TEAM}, $0.67 per merged task",
+            f"{USED_TEAM} $0.67 per merged task",
             "  orchestrating  ━━━━━━╸────  $0.16",
             "  building       ━━━━━━━━━━━  $0.28",
             "  reviewing      ━━━━━━━━━──  $0.23",
             ""])
         self.assertGreater(filled(wide[2]), filled(wide[3]))
         self.assertGreater(filled(wide[3]), filled(wide[1]))
-        self.assertEqual(narrow[5:9], [
+        self.assertEqual(narrow[3:7], [
             "  orchestrating  $0.16",
             "  building       $0.28",
             "  reviewing      $0.23",
@@ -66,7 +66,7 @@ class YourRunsTeamUsageByRole(unittest.TestCase):
                 db.execute("UPDATE meter_readings SET plan = 'team' WHERE account = 'second'")
             wide = self.run_models(home)
         self.assertEqual(wide[:5], [
-            f"{USED_TEAM}, 1.2% per merged task",
+            f"{USED_TEAM} 1.2% per merged task",
             "  orchestrating  $0.16",
             "  building       $0.28",
             "  reviewing      0.2%",

@@ -307,7 +307,7 @@ def _load(value):
 def _run_readings(**modes):
     if not modes.get("shared_memory"):
         modes["inherit_cpu"] = modes.get("check") or (lambda: not orch.user_manager())
-        modes["cpu_peers"] = _cpu_peers
+        modes.setdefault("cpu_peers", _cpu_peers)
     return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
                               **{mode: on for mode, on in modes.items()
                                  if on or mode == "task_peers" and on is not None})
@@ -1571,11 +1571,39 @@ def _take_cpu_handoff(run_id, eligible):
     return keep, carry
 
 
+@contextmanager
+def _log_body(run_dir):
+    """Positions in the append stream exclude all leading wait receipts, even identical ones."""
+    # Keep read-ahead small too: every poll passes the first ordinary line, however long.
+    with (run_dir / "log.txt").open("rb", buffering=128) as log:
+        # A reservation at EOF looks just like the notice stdout will append after the move.
+        fcntl.flock(log, fcntl.LOCK_SH)
+        start = 0
+        while re.match(rb"waited \d+ min for a slot \(", line := log.readline(128)):
+            if not line.endswith(b"\n"):    # a stall can add a long explanation
+                log.readline()
+            start = log.tell()
+        log.seek(start)
+        yield log
+
+
+def log_end(run_dir):
+    with _log_body(run_dir) as log:
+        return os.fstat(log.fileno()).st_size - log.tell()
+
+
+def log_since(run_dir, offset):
+    with _log_body(run_dir) as log:
+        log.seek(offset, os.SEEK_CUR)
+        return log.read()
+
+
 def _prepend_wait_receipt(path, line):
     # Reserve space on the inode shared with stdout. Move only the bytes before
     # our receipt: later appends by the watchdog don't advance this handle's offset.
     receipt = line.encode("utf-8")
     with path.open("r+b") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
         flags = fcntl.fcntl(fh, fcntl.F_GETFL)
         fcntl.fcntl(fh, fcntl.F_SETFL, flags | os.O_APPEND)
         fh.write(receipt)
@@ -1779,12 +1807,12 @@ def _heavy_max_existing():
         return -1
 
 
-def _cpu_peers():
+def _cpu_peers(owned=()):
     # Even a shared probe makes a free turn look taken to a grant. These hints
     # can be skipped if the pool is empty or admission is busy.
     if count := _heavy_max_existing() + 1:
         with suppress(OSError), _place_costs(wait=False):
-            return {c[2] for c in _held_prices(count).values() if c and c[2]}
+            return {c[2] for c in _held_prices(count, owned=owned).values() if c and c[2]}
     return set()
 
 
@@ -1795,9 +1823,9 @@ def _heavy_held(since=math.inf):
         return list(_held_prices(_heavy_max_existing() + 1, since=since).values())
 
 
-def _held_prices(count, vouched=False, since=math.inf):
+def _held_prices(count, vouched=False, since=math.inf, owned=()):
     """{index: what one piece of its holder costs (`_held_cost`)} for each of the first `count`
-    turns held now, read inside `_place_costs`; `vouched`, None for one no holder vouches for
+    turns held by others, read inside `_place_costs`; `vouched`, None for one no holder vouches for
     (`_vouch`).
 
     Slot files persist after their suites finish; only a lock still held counts.
@@ -1809,7 +1837,10 @@ def _held_prices(count, vouched=False, since=math.inf):
     held = {}
     for index in range(count):
         try:
-            with gate_lock(None, index).open("r") as slot:
+            path = gate_lock(None, index)
+            if str(path) in owned:    # closing even a reader drops our record lock (`_vouch`)
+                continue
+            with path.open("r") as slot:
                 try:
                     fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
@@ -1910,7 +1941,7 @@ def _unlock(slot):
 def _unseen(at, since):
     """Whether a turn granted, or a piece started, at `at` (`_stamp`) shows its memory in no sample
     begun at `since` yet: that takes a poll.  One a poll ahead is from before the clock was set back."""
-    return since - GATE_POLL < at / 1e9 < time.time() + GATE_POLL
+    return at is None or since - GATE_POLL < at / 1e9 < time.time() + GATE_POLL
 
 
 def _held_cost(slot, since):
@@ -1930,7 +1961,7 @@ def _held_cost(slot, since):
     cost, group = (said.get("cpus"), said.get("mem_mb")), said.get("cgroup")
     if not all(map(_a_cost, cost)):
         return None
-    starting = said.get("measured") is True and ((at := _stamp(slot)) is None or _unseen(at, since))
+    starting = said.get("measured") is True and _unseen(_stamp(slot), since)
     return (*cost, Path(group) if isinstance(group, str) and group and "\0" not in group else None,
             cost[1] if starting else 0)
 
@@ -2786,10 +2817,10 @@ def _check_cpu_limit(readings):
     return limit if limit is not None and math.isfinite(limit) and limit > 0 else None
 
 
-def _room_readings():
+def _room_readings(owned=()):
     """The run readings a check reads its room in: at the top CPU weight (the line's checker) the
     use lower-weighted runs hold is its own (`host.kept_cpu`)."""
-    return _run_readings(check=True, priority=True)
+    return _run_readings(check=True, priority=True, cpu_peers=lambda: _cpu_peers(owned))
 
 
 def _reserve(total):
@@ -3175,9 +3206,12 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 if before is not None and _stamp(fh) == grant:
                     with suppress(OSError):
                         os.utime(fh.fileno(), ns=(before, before))
-                _unlock(fh)
-                with suppress(OSError):    # a price left unwritten (`_say_cost`) fails no wait
-                    owned.pop(fh.name).close()
+                del owned[fh.name]    # another holder can set its price as soon as we unlock
+                try:
+                    _unlock(fh)
+                finally:
+                    with suppress(OSError):    # a price left unwritten (`_say_cost`) fails no wait
+                        fh.close()
             return []
 
         def admit(mine=(), idle=(), cost=cost, seen=None):
@@ -3192,7 +3226,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 pinned = None
             # CPU sampling sleeps; locking free slots across it would count them as running.
             since = time.time()
-            readings = _room_readings() if pinned is None and not spare else None
+            readings = _room_readings(owned) if pinned is None and not spare else None
             # A shed must finish unlocking before growth can reuse or close the same handle.
             # Keep membership for _say_cost before turns fill the table. A spare rechecks it live.
             with slot_lock, _place_costs(wait=not spare), \
@@ -3203,7 +3237,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 reserve = (None if readings is None or _memory_pressure_reason(readings)[0]
                            else _reserve(_total_mb(readings)))
                 # holders say theirs only under this lock
-                prices = _held_prices(total, vouched=bool(spare), since=since)
+                prices = _held_prices(total, vouched=bool(spare), since=since, owned=owned)
                 opened = []
 
                 def open_slot(index):
@@ -3236,8 +3270,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                             readings, held - len(idle), *cost, unit=pieces, others=others,
                             check=True, seen=seen, reserve=reserve,
                             landing_since=landing_since if rank[3] else None,
-                            starting_mb=_starting_mb(prices.get(index) for index, fh in enumerate(
-                                slots) if fh in mine and fh not in idle))
+                            starting_mb=sum(cost[1] for fh in mine if fh not in idle
+                                            and _measured(cost) and _unseen(_stamp(fh), since)))
                     while len(slots) < new_limit:
                         slots.append(open_slot(len(slots)))
                     seen_slots = len(slots)
@@ -4383,6 +4417,52 @@ def _in_tests(test, tests):
     return any(test == item or test.startswith((f"{item}::", f"{item}#")) for item in tests)
 
 
+def _norm_test_label(name):
+    """Normalize raw bytes and `./` segments conservatively for comparing PASS and AK_FAILED."""
+    text = name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    parts = re.split(r"(::|#)", text, maxsplit=1)
+    path, rest = parts[0], "".join(parts[1:])
+    segments = [part for part in path.split("/") if part not in ("", ".")]
+    norm = ("/" if path.startswith("/") else "") + "/".join(segments)
+    return (norm or ("." if path else "")) + rest
+
+
+def _without_failed_reports(reports, failed):
+    """Drop PASS timings contradicted by tests the same invocation named in AK_FAILED."""
+    if not reports or not failed:
+        return reports
+    bad = list(dict.fromkeys(_norm_test_label(test) for test in failed))
+    return {label: seconds for label, seconds in reports.items()
+            if not (_in_tests(norm := _norm_test_label(label), bad)
+                    or any(_in_tests(item, (norm,)) for item in bad))}
+
+
+def _output_pos(output):
+    try:
+        return output.tell()
+    except (AttributeError, OSError):
+        return None
+
+
+def _needs_newline(output, start):
+    """Whether `output` grew past `start` without ending in a newline."""
+    if start is None:
+        return False
+    try:
+        if hasattr(output, "getvalue"):
+            end = output.tell()
+            return end > start and output.getvalue()[end - 1:end] != b"\n"
+        output.flush()
+        end = output.tell()
+        if end <= start or not isinstance(getattr(output, "name", None), (str, os.PathLike)):
+            return False
+        with open(output.name, "rb") as stream:
+            stream.seek(end - 1)
+            return stream.read(1) != b"\n"
+    except (AttributeError, OSError):
+        return False
+
+
 def _shown_run(only, ran, failed):
     """Of the `failed` tests, those `ran`, the tests named as run (`AK_RAN`), shows ran: each so
     named itself or by a part of it, or inside one so named among `only` or their parts.  A test
@@ -4657,12 +4737,25 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 measured.sample()
             return aborting() if aborting else False
         failed = []
+        start = _output_pos(output)
         result = worker.boxed(["bash", "-c", command], limit, cwd=str(cwd), activity=activity,
                               output=output, env=env, times=times, abort=abort,
                               cpu=measured.cpu if measured else None,
                               quiet=measured.quiet if measured else None, failed=failed,
                               flaky=flaky, used=used, **prepare, **kwargs)
         observed("", result[0], result[2])
+        if failed and not result[2] and result[0] == 0:
+            note = f"[named as failed (AK_FAILED): {' '.join(dict.fromkeys(failed))}]\n"
+            if output is not None:
+                prefix = "\n" if _needs_newline(output, start) else ""
+                output.write((prefix + note).encode("utf-8", "surrogateescape"))
+                output.flush()
+            else:
+                prefix = "\n" if result[1] and not result[1].endswith("\n") else ""
+                result = (result[0], result[1] + prefix + note, result[2])
+            result = (1, result[1], False)
+        if failures is not None:
+            failures[:] = failed
         confirmed["1/1"] = failed if result[0] > 0 else []
         if named is not None and result[0] > 0:
             named.extend(failed)
@@ -6060,8 +6153,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
     before = _before_artifacts(cwd, artifacts, git_env=git_env)
     chunks, ok, held_none = [], True, False
-    # all commands and their retries share one log
     requested = None if chosen else exported(cmds)
+    observed = {}
     fill_only = chosen and only and all(test in fill for test in only)
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
@@ -6162,6 +6255,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                                    and checked[2] == "chosen" else None)
                     first_attempt = False
                     clashed = [] if deciding is not None else None
+                    attempt_failed = [] if shard is None and not split(cmd) and not chosen else None
                     # The summary loses raw filename bytes. Write it only after timing the log.
                     code, piece_text, killed = run_suite(
                         cmd, left, activity=log_path, later=window and rest, append_summary=False,
@@ -6177,7 +6271,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing,
-                        failures=failures, replayed=[] if night else replayed, used=ended,
+                        failures=attempt_failed if attempt_failed is not None else failures,
+                        replayed=[] if night else replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
                         helper_free=helper_free, clean_start=clean_start, split_attempts=split_attempts,
@@ -6192,6 +6287,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                             ended["selected"] = costs
                         waited(clock() - began)
                 go = left - (deadline - clock())
+                # The next command or retry can append its header to an unterminated PASS line.
+                if requested is not None or timings is not None:
+                    reports = suite_times.reported(log_path, offset)
+                    if attempt_failed:
+                        reports = _without_failed_reports(reports, attempt_failed)
+                    observed.update(reports)
                 cpu[cmd] = cpu.get(cmd, 0) + _local_cpu(ended)
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)
@@ -6318,7 +6419,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     deciding["failed"], deciding["unrun"], deciding["explained"] = (
                         last_go or ([], [], False))
             if timings is not None and code == 0 and not killed:
-                timings[cmd] = suite_times.measured(log_path, offset), max(1, len(raw))
+                timings[cmd] = suite_times.resolve_labels(reports), max(1, len(raw))
             if took is not None and code == 0 and not killed:
                 took[cmd] = go, cpu[cmd]
             if marks is not None:
@@ -6375,7 +6476,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             log(stopped_line)
     text = "\n\n".join(chunks)
     if requested is not None:
-        suite_times.keep(cwd, log_path, requested, **({"env": git_env} if git_env is not None else {}))
+        suite_times.keep(cwd, log_path, requested, env=git_env, reports=observed)
     log_path.write_text(text)
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
@@ -6403,8 +6504,12 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
         night = nightly.selection(cmds[0]) if len(cmds) == 1 else None
         lines, only = ([night[0]], night[1]) if night else (cmds, None)
         # Each command's header is no record (`$ cmd`, then its exit): those are counted.
-        script = "\n".join(f"printf '%s\\n' {shlex.quote(f'--- $ {cmd} ---')} && "
-                           f"bash -c {shlex.quote(line)} || exit" for cmd, line in zip(cmds, lines))
+        # A leading newline on later headers keeps one from fusing onto an unterminated line.
+        lead = r"\n"
+        script = "\n".join(
+            f"printf '{lead if i else ''}%s\\n' {shlex.quote(f'--- $ {cmd} ---')} && "
+            f"bash -c {shlex.quote(line)} || exit"
+            for i, (cmd, line) in enumerate(zip(cmds, lines)))
         there_command, files = pinned(script, suite_times.handed(cwd), only=only)
         away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files)
         if away:
