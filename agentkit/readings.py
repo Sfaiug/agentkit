@@ -41,7 +41,6 @@ from . import config, history
 
 HOUR = 3600
 _US = 1_000_000
-_HOUR_US = HOUR * _US
 _DAY, _EPOCH, _SUM = 86400, datetime.date(1970, 1, 1), ".sum"
 _MAGIC, _HEAD, _REC = b"AKRD0002", struct.Struct("<8sI"), struct.Struct("<dqqddqdd")
 _I64_MAX, _F64_INT = 1 << 63, 1 << 53
@@ -55,7 +54,7 @@ MEMORY_WAIT_SHORT = Fraction(1, 10)
 
 
 class Hour(namedtuple("Hour", "start processors memory memory_wait short_of storage storage_free_mb")):
-    """One hour over `[start, start + 3600)`: means `processors`, `memory`, `storage` (None if no
+    """One slot over `[start, start + its length)`: means `processors`, `memory`, `storage` (None if no
     reading gives both disk sizes), `memory_wait`, last usable `storage_free_mb`, and `short_of`."""
 
 
@@ -86,17 +85,17 @@ def keep(at, said):
                     os.unlink(folder / entry)
 
 
-def hours(name, until, count, *, home, include_host=True):
-    """The `count` hours ending at `until`, oldest first, for `name`: this host's `home` lines
-    when `home` is true, or a listed machine's `machine` lines when false. The disk's own
+def hours(name, until, count, *, home, include_host=True, length=HOUR):
+    """The `count` slots of `length` seconds ending at `until`, oldest first, for `name`: this host's
+    `home` lines when `home` is true, or a listed machine's `machine` lines when false. The disk's own
     percent used stays its own. By default the backing volume limits its free space.
 
-    Each entry is an `Hour` covering `[start, start + 3600)`.  Reads every day file in the
+    Each entry is an `Hour` covering `[start, start + length)`.  Reads every day file in the
     readings folder and places each usable line by its own `at`, computing no calendar date.
     """
     if count <= 0:
         return []
-    edges = [until - (count - i) * HOUR for i in range(count + 1)]
+    edges = [until - (count - i) * length for i in range(count + 1)]
     seen, storage_n = [0] * count, [0] * count
     processors, memory, storage = [0.0] * count, [0.0] * count, [0.0] * count
     free_at, free_last, raw_proc, packed_bufs, before, ordered = [None] * count, [None] * count, {}, [], None, []
@@ -133,15 +132,16 @@ def hours(name, until, count, *, home, include_host=True):
             wait_us[index] = wait_us[index] or 0
             if stall > prev_stall:
                 delta, raw_dt = stall - prev_stall, at - prev_at
-                wait_us[index] += (min(delta, _HOUR_US) if raw_dt >= HOUR + 1 else delta if delta < raw_dt * _US - 1
-                                   else min(delta, _HOUR_US if (dt := Fraction(at) - Fraction(prev_at)) >= HOUR else dt * _US))
+                wait_us[index] += (min(delta, length * _US) if raw_dt >= length + 1 else delta if delta < raw_dt * _US - 1
+                                   else min(delta, min(length, Fraction(at) - Fraction(prev_at)) * _US))
         prev = (at, stall)
     return [_hour(edges[i], seen[i],
                   raw_proc.get(i, Fraction(0)) + sum(
                       (Fraction(pn, pd) for lo, hi, buf in packed_bufs if hi >= edges[i] and lo < edges[i + 1]
                        for at, pn, pd, *_ in _REC.iter_unpack(buf) if edges[i] <= at < edges[i + 1]), Fraction(0))
                   if seen[i] and (i in raw_proc or abs(processors[i] / seen[i] - PROCESSORS_SHORT) < 1e-6) else processors[i],
-                  memory[i], wait_us[i], storage[i] / storage_n[i] if storage_n[i] else None, free_last[i])
+                  memory[i], wait_us[i], storage[i] / storage_n[i] if storage_n[i] else None,
+                  free_last[i], length)
             for i in range(count)]
 
 
@@ -201,11 +201,11 @@ def simulated_reserve(until, floor_mb):
     return max(floor_mb, math.ceil(2 * Fraction(peak))), len(days)
 
 
-def _hour(start, count, proc_sum, mem_sum, wait_us, storage, free_mb):
+def _hour(start, count, proc_sum, mem_sum, wait_us, storage, free_mb, length):
     if not count:
         return Hour(start, None, None, None, (), None, None)
     proc = proc_sum / count
-    wait = None if wait_us is None else min(wait_us, _HOUR_US) / Fraction(_HOUR_US)
+    wait = None if wait_us is None else min(wait_us, length * _US) / Fraction(length * _US)
     short = (*(("processors",) if proc > PROCESSORS_SHORT else ()),
              *(("memory",) if wait is not None and wait >= MEMORY_WAIT_SHORT else ()))
     free_mb = int(free_mb) if isinstance(free_mb, float) and free_mb.is_integer() else free_mb

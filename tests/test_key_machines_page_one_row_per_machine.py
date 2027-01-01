@@ -3,7 +3,8 @@ storage it has left, or why it takes no work, what holds it back in the warning 
 two marks (`■`/`□` under UTF-8, `#`/`-` under ASCII): `builds` on where `machines.work` holds
 `turns` and `tests` where it holds `tests`, in the styles a machine's own page draws its two marks
 with.  A stand-in that is not a listed machine has no marks.  The light moves no row, and on a
-narrower screen columns go, never a name or its marks.
+narrower screen columns go, never a name or its marks.  Under the table stands the lit machine's
+history, for a day, a week or a month.
 Space does nothing on a row, and Enter still opens a machine's page.
 
 Black-box: AK_BIN under a terminal in a temporary HOME with invented machines and recorded
@@ -12,15 +13,19 @@ while drawing.
 """
 
 from pathlib import Path
+import json
 import re
+import socket
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.aklooks import ink, look, looks
+from fixtures.aklooks import ink, look, looks, plain, settled
 from fixtures.akterm import Terminal
+from test_key_one_highlight import click, point
 
 TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's request
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
@@ -169,6 +174,81 @@ class OneTable(unittest.TestCase):
             self.assertEqual(len(columns), 2, screen)
             self.assertEqual(len(set(columns)), 1, screen)
         self.leave()
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class HistoryUnderTheTable(unittest.TestCase):
+    open_page = OneTable.open_page
+
+    def setUp(self):
+        OneTable.setUp(self)
+        self.now = int(time.time())      # of the last 11 hours alone, at 150%
+        self.home.write(time.strftime(".agentkit/state/readings/%Y-%m-%d.jsonl"), "".join(json.dumps({
+            **reading("Linux", 4, 8, 7.9, 6, 60)["said"], "home": socket.gethostname(),
+            "at": at}) + "\n" for at in range(self.now - 40000, self.now, 180)))
+
+    def history(self, shown):
+        """The lines under the rule, words one space apart in the last, once the page has `shown`."""
+        lines = self.term.wait(lambda s: re.search(f"(?s){shown}.* now\n", s)).splitlines()
+        lines = lines[next(at for at, line in enumerate(lines) if "+ add" in line) + 3:][:13]
+        return [*lines[:-1], " ".join(lines[-1].split())]
+
+    def begins(self, days, form):
+        """With checks long stopped, any tick from setup through the draw can end the range."""
+        return {time.strftime(f"{form} now", time.gmtime(tick * 180 - days * 86400))
+                for tick in range(self.now // 180, int(time.time()) // 180 + 1)}
+
+    def test_the_lit_machine_s_history_stands_under_the_table_a_day_a_week_or_a_month(self):
+        self.open_page(env={"COLORTERM": "truecolor"})
+        head, *_, when = self.history("› this one")
+        self.assertEqual(" ".join(head.split()), "this one 18 cores 40 GB memory 100 GB storage home "
+                                                 "24 hours 7 days 30 days")
+        self.assertIn(when, self.begins(7, "%a %H:%M"))
+        self.term.type(point(1, 1) + click(head.index("30 days") + 1,
+                                           self.term.screen().splitlines().index(head) + 1))
+        self.assertIn(self.history(r"\n +\d+ [A-Z]\w+")[-1], self.begins(30, "%-d %b"))
+        self.term.keys("Left", "Left")      # on the line of ranges, ← takes the week, then the day
+        _, _, *charts, _ = self.history("full +█{22}.*▆{22}")
+        full, least, most = "█" * 22, "▁" * 22, "▆" * 22       # the last 22 columns, none before
+        self.assertEqual([" ".join((line[:60] + line[90:]).split()) for line in charts], [
+            "", full, f"full {full}", f"processor {full} 124%", "",
+            "", f"memory {least} 48%", "", "", f"storage {most} 111 GB"])
+        shown = settled(self.term, "› this one")        # past full in the warning colour
+        row = next(at for at, line in enumerate(shown) if plain(line).startswith("  processor"))
+        self.assertEqual([ink(shown[at][100][1]) for at in (row - 2, row - 1)],
+                         [ink(look(shown, "124%")), ink(shown[row][100][1])])
+        self.term.keys("Up")            # the machine and the range stay as the light goes up
+        self.assertEqual(self.history(r"› \+ add")[0].split()[:2], ["this", "one"])
+        self.term.keys("Up", "Up", "Up")
+        head, why, *charts, when = self.history("› acme-mac.*no readings yet")
+        self.assertIn(when, self.begins(1, "%a %H:%M"))
+        self.assertEqual((" ".join(head.split()), why, charts[3].split()[1:]), (
+            "acme-mac 4 cores 8 GB memory 100 GB storage 24 hours 7 days 30 days",
+            "  not answering since 10 Sep 00:25", ["no", "readings", "yet"]))
+        self.term.resize(120, 20)       # too short for all three: on the ranges the page scrolls
+        self.term.keys(*["Down"] * 4)
+        self.term.wait(lambda s: "storage free" not in s and " now\n" in s and "› acme-idle" in s)
+        self.term.resize(80, 24)        # the charts in view in part: pointing turns no page
+        self.term.keys(*["Up"] * 6)
+        lines = [plain(line) for line in settled(self.term, "› this")]
+        at = next(at for at, line in enumerate(lines) if "24 hours" in line)
+        self.term.type(point(lines[at].index("24 hours") + 1, at + 1))
+        self.assertEqual(plain(settled(self.term, "←→ range")[at])[2:], lines[at][2:])
+        self.term.resize(40, 40)        # what its row cannot say, said whole
+        self.term.keys(*["Up"] * 4)
+        ends = lambda shown: [line.endswith(" now") for line in self.term.wait(
+            lambda s: shown in s and " now\n" in s).splitlines()].index(True)
+        whole = ends("\n  not answering since 10 Sep 00:25\n")
+        self.term.keys("Up", "Up")      # the home's history as long, that line blank
+        self.assertEqual(ends("› this"), whole)
+        self.term.resize(40, 14)        # too short for the charts as well: the ranges are in view
+        self.term.keys(*["Down"] * 6)
+        self.term.wait(lambda s: any("›" in line and "7 days" in line for line in s.splitlines()))
+        self.term.keys("Down", "Down")          # and from them the page goes on to its last line
+        self.term.wait(" now\n")
+        self.leave()
+
+    leave = OneTable.leave
 
 
 if __name__ == "__main__":

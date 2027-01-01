@@ -3,7 +3,7 @@ start there runs its commands here (`gate.run_round`).  In-process, the helper a
 faked, in a temporary directory."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 import errno
 import io
 import json
@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import activity, check_activity, gate, helper, host, menu, piece_activity, worker
+from agentkit import activity, check_activity, gate, helper, history, host, menu, piece_activity, worker
 from agentkit import record as run_record
 
 AWAY = helper.Away("acme-mac", "key", "repo", "image", 1, 2, 1024, 1, "main", "", "")
@@ -495,6 +495,85 @@ class RoundOnHelper(unittest.TestCase):
         self.assertTrue(text.startswith("On the suite helper acme-mac, as one piece: [exit 126]\n"
                                          "[Errno 7] Argument list too long\n\n$ true\n[exit 0]"),
                         text)
+
+    def test_a_helper_red_where_the_list_then_passed_here_is_left_out_for_the_round(self):
+        for name, value in (("HOME", self.root), ("STATE", self.root / "state")):
+            patch.object(history.config, name, value).start()
+        cmds = ["true", "test -d ."]
+        red, green = ("\n".join(cmds), 1, "acme-mac"), [(cmd, 0) for cmd in cmds]
+
+        def keep(run, rows):
+            history.start_run(run, repo=self.root)
+            for cmd, code, place, tree in ((*row, *(None, "tree")[len(row) - 2:]) for row in rows):
+                split = ("acme:1/1",) if place else ()
+                with history.check((run, 1, "done-when", tree, *split), cmd, 0, place) as ended:
+                    ended["exit"] = code
+
+        def offered(run, cmds=cmds, rnd=1):
+            useful = []
+
+            def start(*_a, **kw):
+                useful.extend(alias for alias in ("acme-mac", "acme-mini") if kw["useful"](alias))
+                return None, "no room"
+            self.here.clear()
+            with patch.object(helper, "start", side_effect=start):
+                self.assertTrue(gate.run_round(
+                    cmds, self.root, self.root / "donewhen.log", set(), 60, self.said.append, 60,
+                    None, checked=(self.root / run, rnd, "done-when", "rebased"))[0])
+            self.assertEqual(self.here, cmds)
+            return useful
+
+        keep("fix-api", [red, *green])
+        self.assertEqual(offered("fix-api"), ["acme-mini"])
+        self.assertIn("done-when leaves out helper acme-mac: this round the same commands failed "
+                      "there (exit 1), then passed here on the same tree", self.said)
+        # Later rows of the round, its rebased head's and another helper's, leave it out still.
+        keep("fix-api", [(cmd, 0, None, "moved") for cmd in cmds])
+        keep("fix-api", [(red[0], 1, "acme-mini"), *green])
+        self.assertEqual(offered("fix-api"), [])
+        both = ["acme-mac", "acme-mini"]
+        self.assertEqual(offered("fix-api", rnd=2), both)
+        self.assertEqual(offered("fix-api", cmds[::-1]), both)
+        self.assertEqual(offered("fix-api", cmds[:1]), both)
+        for index, rows in enumerate((
+                [], green, [red], [red, green[0]], [red, *green[::-1]],
+                [red, green[0], (cmds[1], 1)], [red, green[0], (cmds[1], None)],
+                [red, green[0], (*green[1], None, "moved")],
+                [red, (cmds[0], 1), *green],                  # passed here only on a re-run
+                [(red[0], None, "acme-mac"), *green],         # stopped there
+                [(red[0], helper.LOST, "acme-mac"), *green],
+                [red, *green, (red[0], 0, "acme-mac")])):     # its last go there passed
+            with self.subTest(rows=rows):
+                keep(f"other-{index}", rows)
+                self.assertEqual(offered(f"other-{index}"), both)
+        # A helper named as this host is: its one command's local rows read as its own, but for a split_id.
+        with patch.object(history.socket, "gethostname", return_value="acme-mac"):
+            for index, line in enumerate((cmds[:1], cmds)):
+                with self.subTest(line=line):
+                    run, listed = f"alike-{index}", ("\n".join(line), 1, "acme-mac")
+                    keep(run, [listed, *((cmd, 0) for cmd in line)])
+                    self.assertEqual(offered(run, line), ["acme-mini"])
+                    keep(run, [(cmd, 0, None, "moved") for cmd in line])
+                    self.assertEqual(offered(run, line), ["acme-mini"])
+                    keep(run, [(listed[0], 0, "acme-mac")])
+                    self.assertEqual(offered(run, line), both)
+        there = "place='acme-mac'"
+        for index, (change, where) in enumerate((
+                ("finished_at=NULL", there), ("finished_at=finished_at+9", there),    # overlaps
+                ("tree=NULL", "1"), ("narrow=1", there), ("split_id='acme:1/2'", there),
+                ("split_id=NULL", f"{there} AND exit=0"))):   # a newer go, its record incomplete
+            with self.subTest(change=change):
+                run = f"incomplete-{index}"
+                keep(run, [red, *green])
+                self.assertEqual(offered(run), ["acme-mini"])
+                if "exit=0" in where:
+                    keep(run, [(red[0], 0, "acme-mac")])
+                with closing(history._connect()) as db, db:
+                    self.assertTrue(db.execute(
+                        f"UPDATE checks SET {change} WHERE run_id=? AND {where}", (run,)).rowcount)
+                self.assertEqual(offered(run), both)
+        with patch.object(history, "_connect", side_effect=history.sqlite3.OperationalError):
+            self.assertEqual(offered("fix-api"), both)
 
 
 if __name__ == "__main__":

@@ -414,11 +414,11 @@ def work(name, cfg=None):
     return (["turns"] if said.get("system") == "Linux" and not said.get("battery") else []) + ["tests"]
 
 
-def hours(name, until, count):
-    """`name`'s `count` hours of readings ending at `until` (readings.hours), this one's those
-    `check` kept as the home's."""
+def hours(name, until, count, length=readings.HOUR):
+    """`name`'s `count` slots of `length` seconds of readings ending at `until` (readings.hours),
+    this one's those `check` kept as the home's."""
     return readings.hours(socket.gethostname() if name == HERE else name, until, count,
-                          home=name == HERE)
+                          home=name == HERE, length=length)
 
 
 def known(cfg=None):

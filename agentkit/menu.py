@@ -5601,9 +5601,8 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     read on.  `top` stays where it was while the page holds every line of `here`, or for a row
     taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
     page_said where the page has room for both, as it has for a list's row, else moves the least
-    that makes it so, never past the last page; where page_said covers the page, the pointer
-    lighting a row on it, or leaving rows, never turns it, nor with `keyed` 0 one that holds the
-    row's first line -- but without `hold`, for a page whose
+    that makes it so, never past the last page; the pointer lighting a row, or leaving rows,
+    never turns it -- but without `hold`, for a page whose
     `keys` no hover changes: only a press shrinks that, and the row lit must not take a count's line."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
@@ -5615,8 +5614,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     if (hold and terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
-                 and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn)
-            and (page_said(body, places, top, room) or keyed == 0 and top <= drawn[0])):
+                 and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn)):
         return top, room
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
@@ -8005,13 +8003,12 @@ def machines_value():
     return f"{count} machine{'' if count == 1 else 's'}"
 
 
-def stand_in_value(age, takes, own=True):
+def stand_in_value(age, takes):
     """A machine that copies this one, from its record (standby.copies): its copy's age, or why
-    that cannot be said, and on a row of its `own` whether it takes over and home goes back to
-    it: on a listed machine's row, `this one` and `it` would read as that machine."""
+    that cannot be said, whether it takes over and whether home goes back to it."""
     return " · ".join(["stand-in", f"copy {age}" if takes else age,
-                       *["takes over when this one stops"] * (own and takes in standby.OVER),
-                       *["home goes back to it once it is steady"] * (own and takes == "back")])
+                       *["takes over when this one stops"] * (takes in standby.OVER),
+                       *["home goes back to it once it is steady"] * (takes == "back")])
 
 
 def machine_hours(name, series=None):
@@ -8081,7 +8078,7 @@ def config_machines(cfg):
     """machines_page's rows; Enter opens each one's page with its work marks (mark_row), its 7-day
     shortage (machine_short_first), the home's sessions at once (carried.value), its last 24
     hours (machine_hours) and last 7 days (machine_work).  Each machine that copies
-    this one (standby.copies) is said on the row of the first listed machine but the home whose
+    this one (standby.copies) is said over the history of the first listed one but the home whose
     last reading names its host, one machine one row, else under them on a row of
     its own; why they cannot be read under the rows.  One whose record says it takes over ends its
     machine's page with the row that makes it home (home_rows), and its own row opens a page of

@@ -438,19 +438,13 @@ class BudgetRuns(ScriptedRuns):
                 lp.rnd = rnd
                 roundloop.pending_review(lp, "Re-review after the rebase of origin/main.")
                 self.assertIn("review_pending", record.read_state(directory))
-                calls = []
-
-                def git_out(wt, *a, **k):
-                    calls.append(a)
-                    return 0, ""
-
-                # resolve_conflicts calls git through run's names; the integration helpers it
-                # reaches on roundloop call gitcall's; the fixer leaves the rebase stopped
+                # The scratch run has no repository. Simulate a rebase the fixer leaves stopped.
                 with patch.object(gitcall, "git", return_value=""), \
-                        patch.object(gitcall, "git_out", side_effect=git_out), \
+                        patch.object(gitcall, "git_dir", return_value=lp.wt / ".git"), \
+                        patch.object(gitcall, "git_out", return_value=(0, "")) as git_out, \
                         patch.object(gitcall, "in_progress", return_value=True):
                     self.assertFalse(roundloop.resolve_conflicts(lp, "origin/main", "conflicted", "rebase"))
-                self.assertIn(("rebase", "--abort"), calls)
+                git_out.assert_any_call(lp.wt, "rebase", "--abort")
                 after = record.read_state(directory)
                 self.assertEqual(after["review_pending"]["round"], rnd)
                 self.assertIs(after["review_pending"]["record"], False)
