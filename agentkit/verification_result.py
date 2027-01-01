@@ -370,8 +370,9 @@ def _recent(db, line):
         (line, None if indexed else "check", batch_replay.LIMIT))
 
 
-def suite_passed(line, repository, command):
-    """Has one recent landing or tip check passed this project's whole suite on this line?"""
+def suite_passed(line, repository, command, *, landed=False):
+    """Has one recent landing or tip check passed this project's whole suite on this line?  With
+    `landed`, only the landing check of a run that has finished counts."""
     if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
             and all(type(s) is str and len(s) <= TEXT and s.strip() and "\0" not in s
                     for s in (line, command))):
@@ -392,20 +393,22 @@ def suite_passed(line, repository, command):
                 # An oversized decision or piece disqualifies only its own attempt.
                 with suppress(sqlite3.DataError):
                     row = db.execute(query, (rowid, line)).fetchone()
-                    if row and _passed(db, row, line, repository, command, digest, last, now):
+                    if row and _passed(db, row, line, repository, command, digest, last, now, landed):
                         return True
     except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError):
         pass
     return False
 
 
-def _passed(db, row, line, repository, command, digest, last, now):
+def _passed(db, row, line, repository, command, digest, last, now, landed):
     decision, run, members, size, tree, head, seal, began, ended, after, through, raw = row
     if not (type(members) is str and (batch := batch_replay._batch(members, size))
             and run in batch and run.strip()
             and landing_history.shadow_digest(seal, line, tree, head) == digest
             and _moment(began) and batch_replay._in_order(began, ended, now)
             and type(after) is int and type(through) is int and 0 <= after < through <= last):
+        return False
+    if landed and decision != "check":
         return False
     if decision == "behind" and (len(json.loads(members)) != size or json.loads(seal)["base"] != tree):
         return False
@@ -418,8 +421,8 @@ def _passed(db, row, line, repository, command, digest, last, now):
         if not evidence or evidence["flaky"] or evidence["attempts"] != [1] * len(rows):
             return False
     # Unsplit commands carry the project on their run. Split pieces also name it directly.
-    owner = db.execute("SELECT suite_repository_id FROM runs WHERE run_id=? COLLATE BINARY",
-                       (run,)).fetchone()
+    owner = db.execute("SELECT suite_repository_id FROM runs WHERE run_id=? COLLATE BINARY"
+                       + (" AND finished_at IS NOT NULL" if landed else ""), (run,)).fetchone()
     if not owner or owner[0] not in (None, repository):
         return False
     pieces = [row[:-1] for row in rows]
