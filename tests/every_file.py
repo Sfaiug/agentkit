@@ -415,6 +415,10 @@ def main(root, others=None, *, early=()):
     # host has written there is synced: seconds or more on a busy one, twice a fake turn.
     env.pop("GOCACHE", None)
     env["PYTHONPYCACHEPREFIX"] = pycache.name
+    # Positive-only boxable() marker for this piece: the first boxed file that succeeds creates
+    # it, so later files skip redundant bwrap probes, while non-boxed files never touch bwrap and
+    # a failed probe is never cached.
+    env["AKBIN_BOXABLE_FILE"] = str(Path(pycache.name) / ".akbin-boxable")
     pending = iter(todo)
     name = next(pending, None)
     again, failed, flaky, jobs = [], [], [], 0
