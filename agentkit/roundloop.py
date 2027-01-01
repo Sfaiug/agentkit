@@ -81,7 +81,8 @@ class Loop:
         self.every, self.once = taskfile.group_commands(cmds)
         # Replay the reviewer's proof as proof_on ran it, even if its fixture names AK_SHARD.
         followup = self.state.get("followup")
-        if (isinstance(followup, dict) and self.every == [followup.get("check")]
+        check = followup.get("check") if isinstance(followup, dict) else None
+        if (isinstance(check, str) and self.every == [check.strip()]
                 and not any(map(self.state.get, ("repair", "night", "split_suite", "tidy_suite")))):
             from . import gate  # here, not at the top: it reaches run
             self.every[0] = gate.Unsharded(self.every[0])

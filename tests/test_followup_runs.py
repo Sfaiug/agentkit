@@ -470,7 +470,7 @@ class FollowupRuns(unittest.TestCase):
 
     def test_a_review_proof_naming_the_shard_runs_without_one_on_tip_in_round_and_on_base(self):
         proof = """python3 -c 'import os; assert "AK_SHARD" not in os.environ' && """ + CHECK
-        directory, state = self.source(followup_checks={DEFECT: proof})
+        directory, state = self.source(followup_checks={DEFECT: f"  {proof} \n"})
         [child] = self.start(directory, state)
         with patch.object(run.gate.helper, "start", side_effect=AssertionError("helper sets AK_SHARD")):
             code, fixed = self.drive(child)
