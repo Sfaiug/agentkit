@@ -540,16 +540,26 @@ def _isolation(directory, state, covered):
     return check_activity.prepare(members, isolating=True)
 
 
+def _repeats(marks, exits):
+    """Whether the one piece a check ran failed on every go, more than one, each ended by its
+    runner.  A go stopped for silence names the tests it had yet to end (`gate.unfinished`),
+    which may never have started."""
+    from . import gate
+    return (len(marks) == len(exits) == 1 and isinstance(exits[0], list) and len(exits[0]) > 1
+            and all(type(code) is int and code != 0 and gate.ran_to_end(code)
+                    for code in (marks[0], *exits[0])))
+
+
 def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, log, green,
-               tests=None, over=(), behind=False, cut=False, covered=None):
+               tests=None, over=(), behind=False, cut=False, covered=None, lead=False, ended=None):
     # The same comparison can continue on a newer target or walk back to the first red.
     with _isolation(directory, state, covered):
         return _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
-                            log, green, tests, over, behind, cut)
+                            log, green, tests, over, behind, cut, lead, ended)
 
 
 def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, log, green,
-                 tests, over, behind, cut):
+                 tests, over, behind, cut, lead, ended):
     """Run the red `piece` of `suite` ("" for the suite whole) on `scratch`, the target's tip
     alone, for the member in `directory`: True when it passes there, so the red is the
     member's own, the piece then in `green`, what the tip passed on this pass.  Where
@@ -565,7 +575,9 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
     alone on the tip did fail them, nothing says the tip does, and a piece on the tip for every
     member blamed for its own new test would cost each pass minutes -- but beside `over`, the
     target's named red, only the tip naming them as not there (`absent`) says so: a run that
-    skipped them unnamed, or was cut off, may hide an outage the suite whole there shows.
+    skipped them unnamed, or was cut off, may hide an outage the suite whole there shows.  Only
+    where its runner ended each run failing (`_repeats`) does `ended`, a list, get the tests the
+    probe confirmed; a `lead` (`probe_siblings`) confirming none is dropped, True.
     Red there is the target's: the entry under `tree` counts the probe and holds the line
     (`paused`) until the retry ladder's next step, and red through the whole ladder starts the
     target's one repair (`_repair`); a repeat of named tests keeps them in the entry, with those
@@ -579,18 +591,23 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
     confirming none (`red_part`'s `interrupted`) that its tests leave unanswered, as for a red
     that named no piece."""
     path = directory / "target-probe.log"
-    again, absent, tip_marks, tip_exits = None, [], [], []
+    again, clean, absent = None, False, []
     if tests:
+        tip_marks, tip_exits = [], []
         ok, probe, red = _check(directory, state, scratch, [suite], path, log, suite=suite,
                                 shard=piece or None, only=tests, kind="tip", absent=absent,
-                                marks=tip_marks, exits=tip_exits)
+                                marks=tip_marks, exits=tip_exits, lead=lead)
         again = red.get("tests")
         if ok:
-            log(f"{upstream} at {tip[:12]} passes the tests that failed {directory.name}'s "
-                f"piece AK_SHARD={piece}, run alone: the red is the member's own")
+            log(f"{upstream} at {tip[:12]} passes {' '.join(tests)} of its piece "
+                f"AK_SHARD={piece}, run alone: that red is not the target's")
             return True
         _put_back(scratch, tip)
-        if behind and not again and (absent or not over):
+        clean = (bool(again) and not red.get("interrupted") and not red.get("short")
+                 and _repeats(tip_marks, tip_exits))
+        if clean and ended is not None:
+            ended.extend(again)
+        if not again and (lead or behind and (absent or not over)):
             return True
     if not again:       # a repeat needs no piece to say the tip is red
         # a pinned piece confirms none of the tests it failed: only those say a red is `over`'s,
@@ -615,15 +632,8 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
              red={tree: None})
         green.add(piece)
         return True
-    from . import gate
-    tip_clean = (bool(again) and not red.get("interrupted") and not red.get("short")
-                 and len(tip_marks) == 1 and type(tip_marks[0]) is int
-                 and tip_marks[0] != 0 and gate.ran_to_end(tip_marks[0])
-                 and len(tip_exits) == 1 and isinstance(tip_exits[0], list) and bool(tip_exits[0])
-                 and all(type(code) is int and code != 0 and gate.ran_to_end(code)
-                         for code in tip_exits[0]))
     return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe,
-                    again, log, recheck=bool(tip_clean and not over and not cut
+                    again, log, recheck=bool(clean and not over and not cut
                                              and not state.get("review_pr")
                                              and not state.get("repair")))
 
@@ -1725,7 +1735,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
            attempt=None, clean_timings=None, checked_target=None, before_replay=None,
            marks=None, night=False, seen=None, missing=None, failed=None, identity=None,
-           git_env=None, excused=None, retry_commands=True, split_attempts=None):
+           git_env=None, excused=None, retry_commands=True, split_attempts=None, lead=False):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests, a landing check's where those cost less together than the
@@ -1738,8 +1748,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     piece's attempt exits and `flaky` the tests that failed, then passed; a moved checkout
     clears the exits and `absent`.  `attempt` gets these as its evidence unless the red may be
     the host's or excuses some tests.  `over`, the target's own red tests, is `red_part`'s and
-    `run_suite`'s `known`; `before_replay` is `gate._run_suite`'s."""
-    from . import gate, machine_setup
+    `run_suite`'s `known`; `before_replay` is `gate._run_suite`'s.  A `lead`'s failed tests are
+    confirmed, and kept as the tip's anywhere, only where it `_repeats`: its runs' rows stay."""
+    from . import gate, history, machine_setup
     # Every stack fails alike on a machine that still lacks what the project needs of it.
     if machine_setup.pending(repo := state["repo"]):
         log(f"waiting for {Path(repo).name}'s setup on this machine")
@@ -1783,6 +1794,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
 
     flaky = [] if flaky is None else flaky
     absent = [] if absent is None else absent
+    checked = (directory, None, kind, identity["head_sha"])
     # Tests named alone cost what a model's own test does, which takes no turn: on a host out of
     # CPU none comes until it is idle, and the wait held whole lines up to an hour (30 Oct 2026).
     with (nullcontext() if only else gate.list_turn(None, log_path, log, cmds, scratch,
@@ -1806,8 +1818,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             3600 * state.get("ceiling_hours", record.CEILING_HOURS), log,
             silence=60 * state.get("silence_minutes", record.SILENCE_MINUTES), heavy=True,
             marks=marks, shard=shard, pieces=pieces, only=only, confirmed=confirmed,
-            flaky=flaky, checked=(directory, None, kind, identity["head_sha"]), exits=exits,
-            timings=timings, took=lengths, absent=absent, known=over, blamed=kind == "landing",
+            flaky=flaky, checked=checked, exits=exits, timings=timings, took=lengths,
+            absent=absent, known=over, blamed=lead or kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
             spare_replay=spare_replay if kind == "landing" and len(cmds) == 1 and not (
                 shard or only or over) else None, helper_free=helper_free,
@@ -1836,6 +1848,11 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
         absent.clear()      # nor one that was not there
         text += ("\n\nCheckout changed during the final check; "
                  "these commands do not verify the pinned commit.")
+    if lead:
+        if not _repeats(marks, exits):
+            confirmed.clear()
+        for named in confirmed.values():
+            history.test_reds(checked, named, ())
     if ok and not shard and not only:
         # Green only here: a suite's pieces end on a helper, in retries or at the deadline after
         # the gate's own measure, and a suite that passed is refused above.
@@ -2690,6 +2707,24 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 pending = [(m, s) for m, s in pending if m not in verdicts or "land" in verdicts[m]]
                 rebuild = True
 
+            def probe_siblings(tests):
+                """The first stack's `tests` repeated on the tip: ask it too for the other parts the
+                last red whole check confirmed, or each of the target's own reds costs a whole suite
+                more to find (four at one target, 1 Jan 2027).  They are only leads: one failing
+                there again joins the target's red, and any other answer says nothing of anyone."""
+                member, saved, scratch = stacks[0][:3]
+                for part in carried:
+                    if (part["command"] != suite or set(part["tests"]) & set(tests)
+                            or not _may_probe_tip(saved, part["tests"])):
+                        continue
+                    # a target that moved on leaves this tip's reds to nobody
+                    if stopped() or gitcall.upstream_tip(repo, upstream) != tip:
+                        return
+                    _put_back(scratch, tip)
+                    _probe_tip(turn, member, saved, scratch, tip, upstream, target_tree, suite,
+                               part["piece"], log, tip_green, part["tests"], lead=True,
+                               covered=batch(0)[1])
+
             def decide():
                 nonlocal target_red
                 if target_red:
@@ -2721,10 +2756,15 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         if stopped():
                             return
                         _put_back(scratch, tip)
+                        ended = []
                         if not _probe_tip(turn, member, saved, scratch, tip, upstream,
                                           target_tree, suite, piece, log, tip_green, tests,
-                                          excused, cut=fix.get("interrupted"), covered=batch(index)[1]):
+                                          excused, cut=fix.get("interrupted"),
+                                          covered=batch(index)[1], ended=ended):
                             target_red = True
+                            if (ended and not fix.get("interrupted")
+                                    and not saved.get("review_pr")):
+                                probe_siblings(tests)
                             return
                     if "fix" in answer:
                         # Only this green-to-red transition identifies a culprit.
