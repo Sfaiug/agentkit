@@ -1011,8 +1011,8 @@ class ElsewhereToo(Groups):
             refusals = [(None, "machine full")] * 3
             self.start.side_effect = lambda *args, **kw: refusals.pop() if refusals else room(*args, **kw)
             self.start.reset_mock()
-            self.piece.side_effect, self.finish.side_effect = lambda *_: [exits], approve
-            unasked = threading.Timer(10, approve)
+            self.piece.side_effect, self.finish.side_effect = lambda *_: [exits], lambda *_: (approve(), {})[1]
+            unasked = threading.Timer(60, approve)    # only ends a hang: a busy host took over 10 s
             self.addCleanup(unasked.cancel)
             unasked.start()
             with self.subTest(exits=exits), patch.object(gate, "GATE_POLL", 0.01), \
