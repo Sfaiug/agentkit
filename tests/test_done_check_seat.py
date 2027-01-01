@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import io
+from itertools import permutations
 import json
 from pathlib import Path
 import threading
@@ -330,6 +331,21 @@ class ManualSeat(Seats):
         linked_table = gap(1, "broken table", path=asks.FILE, also=[2])
         asks.answered(next_lines, [(2, "gap at line 1")], [linked_table], table_owner, saved, new)
         self.assertTrue(linked_table["again"])
+
+    def test_which_gaps_are_one_is_the_same_in_any_order_of_the_asks(self):
+        for count, *gaps in (       # each the line it stands on, then those its turn said go with it
+                (1, "ba", "b"), (1, "bac", "cb"),
+                (2, "ba", "ca"),                # two causes of one more line
+                (2, "ac", "b", "bac"),          # the first two one turn's, found apart
+                (1, "ab", "bac", "cb")):        # the outer two are one by the middle one alone
+            for lines in permutations("abc"):
+                with self.subTest(gaps=gaps, lines=lines):
+                    at = lambda line: lines.index(line) + 1
+                    found = [{"path": done_check.asks.FILE, "line": at(line), "also": [*map(at, also)],
+                              "what": "it fails", "why": "asked for"} for line, *also in gaps]
+                    found.sort(key=lambda row: row["line"])
+                    done_check.asks.answered(lines, [], found, {}, None, {})
+                    self.assertEqual(len({row["first"] for row in found}), count)
 
     def test_whatever_stops_one_model_the_next_takes_its_turn(self):
         def turn(model):
