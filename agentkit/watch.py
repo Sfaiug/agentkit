@@ -6322,6 +6322,8 @@ def sync_title(session, log=lambda _: None, *, force=False):
         state = _decided_state(name, plugin.name, pane)
         if holds_typing(name) or state in (None, "asking"):
             return True
+        if auth_expired_on(plugin.name, pane_tail(pane), name):
+            return True     # its login ended: the title waits for a turn on one that is signed in
         if not plugin.title_ready(current, state):
             return True
         if composed:

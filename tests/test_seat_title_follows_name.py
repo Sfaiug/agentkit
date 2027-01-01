@@ -124,6 +124,19 @@ class SeatTitle(Sandbox):
                 self.assertEqual(self.typed, before + [f"/rename {name}"])
                 self.assertEqual(self.record()["session_title"], name)
 
+    def test_a_login_that_ended_gets_no_title_until_a_turn_is_answered_again(self):
+        def entry(text, **refused):
+            with self.transcript.open("a") as handle:
+                handle.write(json.dumps({"type": "assistant", **refused, "message": {
+                    "role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n")
+        entry("Login expired · Please run /login", isApiErrorMessage=True)
+        orch.rename("lagoon", "quay")
+        self.tick()
+        self.assertEqual(self.typed, [])
+        entry("Done.")
+        self.tick()
+        self.assertEqual(self.typed, ["/rename quay"])
+
     def test_old_record_gets_one_line_on_tick(self):
         config.update_session("lagoon", session_title=None)
         self.tick()
