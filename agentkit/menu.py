@@ -4811,7 +4811,7 @@ def efforts_saved(cfg, name, selected, steps):
     try:
         seat = config.resolve_session(name)     # a screen open across a rename has the old name
         saved = config.change_session(
-            seat, lambda record, _now: _stepped(cfg, _unpooled(record), steps))
+            seat, lambda record, _now: _pooled(record, _stepped(cfg, _unpooled(record), steps)))
     except (config.Error, OSError) as exc:
         return f"session: {exc}"
     if saved is None:
@@ -4854,7 +4854,7 @@ def roles_saved(cfg, name, selected, change):
         changed, note = change(_unpooled(record), now)
         if note != "":
             raise config.Error(note)
-        same = changed == record
+        same = (changed := _pooled(record, changed)) == record
         return changed
     try:
         saved = _saving(lambda: config.change_session(seat, judged), f"saving {name}'s roles")
@@ -4895,9 +4895,15 @@ def seat_read(cfg, name, selected):
 def _unpooled(record):
     """Seat `record` without an orchestrator pool stored on it: nothing draws from one there, as a
     seat runs one model at one effort (role_choices.inherit), which its page shows and changes."""
-    table = record.get(role_choices.FIELD) or {}
-    return {**record, role_choices.FIELD: {role: table[role] for role in table if role != "orchestrator"}
-            } if "orchestrator" in table else record
+    table = dict(record.get(role_choices.FIELD) or {})
+    return {**record, role_choices.FIELD: table} if table.pop("orchestrator", None) else record
+
+
+def _pooled(record, changed):
+    """`changed`, made of _unpooled(`record`), with the pool stored on `record` left as it was."""
+    field = role_choices.FIELD
+    pool = (record.get(field) or {}).get("orchestrator")
+    return {**changed, field: {**changed.get(field, {}), "orchestrator": pool}} if pool else changed
 
 
 def named(row):

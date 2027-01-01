@@ -117,12 +117,7 @@ class ApplyDraftGrid(Sessions):
         self.term.keys("Escape", "Left", "Enter")      # closed, Enter applies on its mark
         self.term.wait("updated")
         self.assertEqual(self.roles()["acme-api"]["role_choices"], {"executor": {"fable": ["xhigh"]}})
-
-    def test_an_effort_some_sessions_keep_is_off_where_the_draft_runs_at_one(self):
-        self.up(SEATS)                                  # acme-docs builds with astra at low
-        self.asked()
-        self.click("6 Astra ", "−")
-        self.term.wait("■ builds")
+        self.click("6 Astra ", "−")     # acme-docs builds with it at low, off where the draft runs at one
         self.term.keys("w")
         self.term.wait("[▒]high")
         self.click("■ builds", "■")                     # its builds left as they are

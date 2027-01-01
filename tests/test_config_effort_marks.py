@@ -11,7 +11,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 import test_key_new_session_efforts as new_session
-from test_config_matrix import DOWN, ENTER, ESC, RIGHT, SPACE, UP, highlighted, row
+from test_config_matrix import DOWN, ENTER, ESC, LEFT, RIGHT, SPACE, UP, highlighted, row
 from test_open_config_efforts import KEPT, Lists, listed
 from agentkit import config
 
@@ -84,9 +84,14 @@ usage.collect =""", 1))
         self.click_on(screen, "high", "")               # folded, and open again
         self.click_on(screen, "high", picks)
         self.shows(screen, DOWN + SPACE, "orchestrates ○ low ○ medium ○ high ● xhigh")
+        screen.through(ESC + RIGHT * 2 + SPACE)         # its builds' effort steps too
+        screen.press(LEFT * 3 + UP + b"w", lambda lines: "▒" in row(lines, "fable")[1])
+        self.assertIn("● xhigh", listed(screen.through(ENTER)))     # Enter on the mark of a `▒`
         screen.through(ESC)
         screen.leave()
-        self.assertEqual(screen.effort("opus"), "xhigh")
+        saved = screen.record()
+        self.assertEqual((saved["efforts"]["opus"]["effort"], saved["efforts"]["opus"]["exec_effort"],
+                          saved["role_choices"]["orchestrator"]), ("xhigh", "xhigh", {"opus": ["low", "high"]}))
 
     def test_by_mouse_at_40_columns(self):
         screen = self.open(session="fix-api", cols=40, rows=60)
