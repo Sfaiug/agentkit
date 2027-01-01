@@ -65,8 +65,14 @@ def _store(repo):
                 raise config.Error("Git store identity changed")
         identity = (top, _snap(repo, None, True), own, store, _key(own_found), _key(found), _snap(top / ".git"),
                     _snap("commondir", own_fd), *(_snap(n, fd, True) for n in ("refs", "reftable")))
-        digest = lambda cmd, exact: hashlib.sha256(json.dumps(
-            [os.fsencode(store).hex(), found.st_dev, found.st_ino, cmd, *map(str, exact)]).encode()).hexdigest()
+
+        def digest(cmd, exact):
+            # JSON otherwise gives a share and a run with AK_SHARD unset the same price key.
+            if type(cmd) is gate.Unsharded:
+                cmd = ["unsharded", cmd]
+            bound = [os.fsencode(store).hex(), found.st_dev, found.st_ino, cmd, *map(str, exact)]
+            return hashlib.sha256(json.dumps(bound).encode()).hexdigest()
+
         yield held, own_fd, fd, digest, identity
 
 
@@ -74,7 +80,8 @@ def source(repo, command, seconds, cpus):
     try:
         checkout = Path(p) if isinstance(p := os.fspath(repo), str) and p else None
         exact = (_exact(seconds), _exact(cpus))
-        if not checkout or type(command) is not str or not command or None in exact:
+        unsharded = type(command) is gate.Unsharded and gate.names_shard(str(command))
+        if not checkout or not (type(command) is str or unsharded) or not command or None in exact:
             return None
         with _store(checkout) as (_, _, _, digest, _):
             return digest(command, exact)
@@ -162,16 +169,24 @@ def _split_files(checkout, env, target, tree, command, wall, cpu):
     return sorted(kept["single"])
 
 
+def _whole_fits(checkout, held, digest, command, wall, cpu):
+    main = gitcall._repository_paths(checkout, held)[0].resolve()
+    cost = gate.read_suite_cost(gate._suite_cost_path(command, main))
+    seconds, cpus = _exact(cost.get("green_seconds")), _exact(cost.get("green_cpus"))
+    return (None not in (seconds, cpus) and seconds <= wall and seconds * cpus <= cpu
+            and cost.get("green_source") == digest(command, (seconds, cpus)))
+
+
 def measured(repo, target, tip, wall_seconds, cpu_seconds):
     """`tip`'s `tests:` command when the current fetched default is `(target, tip)` and its
-    measured cost fits both `wall_seconds` and `cpu_seconds`: this store's last green whole
-    measurement, or for a split-capable suite what `_split_files` asks."""
+    measured cost fits both `wall_seconds` and `cpu_seconds` for a run with AK_SHARD unset
+    or a split meeting the requirements of `_split_files`."""
     priced = _priced(repo, target, tip, wall_seconds, cpu_seconds)
     return priced and priced[0]
 
 
 def _priced(repo, target, tip, wall_seconds, cpu_seconds):
-    """(`measured`'s command, its `_split_files` or None for an unsplit suite), or None."""
+    """(`measured`'s command, its `_split_files` or None for an unsharded run), or None."""
     try:
         checkout = Path(p) if isinstance(p := os.fspath(repo), str) and p else None
         wall, cpu = _exact(wall_seconds), _exact(cpu_seconds)
@@ -181,16 +196,10 @@ def _priced(repo, target, tip, wall_seconds, cpu_seconds):
         tree, _, command = rule
         files = None
         with _store(checkout) as (held, own_fd, store_fd, digest, before):
-            if gate.names_shard(command):
-                if not (files := _split_files(checkout, held, target, tree, command, wall, cpu)):
-                    return None
-            else:
-                main = gitcall._repository_paths(checkout, held)[0].resolve()
-                key = hashlib.sha256(f"{main}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
-                cost = gate.read_suite_cost(config.STATE / f"suite-{key}.json")
-                seconds, cpus = _exact(cost.get("green_seconds")), _exact(cost.get("green_cpus"))
-                if (None in (seconds, cpus) or seconds > wall or seconds * cpus > cpu
-                        or cost.get("green_source") != digest(command, (seconds, cpus))):
+            split = gate.names_shard(command)
+            whole = gate.Unsharded(command) if split else command
+            if not _whole_fits(checkout, held, digest, whole, wall, cpu):
+                if not split or not (files := _split_files(checkout, held, target, tree, command, wall, cpu)):
                     return None
             with _pinned_dir(checkout, held, own_fd, store_fd) as (pin_env, unchanged):
                 request = verification._request(checkout, pin_env, None)
@@ -206,7 +215,7 @@ def _priced(repo, target, tip, wall_seconds, cpu_seconds):
 
 @contextmanager
 def turn(repo, row, log_path, wall, cpu):
-    """(held spare-turn environment, files its split suite must report or None) while `row`'s
+    """(held spare-turn environment, files to report or None for AK_SHARD unset) while `row`'s
     fetched default keeps one affordable measured command and those same files before and under
     `gate.spare_turn`, else None."""
     target = row.get("target") if isinstance(row, Mapping) else None

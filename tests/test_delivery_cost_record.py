@@ -141,12 +141,15 @@ class CostSource(Sandbox):
         self.assertIn(self.during(repo, restore=swap, name="common_dir"), (key, None))
 
     def test_invalid_inputs_and_unavailable_checkout(self):
+        class Other(gate.Unsharded):
+            pass
+
         repo = self.project("acme")
         for bad in (True, False, None, "2", 0, -1, math.inf, -math.inf, math.nan):
             with self.subTest(bad=bad):
                 self.assertIsNone(source(repo, TARGET, bad, 2))
                 self.assertIsNone(source(repo, TARGET, 4, bad))
-        for command in ("", None, 1):
+        for command in ("", None, 1, gate.Unsharded(SUITE), Other(TARGET)):
             self.assertIsNone(source(repo, command, 4, 2))
         self.assertIsNone(source("", TARGET, 4, 2))    # git -C "" would use the caller's checkout
         with patch.object(gitcall, "common_dir", side_effect=gitcall.Stopped), self.assertRaises(gitcall.Stopped):
@@ -372,6 +375,56 @@ class Admission(Sandbox):
             with patch.object(gate, "spare_turn", side_effect=exc), \
                     self.assertRaises(exc), attempt(): self.fail("stop entered")
 
+    def poll(self, repo):
+        verification_service.poll([repo])
+        entry = verification._ledger(config.STATE / "verification-ledger.json")["attempts"].get(str(repo))
+        return entry and entry["report"]
+
+    def test_an_unsharded_price_pays_only_for_the_pinned_command_without_a_share(self):
+        r, _ = self.project("acme")
+        git(r, "remote", "add", "origin", "git@example.com:acme/widget.git")
+        suite = 'test -z "${AK_SHARD+x}${AK_ONLY+x}${AK_TIMES+x}" || exit 127; test "$(cat price)" = 100'
+
+        def publish(price):
+            (r / "price").write_text(price)
+            git(r, "add", "price")
+            self.tip = self.pin(r, suite)
+            verification.publish({r: {}})
+
+        publish("100")
+        whole = {gate.Unsharded(suite): (4, 2)}
+        path = gate.checked_green(r, whole)[suite]
+        self.assertEqual((self.fits(r, 4, 2), self.fits(r, 3.9, 2), self.fits(r, 4, 1.99)),
+                         (suite, None, None))
+        cost = gate.read_suite_cost(path)
+        self.assertNotEqual(cost["green_source"], source(r, suite, 4, 0.5))
+        for change in (dict(green_source=None), dict(green_seconds=1), dict(green_cpus=0.1)):
+            gate.write_suite_cost(path, {**cost, **change})
+            self.assertIsNone(self.fits(r, 4, 2))
+        gate.checked_green(r, whole)
+
+        @contextmanager
+        def spare(repo, log, command=None):
+            self.assertEqual((repo, command), (r, suite))
+            if replace:
+                gate.checked_green(r, {suite: (4, 2)})
+            yield {**gate.suite_env(), "AK_SHARD": "1/1", "AK_ONLY": "wrong", "AK_TIMES": "wrong"}
+
+        with (patch.dict(os.environ), patch.object(machines, "work", return_value=["tests"]),
+              patch.object(gate, "spare_turn", side_effect=spare)):
+            os.environ.pop("AK_MAX_RUNS", None)
+            replace = True
+            self.assertIsNone(self.poll(r))
+            self.assertIsNone(self.fits(r, 4, 2))
+            replace = False
+            gate.checked_green(r, whole)
+            passed = self.poll(r)
+            self.assertEqual((passed["commit"], passed["outcome"]), (self.tip, "pass"))
+            publish("99")
+            (r / "price").write_text("100")
+            failed = self.poll(r)
+            self.assertEqual((failed["commit"], failed["outcome"]), (self.tip, "fail"))
+
     def test_a_split_prices_one_whole_check_that_must_report_its_files(self):
         suite = 'test "$AK_SHARD$AK_ONLY" = 1/1 && printf "a\\nb\\n" > "$AK_RAN"'
         r, _ = self.project("acme")
@@ -394,11 +447,6 @@ class Admission(Sandbox):
             if moves: keep(*moves.pop())
             yield gate.suite_env()
 
-        def poll():
-            verification_service.poll([r])
-            entry = verification._ledger(config.STATE / "verification-ledger.json")["attempts"].get(str(r))
-            return entry and entry["report"]
-
         fit = lambda wall=4.8, cpu=2.1: self.fits(r, wall, cpu)
         with (patch.dict(os.environ), patch.object(machines, "work", return_value=["tests"]),
               patch.object(gate, "spare_turn", side_effect=spare),
@@ -407,6 +455,7 @@ class Admission(Sandbox):
             keep("a", "b")
             self.assertIsNone(fit())    # no origin names no line
             git(r, "remote", "add", "origin", "git@example.com:acme/widget.git")
+            gate.checked_green(r, {suite: (1, 1)})    # even a cheaper green split still needs its files
             self.assertEqual((fit(), fit(4.79), fit(cpu=2.09)), (suite, None, None))
             for change in (dict(split=("9" * 12, "0" * 24, 3)), dict(split=(project, "0" * 24, 2)), dict(place="other"),
                            dict(commands="8" * 64), dict(peak_mb=410.5), dict(max_box_cpu_seconds=1.13)):
@@ -422,15 +471,15 @@ class Admission(Sandbox):
             verification.publish({r: {}})
             keep("a", "b")
             moves.append(("a", "c"))
-            self.assertIsNone(poll())    # its files changed while it took the turn
-            unread = poll()    # it never reports c
+            self.assertIsNone(self.poll(r))    # its files changed while it took the turn
+            unread = self.poll(r)    # it never reports c
             self.assertEqual((unread["outcome"], unread["coverage"]["unanswered"]), ("unknown", [[self.tip, tree]]))
             (config.STATE / "verification-ledger.json").unlink()
             keep("a", "b")
-            passed = poll()
+            passed = self.poll(r)
             self.assertEqual((passed["outcome"], passed["commit"], passed["coverage"]["unanswered"]),
                              ("pass", self.tip, []))
-            self.assertEqual((poll(), turns), (passed, [(r, suite)] * 3))
+            self.assertEqual((self.poll(r), turns), (passed, [(r, suite)] * 3))
 
 
 class CostRecord(LandingHistoryFixture, unittest.TestCase):
