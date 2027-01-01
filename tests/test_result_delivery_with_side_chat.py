@@ -165,9 +165,17 @@ class SideChat(MainResult):
         watch.relaunched("acme", "codex", watch.MIDTURN_LINE, 10000, launched=False)    # its line goes first
         stands()
         watch.seat_write("acme", midturn=None)
+        # its owner is at the queue while the permission check runs
+        meanwhile = lambda change: patch.object(watch, "usage_out", lambda _name: change())
+        with meanwhile(lambda: self.standing.append(theirs)):
+            send()
+        self.assertEqual((told(), self.standing.pop(), len(self.standing)), (False, theirs, 1))
+        with meanwhile(lambda: self.standing[0].update(input=[{"type": "text", "text": "edited by its owner"}])):
+            stands()
+        self.standing[0]["input"] = sent
         kept, reads = watch.seat_read("acme")["wait"], []
         self.after_list = lambda: reads.append(1) or len(reads) == 2 and watch.seat_write(
-            "acme", wait=WAIT | {"at": 10000, "over": None})     # another wait, as the last read is answered
+            "acme", wait=WAIT | {"at": 10000, "over": None})     # another wait, before the permission check
         stands()
         self.assertEqual(len(reads), 2)
         watch.seat_write("acme", wait=kept)

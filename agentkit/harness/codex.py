@@ -2164,17 +2164,26 @@ def continue_submission(name, expected, *args, refused=False, **kwargs):
         client, expected, refused and target.rollout), **kwargs)
 
 
-def start_submission(name, expected, line, message_id, *args, **kwargs):
+def start_submission(name, expected, line, message_id, allow, *args, **kwargs):
     """Begin `line`, queued there under `message_id` with nothing beside it: an idle thread leaves it from its
     owner's Escape to their next prompt (Codex 0.180.0, 27 Dec 2026).  One begun already is refused."""
-    def standing(client, _target):
+    server = None
+
+    def standing(client, _target=None):
+        nonlocal server
+        server = client
         page = client.call("thread/queue/list", {"threadId": expected})
         # What else waits, on a further page too, would follow the line; one edited there is its owner's.
         return (page.get("nextCursor") is None and len(page["data"]) == 1
                 and (entry := page["data"][0])["clientUserMessageId"] == message_id
                 and entry["input"] in _result_content(line)
                 and ("thread/queue/start", {"threadId": expected, "queuedSubmissionId": entry["id"]}))
-    return queue_submission(name, expected, line, message_id, *args, goal=standing, **kwargs)
+
+    def still():
+        # Codex starts by id whatever was queued or edited since, so the queue is read on both sides of `allow`:
+        # before, for what `allow` reads to be newer than that answer; and last, as its owner's input is there.
+        return allow() is True and bool(standing(server))
+    return queue_submission(name, expected, line, message_id, still, *args, goal=standing, **kwargs)
 
 
 def goal_stopped(record):
