@@ -114,6 +114,8 @@ class CheckOutputWhole(unittest.TestCase):
                                         ("a flaky: x", 20, "a flaky: x", False),
                                         ("a\n\nflaky: x", 11, " flaky: x", True),
                                         (".\n$ x\nflaky: x", 14, "$ x\n flaky: x", True),
+                                        ("✓\n$ x\nflaky: x", 16, "$ x\n flaky: x", True),
+                                        ("✓flaky: x\nflaky: x", 20, "laky: x\n flaky: x", True),
                                         ("flaky: x", 8, "laky: x", True),
                                         ("cut flaky: x", 8, "laky: x", True)):
             with self.subTest(raw=raw, cap=cap):

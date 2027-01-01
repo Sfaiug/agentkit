@@ -498,10 +498,8 @@ def cut_file(output, start, where, name, cap=OUT_CAP):
     # Replacement characters and indents can grow the payload; ignore only the new cut's split
     # character. A cut must not make a record of what it leaves first: not by taking just an
     # indent, nor by a line break that reads as a blank line under `kept`'s.
-    tail = tail[max(0, len(tail) - cap):]
-    if line:
-        tail = re.sub(rb"\A(?:[\r\n]+|f(?=laky: ))", b"", tail)
-    return line + tail.decode("utf-8", errors="ignore")
+    text = tail[max(0, len(tail) - cap):].decode("utf-8", errors="ignore")
+    return line + re.sub(r"\A(?:[\r\n]+|f(?=laky: ))", "", text) if line else text
 
 
 def first_lines(text, where):
