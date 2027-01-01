@@ -3161,6 +3161,8 @@ git -C "$TR" checkout -q main    # main moves on after the branch is cut, so it 
 printf 'moved\n' >"$TR/main.txt"; git -C "$TR" add -A; git -C "$TR" commit -qm "main moved on"
 git -C "$TR" push -q origin main
 git -C "$TR" fetch -q origin
+# A fetch that prunes stale branches drops newrepo's placeholder for the default.
+git -C "$TR" remote set-head origin --auto >/dev/null
 cat >"$WORK/task-target.md" <<MD
 ---
 repo: $TR
