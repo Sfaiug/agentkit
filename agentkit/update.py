@@ -775,7 +775,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
     from . import back   # here, before the move: after it, ~/agentkit holds the new version's code
     config.ensure_dirs()
     # go_live already holds the lock from fetch through the last look at origin.
-    with nullcontext() if locked else moving(wait=True):
+    with (nullcontext() if locked else moving(wait=True)), ExitStack() as cleanup:
         directory = agentkit_dir()
         why = left_as_is()
         if why:
@@ -833,7 +833,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
                         if hold else
                         "update: agentkit: no new version to move to")
                     return 0
-                why = versions.switch(directory, target)
+                why = versions.switch(directory, target, cleanup=cleanup)
                 if why is None:
                     say(wait)
                     return 0
@@ -866,6 +866,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
             for argv in ([ak, "--help"], [ak, "--dry-run"]):
                 code = versions.run(argv, **PINS)[0]
                 if code:
+                    cleanup.close()    # put_back leaves the failed checkout where the kept one was
                     back.put_back(f": its {shlex.join(argv)} exited {code}", role=role)
                     return 1
             if not versions.keeper():
@@ -875,6 +876,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False, client_of=None):
             # while the install is still owed, so no tick ending meanwhile makes the move final
             doctor = versions.run([ak, "doctor"], **PINS)[0]
             if doctor and not versions.run([str(versions.keep_link()), "doctor"], **PINS)[0]:
+                cleanup.close()
                 back.put_back(f": its ak doctor exited {doctor} where the kept version's exited 0")
                 return 1
         pending.unlink(missing_ok=True)
