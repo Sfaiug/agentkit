@@ -105,22 +105,24 @@ class DeliveryBuildBudget(unittest.TestCase):
         rows = {"data.txt": "row\n" * 60}
         gone = {"data.txt": None}
         for name, start, theirs, work, sides, kept, code in (
-                ("kept what they removed", rows, gone, {}, ["main"], True, 2),
-                ("took in what they added", {}, rows, {}, ["main"], False, 0),
-                ("kept, their side second", rows, gone, {}, ["side", "main"], True, 2),
-                ("took in, their side second", {}, rows, {}, ["side", "main"], False, 0),
-                ("nothing left to commit, so the loop commits no merge", {}, rows, rows, ["main"], False, 2)):
+                ("kept what they removed", rows, gone, {}, ["origin/main"], True, 2),
+                ("took in what they added", {}, rows, {}, ["origin/main"], False, 0),
+                ("kept, their side second", rows, gone, {}, ["origin/side", "origin/main"], True, 2),
+                ("took in, their side second", {}, rows, {}, ["origin/side", "origin/main"], False, 0),
+                ("took in by an annotated tag", {}, rows, {}, ["v2"], False, 0),
+                ("nothing left to commit, so the loop commits no merge", {}, rows, rows, ["origin/main"], False, 2)):
             with self.subTest(name), Home() as home:
                 rig = Rig(home, "widgets", files={"widget": "old\n", **start})
                 base = rig.head()
                 rig.branch("side", {"side.txt": "x\n"})
                 rig.commit(theirs)
+                rig.git("tag", "-a", "v2", "-m", "release")
                 rig.git("checkout", "-q", "-b", "work", base)
                 for path, text in {"retry.txt": "x\n", **work}.items():
                     (rig.path / path).write_text(text)
                 rig.git("add", "-A")
                 rig.git("commit", "-q", "-m", "work")
-                rig.git("merge", "--no-commit", *(f"origin/{side}" for side in sides))
+                rig.git("merge", "--no-commit", *sides)
                 if kept:
                     rig.git("restore", "--source=HEAD", "--staged", "--worktree", "data.txt")
                     (rig.path / "retry.txt").write_text("y\n")

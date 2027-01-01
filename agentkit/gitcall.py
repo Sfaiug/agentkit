@@ -1493,7 +1493,8 @@ def leftover_commit(wt, artifacts=(), directory=None):
         if real or gone:    # else the loop commits nothing, and a merge still pending stays so
             _stage_work(wt, real, gone, index)
             merging = Path(wt) / git(wt, "rev-parse", "--git-path", "MERGE_HEAD", env=OWN_INDEX)
-            parents = [head, *(merging.read_text().split() if merging.is_file() else ())]
+            sides = merging.read_text().split() if merging.is_file() else ()
+            parents = git(wt, "rev-parse", head, *(f"{side}^{{commit}}" for side in sides)).split()    # a tag's too
             head = git(wt, "commit-tree", git(wt, "write-tree", env=index),
                        *(arg for parent in parents for arg in ("-p", parent)), "-m", "hand-in", env=STAMP)
         # The loop keeps other staged entries, which Git reads when attributes are absent on disk.
