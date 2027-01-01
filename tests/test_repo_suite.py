@@ -148,11 +148,12 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         for own in ("", "--strict-markers"):
             if own:
                 (config.ENV / "acme.env").write_text(f"PYTEST_ADDOPTS={own}\n")
-            for launcher in ("other", "acme"):
+            for launcher, inherited in (("other", "-k smoke"), ("acme", own)):
                 with self.subTest(own=own, launcher=launcher), patch.dict(os.environ, OWN=own), \
                         patch.object(check_gate, "_spare_hold"), \
                         patch.object(verification_service, "_allowed", return_value=True):
                     run.load_repo_env(self.root / launcher)
+                    self.assertEqual(check_gate.suite_env().get("PYTEST_ADDOPTS", ""), inherited)
                     ledger.unlink(missing_ok=True)
                     verification_service.poll([self.repo])
                     attempts = json.loads(ledger.read_text())["attempts"]
