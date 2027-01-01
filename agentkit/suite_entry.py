@@ -167,7 +167,12 @@ def name(value):
     return value
 
 def observe(event):
-    action, package = event["Action"], name(event["Package"])
+    action = event["Action"]
+    # Compiler diagnostics can precede any test package and can belong to a dependency.
+    if action == "build-output" and "Output" in event and "Test" not in event:
+        name(event["ImportPath"])
+        return
+    package = name(event["Package"])
     test = name(event["Test"]) if "Test" in event else None
     if action == "start":
         if test or package in seen:
@@ -332,6 +337,11 @@ _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".j
                      ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
 # `./...` passes over testdata, vendor and names that start with a dot or an underscore.
 _GO_SOURCE = re.compile(r"(?!(?:testdata|vendor)/)(?:[^\W_][\w.-]*/)?[^\W_][\w.-]*\.go", re.ASCII)
+# Go's internal/syslist includes retired targets. A final GOARCH also covers GOOS_GOARCH.
+_GO_PLATFORM = re.compile(
+    r"_(?:aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|plan9|solaris|wasip1"
+    r"|windows|zos|386|amd64|amd64p32|arm|armbe|arm64|arm64be|loong64|mips|mipsle|mips64|mips64le|mips64p32"
+    r"|mips64p32le|ppc|ppc64|ppc64le|riscv|riscv64|s390|s390x|sparc|sparc64|wasm)(?:_test)?$")
 # A build tag line or go.mod's ignore leaves tests out, and whether they belong is a guess.
 _GO_BUILD_TAG = re.compile(rb"^(?:\xef\xbb\xbf)?[^\S\n]*//(?:go:build|[^\S\n]*\+build)\b", re.M)
 _GO_TEST_FUNCTION = re.compile(rb"^func[ \t]+Test(?!Main\b|[a-z])\w*[ \t]*\(", re.M)
@@ -370,7 +380,7 @@ def _go_paths(paths):
             return None
         if path in ("go.mod", "go.sum") or name in (*_KEPT, "LICENSE") or name.endswith((".md", ".rst")):
             continue
-        if not _GO_SOURCE.fullmatch(path):
+        if not _GO_SOURCE.fullmatch(path) or _GO_PLATFORM.search(name.partition(".")[0]):
             return None
         if not name.endswith("_test.go") and (_OTHER_SUITE.search(path) or "magefile" in path.lower()):
             return None

@@ -715,6 +715,8 @@ class Pending(unittest.TestCase):
                 ("pytest.ini", "[pytest]\n", suite_entry.CONFIGURED_PYTEST),
                 ("Makefile", "test:\n\tgo test ./...\n", suite_entry.MAKE_TEST), ("Makefile", "all:\n", None),
                 ("go.work", "", None), ("web/go.mod", "", None), ("cmd/inner/main.go", "", None),
+                ("calc/windows_test.go", test, suite_entry.GO_TEST),
+                ("calc/price_windows.v2_test.go", test, None),
                 ("calc/slow_test.go", "//go:build slow\n\n" + test, None),
                 ("calc/slow_test.go", "\t// +build slow\n\n" + test, None),
                 ("calc/slow_test.go", "\ufeff//go:build slow\n\n" + test, None),
@@ -735,6 +737,7 @@ class Pending(unittest.TestCase):
         self.assertIsNone(found())
         self.assertIsNone(suite_entry.flat_suite({"go.mod": b"", "price.go": test.encode(), "price_test.go": b""}))
         for path in ("testdata/fee_test.go", "vendor/fee_test.go", "_old/fee_test.go", "calc/.fee_test.go",
+                     "fee_js_test.go", "fee_windows.go", "calc/fee_windows_amd64_test.go", "calc/fee_s390x_test.go",
                      "tests/test_fee.py", "Cargo.toml", "package.json", "magefile.go", "e2e/main.go", "calc/fee.c"):
             with self.subTest(path=path):
                 self.assertIsNone(suite_entry.unittest_paths([*module, path]))
@@ -750,7 +753,8 @@ class Pending(unittest.TestCase):
             rows = []
             for word in events.split():
                 action, _, test = word.partition("@")[0].partition(":")
-                row = {"Action": action, "Package": word.partition("@")[2] or "calc", "Output": f"<{word}>"}
+                key = "ImportPath" if action.startswith("build-") else "Package"
+                row = {"Action": action, key: word.partition("@")[2] or "calc", "Output": f"<{word}>"}
                 row.update({"Test": test} if test else {})
                 rows.append(word if word.startswith("{") else json.dumps(row))
             return subprocess.run(["bash", "-c", suite_entry.GO_TEST], cwd=self.repo, capture_output=True, text=True,
@@ -760,6 +764,7 @@ class Pending(unittest.TestCase):
         good = "start run:TestFee pass:TestFee pass"
         # calc and calc_test can both hold a parallel A.
         for events in (good, f"start@web {good} skip@web", "start run:A pause:A run:A pause:A pass:A pass:A pass",
+                       f"build-output@dep {good}",
                        "start run:A run:A/b/c skip:A/b/c run:A/b pass:A/b pass:A pass",
                        "start run:A run:A/b skip:A/b pass:A run:A pass:A pass",
                        "start output run:A output:A pause:A cont:A pass:A pass",
@@ -776,6 +781,7 @@ class Pending(unittest.TestCase):
                        "start run:A run:A pass:A pass", "start run:A pass:A pause pass",
                        "start run:A pass:A pause:B pass", "start run:A pass:A output:A pass",
                        f"{good} output@web", f"{good} unknown", f"{good} output:A@web",
+                       "build-output", f'{good} {{"Action":"build-output","Output":"warning"}}',
                        "start run:\0 pass:\0 pass", "start@\0 run:A@\0 pass:A@\0 pass@\0",
                        'start run:A pass:A {"Action":"output","Package":"calc"} pass',
                        "run:A pass:A", f"start@web {good}", f"{good} {good}", f"{good} run:B pass:B",
