@@ -677,7 +677,8 @@ def inherited_findings(lp):
     if kept is not None:
         return kept
     found = {}
-    others = transitions.runs_on(pr=lp.state.get("review_pr"), change=transitions.change_of(lp.state),
+    others = transitions.runs_on(pr=lp.state.get("review_pr") or lp.state.get("pr"),
+                                 change=transitions.change_of(lp.state),
                                  exclude=lp.run_dir)
     for state in sorted((each for each in others if each.get("verdict") != "PASS"),
                         key=lambda state: state.get("started_at") or 0):
@@ -698,16 +699,22 @@ def inherited_findings(lp):
     return lp.state["inherited"]
 
 
-def inherited_section(rows, then, tried=()):
-    """What earlier attempts at this change were sent back for (`inherited_findings`), for whoever goes
-    on with it and with what to do about it (`then`); `tried` is ak's replay of each.
+def inherited_section(rows, tried=(), handed=()):
+    """The builder gets the saved proofs. The reviewer gets each replay at its answer site.
     Of 31 that relaunched tasks inherited 9 still failed in what merged (Dec 2026)."""
-    words = {id(row): " - " + replay_word(row, now, failing).removesuffix("; kept as a note")
-             for row, now, failing in tried}
-    lines = [f"- {row['path']}:{row['line']} - {row['what']} - {row['why']}\n"
-             f"  proof: {row['evidence']['run']}{words.get(id(row), '')}" for row in rows]
-    return ("\n\n## What earlier attempts at this change were sent back for\n"
-            + "\n".join([*lines, then])) if rows else ""
+    if not rows:
+        return ""
+    # Only failures as proven get an answer number, shared with the hand-in channel.
+    sites = {id(target["finding"]["evidence"]): site for site, target in hand_in.numbered(handed)}
+    lines = ["\n\n## What earlier attempts at this change were sent back for"]
+    for row, now, failing in tried or ((row, None, False) for row in rows):
+        site = sites.get(id(now), f"{row['path']}:{row['line']}")
+        result = " - " + replay_word(row, now, failing).removesuffix("; kept as a note") if now else ""
+        lines.append(f"- {site} - {row['what']} - {row['why']}\n  proof: {row['evidence']['run']}{result}")
+    lines.append("Each that still fails is left to you below: uphold it unless this task dropped it "
+                 "or it is no defect. Of the others hand in what still holds, where it stands now."
+                 if tried else "Mend each that still holds, unless this task drops it.")
+    return "\n".join(lines)
 
 
 def dispute_rows(lp):

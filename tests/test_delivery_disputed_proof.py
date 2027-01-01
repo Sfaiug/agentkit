@@ -211,16 +211,38 @@ class DisputedProof(unittest.TestCase):
         self.assertEqual(self.review(), "PASS")
         self.assertNotIn("## What earlier attempts", self.prompt())
 
-    def test_a_first_review_taken_up_again_asks_only_for_what_fails_by_then(self):
-        self.attempts()
-        concede, main = [["concede", site, "It is never read."] for site in ("api.py:2", "api.py:3")], hand_in.main
+    def interrupt_review(self, *answers):
+        main = hand_in.main
         with patch.object(hand_in, "main", lambda args: sys.exit() if args == ["done"] else main(args)), \
                 self.assertRaises(SystemExit):
-            self.review(*concede)
+            self.review(*answers)
+        self.commands = ()
+        return partial(roundloop.resume_review, self.lp, verified=(True, "$ true\n[exit 0]"))
+
+    def test_proofs_on_one_line_of_the_same_pr_keep_their_answers_on_resume(self):
+        url = "https://github.com/acme/widget/pull/7"
+        self.lp.state["pr"] = url
+        earlier = config.RUNS / "20270101-0900-review"
+        earlier.mkdir()
+        rows = [dict(kind="finding", path="api.py", line=2, what="wrong settings", why="breaks callers",
+                     evidence=dict(run=command, returncode=7)) for command in (self.flag_fixed, self.mode_fixed)]
+        (earlier / "run.json").write_text(json.dumps(
+            dict(run_id=earlier.name, review_pr=url + "/", verdict="FAIL", review_records=rows)))
+        again = self.interrupt_review(["concede", "api.py:2@1", "Flag dropped"],
+                                      ["uphold", "api.py:2@2", "Mode required"])
+        prompt = self.prompt()
+        for n, command in enumerate((self.flag_fixed, self.mode_fixed), 1):
+            self.assertIn(f"api.py:2@{n} - wrong settings - breaks callers\n  proof: {command}", prompt)
+        self.assertEqual(again(), "FAIL")
+        blocker, = hand_in.Review(self.lp.state["review_records"]).findings
+        self.assertEqual(blocker["evidence"]["run"], self.mode_fixed)
+        self.assertIn(f"$ {self.flag_fixed}\nCommit {self.head}:\n[exit 7]", self.lp.state["disputes"][0])
+
+    def test_a_first_review_taken_up_again_asks_only_for_what_fails_by_then(self):
+        self.attempts()
+        again = self.interrupt_review(*(["concede", site, "It is never read."] for site in ("api.py:2", "api.py:3")))
         for run_json in config.RUNS.glob("20270101-0900-*/run.json"):   # whatever those attempts come to since
             run_json.write_text(run_json.read_text().replace("flag is wrong", "flag is odd"))
-        again = partial(roundloop.resume_review, self.lp, verified=(True, "$ true\n[exit 0]"))
-        self.commands = ()
         self.write('mode = "branch"\nflag = "branch"\nextra = 2\n', "Merge newer main")
         with self.assertRaisesRegex(config.Error, "unanswered disputes:\napi.py:2 .*\napi.py:3 "):     # open on this one
             again()

@@ -2165,17 +2165,16 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         # the reviewer says of each that still fails whether it holds or the task dropped it
         inherited = prompts.inherited_findings(lp)
         tried = prompts.replay_findings(lp, inherited, at)
-        work += prompts.inherited_section(
-            inherited, "Each that still fails is left to you below: uphold it unless this task dropped it "
-            "or it is no defect. Of the others hand in what still holds, where it stands now.", tried)
     # asked as each fails on this very commit: an answer a review gave before its change moved on is none to these
-    left = [{**row, "evidence": now} for row, now, failing in tried if failing]
+    questions = disputes.disputes + [{**row, "evidence": now} for row, now, failing in tried if failing]
     disputed, handed_disputes = [], []
-    for finding in (*(row["finding"] for row in disputes.disputes), *left):
+    for row in questions:
+        finding = row.get("finding", row)
         if finding not in disputed:
             disputed.append(finding)
             handed_disputes.append({"kind": "dispute", "path": finding["path"], "what": finding["what"],
                                     "line": prompts.placed(lp, finding, delta, at)[0], "finding": finding})
+    work += prompts.inherited_section(inherited, tried, handed_disputes)
     if record and earlier and not lp.scratch:
         proven = [row for row in earlier if row not in disputed and "run" in (row.get("evidence") or {})]
         replayed = prompts.replay_findings(lp, proven, at)
@@ -2625,13 +2624,10 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                           **({"overridden_log": overridden_log} if overridden_log else {}),
                           **({"target_red": target_red} if target_red else {})}
     # Until the verdict is saved, a resumed reviewer still needs the fixer's disputes.
-    for row in disputes.disputes:
-        answer = hand_in.answer(row["finding"], submitted.records)
+    for row in questions:
+        answer = hand_in.answer(row.get("finding", row), submitted.records)
         row["outcome"] = "conceded" if answer["kind"] == "concede" else "upheld"
-    for finding, row in (*((row["finding"], row) for row in disputes.disputes),
-                         *((row, dict(row)) for row in left)):
-        answer = hand_in.answer(finding, submitted.records)
-        if answer["kind"] == "concede":
+        if row["outcome"] == "conceded":
             row["conceded"] = answer["why"]
             conceded = lp.state.setdefault("disputes", [])
             text_dispute = "Conceded: " + hand_in.item_text(row)
@@ -2840,8 +2836,8 @@ def rounds(lp):
                 name = worker_name or "executor"
                 lp.log(f"--- round {lp.rnd}/{lp.rounds}: executor {lp.executor}")
                 if lp.rnd == 1:
-                    summary = execute(lp, "executor", lp.context + prompts.inherited_section(
-                        prompts.inherited_findings(lp), "Mend each that still holds, unless this task drops it."), name)
+                    inherited = prompts.inherited_section(prompts.inherited_findings(lp))
+                    summary = execute(lp, "executor", lp.context + inherited, name)
                     # A change past the ceiling is refused now, before its checks and their fixer.
                     first_review_ceiling(lp, record=False)
                 else:
