@@ -91,20 +91,24 @@ class ReadingsByTheHour(unittest.TestCase):
                     locked.chmod(0o600)
 
     def test_the_charts_stand_until_the_next_reading_as_wide_as_a_volume_leaves(self):
-        said, here = json.loads(raw(0, "acme")), machines.HERE
-        made = [(("machine", here), ("acme", "", "", "120000 GB", ""))]
-        ticks, drawn = [M - 180 * n + 20 for n in range(5, 0, -1)], []
+        here, disk = machines.HERE, 120000 * 1024
+        said = dict(load=200, cores=2, memory_mb=100, free_mb=50, disk_mb=disk, disk_free_mb=disk)
         with (tempfile.TemporaryDirectory(prefix="ak-readings-charts-") as tmp,
               patch.object(config, "HOME", Path(tmp)), patch.object(terminal, "layout_width", return_value=120)):
-            for at in ticks:
+            config.STATE.mkdir()
+            for at in (M, M + 200):     # exactly on a clock tick, then across one
                 readings.keep(at, {here: said})
-            known = [machines.Machine(here, [[at, True] for at in ticks], said)]
-            for now in (M - 1, M + 1, M + 19):
-                with patch.object(machines_page.time, "time", return_value=now):
-                    drawn.append([terminal.plain(line, spaced=True) for line, _ in machines_page.charts(
-                        made, [], known, here, 0, False)])
-        self.assertEqual(drawn, drawn[:1] * 3)
-        self.assertEqual([len(line) for line in drawn[0] if line.endswith(" GB")], [120])
+                machine = machines.Machine(here, [[at, True]], {**said, "at": at})
+                made = [(("machine", here), ("acme", *machines_page.cells(machine, [])))]
+                drawn = []
+                for now in (at + 1, at + 179):
+                    with patch.object(machines_page.time, "time", return_value=now):
+                        drawn.append([terminal.plain(line, spaced=True) for line, _ in machines_page.charts(
+                            made, [], [machine], here, 0, False)])
+                self.assertEqual(*drawn)
+                self.assertTrue(drawn[0][5].endswith(" 10000%"))
+                mark = "▁" if terminal.utf8() else "_"
+                self.assertEqual(drawn[0][-2], "  storage".ljust(109) + f"{mark} 120000 GB")
 
     def test_memory_wait_and_shortages(self):
         tenth = 360_000_000

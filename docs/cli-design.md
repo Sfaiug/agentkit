@@ -41,9 +41,8 @@ Words are plain and explain themselves.
   will finish.
 - **Progress:** every bar is a seat's progress line (`terminal.share_line`, `terminal.plan_bar`),
   on main all to one edge: `3 of 8   2 tasks   ━━━━╸────` (owner, 25 Dec 2026).
-- **Over time:** hourly marks run oldest first in eighths (`▁`–`█`, full at 1 or more), `·` with
-  no reading, else `no readings yet`; a chart stacks them, two rows to 100%, a processor's two more
-  over it (`full`) in warning, and a column with no reading stays empty.
+- **Over time:** Oldest first in eighths (`▁`–`█`). Missing hours show `·`, chart gaps stay blank.
+  Empty series show `no readings yet`.
 
 Hover moves and explains nothing: options replace the lit row's model, its models under usage,
 window-wide (owner, 9, 17 Nov, 21, 25 Dec 2026).

@@ -34,7 +34,7 @@ def cells(machine, work):
     def meter(share, over, column):     # its percentage past `over` in the warning colour
         kind = "needs you" if (shown := round(100 * share)) > over else None
         return (terminal.share_line(float(min(1, share)), 10, kind or "working")
-                + terminal.styled(f"{shown}%".rjust(len(COLUMNS[column]) - 10), kind or "muted"))
+                + terminal.styled(f" {shown}%".rjust(len(COLUMNS[column]) - 10), kind or "muted"))
     said, why, stored = machine.said or {}, idle(machine), ""
     bars = why, ""
     if got := readings._usable(json.dumps({**said, "home": ""}).encode()):
@@ -90,7 +90,7 @@ def chart(word, shares, rows, last):
     """The lines of `shares`, two rows to 100% and those past `full` in the warning colour, any
     reading at least `▁`, no reading empty, over `word`, `last` at the right; then a blank one."""
     marks = "▁▂▃▄▅▆▇█" if terminal.utf8() else "_,-:=+*#"
-    lines, high = [], [0 if share is None else max(1, round(16 * share)) for share in shares]
+    lines, high = [], [0 if share is None else max(1, round(16 * min(share, 2))) for share in shares]
     for row in reversed(range(rows)):       # the eighths of each past those of the rows under it
         text = "".join(marks[min(8, n - 8 * row) - 1] if n > 8 * row else " " for n in high)
         text, kind = ((text.rstrip(), "needs you" if row > 1 else "working") if row or any(high)
@@ -98,7 +98,8 @@ def chart(word, shares, rows, last):
         lead = f"  {word:<12}" if not row else f"{'full':>13} " if rows > 2 and row == 1 else ""
         lines.append(terminal.styled(lead, "dim" if row else "muted") + " " * (14 - len(lead))
                      + terminal.styled(text, kind))
-    lines[-1] += terminal.styled(last.rjust(terminal.layout_width() - 14 - len(text)), "muted")
+    if last:
+        lines[-1] += terminal.styled(last.rjust(terminal.layout_width() - 14 - len(text)), "muted")
     return [*(line.rstrip() for line in lines), ""]
 
 
@@ -110,8 +111,11 @@ def charts(made, found, known, shown, at, lit):
     width, (_, span, said_as), rows = terminal.layout_width(), RANGES[at], dict(made)
     machine, row = next(one for one in known if one.name == shown), rows["machine", shown]
     said, why = machine.said or {}, idle(machine)
-    # they stand still until its next reading, three minutes after the last
-    until = math.ceil(max([time.time() - 180, *(at for at, _ in machine.checks[-1:])]) / 180) * 180
+    # hours excludes its end. Include the last check until the next is due, then advance by ticks.
+    now, tick = time.time(), config.WATCH_INTERVAL
+    until = now // tick * tick
+    if machine.checks and now - tick < (checked := machine.checks[-1][0]) <= now:
+        until = math.nextafter(checked, math.inf)
     tabs = [(terminal.selected(terminal.styled(f" {tab} ", "bold"), 1, len(tab) + 2)
              if terminal.colour_depth() else f"[{tab}]") if n == at
             else terminal.styled(f" {tab} ", "muted") for n, (tab, *_) in enumerate(RANGES)]
