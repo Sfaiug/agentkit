@@ -1258,6 +1258,8 @@ def screen(harness):
              else None,
              "queue_rows": (v if isinstance(v := block.get("queue_rows"), int)
                             and not isinstance(v, bool) else None),
+             # the keys that skip a question waiting there: one opens it, one skips each (`put_away`)
+             "queue_skip": tuple(block.get("queue_skip") or ()),
              "folded": _pattern(block.get("folded"), path),
              "scrolled": _pattern(block.get("scrolled"), path),
              # the top rule of a ruled composer scrolled past its height, opening it in place of
@@ -8407,6 +8409,25 @@ def dismiss(session, harness):
             if (wait := deadline - time.monotonic()) > 0:
                 time.sleep(min(SENT_POLL, wait))
         return took
+
+
+def put_away(name, kept):
+    """Have its harness put away the questions it draws queued over that seat's composer, as the
+    seat takes back all it asks: drawn on, they would ask until its turn ends.  Their owner's own
+    keys for it (`[screen] queue_skip`) go there in one go, guarded as `dismiss` guards its key,
+    and only while a read there finds no more of them than the `kept` its record held.  One open on
+    its owner's terminal stays: they may be halfway to an answer."""
+    harness = seat_model(config.load(), name)[0]
+    keys = screen(harness)["queue_skip"] if harness else ()
+    seat = orch.own_seat(name) if keys and kept else None
+    if not seat or seat["exited"] or not (seat := pinned(seat)).get("pane"):
+        return
+    pane = pane_text(seat)
+    _, rule, evidence = screen_state(harness, pane)
+    drawn, shut = rule == notify.QUEUED_RULE and notify._visible_queued(pane, evidence) or 0, evidence.startswith("?")
+    if 0 < drawn <= kept and (shut or not seat["attached"]) and not side_chat(harness, pane) and not pane_unread(seat):
+        orch.tmux_out("send-keys", "-t", seat["pane"], *(keys[:1] if shut else ()), *keys[1:] * drawn,
+                      socket=orch.seat_socket(seat))
 
 
 def settle_account(cfg, session, log, records=None):

@@ -942,6 +942,27 @@ class CodexLiveQuestions(Sandbox):
         notify.answered(SEAT, self.now + 1, replies=[latest])
         self.assertEqual(notify._pending_question_ids(SEAT), [first])
 
+    def test_questions_taken_back_are_put_away_with_their_owners_own_keys(self):
+        """Each row: the pane, how many questions the seat keeps, what else holds there, and the keys it gets."""
+        self.status, sent, shut, aside = "delivered", [], ("S-Left", "C-]", "C-]"), " Aside ×                 +  ›"
+        ask = lambda *titles: [watch.keep(SEAT, f"Which {t}?", question_id=codex.question_id(t, 0)) for t in titles]
+        self.stack.enter_context(patch.object(orch, "tmux_out", lambda *args, **_kw: args[0] == "send-keys" and sent.append(
+            (*args[2:], *notify._pending_question_ids(SEAT))) or (0, "%7\t42")))       # off its record first: no skip of its owner's
+        for pane, kept, how, keys in (
+                (PANES["queued"], 2, {}, shut), (PANES["queued"], 3, {}, shut), (PANES["queued"], 1, {}, ()),
+                (PANES["queued"], 2, {"unread": True}, ()), ([aside, *PANES["queued"]], 2, {}, ()),
+                (PANES["queued"], 2, {"exited": True}, ()), (None, 2, {}, ()), (PANES["worked-on"], 1, {}, ()), (SECOND["last"], 2, {}, ()),
+                (SECOND["last"], 2, {"attached": False}, shut[1:]), (PANES["open-last"], 1, {"attached": False}, shut[1:2])):
+            with self.subTest(pane=pane, kept=kept, **how), patch.object(watch, "pane_unread", lambda _seat: "unread" in how), \
+                    patch.object(watch, "pane_text", lambda _seat: "\n".join(pane)), patch.object(
+                        orch, "own_seat", lambda name: {"name": name, "attached": True, "exited": False, **how}):
+                ask(*range(kept)), sent.clear(), notify.settled()
+                self.assertEqual((sent, notify._pending_question_ids(SEAT)), ([("%7", *keys)] if keys else [], []))
+        ask("size"), self.looked("counting"), self.looked("counting"), notify.settled()
+        self.assertEqual((self.looked("worked-on")[0], len(self.posts)), ("working", 1))       # as Codex draws then
+        ask("color")
+        self.assertEqual(([self.looked("counting")[0] for _ in "ab"][-1], len(self.posts)), ("needs you", 2))
+
     def test_skip_retry(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
