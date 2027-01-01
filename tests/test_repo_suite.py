@@ -572,6 +572,12 @@ class Pending(unittest.TestCase):
         self.commit("---\nhealth: none\nusers: none\n---\n")
         base = self.git("rev-parse", "HEAD")
 
+        # Another workspace can select this repository. Its own line stands in only where there is no suite.
+        work = self.root / "work"
+        work.mkdir()
+        (work / "AGENTS.md").write_text("---\ntests: true\n---\n")
+        env = {"GIT_DIR": str(self.repo / ".git"), "GIT_WORK_TREE": str(work)}
+
         def found(files):
             self.git("reset", "-q", "--hard", base)
             for path, source in files.items():
@@ -586,6 +592,7 @@ class Pending(unittest.TestCase):
             command = gitcall.declared_suite(self.repo, ref=pinned)
             self.assertEqual(subject and subject[2], command)
             self.assertEqual(gitcall.declared_at(self.repo, f"{pinned}^{{tree}}", "tests"), command)
+            self.assertEqual(gitcall.declared_suite(work, ref=pinned, env=env), command or "true")
             return command
 
         for path in ("test_fee.py", "fee_test.py", "tests/fee_test.py"):
@@ -1082,6 +1089,7 @@ process.exitCode = 0;
                 ({"test.sh": "#!/bin/sh\ntest -s order.txt\n"}, "sh test.sh"),
                 ({"AGENTS.md": rules, "pytest.ini": "[pytest]\n"}, suite_entry.CONFIGURED_PYTEST),
                 ({"tests/test_fee.py": "def test_fee(): assert 22 + 11 == 33\n"}, suite_entry.PYTEST),
+                ({"fee_test.py": "def test_fee(): assert 22 + 11 == 33\n", "README.md": "Fees\n"}, suite_entry.PYTEST),
                 ({"go.mod": "module acme.test/demo\n", "calc/fee.go": "package calc\n",
                   "calc/fee_test.go": "package calc\nfunc TestFee(t *testing.T) {}\n"}, suite_entry.GO_TEST),
                 ({"AGENTS.md": "---\ntests: sh check.sh\nhealth: none\n---\n"}, "sh check.sh"),

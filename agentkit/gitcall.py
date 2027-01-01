@@ -3186,6 +3186,8 @@ def _flat_suite(wt, oid, env):
     paths = suite_entry.unittest_paths(blobs)
     if not paths:
         return None
+    if any(path.endswith(".py") and not path.startswith(("tests/test_", "tests/__init__.py")) for path in paths):
+        return _background_suite(wt, oid, env, blobs)
     request = "".join(f"{blobs[path]}\n" for path in paths).encode()
     stream = io.BytesIO(git(wt, "cat-file", "--batch", env=env, data=request, decode=bytes))
     sources = {}
@@ -3196,14 +3198,22 @@ def _flat_suite(wt, oid, env):
         sources[path] = stream.read(int(header[2]))
         if stream.read(1) != b"\n":
             return None
-    suite = suite_entry.flat_suite(sources)
-    if suite == suite_entry.PYTEST and not all(path.startswith("tests/test_") or path == "tests/__init__.py"
-                                               for path in paths):
-        # The background check refuses some trees and rules that launch reads. Only tests/test_*.py
-        # projects already rely on the difference, so for any other name its answer is the answer.
-        from . import verification_history     # verification_history imports this module
-        return verification_history.tree_suite(wt, git(wt, "rev-parse", "--verify", f"{oid}^{{tree}}", env=env))
-    return suite
+    return suite_entry.flat_suite(sources)
+
+
+def _background_suite(wt, oid, env, blobs):
+    """The background check refuses some trees and rules that launch reads. Only tests/test_*.py
+    projects already rely on the difference, so for any other module name its rules decide."""
+    from . import verification_history     # verification_history imports this module
+
+    def read(*args, input=b""):
+        return subprocess.CompletedProcess(args, 0, git(wt, *args, env=env, data=input, decode=bytes), b"")
+
+    # It takes a missing object for no suite, and then the checkout's own line would stand in.
+    kinds = read("cat-file", "--batch-check=%(objecttype)", input="\n".join(blobs.values()).encode()).stdout
+    if set(kinds.split()) != {b"blob"}:
+        raise config.Error(f"cannot read every file at {oid}")
+    return verification_history.tree_suite(read, git(wt, "rev-parse", "--verify", f"{oid}^{{tree}}", env=env))
 
 
 def _suite_at(wt, ref, env, *, checkout=False):
