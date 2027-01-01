@@ -2211,20 +2211,27 @@ def _receipt_evidence(connection, since, until):
 
 
 def _seat_tokens(connection, table, tokens, role="NULL"):
-    """The SQL listing `tokens` of the rows in `table` that name a done's seat, from its `began` to
-    its `at`: NULL where the history lacks what it reads, and for an intent begun before the first
-    done naming a seat where a row of that time names none, as it may be the intent's.  A list,
-    as SQLite's own sum fails the whole query past its integers, and rounds as a real."""
+    """The SQL listing, for `_total`, `tokens` of `role`'s rows in `table` that name a done's seat,
+    from its `began` to its `at`: NULL where the history lacks what it reads, and for an intent
+    begun before the first done naming a seat where such a row names none, as it may be its own."""
     if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'seat'",
                                   (name,)).fetchone() for name in ("dones", table)):
         return "NULL"
     # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`)
     columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
     column = "part.role" if "role" in columns else "NULL"
-    rows = f"FROM {table} AS part WHERE part.at BETWEEN began AND dones.at AND part.seat"
+    rows = f"FROM {table} AS part WHERE part.at BETWEEN began AND dones.at AND {column} IS {role} AND part.seat"
     return ("CASE WHEN began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL) "
             f"OR NOT EXISTS (SELECT 1 {rows} IS NULL) "
-            f"THEN (SELECT GROUP_CONCAT({tokens}) {rows} = dones.seat AND {column} IS {role}) END")
+            f"THEN (SELECT CAST(GROUP_CONCAT({tokens}) AS BLOB) {rows} = dones.seat) END")
+
+
+def _total(counts):
+    """The sum of a `_seat_tokens` list, None where it is none or holds anything but whole numbers.
+    Made here from bytes, so that no count, past SQLite's integers or damaged past decoding,
+    fails the query for every other done."""
+    with contextlib.suppress(ValueError):
+        return counts and sum(map(int, counts.split(b",")))
 
 
 def delivery_receipts(since, until):
@@ -2269,8 +2276,7 @@ def delivery_receipts(since, until):
         return None
 
     receipts = []
-    for conversation, began, at, *seat in rows:
-        orchestrator, checker, checking = (counts and sum(map(int, counts.split(","))) for counts in seat)
+    for conversation, began, at, orchestrator, checker, checking in rows:
         runs = by_done.get((conversation, at), {})
         live = None
         if (conversation or "").strip() and began is not None and all(
@@ -2278,8 +2284,8 @@ def delivery_receipts(since, until):
             passed = [run["live_at"] for run in runs.values() if run["final_state"] == "pass"]
             if passed and None not in passed:
                 live = max(passed)
-        usage = {"orchestrator": {"reported_tokens": orchestrator},
-                 "checker": {"reported_tokens": checker, "turn_tokens": checking}}
+        usage = {"orchestrator": {"reported_tokens": _total(orchestrator)},
+                 "checker": {"reported_tokens": _total(checker), "turn_tokens": _total(checking)}}
         for role in ("executor", "reviewer"):
             values = [value for run in runs.values() if isinstance(value := run[f"{role}_tokens"], int)]
             usage[role] = {"reported_tokens": sum(values) if values else None,

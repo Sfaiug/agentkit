@@ -65,8 +65,8 @@ class SeatUsage(Sandbox):
 
 class DeliveryIntentUsage(SeatUsage):
     def usage(self):
-        return [tuple(receipt["usage"][role]["reported_tokens"] for role in ("orchestrator", "checker"))
-                for receipt in history.delivery_receipts(0, 1000)]
+        return [(used["orchestrator"]["reported_tokens"], *map(used["checker"].get, ("reported_tokens", "turn_tokens")))
+                for used in (receipt["usage"] for receipt in history.delivery_receipts(0, 1000))]
 
     def test_a_done_sums_its_seats_turns_and_checks_across_a_rename_and_a_new_conversation(self):
         self.seat("parser", "other", 6)
@@ -86,26 +86,40 @@ class DeliveryIntentUsage(SeatUsage):
         self.check("fix-api", 180, {"lead": (500, 0, 0, 0)})
         self.ended("built", owner="receipts", started_at=190, merged=True)
         self.done(200)
-        self.assertEqual(self.usage(), [(200, 6), (1000, 1300)])     # its gap was weighed too
-        # the check that came to nothing was paid for, and its turn alone says so
-        turns = lambda: [receipt["usage"]["checker"]["turn_tokens"] for receipt in history.delivery_receipts(0, 200)]
-        self.assertEqual(turns(), [6, 1307])
-        # in a history begun before seats were recorded, a row of the first intent may be its own
-        # and name none; a later done that names none takes nothing from it
-        history.done("other", 300, 250)
-        self.assertEqual(self.usage()[:2], [(200, 6), (1000, 1300)])
-        with closing(sqlite3.connect(history.path())) as db, db:
-            db.execute("INSERT INTO seat_usage (event, at, tokens) VALUES ('old', 12, 50), ('removed', 120, 50)")
-            db.execute("INSERT INTO done_checks (at, input) VALUES (12, 50), (120, 50)")
-        self.assertEqual(self.usage()[:2], [(None, None), (1000, 1300)])
-        self.assertEqual(turns(), [None, 1307])
-        # absurd counts are summed to the last digit, and hide no other done
+        self.said("b", 210)
+        self.used("b", 215, 400)
+        self.ended("again", owner="receipts", started_at=216, merged=True)
+        self.done(220)
+        # the gap was weighed too; the check that came to nothing was paid for, and its turn alone
+        # says so; and no check is not one that used nothing
+        first, *later = known = [(200, 6, 6), (1000, 1300, 1307), (400, None, None)]
+        self.assertEqual(self.usage(), known)
+        history.done("other", 1200, 1100)     # naming no seat, it takes nothing from an earlier one
+        self.assertEqual(self.usage(), known)
+
+        def write(sql, *values):
+            with closing(sqlite3.connect(history.path())) as db, db:
+                db.execute(sql, values)
+
+        # in a history begun before seats were recorded, a row of the first intent's time that names
+        # none may be its own, so what it is part of is unknown, and nothing else
+        for table, row, unknown in (("seat_usage", "(at, tokens) VALUES (12, 50), (120, 50)", (None, 6, 6)),
+                                    ("seat_usage", "(at, tokens, role) VALUES (12, 50, 'reviewer')", (200, 6, None)),
+                                    ("done_checks", "(at, input) VALUES (12, 50), (120, 50)", (200, None, 6))):
+            write(f"INSERT INTO {table} {row}")
+            self.assertEqual(self.usage(), [unknown, *later])
+            write(f"DELETE FROM {table} WHERE seat IS NULL")
+        # a count that is no whole number leaves its own sum unknown, and no other
+        for bad in (12.5, "unknown", b"\xff"):
+            write("UPDATE seat_usage SET tokens = ? WHERE at = 150", bad)
+            write("UPDATE done_checks SET input = ? WHERE at = 180", bad)
+            self.assertEqual(self.usage(), [first, (None, None, 1307), later[1]])
+        # absurd counts are summed to the last digit
         huge = 2 ** 62 + 1
-        with closing(sqlite3.connect(history.path())) as db, db:
-            db.execute("UPDATE seat_usage SET tokens = ?", (huge,))
-            db.execute("UPDATE done_checks SET input = ?, output = ?", (huge, huge))
-        self.assertEqual(self.usage()[:2], [(None, None), (2 * huge, 4 * huge + 100)])
-        self.assertEqual(turns(), [None, 6 * huge])
+        write("UPDATE seat_usage SET tokens = ?", huge)
+        write("UPDATE done_checks SET input = ?, output = ?", huge, huge)
+        self.assertEqual(self.usage(), [(huge, 2 * huge, huge), (2 * huge, 4 * huge + 100, 6 * huge),
+                                        (huge, None, None)])
 
     def test_a_usage_row_that_grows_keeps_the_seat_it_was_first_filed_under(self):
         self.used("a", 15, 200)
@@ -126,7 +140,7 @@ class DeliveryIntentUsage(SeatUsage):
                              [(0, "opus", None, None, None, None, None)])
             self.assertEqual(db.execute("SELECT tokens, seat FROM seat_usage").fetchall(), [(200, None)])
             self.assertEqual(db.execute("SELECT at, seat FROM dones").fetchall(), [(20, None)])
-        self.assertEqual(self.usage(), [(None, None)])
+        self.assertEqual(self.usage(), [(None, None, None)])
 
 
 class FinalCheckInThePrices(SeatUsage):
