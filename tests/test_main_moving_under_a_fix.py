@@ -575,6 +575,25 @@ class V5aa(unittest.TestCase):
             self.assertTrue(run.judged_in_integration(record.read_state(run_dir), run_dir))
             self.assertEqual(transitions.continue_line(record.read_state(run_dir), run_dir),
                              f"continue: ak run resume {run_dir.name}")
+            # Another attempt spends the change's last review. Only what spends none goes on, a merge
+            # of the commit that passed, or a round its own record opens past the change's.
+            again = config.RUNS / "20260916-0001-v5aa-again"
+            again.mkdir()
+            record.save_state(again, {"run_id": again.name, "change": run_dir.name, "state": "fail",
+                                      "verdict": "FAIL", "round_summaries": [{"round": 1, "verdict": "FAIL"}]})
+            passed, judged = state["round_summaries"]
+            unfinished = {"round": 2, "verdict": "FAIL", "done_when": False, "summary": "fixer work"}
+            for name, rows, offered in (
+                    ("judged", [passed, judged], False),
+                    ("unreviewed", [{**passed, "head_sha": base_sha}, unfinished], False),
+                    ("passed", [passed, unfinished], True),
+                    ("extra round", [passed, judged, {**judged, "round": 3, "finding_count": 1}], True)):
+                record.save_state(run_dir, {**state, "rounds": 4, "recovery_pending": True,
+                                            "round_summaries": rows})
+                for look in ([run_dir.name], ["--plain", run_dir.name]):
+                    with self.subTest(name, look=look), redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(status.cmd_status(look), 0)
+                        self.assertEqual(f"ak run resume {run_dir.name}" in out.getvalue(), offered)
 
     def test_v5aa_base_sha_is_the_pinned_commit_not_the_moving_name(self):
         _, owner, wt = make_repos(self.root)

@@ -49,7 +49,7 @@ from .staffing import (best_pair, better_reviewer, collect_usage, handed_from,
 from .transitions import (change_budget, change_on, replacement_refusal,
     change_reviewed, delivery, drop_error_retry, extra_round, failed_at_budget, failed_in_integration,
     history_finish, history_start, integration_note, interrupt,
-    invalidate_saved_pass, judged_in_integration, landing_line, launched_session, leaves_line, needs_recovery, over_lineage, park_error, park_exhausted, PR_PARTS,
+    invalidate_saved_pass, judged_in_integration, landing_line, launched_session, leaves_line, needs_recovery, over_lineage, park_error, park_exhausted, passed_review, PR_PARTS,
     queued, report_config, rescope, rescoped, review_pass, review_providers, round_budget, run_kind, run_session, seat_lines, settled,
     stands_on_dependency)
 from .prompts import (commit_pair, done_when_block, fix_body, fixer_words, linked_outcome,
@@ -2950,18 +2950,11 @@ def resume_run(argv, seen=None):
             identity = {}
         if not identity.get("head_sha") or not identity.get("tree_sha"):
             identity = {}
-        review = state.get("review")
-        if (identity and isinstance(review, dict) and review.get("verdict") == "PASS"
-                and review.get("done_when") is True
-                and review.get("head_sha") == identity["head_sha"]
-                and review.get("tree_sha") == identity["tree_sha"]):
+        match = passed_review(state, identity)
+        if match is not None and match is state.get("review"):
             state["verdict"] = "PASS"
         elif identity:
             summaries = state.get("round_summaries") or []
-            match = next((e for e in reversed(summaries)
-                          if e.get("verdict") == "PASS" and e.get("done_when") is True
-                          and e.get("head_sha") == identity["head_sha"]
-                          and e.get("tree_sha") == identity["tree_sha"]), None)
             if match is not None:
                 try:
                     exec_provider, review_provider = review_providers(
