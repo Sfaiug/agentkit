@@ -1,8 +1,8 @@
 """On `config · your runs` a builder's row counts under the marked reviewers and a reviewer's row
 under the marked builders, whoever orchestrated, while each orchestrator's row and the first line
 count under both the marked builders and reviewers.  The first line includes tasks launched
-by hand.  A task whose first run never reached a review has no reviewer effort and stays in
-its builder's row under the reviewer it was assigned.
+by hand.  A task that never reached a review counts in its builder's row under the reviewer it was
+given, at the effort that one was drawn at.
 
 Black-box: `AK_BIN` in a terminal over a history of two orchestrators with the same builder and
 reviewer and one task that never reached a review, with a dead proxy; fails against /bin/false."""
@@ -22,8 +22,7 @@ from test_key_your_runs_screen import HEAD, body_lines, counted, your_runs_drawn
 
 MODELS = {**BASE_MODELS, "sage": {"harness": "claude", "label": "Acme Sage 6"}}
 # Two orchestrators with the same builder (bolt max) and reviewer (crux medium), plus one task
-# under sage blocked before review whose row kept its assigned reviewer_effort ("high"), with no
-# review row.
+# under sage blocked before review, given crux at high, so in no row and no team of crux medium.
 TEAMS = [
     ("nova", 24, 18, {}),
     ("sage", 20, 10, {"orchestrator": "sage"}),
@@ -59,9 +58,9 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
     def test_builder_and_reviewer_sum_both_orchestrators_and_each_orchestrator_its_own(self):
         with home_with(TEAMS) as home:
             term, _ = self.open_your_runs(home)
-            counted(term, "Your team now: 28 of 45", "●24 ○21 ■45 ■44")
+            counted(term, "Your team now: 28 of 44", "●24 ○20 ■44 ■44")
             # switching the marked orchestrator keeps the first line and every row's counts
-            counted(term, "Marked together: 28 of 45", "○24 ●21 ■45 ■44", "Down", "Space")
+            counted(term, "Marked together: 28 of 44", "○24 ●20 ■44 ■44", "Down", "Space")
 
     def test_unreviewed_assigned_effort_and_seatless_task_stay_accounted_for(self):
         # One reviewed task under nova, one blocked before review under sage with assigned

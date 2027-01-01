@@ -21,6 +21,7 @@ HOUR = 3600
 
 class Harness:
     name = "claude"
+    answers = lambda *_args: ()     # no question card
 
     def __init__(self):
         self.said = []

@@ -27,6 +27,7 @@ MERGE = "c" * 40
 
 class Harness:
     name = "claude"
+    answers = lambda *_args: ()     # no question card
 
     def conversation(self, record, cwd):
         return "c1"

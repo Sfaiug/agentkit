@@ -10,6 +10,8 @@ borrowed root descriptor stays open on every exit.
 """
 
 from contextlib import suppress
+import ctypes
+import functools
 import json
 import os
 from pathlib import Path
@@ -26,8 +28,40 @@ def _never():
     return False
 
 
-def _same_mount(fd, expected):
-    actual = retention.mount_id(fd)
+class _Statx(ctypes.Structure):
+    # Linux UAPI struct statx: the kernel writes all 256 bytes, in native byte order.
+    _fields_ = [("mask", ctypes.c_uint32), ("_to_0x90", ctypes.c_uint8 * 140),
+                ("mnt_id", ctypes.c_uint64), ("_to_0x100", ctypes.c_uint8 * 104)]
+
+
+_AT_EMPTY_PATH = 0x1000
+_STATX_MNT_ID = 0x1000
+_STATX_MNT_ID_UNIQUE = 0x4000
+
+
+@functools.cache
+def _statx():
+    try:
+        call = ctypes.CDLL(None).statx
+    except (AttributeError, OSError, TypeError):
+        return None
+    call.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.POINTER(_Statx))
+    call.restype = ctypes.c_int
+    return call
+
+
+def _reported_mount(fd):
+    """The mount ID Linux reports for open `fd` without opening a proc file, else None."""
+    call, out = _statx(), _Statx()
+    if call is None or call(fd, b"", _AT_EMPTY_PATH, _STATX_MNT_ID, out) != 0:
+        return None
+    # The unique ID shares the field but is another number than fdinfo's mnt_id.
+    return out.mnt_id if out.mask & (_STATX_MNT_ID | _STATX_MNT_ID_UNIQUE) == _STATX_MNT_ID else None
+
+
+def _same_mount(fd, expected, actual=None):
+    if actual is None:
+        actual = retention.mount_id(fd)
     return actual is not None and not isinstance(actual, bool) and actual == expected
 
 
@@ -61,7 +95,7 @@ def tree_bytes(fd, mount, cancelled):
                 or not hasattr(os, "O_PATH") or not hasattr(os, "O_NOFOLLOW")):
             return None
         path_flags, dir_flags = os.O_PATH | os.O_NOFOLLOW, retention.read_flags(directory=True)
-        if not stat.S_ISDIR(os.fstat(fd).st_mode) or not _same_mount(fd, mount):
+        if not stat.S_ISDIR(os.fstat(fd).st_mode) or not _same_mount(fd, mount, _reported_mount(fd)):
             return None
         stack.append((fd, False, os.scandir(fd)))
         while stack:
@@ -82,7 +116,7 @@ def tree_bytes(fd, mount, cancelled):
             child_fd, pushed = None, False
             try:
                 try:
-                    if not _same_mount(entry_fd, mount):
+                    if not _same_mount(entry_fd, mount, _reported_mount(entry_fd)):
                         return None
                     info = os.fstat(entry_fd)
                     if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
@@ -100,7 +134,7 @@ def tree_bytes(fd, mount, cancelled):
                 finally:
                     os.close(entry_fd)
                 if child_fd is not None:
-                    if not _same_mount(child_fd, mount):
+                    if not _same_mount(child_fd, mount, _reported_mount(child_fd)):
                         return None
                     stack.append((child_fd, True, os.scandir(child_fd)))
                     pushed = True

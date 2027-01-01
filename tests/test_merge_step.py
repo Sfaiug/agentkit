@@ -930,6 +930,44 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         self.assertEqual([entry["round"] for entry in state["round_summaries"]], [1, 2])
         self.assertNotEqual(state["state"], "fail")
 
+    def test_a_merge_goes_on_while_another_session_writes_the_store_s_settings(self):
+        _, owner, wt = make_repos(self.root)
+        lp, *_ = make_loop(self.root, wt)
+        look, left = gitcall._read_git, [2, 1, 0]
+
+        def written_meanwhile(*args):
+            if left:
+                with (wt / ".git/config").open("a") as config_file:
+                    config_file.write(f'[branch "other-{left.pop()}"]\n\tremote = origin\n')
+            return look(*args)
+
+        with patch.object(gitcall, "_read_git", side_effect=written_meanwhile):
+            self.assertTrue(run.integrate(lp, "origin/main"))
+        self.assertFalse(left)
+
+    def test_a_merge_ends_where_a_branch_switch_wrote_the_settings(self):
+        # Git writes a tracking branch's settings before HEAD: both within a look, or one each side
+        _, _, wt = make_repos(self.root)
+        lp, *_ = make_loop(self.root, wt)
+        identity = gitcall._integration_identity
+        for moves in ({2: ("switch", "-c", "other", "--track", "ak/test")},
+                      {2: ("branch", "--track", "other", "ak/test"), 3: ("switch", "other")}):
+            calls = []
+
+            def switched_meanwhile(*args):
+                found = identity(*args)
+                calls.append(args)
+                if move := moves.get(len(calls)):
+                    subprocess.check_call(["git", "-C", wt, *move])
+                return found
+
+            with self.subTest(moves=moves):
+                with patch.object(gitcall, "_integration_identity", switched_meanwhile), \
+                        self.assertRaisesRegex(config.Error, "changed during integration"):
+                    run.integrate(lp, "origin/main")
+                run.git(wt, "switch", "ak/test")
+                run.git(wt, "branch", "-D", "other")
+
     def test_a_dry_provider_on_a_conflict_fixer_hands_over(self):
         # the conflict fixer's provider is dry: the turn goes to the next eligible
         # worker exactly as an executor turn does, with the handover note and all

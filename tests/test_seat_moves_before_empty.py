@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_seat_account as base
 from agentkit import config, orch, usage, watch
 from agentkit.guard import commands
+from fixtures.akbin import REAL_TMUX, Home
 from test_a_move_held_at_its_last_look_leaves_the_seats_record_as_found import EMPTY
 
 NAME, CONVERSATION = base.NAME, base.CONVERSATION
@@ -76,8 +77,10 @@ class MovesBeforeEmpty(unittest.TestCase):
                       if ["select-pane", "-d", "-t", "%7"] in commands(args))
         respawn = next(n for n, args in enumerate(self.calls) if "respawn-pane" in args)
         self.assertLess(freeze, respawn)
-        self.assertEqual(self.calls[freeze][-2:], ("-C", f"set-option -pu -t %7 "
-                                                         f"{orch.FROZEN_OPTION} ; select-pane -e -t %7"))
+        tag = self.calls[freeze][self.calls[freeze].index(orch.FROZEN_OPTION) + 1]
+        self.assertEqual(self.calls[freeze][-2:], ("-C",
+            f"if-shell -F -t %7 '##{{==:##{{{orch.FROZEN_OPTION}}},{tag}}}' "
+            f"{{ set-option -pu -t %7 {orch.FROZEN_OPTION} ; select-pane -e -t %7 }}"))
         self.assertFalse(self.keys_off)             # the new harness takes keys at once
         self.tick()
         self.assertEqual((self.typed, len(self.commands)), ([], 1))
@@ -199,6 +202,27 @@ class MovesBeforeEmpty(unittest.TestCase):
         self.tick()
         self.assertEqual((self.account(), self.commands), ("default", []))
         self.assertFalse(self.keys_off)
+
+    @unittest.skipUnless(REAL_TMUX, "no tmux installed")
+    def test_only_the_current_moves_timer_can_give_the_keys_back(self):
+        def freeze():
+            with self.assertRaises(orch.Kept):
+                orch._start_harness(NAME, self.root, ["true"], dict(self.seat, pane="%0"),
+                                    still=lambda _: False)
+            args = next(args for args in reversed(self.calls) if "run-shell" in args)
+            return args[:args.index("run-shell")], args[-1]
+
+        first, old = freeze()
+        second, current = freeze()
+        with Home() as home:
+            home.tmux("-f", "/dev/null", "new-session", "-ds", NAME, "sleep 600")
+            # Run the timer synchronously, with the second freeze taking effect between
+            # run-shell expanding the first timer's command and tmux executing it.
+            state = ("display-message", "-p", "-t", "%0", "#{pane_input_off}:#{@ak_frozen}")
+            done = home.tmux(*first, "run-shell", "-C", " ".join((*second, old)), ";", *state)
+            self.assertEqual(done.out.strip(), "1:" + second[second.index(orch.FROZEN_OPTION) + 1])
+            done = home.tmux("run-shell", "-C", current, ";", *state)
+            self.assertEqual(done.out.strip(), "0:")
 
     def test_the_launched_pane_is_the_one_looked_at_and_replaced(self):
         # the owner has another window selected; the harness's own pane holds a draft

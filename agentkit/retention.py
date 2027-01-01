@@ -1317,6 +1317,11 @@ def _finish_named_archive(path, expected, dest):
         return _finish_archive(path, expected, parent, fd, dest, packed, published, leases=leases)
 
 
+def _write_leased(fd):
+    # A break already reports the lease it is being reduced to, before the kernel removes it.
+    return fcntl.fcntl(fd, fcntl.F_GETLEASE) == fcntl.F_WRLCK
+
+
 class _PartWriter(io.FileIO):
     # A fork inherits the lease and can even overwrite bytes without moving the
     # offset. Record just the bytes accepted by the kernel, including short writes.
@@ -1326,7 +1331,8 @@ class _PartWriter(io.FileIO):
         self.size = 0
 
     def write(self, data):
-        count = super().write(data)
+        # None means "would block" to BufferedWriter, which raises BlockingIOError.
+        count = super().write(data) if _write_leased(self.fileno()) else None
         if count:
             self.digest.update(memoryview(data)[:count])
             self.size += count
@@ -1362,7 +1368,7 @@ def _open_part(part, mode):
 
 def _checked_part(part, fd, expected):
     # Hard links do not break a lease. Check the name and link count last.
-    if fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
+    if not _write_leased(fd):
         return None
     identity = fingerprint(part)
     info = os.fstat(fd)
@@ -1385,13 +1391,8 @@ def _write_named(source, name, part, previous):
         info = _checked_part(part, fd, previous)
         if info is None or (previous is None and info.st_size):
             return False
-        leased = True
         if info.st_size:
-            # Legacy partials can be rewritten before publication. Leave them to
-            # the existing archive validation, without claiming their bytes on failure.
             os.ftruncate(fd, 0)
-            fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
-            leased = False
 
         before_sync = None
         raw = _PartWriter(fd)
@@ -1402,16 +1403,16 @@ def _write_named(source, name, part, previous):
                 with _closing(packed.close):
                     shutil.copyfileobj(source, packed)
                 output.flush()
-            if leased:
-                before_sync = os.fstat(fd)
+            before_sync = os.fstat(fd)
             os.fsync(fd)
+        except BlockingIOError:
+            return False                # another opener broke the lease: the partial is theirs
         except OSError:
             # Close both buffers before truncation so neither can put the bytes back.
-            if leased:
-                with suppress(OSError, MemoryError):
-                    raw.reclaim(part, writer, before_sync or os.fstat(fd))
+            with suppress(OSError, MemoryError):
+                raw.reclaim(part, writer, before_sync or os.fstat(fd))
             raise
-        return True
+        return _write_leased(fd)
 
 
 def compress(path, expected):

@@ -264,13 +264,20 @@ def _continues(state, wait):
             and (record.process_active(state) or transitions.tick_resumes(state)))
 
 
+_ORDINARY = 3
+
+
 def _class(state):
-    """0 for the fix of what holds the whole line, 1 for a change launched under a name marked
-    first, bar one the line has failed twice (`deliver.rejoin_line`), 2 for any other.  The
-    owner, 21 Dec 2026: "always the first session gets  all hardware requirements it needs"."""
-    if state.get("repair") or update.first_place(state):
+    """A shortened pass must reach a held install's fix or a confirmed target failure
+    before flaky repairs.  Then come first seats unless the line failed them twice
+    (`deliver.rejoin_line`), then ordinary work."""
+    repair = state.get("repair")
+    flaky = isinstance(repair, dict) and repair.get("flaky")
+    if (repair and not flaky) or update.first_place(state):
         return 0
-    return 1 if _first(state) else 2
+    if flaky:
+        return 1
+    return 2 if _first(state) else _ORDINARY
 
 
 def _first(state):
@@ -283,13 +290,9 @@ def first_waits(turn):
 
 
 def line(turn):
-    """Green deliveries in tested stack order, then the rest in join order, the fixes of what
-    holds them all first: a held install's (`update.first_place`) and the target's repair
-    (`handback.start_followups`), on whose stack every one behind is checked excused none of
-    the target's red (`holding`).  Joined 18th of 20, a repair was in neither of two passes
-    that found the target red in more tests and moved nobody, checking 9 then 5 from the front
-    (16 Nov 2026).  Behind those, the changes of a name marked first (`_class`).  Their records
-    every reader's, so only read."""
+    """Green deliveries in tested stack order, then join order within each priority (`_class`).
+    Everyone behind the target's repair is checked on its stack with none of the target's
+    failures excused (`holding`).  The records are shared by all readers, so only read."""
     members = [(directory, state) for directory, state in record.unended_or_snapshot()
                if member(state) and state["waiting_on"]["line"] == turn.name]
     deliveries = {directory.name: state["waiting_on"]["land"] for directory, state in members
@@ -397,10 +400,10 @@ def deliver_next(turn, log=lambda _: None, launched=None, members=None):
     from . import host, watch
     try:
         members = line(turn) if members is None else members
-        anew = landing_anew()
-        green = [(directory, state) for directory, state in members
-                 if green_delivery(state["waiting_on"])
-                 and anew.isdisjoint(state["waiting_on"].get("after", ()))]
+        ready = [(d, s) for d, s in members if green_delivery(s["waiting_on"])]
+        # A long check wakes every WAKE seconds. Only a predecessor can justify a second scan.
+        anew = landing_anew() if any(s["waiting_on"].get("after") for _, s in ready) else set()
+        green = [(d, s) for d, s in ready if anew.isdisjoint(s["waiting_on"].get("after", ()))]
         if not green:
             return False
         head, state = green[0]
@@ -1257,7 +1260,7 @@ def check_line(turn, log=lambda _: None):
                 tip_first = (not red and not tip_green and "yielded" not in held.start
                              and (owed := _unproven(turn, behind.owed(turn), repo, tip, log))
                              and time.time() - owed[0]["at"] >= BATCH
-                             and not any(s.get("first") or _class(s) < 2 for _, s in members
+                             and not any(s.get("first") or _class(s) < _ORDINARY for _, s in members
                                          if unchecked(s["waiting_on"])))
             else:
                 candidates = [(directory, state)]

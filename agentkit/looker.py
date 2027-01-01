@@ -91,10 +91,13 @@ def take(seat, owner, event, said, fact, say, go, records=None):
         say(turn_end.judge(seat, *fact).encode())
         return
     if event == "publish":
-        from . import handback, menu
-        # never on `records`, read before its turn: every run again, through what the looker parsed
-        handback.publish_seat(seat, None if records is None else
-                              lambda: menu.run_records(cache=False, strict=True))
+        from . import config, handback, menu
+
+        def read():
+            # `records` predates the locks. A peer may since have replaced one of this seat's runs.
+            return menu.run_records(cache=False, strict=True, seat=config.normalize_session(seat))
+
+        handback.publish_seat(seat, None if records is None else read)
         return
     answered = ""
     if fact:

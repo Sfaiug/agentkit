@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import (config, gate, handback, history, host, land, record, run,
+from agentkit import (config, delivery_latency, gate, handback, history, host, land, record, run,
                       suite_times, task, watch)
 from fixtures.clock import Clock
 import test_lander_red_main as red_main
@@ -119,7 +119,8 @@ class SplitSuiteRun(unittest.TestCase):
             task_file.write_text(task_file.read_text().replace("true  # once", "false  # once"))
         cut = {"AGENTS.md": f"---\ntests: {red_main.SUITE} # AK_SHARD\n---\n"}
         for case, seconds, files, spoil, verdict in (
-                ("quick", 120, {}, None, "land"), ("red", 240, {}, red, "fix"),
+                ("quick", min(delivery_latency.TARGETS), {}, None, "land"),
+                ("red", 240, {}, red, "fix"),
                 ("the change cuts it", 240, cut, None, "land")):
             with self.subTest(case):
                 line = self.line(seconds)
@@ -155,8 +156,9 @@ class SplitSuiteRun(unittest.TestCase):
         land.check_line(line.turn)
         self.assertEqual(record.read_state(line.prepared[0][0])["followup"]["run"], second.name)
 
-    def test_the_two_minute_floor_and_what_the_run_is_told(self):
-        for seconds, count in ((119, 0), (120, 0), (120.01, 1)):
+    def test_the_median_delivery_target_is_the_floor_and_what_the_run_is_told(self):
+        budget = min(delivery_latency.TARGETS)
+        for seconds, count in ((budget - 0.125, 0), (budget, 0), (budget + 0.125, 1)):
             self.start(seconds=seconds)
             self.assertEqual(len(self.spawned), count)
         child = record.read_state(self.spawned[0])
@@ -170,7 +172,10 @@ class SplitSuiteRun(unittest.TestCase):
         meta, body, _ = task.parse_task(self.spawned[0] / "task.md")
         self.assertEqual((meta["repo"], meta["base"], meta["target"]),
                          (str(self.repo), "origin/main", "main"))
-        for phrase in ("AK_SHARD=k/N", "1-based", "everything when unset", "--shard=k/N",
+        for phrase in (f"for {budget + 0.125:g} seconds, longer than the {budget:g} the median",
+                       "`tests:` line in AGENTS.md's front matter, added where missing",
+                       "Keep every existing test",
+                       "AK_SHARD=k/N", "1-based", "everything when unset", "--shard=k/N",
                        "conftest", "by position", "no temp dir, port, database or other file",
                        "every test exactly once", "`AK_RAN`", "`AK_FAILED`", "`AK_ONLY`",
                        "`AK_NOT_THERE`", "cannot be loaded in both", "only where its variable is set",
