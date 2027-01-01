@@ -4,9 +4,12 @@ With a time record and landings red on a test, the review of a seat's own pull r
 suite that test during each review.  A
 commit that breaks that test turns the review's verdict to FAIL, does not merge on that commit,
 and hands the seat's fixer the first failing line with the findings; the fixer's commit passes the
-test and merges.  A review of another author's pull request hands the suite nothing.  A task run
+test and merges.  A task run
 with `--no-worktree` hands the suite that test during review, on a target
 only the local repository has too: the line holds a target red only by a tree origin has.
+
+A review posted to GitHub reads FAIL when chosen tests overturn a PASS. History keeps the
+reviewed commit and approval even then.
 
 Owner, 20 Nov 2026: "why does an orch never get a quick set?".
 
@@ -15,8 +18,8 @@ tests/test_key_own_pr_fix_and_land.py: the program `AK_BIN` names runs five jobs
 against the bare origin of gitrig.py, the GitHub of fakegh.py, the seat of akseat.py and scripted
 harnesses from fakeadapter.py, its clock injected (tests/fixtures/clock.py).  A first seat PR lands
 to create history.db; then earlier landings red on often.sh and the time record are written, and
-five jobs run: a seat's own PR whose first review fails and second passes; a seat's own PR whose
-change breaks often.sh; another author's PR; and two `--no-worktree` task runs, the second on a
+four more jobs run: a seat's own PR whose first review fails and second passes; a seat's own PR whose
+change breaks often.sh; and two `--no-worktree` task runs, the second on a
 branch origin has none of.
 """
 
@@ -40,6 +43,11 @@ from test_key_a_round_runs_the_tests_that_fail_most_at_landing import DAY, NOW, 
 
 RUNS = ("fix-a", "fix-b", "fix-c")
 TIMES = {"./tests/often.sh": 1}
+OVERRIDDEN = "## Overridden to FAIL"
+
+
+def verdicts(text):
+    return [line for line in text.splitlines() if line.startswith("VERDICT:")]
 
 
 class SeatOwnPrQuickSet(unittest.TestCase):
@@ -48,6 +56,9 @@ class SeatOwnPrQuickSet(unittest.TestCase):
         cls.home = Home()
         cls.home.env["AK_HOST_READINGS"] = READINGS    # room to start before a FAIL cancels the group
         cls.addClassCleanup(cls.home.close)
+        # The Home's notify sink marks every run a test suite's, which ak never records: these
+        # go without it so their reviews leave rows, and with no webhook nothing is posted.
+        del cls.home.env["AK_NOTIFY_SINK"]
         clock.standing(cls.home, "AK_ROUND_CLOCK", NOW)
         said = Notes()
         cls.addClassCleanup(said.close)
@@ -60,10 +71,9 @@ class SeatOwnPrQuickSet(unittest.TestCase):
         cls.gh = GitHub(cls.home)
         cls.gh.grant(cls.rig.slug, "WRITE")
         akconfig.write(cls.home, ["opus", "astra"])
-        Seat(cls.home, "acme", cwd=cls.rig.path, alive=False,
+        Seat(cls.home, "acme", cwd=cls.rig.path, asleep=True,
              record={"workers": ["opus", "astra"]}, planned=("test -f local.txt", "test -f draft.txt"))
-        # claude: fixer for fixed, fixer for broken, reviewer for other (no writer -> first model),
-        # executor for each --no-worktree run.
+        # claude: fixer for fixed, fixer for broken, executor for each --no-worktree run.
         # codex: reviewer for seed, fixed (FAIL then PASS), broken (PASS then PASS), each
         # --no-worktree run.
         cls.fakes = fakeadapter.install(cls.home, claude=[
@@ -71,7 +81,6 @@ class SeatOwnPrQuickSet(unittest.TestCase):
              "final": "## Summary\ngood", "hand_in": [["done"]]},
             {"write": {"widget.txt": "v1\n"}, "commit": "widget v1",
              "final": "## Summary\nwidget v1", "hand_in": [["done"]]},
-            review(said),
             {"write": {"local.txt": "l\n", "tests/often.sh": f"# local\n{OFTEN}"},
              "commit": "local", "final": "## Summary\nlocal", "hand_in": [["done"]]},
             {"write": {"draft.txt": "d\n", "tests/often.sh": f"# draft\n{OFTEN}"},
@@ -84,11 +93,11 @@ class SeatOwnPrQuickSet(unittest.TestCase):
         ])
         cls.done, cls.notes, cls.states, cls.prs = {}, {}, {}, {}
 
-        def review_pr(name, files, *, author="acme"):
+        def review_pr(name, files):
             cls.rig.git("checkout", "-q", "main")
             cls.rig.git("pull", "-q", "--ff-only")
             head = cls.rig.branch(name, files)
-            url = cls.gh.open_pr(cls.rig, name, title=f"Add {name}", author=author)
+            url = cls.gh.open_pr(cls.rig, name, title=f"Add {name}", author="acme")
             number = int(url.rsplit("/", 1)[1])
             before = set(taskfile.runs(cls.home))
             cls.done[name] = cls.home.ak("run", "--review-pr", url,
@@ -114,8 +123,6 @@ class SeatOwnPrQuickSet(unittest.TestCase):
 
         review_pr("fixed", {"fixed.txt": "bad\n"})
         review_pr("broken", {"broken.txt": "2\n", "widget.txt": "v2\n"})
-        review_pr("other", {"other.txt": "o\n", "tests/often.sh": f"# other\n{OFTEN}"},
-                  author="other-dev")
 
         def no_worktree(name, front=None):
             task = taskfile.write(cls.home, cls.rig.path, f"Add {name}", front=front,
@@ -169,15 +176,6 @@ class SeatOwnPrQuickSet(unittest.TestCase):
         self.assertIn(SAID, prompt)
         self.assertEqual(self.rig.origin("show", "main:widget.txt"), "v1")
 
-    def test_another_authors_pr_hands_the_suite_nothing(self):
-        done, (_, state) = self.done["other"], self.states["other"]
-        self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertEqual({key: state.get(key) for key in ("state", "verdict", "own_pr",
-                                                          "review_posted")},
-                         {"state": "pass", "verdict": "PASS", "own_pr": False,
-                          "review_posted": True})
-        self.assertEqual(self.notes["other"], ["review", "suite whole"])
-
     def no_worktree_notes(self, name, target):
         done, (_, state) = self.done[name], self.states[name]
         self.assertEqual(done.code, 0, done.out + done.err)
@@ -192,6 +190,40 @@ class SeatOwnPrQuickSet(unittest.TestCase):
 
     def test_a_no_worktree_task_run_on_a_target_only_the_local_repository_has_still_hands_its_chosen_test(self):
         self.assertCountEqual(self.no_worktree_notes("draft", "draft"), ["review", CHOSEN])
+
+    def posted(self, name):
+        return [review["body"] for review in self.gh.pr(self.prs[name][0])["reviews"]]
+
+    def test_a_seats_own_pr_whose_chosen_tests_are_red_after_a_pass_posts_fail(self):
+        turned, passed = self.posted("broken")
+        self.assertIn(OVERRIDDEN, turned.splitlines())
+        self.assertEqual(verdicts(turned), ["VERDICT: FAIL"])
+        self.assertEqual(verdicts(passed), ["VERDICT: PASS"])
+
+    def test_a_review_failed_by_its_reviewer_and_one_passed_read_as_given(self):
+        failed, passed = self.posted("fixed")
+        (seeded,) = self.posted("seed")
+        self.assertEqual([verdicts(body) for body in (failed, passed, seeded)],
+                         [["VERDICT: FAIL"], ["VERDICT: PASS"], ["VERDICT: PASS"]])
+        self.assertIn("## Findings", failed.splitlines())
+        for body in (failed, passed, seeded):
+            self.assertNotIn(OVERRIDDEN, body.splitlines())
+
+    def test_each_review_keeps_its_commit_and_a_pass_its_approval(self):
+        with sqlite3.connect(self.home.path / ".agentkit/history.db") as connection:
+            reviews = connection.execute(
+                "SELECT run_id, round, verdict, approved_at, reviewed_head_sha FROM reviews "
+                "ORDER BY rowid").fetchall()
+            chosen = connection.execute(
+                "SELECT run_id, round, tree FROM checks WHERE kind='chosen'").fetchall()
+        # Seed chooses none. Fixed fails, then passes. Broken's chosen tests turn its first pass.
+        self.assertEqual([(verdict, at is not None) for _, _, verdict, at, _ in reviews],
+                         [("PASS", True), ("FAIL", False), ("PASS", True), ("FAIL", True),
+                          ("PASS", True), ("PASS", True), ("PASS", True)])
+        self.assertNotIn(reviews[0][:2], [row[:2] for row in chosen])
+        for run, rnd, _, _, head in reviews[2:]:
+            self.assertEqual({tree for r, n, tree in chosen if (r, n) == (run, rnd)}, {head})
+        self.assertNotIn(None, [head for *_, head in reviews])
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ from fixtures.measured import measured_menu
 
 DAY = 86400
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-UNLIT, LIT = "  ↑↓←→ move   esc back", "  ↑↓←→ move   ⏎ {}   esc back"
+UNLIT, LIT = "  ↑↓←→ move   + add   esc back", "  ↑↓←→ move   ⏎ {}   + add   esc back"
 PAGE = "agentkit · config · subscriptions"
 
 

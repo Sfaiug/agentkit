@@ -6,7 +6,8 @@ review of a seat's own pull request is refused when more than half the lines it 
 a letter or digit were added by one whose review failed after three rounds and never merged,
 unless it is a real split, at most half that one's size.  The seat hears `split it ... or
 redesign it` where it typed the command and no reviewer is spent; a split, or a redesign whose
-lines are at least half its own, is reviewed.  Black-box: the program `AK_BIN` names runs from
+lines are at least half its own, is reviewed.  Asking again for the failed one itself, fixed by hand,
+is refused too.  Black-box: the program `AK_BIN` names runs from
 outside through tests/fixtures/akbin.py, from the seat of akseat.py, against the bare origin of
 gitrig.py and the GitHub of fakegh.py, with scripted harnesses from fakeadapter.py; the failed
 review is one ak ran itself.
@@ -49,12 +50,19 @@ class ReplacementRounds(unittest.TestCase):
         # no extra round for the one finding the failed one's third review leaves
         akconfig.write(cls.home, ["opus", "astra"], settings={"extra_rounds": 0})
         cls.fakes = fakeadapter.install(cls.home, claude="pass", codex=FIND)
-        Seat(cls.home, "acme", cwd=cls.rig.path, alive=False,
+        Seat(cls.home, "acme", cwd=cls.rig.path, asleep=True,
              record={"workers": ["opus", "astra"]}, planned=True)
         failed = cls.open_pr("fix-api", "api.py", FAILED)
         done, _, state = cls.review(failed)
         assert (done.code, state["state"], len(state["round_summaries"])) == (1, "fail", 3), (
             done.out + done.err)
+        # the seat works on it by hand and asks again
+        cls.spent, cls.posted = cls.fakes["claude"].n + cls.fakes["codex"].n, cls.gh.pr(1)["reviews"]
+        cls.rig.git("checkout", "-q", "fix-api")
+        cls.rig.commit({}, "by hand")
+        cls.rig.git("checkout", "-q", "main")
+        cls.asked, _, _ = cls.review(failed)
+        cls.after = cls.fakes["claude"].n + cls.fakes["codex"].n, cls.gh.pr(1)["reviews"]
         cls.gh.edit(1, state="CLOSED")
         cls.again = cls.open_pr("fix-api-again", "api.py", FAILED[:30] + OWN[:5])   # #2
         cls.over = cls.open_pr("fetch-part", "part.py", FAILED[:21])                # #3
@@ -100,11 +108,16 @@ class ReplacementRounds(unittest.TestCase):
     def assertReviewed(self, url):
         self.fakes["codex"].behave("pass")
         before = self.fakes["codex"].n
-        done, _, state = self.review(url)
+        done, _, state = self.review(url, "--no-merge")
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual([call["role"] for call in self.fakes["codex"].runs()[before:]],
                          ["reviewer"])
         self.assertEqual(state["verdict"], "PASS")
+
+    def test_a_second_review_run_of_the_failed_one_is_refused_before_any_turn(self):
+        self.assertEqual(self.asked.code, 2, self.asked.out + self.asked.err)
+        self.assertIn("3 review rounds spent on PR #1 across 1 run: ", self.asked.err)
+        self.assertEqual(self.after, (self.spent, self.posted))
 
     def test_re_adding_most_of_a_failed_one_s_lines_is_refused_before_any_review(self):
         # the seat's own line detaches with --bg; the refusal comes before it would

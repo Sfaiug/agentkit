@@ -474,7 +474,14 @@ def token_family(paths, roots, metadata):
     def header(path):
         if not path.is_file():
             raise ValueError("not a file")
-        with path.open("rb") as source:
+        # A scan can visit thousands of files for the first line alone. Read up to
+        # 16 KiB per fill (two reads for a typical 28 KiB header), more as needed.
+        with path.open("rb", buffering=16 * 1024) as source:
+            try:
+                os.posix_fadvise(source.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+            except (AttributeError, NotImplementedError, OSError):
+                pass
+
             def read():
                 line = source.readline()
                 if not line.endswith(b"\n"):

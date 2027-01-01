@@ -1,15 +1,19 @@
-"""`config · machines`: what each machine has left by the tick's last reading (machines.known),
-opened asking no machine and no history."""
+"""`config · machines`: what each machine has left by the tick's last reading (machines.known), and
+the lit one's readings over time (machines.hours): opened asking no machine and not history.db."""
 
 from itertools import takewhile
 import json
+import math
+import time
 
-from . import config, machines, motion, readings, standby, table, terminal
+from . import config, machines, motion, readings, standby, table, terminal, watch
 
-TITLE, ADD, ADDING = "config · machines", ("row", "add"), "  + add a machine"
+TITLE, ADD, ADDING, RANGE = "config · machines", ("row", "add"), "  + add a machine", ("range",)
+RANGES = (("24 hours", 86400, "%a %H:%M"), ("7 days", 7 * 86400, "%a %H:%M"),
+          ("30 days", 30 * 86400, "%-d %b"))        # each with how it says a moment of it
 # as wide where no machine has a bar, so what one says there has the same room
-COLUMNS = ("", "processor".ljust(16), "memory".ljust(15), "storage free", "", "")
-NARROWER = (5, 3, 2, 1)     # as the screen narrows, never a name or its marks
+COLUMNS = ("", "processor".ljust(16), "memory".ljust(15), "storage free", "")
+NARROWER = (3, 2, 1)     # as the screen narrows, never a name or its marks
 
 
 def idle(machine):
@@ -23,15 +27,14 @@ def idle(machine):
             else "lid closed" if not here and machines.lid_closed(said) else "")
 
 
-def cells(machine, work, stands):
+def cells(machine, work):
     """`machine`'s cells past its name: why it takes no work, else the load per core and the memory
     in use of its last answer; the storage free then, its host's where that is less, warning under
-    a tenth, dim unanswered; `work`; what it `stands` in as.  An answer its history cannot take
-    (readings) gives none."""
+    a tenth, dim unanswered; `work`.  An answer its history cannot take (readings) gives none."""
     def meter(share, over, column):     # its percentage past `over` in the warning colour
         kind = "needs you" if (shown := round(100 * share)) > over else None
         return (terminal.share_line(float(min(1, share)), 10, kind or "working")
-                + terminal.styled(f"{shown}%".rjust(len(COLUMNS[column]) - 10), kind or "muted"))
+                + terminal.styled(f" {shown}%".rjust(len(COLUMNS[column]) - 10), kind or "muted"))
     said, why, stored = machine.said or {}, idle(machine), ""
     bars = why, ""
     if got := readings._usable(json.dumps({**said, "home": ""}).encode()):
@@ -45,8 +48,7 @@ def cells(machine, work, stands):
     full, empty = ("■", "□") if terminal.utf8() else ("#", "-")
     return (*bars, stored, "  ".join(
         terminal.styled(*((full, "accent") if word in work else (empty, "dim"))) + f" {shown}"
-        for word, shown in (("turns", "builds"), ("tests", "tests"))),
-            terminal.styled(stands, "muted"))
+        for word, shown in (("turns", "builds"), ("tests", "tests"))))
 
 
 def stand_ins(known):
@@ -62,7 +64,8 @@ def stand_ins(known):
 
 
 def rows(cfg):
-    """(identity, cells) a machine, then a stand-in no listed machine is; what stand_ins gives."""
+    """(identity, cells) a machine, then a stand-in no listed machine is; what stand_ins gives;
+    and the machines themselves."""
     from . import menu
     known = machines.known(cfg)
     record = {machine.name: {"said": machine.said} for machine in known if machine.said}
@@ -70,20 +73,83 @@ def rows(cfg):
     apart_hosts = [host for same, host, _, _ in found if not same]
     apart = [(("stand-in", host), (
         machines.label(host, apart_hosts, cfg=cfg, record=record, host=host),
-        menu.stand_in_value(age, takes), "", "", "", ""))
+        menu.stand_in_value(age, takes), "", "", ""))
              for same, host, age, takes in found if not same]
-    joined = {same: menu.stand_in_value(age, takes, own=False)
-              for same, _, age, takes in found if same}
     names = [machine.name for machine in known]
     taken = {row[0] for _, row in apart}
     made = [(("machine", machine.name), (
         machines.label(machine.name, names, taken, cfg=cfg, record=record),
-        *cells(machine, machines.work(machine.name, cfg), joined.get(machine.name, ""))))
-            for machine in known]
+        *cells(machine, machines.work(machine.name, cfg)))) for machine in known]
     # a file that will not load closes the page, saying why on `c`; read last, so one
     # breaking under the reads above does too
     config.load()
-    return [*made, *apart], found, why
+    return [*made, *apart], found, why, known
+
+
+def chart(word, shares, rows, last):
+    """The lines of `shares`, two rows to 100% and those past `full` in the warning colour, any
+    reading at least `▁`, no reading empty, over `word`, `last` at the right; then a blank one."""
+    marks = "▁▂▃▄▅▆▇█" if terminal.utf8() else "_,-:=+*#"
+    lines, high = [], [0 if share is None else max(1, round(16 * min(share, 2))) for share in shares]
+    for row in reversed(range(rows)):       # the eighths of each past those of the rows under it
+        text = "".join(marks[min(8, n - 8 * row) - 1] if n > 8 * row else " " for n in high)
+        text, kind = ((text.rstrip(), "needs you" if row > 1 else "working") if row or any(high)
+                      else ("no readings yet", "dim"))
+        lead = f"  {word:<12}" if not row else f"{'full':>13} " if rows > 2 and row == 1 else ""
+        lines.append(terminal.styled(lead, "dim" if row else "muted") + " " * (14 - len(lead))
+                     + terminal.styled(text, kind))
+    if last:
+        lines[-1] += terminal.styled(last.rjust(terminal.layout_width() - 14 - len(text)), "muted")
+    return [*(line.rstrip() for line in lines), ""]
+
+
+def charts(made, found, known, shown, at, lit):
+    """The lines under the table, (line, cells) each: what machine `shown` has and where its
+    sessions go; RANGES, `at` chosen, the line `lit`, below 80 cells under them; why it takes no
+    work; its charts over that range, a column the mean of its time, each with what the table says
+    of it; when they begin."""
+    width, (_, span, said_as), rows = terminal.layout_width(), RANGES[at], dict(made)
+    machine, row = next(one for one in known if one.name == shown), rows["machine", shown]
+    said, why = machine.said or {}, idle(machine)
+    # Checks are stamped at the start but recorded after the replies. Include the last check
+    # (hours excludes its end) and let the clock advance only once watch calls the tick hung.
+    now, tick = time.time(), config.WATCH_INTERVAL
+    until = now // tick * tick
+    if machine.checks and now - watch.TICK_HUNG < (checked := machine.checks[-1][0]) <= now:
+        until = math.nextafter(checked, math.inf)
+    tabs = [(terminal.selected(terminal.styled(f" {tab} ", "bold"), 1, len(tab) + 2)
+             if terminal.colour_depth() else f"[{tab}]") if n == at
+            else terminal.styled(f" {tab} ", "muted") for n, (tab, *_) in enumerate(RANGES)]
+    begins = width - sum(map(terminal.cells, tabs)) - 2
+    beside = (width if width < 80 else begins - 1) - 4  # the cells of its name and what follows
+    name = terminal.pad(row[0], min(beside, max(12, terminal.cells(row[0]))))
+    facts = [f"{said[key] if key == 'cores' else machines._gb(said[key])} {word}" for key, word
+             in (("cores", "cores"), ("memory_mb", "memory"), ("disk_mb", "storage"))
+             if type(said.get(key)) is int and 0 < said[key] < 1e15]
+    where = ["home"] if shown == machines.HERE else next(([
+        *[f"takes over when {rows['machine', machines.HERE][0]} stops"] * (takes in standby.OVER),
+        f"copied {age[:-4]} ago" if age.endswith(" old") else f"copy {age}" if takes else age]
+        for same, _, age, takes in found if same == shown), [])
+    while terminal.cells(has := "  ".join(filter(None, [*facts, ", ".join(where)]))) > max(
+            0, beside - terminal.cells(name)):
+        (facts or where).pop()      # what it has gives way first
+    head = [f"  {terminal.styled(name, 'bold')}  {terminal.styled(has, 'dim')}",
+            *[""] * (width < 80)]
+    head[-1] += " " * (begins - terminal.cells(head[-1])) + " ".join(tabs)
+    last = [*(terminal.plain(cell).split(" ")[-1] for cell in ([""] * 2 if why else row[1:3])),
+            terminal.plain(row[3])]
+    room = max(1, width - 15 - max(7, *map(terminal.cells, last)))
+    slots = machines.hours(shown, until, room, span / room)
+    begin = time.strftime(said_as, time.localtime(until - span))
+    head[-1] = terminal.highlight(head[-1], band=False) if lit else head[-1]
+    return [*((line.rstrip(), []) for line in head[:-1]), (head[-1], [
+        (begins + sum(terminal.cells(tab) + 1 for tab in tabs[:n]) + 1,
+         begins + sum(terminal.cells(tab) + 1 for tab in tabs[:n + 1]) - 1, n) for n in range(3)]),
+            *((line, []) for line in [f"  {terminal.styled(why, 'dim')}".rstrip(), *chart(
+                "processor", [slot.processors for slot in slots], 4, last[0]), *chart(
+                "memory", [slot.memory for slot in slots], 2, last[1]), *chart(
+                "storage", [slot.storage for slot in slots], 2, last[2])[:-1],
+                " " * 14 + terminal.styled(begin + "now".rjust(room - len(begin)), "dim")])]
 
 
 @terminal.clicks_its_own
@@ -93,16 +159,17 @@ def show(read, opens, add):
     field's `draw` (config_page).  A row gone or come alone fades (menu.alone)."""
     from . import menu
     here, spot, top, said, was, placed, clock = None, 0, 0, "", None, {}, motion.Clock(page=True)
+    shown, at = machines.HERE, 1        # the machine whose history stands, and its range
 
     def lay(made, lit):     # the table of `made`, row `lit` lit, then `+ add a machine`
         lines, places = table.laid(COLUMNS, NARROWER, made, terminal.layout_width(), lit, runs=True)
         places[len(lines) + 1] = ADD, []
         return [*lines, "", terminal.highlight(ADDING) if lit == ADD else ADDING], places
     while True:
-        made, found, why = rows(read())
-        ids, seen = [key for key, _ in made] + [ADD], [(key, *row) for key, row in made]
+        made, found, why, known = rows(read())
+        ids, seen = [key for key, _ in made] + [ADD, RANGE], [(key, *row) for key, row in made]
         here = here if here in ids else ids[min(spot, len(ids) - 1)]
-        if was is not None and [row[0] for row in was] != ids[:-1]:
+        if was is not None and [row[0] for row in was] != ids[:-2]:
             if gone := menu.alone(seen, was):
                 menu.fade_placed(clock, placed, gone[0])
             clock.forget()      # any other change lands at once
@@ -116,10 +183,20 @@ def show(read, opens, add):
         # a row Enter does nothing on takes no pointer or click (config_page)
         places = {line: (row, [(1, terminal.layout_width(), 0) if row in acts else (1, 0, None)])
                   for line, (row, _) in places.items()}
-        act, here, _, top = menu.matrix_key(
+        shown = next(key[1] for key in (here, ("machine", shown), ids[0]) if key in ids
+                     and key[0] == "machine")
+        lines += ["", terminal.rule_line()]
+        for line, spots in charts(made, found, known, shown, at,
+                                  here == RANGE and not terminal.away()):
+            places[len(lines)] = RANGE, spots or [(1, 0, None)]     # paged with it, never lit
+            lines.append(line)
+        ranged = [len(cells) for row, cells in places.values() if row == RANGE]
+        act, here, clicked, top = menu.matrix_key(
             TITLE, lines, places, ids, here, top, "\n".join(filter(None, (said, why))),
-            terminal.keys("esc back", enter="open" if here in acts else None),
+            terminal.keys("esc back", enter="open" if here in acts else None,
+                          move=("move", "range") if here == RANGE else True),
             timeout=menu.STIR, marks=0, clock=clock, placed=placed,
+            keyed=(ranged.index(len(RANGES)), len(ranged) - 1),     # first in view, then to the last
             room_keys=terminal.keys("esc back", enter="open"), moves=[
                 (line, ("came", row), None, motion.fading(lines[line]))
                 for line, (row, _) in places.items()])
@@ -127,12 +204,15 @@ def show(read, opens, add):
         spot, was, said = ids.index(here) if here in ids else spot, seen, "" if act else said
         if act == "back":
             return
+        if here == RANGE and act in ("left", "right", "click"):
+            at = clicked if act == "click" else min(max(at + (act == "right") - (act == "left"),
+                                                        0), len(RANGES) - 1)
         if act in ("enter", "click") and here in acts:
             keys = terminal.keys("esc back", enter="save", move=False)
 
             def draw(under):    # the page as it is now behind a field, its rows as seen
                 nonlocal was
-                now, _, why = rows(read())
+                now, _, why, _ = rows(read())
                 was, note = [(key, *row) for key, row in now], menu.note_lines(why)
                 shown = [*lay(now, None)[0], *under]
                 first, room = menu.matrix_page(shown, {len(shown) - len(under): ("lines", [])},

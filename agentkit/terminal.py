@@ -2201,7 +2201,7 @@ def standing(rows):
 def written(lines, frame="", rising=False, screen=None):
     """`lines`, a screen from its first row, over the one up: the rows that differ from what the
     terminal holds; all of them, what is below cleared, when `screen` is not the one up, nor in
-    the theme in force, or what is up not known, `lines` could scroll, and every TICK: a row that
+    the theme in force, or what is up not known, either could scroll, and every TICK: a row that
     reads the same in another theme is painted anew.  The cursor ends under them, where a
     prompt goes.  `frame` goes in the same update (`over`); lines `rising` are its to write, never
     first as they are, on a cleared screen."""
@@ -2211,7 +2211,7 @@ def written(lines, frame="", rising=False, screen=None):
     # lands a row off (new seats' `c` at 100 by 7).  The owner, 8 Dec 2026, left it so ("Drop
     # both"): three designs cutting it failed review, since `lit`, `under`, `relight`, `doing`,
     # the clock's frames and a resize between two of them each count a screen's rows themselves.
-    if (rising or not _UP or screen != _UP_OF or len(lines) >= height()
+    if (rising or not _UP or screen != _UP_OF or max(len(lines), len(_UP)) >= height()
             or motion.moment() >= _WHOLE + TICK):
         _WHOLE, text = motion.moment(), "\033[H" + "".join(
             cleared(line) + "\n" for line in (() if rising else starts.values())) + "\033[J"
