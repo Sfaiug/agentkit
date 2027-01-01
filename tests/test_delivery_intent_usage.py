@@ -42,8 +42,8 @@ class SeatUsage(Sandbox):
                 "usage": {"input_tokens": tokens}}}), file=out)
         seat_tokens.read(0, at)
 
-    def check(self, name, at, models, *, gap=False):
-        """`ak orch check` ending `at`, its turn reporting `models`' counts."""
+    def check(self, name, at, models, *, gap=False, code=None):
+        """`ak orch check` ending `at`, its turn reporting `models`' counts; with `code` 2 no turn ends in its done."""
         def turn(_cfg, _model, _ask, _workspace, out, **_kw):
             out.mkdir()
             (out / "events.jsonl").write_text(json.dumps({"type": "result", "modelUsage": {
@@ -53,14 +53,14 @@ class SeatUsage(Sandbox):
             found = [{"kind": "finding", "path": "owner/1.md", "line": 1, "what": "No receipts",
                       "why": "Asked for", "evidence": {"quote": "continue"}}] if gap else []
             hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"},
-                                               *found, {"kind": "done"}])
+                                               *found, *[{"kind": "done"}] * (code is None)])
 
         with patch.object(done_check.time, "time", return_value=at), \
                 patch.object(worker, "turn", turn), \
                 patch.object(done_check.asks, "listed", return_value=[]), \
                 patch.object(done_check.asks, "again", return_value=(None, [], [])), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(done_check.check(*config.followed_session(name))[0], int(gap))
+            self.assertEqual(done_check.check(*config.followed_session(name))[0], code or int(gap))
 
 
 class DeliveryIntentUsage(SeatUsage):
@@ -81,10 +81,12 @@ class DeliveryIntentUsage(SeatUsage):
         self.said("b", 140)
         self.used("b", 150, 700)
         self.check("receipts", 160, {"lead": (10, 20, 30, 40), "helper": (0, 0, 0, 300)}, gap=True)
+        self.check("receipts", 170, {"lead": (0, 0, 0, 7)}, code=2)
         self.check("fix-api", 180, {"lead": (500, 0, 0, 0)})
         self.ended("built", owner="receipts", started_at=190, merged=True)
         self.done(200)
-        self.assertEqual(self.usage(), [(None, None), (1000, 1300)])     # its gap was weighed too
+        # its gap was weighed too, and the check that came to nothing was paid for
+        self.assertEqual(self.usage(), [(None, None), (1000, 1307)])
 
     def test_a_usage_row_that_grows_keeps_the_seat_it_was_first_filed_under(self):
         self.used("a", 15, 200)
@@ -100,9 +102,7 @@ class DeliveryIntentUsage(SeatUsage):
         self.check("fix-api", 16, {"lead": (2 ** 63, 0, 0, 0)})
         self.done(20)
         with closing(sqlite3.connect(history.path())) as db:
-            self.assertEqual(db.execute("SELECT gaps, checker, input, cache_write, cache_read, output, "
-                                        "seat FROM done_checks").fetchall(),
-                             [(0, "opus", None, None, None, None, None)])
+            self.assertEqual(db.execute("SELECT gaps, checker, seat FROM done_checks").fetchall(), [(0, "opus", None)])
             self.assertEqual(db.execute("SELECT tokens, seat FROM seat_usage").fetchall(), [(200, None)])
             self.assertEqual(db.execute("SELECT at, seat FROM dones").fetchall(), [(20, None)])
         self.assertEqual(self.usage(), [(None, None)])

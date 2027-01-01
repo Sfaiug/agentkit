@@ -85,7 +85,7 @@ class AsksAreListedWhole(unittest.TestCase):
             self.assertEqual(kept[:2], [l1, l2_none])
             self.assertRegex(kept[2], r"^# 2 messages, 1 picture [0-9a-f]{64}$")
             with sqlite3.connect(home.path / ".agentkit/history.db") as db:
-                self.assertEqual(db.execute("SELECT input, output FROM done_checks").fetchall(), [(40, 60)])
+                self.assertEqual(db.execute("SELECT SUM(input), SUM(output) FROM seat_usage").fetchall(), [(40, 60)])
 
             self.assertEqual(home.ak("orch", "check", "acme").code, 0)
             self.assertEqual([r["role"] for r in fake.runs()], ["asks", "reviewer", "reviewer"])

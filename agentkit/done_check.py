@@ -39,7 +39,6 @@ import math
 import os
 import re
 import shutil
-import struct
 import sys
 import tempfile
 import threading
@@ -547,20 +546,6 @@ def first_of(team, turn):
     raise config.Error("; ".join(whys))
 
 
-def spent(outs):
-    """The input, cache write, cache read and output tokens the turns in `outs` reported, their
-    models summed: each None where one reported none, as a part is no whole, or where that is not
-    four counts SQLite can hold, whatever its harness's reader raises, as no check fails for its
-    usage.  Each of `outs` is `(harness, folder)`."""
-    try:
-        rows = [c for name, out in outs for c in harness.load(name).turn_usage(out)[2].values()]
-        counts = tuple(map(sum, zip(*rows)))
-        struct.pack("4q", *counts)
-        return counts
-    except Exception:
-        return (None,) * 4
-
-
 def owner_files(workspace, owner):
     """Each message `owner` holds as a file, its words alone, and by its name each copy ak has of a
     file of theirs, with the number of the first message naming it.  Every copy under every message
@@ -594,8 +579,8 @@ def owner_files(workspace, owner):
 
 def gaps(cfg, name, launch, *, asks_only=False):
     """What its owner asked that this check found not in the work, one a line of the list: (their words,
-    what is missing, whether an earlier check left it open), the checker with what its turns `spent`, and
-    the fingerprint of what it read.  Where no turn on a line ended in its `done`, the gaps the others
+    what is missing, whether an earlier check left it open), the checker, and the fingerprint of what
+    it read.  Where no turn on a line ended in its `done`, the gaps the others
     found are left; with none found nothing was checked.
     Only a check that found no gap counts towards a done (`keep`).  With `asks_only` it ends once
     the list holds all the owner said."""
@@ -677,7 +662,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
             # below the run's this check is in, if any, whose end ends its turns too
             marker = (f"{os.environ.get(worker.RUN_MARKER) or worker.run_marker('worker')}/"
                       f"{Path(tmp).name}")
-            pictures_text, outs = "\n".join(shown) or "  none kept", []
+            pictures_text, used = "\n".join(shown) or "  none kept", set()
             names = map("turn-{}".format, itertools.count(1))
 
             def run_turn(model, out, prompt, asked, places=(), hidden=(), **checks):
@@ -704,7 +689,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
                         raise
                 finally:
                     if out.exists():
-                        outs.append((model, out))
+                        used.add(model)
                         seat_tokens.checked(cfg, launch, model, out)
                 return hand_in.read(out / hand_in.FILE)
 
@@ -807,13 +792,12 @@ def gaps(cfg, name, launch, *, asks_only=False):
                      {"lines": quotes, "mine": mine}, trees),
                     (partial(WEIGH.format, **shown, code=fresh), places)))
             ended = at_once(turns, lambda: worker.kill_marked(marker))
-            ran = {model: config.model(cfg, model) for model in dict(sorted(outs))}
+            ran = {model: config.model(cfg, model) for model in sorted(used)}
             models = [config.model_id(entry) for entry in ran.values()]
             identity = (", ".join(ran) or None,
                         ", ".join(entry["harness"] for entry in ran.values()) or None,
                         ", ".join(model or config.DEFAULT_MODEL for model in models)
-                        if any(models) or models[1:] else None,
-                        *spent([(ran[model]["harness"], out) for model, out in outs]))
+                        if any(models) or models[1:] else None)
         completed = [turn.result() for turn in ended if not turn.exception()]
         failed = [exc for turn in ended if (exc := turn.exception())]
         found, seen = [], set()

@@ -49,9 +49,11 @@ class EveryAskIsAnswered(unittest.TestCase):
                          {"sh": TOLD + sh, **step}, asks=True, weighs=weighs)
         return self.home.ak("orch", "check", "acme")
 
-    def tokens(self):
+    def checks(self):
+        """The gaps of each check that came to a result, and the input and output all turns reported."""
         with sqlite3.connect(self.home.path / ".agentkit/history.db") as db:
-            return db.execute("SELECT gaps, input, output FROM done_checks").fetchall()
+            return ([gaps for gaps, in db.execute("SELECT gaps FROM done_checks")],
+                    db.execute("SELECT SUM(input), SUM(output) FROM seat_usage WHERE role = 'reviewer'").fetchone())
 
     def test_done_waits_for_each_line_and_a_line_keeps_each_gap(self):
         retry, receipt, linked = "Add a retry button.", "Show Open | Closed on receipts.", "Log sends."
@@ -380,7 +382,7 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertEqual(len(list(self.dir.glob("met-*"))), 2)
         self.assertEqual(len(set((self.dir / "trees").read_text().split())), 2)
         self.assertEqual([turn["hand_ins"][0]["code"] for turn in self.fake.runs()], [0, 0, 0])
-        self.assertEqual(self.tokens(), [(0, 90, 120)])
+        self.assertEqual(self.checks(), ([0], (90, 120)))
 
         # With each line open again the first turn fails, the second finds a gap on a later commit.
         later = rig.commit({"app.txt": "changed\n"})
@@ -392,7 +394,7 @@ class EveryAskIsAnswered(unittest.TestCase):
             for n in $(seq "$2" 40); do echo "$n | changed" >> "$holds"; done
             {HAND_IN} finding asks.md:41 'no thing 41' 'asked for'""")
         self.assertEqual(done.code, 1, done.out + done.err)
-        self.assertEqual((self.tokens()[-1][0], "no thing 1" in done.out), (1, False))     # nobody saw it again
+        self.assertEqual((self.checks()[0][-1], "no thing 1" in done.out), (1, False))     # nobody saw it again
         rig.commit({"app.txt": "fixed\n"})
         done, told = self.again('for n in $(seq 20) 41; do echo "$n | ran it" >> "$holds"; done')
         self.assertEqual(done.code, 0, done.out + done.err)
@@ -414,11 +416,11 @@ class EveryAskIsAnswered(unittest.TestCase):
         done = self.shared(f"{given} {HAND_IN} finding asks.md:41 'no thing 41' 'asked for'; {HAND_IN} done")
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertIn("- no thing 41\n  the owner: \"Ask 41.\"\n", done.out)
-        self.assertEqual(self.tokens(), [(1, None, None)])
+        self.assertEqual(self.checks(), ([1], (60, 80)))     # the list's turn and the other's
 
         done = self.shared(f"{given} {HAND_IN} done")
         self.assertEqual(done.code, 2, done.out + done.err)
-        self.assertEqual(len(self.tokens()), 1)
+        self.assertEqual(self.checks(), ([1], (120, 160)))
         # completed turns' answers stay kept on exit 2, so the next check asks only for the failed slice
         done, told = self.again('for n in $(seq "$2" "$3"); do echo "$n | ran it" >> "$holds"; done')
         self.assertEqual(done.code, 0, done.out + done.err)
@@ -447,10 +449,9 @@ class EveryAskIsAnswered(unittest.TestCase):
             asks=True)
         done = self.home.ak("orch", "check", "acme")
         self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(self.checks(), ([0], (60, 80)))
         with sqlite3.connect(self.home.path / ".agentkit/history.db") as db:
-            self.assertEqual(db.execute(
-                "SELECT checker, input, output FROM done_checks ORDER BY rowid DESC LIMIT 1"
-            ).fetchone(), ("astra", 60, 80))
+            self.assertEqual(db.execute("SELECT checker FROM done_checks ORDER BY rowid DESC LIMIT 1").fetchone(), ("astra",))
 
 
 if __name__ == "__main__":

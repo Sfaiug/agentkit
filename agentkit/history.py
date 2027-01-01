@@ -296,16 +296,13 @@ CREATE TABLE IF NOT EXISTS done_checks (
 """
 # As for a run's roles, keep the harness and model id of both checker and orchestrator.
 # The fingerprint compares only the owner's words and plan, whatever the turn saw beside them.
-# The counts are the checking turn's, its models summed, NULL where it reported none ak can read.
-# `seat` comes after them, so a table that has it has them.
+# What its turns used is theirs, a row each of `seat_usage` (`seat_tokens.checked`).
 # `asks_once` is 1 where what several models found missing from the same ask on counts as one in
 # `gaps`, NULL on a row from before it, which may count it once for each.
 DONE_CHECK_MIGRATIONS = (("checker", "TEXT"), ("checker_harness", "TEXT"), ("checker_model", "TEXT"),
                          ("seconds", "REAL"), ("fingerprint", "TEXT"),
                          ("orchestrator_harness", "TEXT"), ("orchestrator_model", "TEXT"),
-                         ("input", "INTEGER"), ("cache_write", "INTEGER"),
-                         ("cache_read", "INTEGER"), ("output", "INTEGER"), ("seat", "REAL"),
-                         ("asks_once", "INTEGER"))
+                         ("seat", "REAL"), ("asks_once", "INTEGER"))
 # Each meter of every fresh reading a probe or a worker turn took (`usage._keep`), as read and
 # at the moment it was measured: state/usage.json keeps only the latest reading, and setting a
 # plan's meter against the tokens spent on it takes the readings over time.  `account` is
@@ -2099,14 +2096,13 @@ def done_check(session, at, gaps, *, checker, seconds, fingerprint, seat, asks_o
     model = record.get("orchestrator") if isinstance(record.get("orchestrator"), str) else None
     effort = config.launched_effort(record, model, "orchestrator")
     release = config.current_model(model)
-    name, harness, model_id, *counts = checker or (None,) * 7
+    name, harness, model_id = checker or (None,) * 3
     _write(lambda connection: connection.execute(
         "INSERT INTO done_checks (session, model, effort, orchestrator_harness, orchestrator_model, "
-        "at, gaps, checker, checker_harness, checker_model, seconds, fingerprint, "
-        "input, cache_write, cache_read, output, seat, asks_once) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (session, model, effort, *release, at, gaps, name, harness, model_id, seconds, fingerprint,
-         *counts, seat, asks_once)))
+        "at, gaps, checker, checker_harness, checker_model, seconds, fingerprint, seat, asks_once) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (session, model, effort, *release, at, gaps, name, harness, model_id, seconds, fingerprint, seat,
+         asks_once)))
 
 
 def dones(since, until):
@@ -2176,18 +2172,16 @@ def _receipt_evidence(connection, since, until):
     return turns, reviews
 
 
-def _seat_tokens(connection, table, tokens):
-    """The SQL summing `tokens` of the rows in `table` that name a done's seat, from its `began`
-    to its `at`: NULL for an intent begun before the first done naming a seat, as part of its
-    rows may name none, and where the history lacks what it reads."""
-    if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'seat'",
-                                  (name,)).fetchone() for name in ("dones", table)):
+def _seat_tokens(connection, role):
+    """The SQL summing what the turns of a done's seat used from its `began` to its `at`: its own, whose
+    `role` is NULL, or each of its final checks', a check that came to nothing included, which are its
+    reviewing (`seat_tokens.checked`).  NULL for an intent begun before the first done naming a seat, as
+    part of its rows may name none, and where the history lacks what it reads."""
+    if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", pair).fetchone()
+               for pair in (("dones", "seat"), ("seat_usage", "role"))):
         return "NULL"
-    # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`)
-    columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-    own = " AND part.role IS NULL" if "role" in columns else ""
-    return (f"(SELECT SUM({tokens}) FROM {table} AS part "
-            f"WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at{own} "
+    return (f"(SELECT SUM(tokens) FROM seat_usage AS part WHERE part.seat = dones.seat "
+            f"AND part.role IS {role} AND part.at BETWEEN began AND dones.at "
             "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))")
 
 
@@ -2206,9 +2200,7 @@ def delivery_receipts(since, until):
     try:
         with contextlib.closing(_connect(readonly=True)) as connection:
             connection.execute("BEGIN")
-            orchestrator = _seat_tokens(connection, "seat_usage", "tokens")
-            checker = _seat_tokens(connection, "done_checks",
-                                   "input + cache_write + cache_read + output")
+            orchestrator, checker = (_seat_tokens(connection, role) for role in ("NULL", "'reviewer'"))
             rows = connection.execute(
                 f"SELECT conversation, began, at, {orchestrator}, {checker} FROM dones "
                 "WHERE at BETWEEN ? AND ? ORDER BY at",
