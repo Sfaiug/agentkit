@@ -1334,6 +1334,13 @@ class Harness:
         hook = self._hook("last_request")
         return hook(record, cwd, conversation) if hook else None
 
+    def turn_at(self, record, cwd, conversation):
+        """When that conversation's record last says a turn of it began, went on or ended, in
+        seconds since the epoch (moment), or None where it says none or its harness's plugin does
+        not say.  OSError where a record exists and cannot be read."""
+        hook = self._hook("turn_at")
+        return hook(record, cwd, conversation) if hook else None
+
     def refused_at(self, record, cwd, conversation):
         """(began, ended) of a conversation ending on a refusal step after its last owner step,
         in seconds since the epoch (moment), or None where its harness's plugin does not say or

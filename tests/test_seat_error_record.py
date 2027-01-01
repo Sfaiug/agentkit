@@ -366,21 +366,31 @@ class SeatErrorRecord(unittest.TestCase):
                 self.auth.assert_not_called()
 
     def test_a_later_turn_on_record_ends_what_ak_gave_up_on(self):
-        """Whoever began it and however it goes.  A question in its alert's place stays, and a login's alert does."""
+        """Whoever began it, however it goes and whatever the seat shows.  A question in its alert's place stays,
+        and a login's alert does."""
         self.stack.enter_context(patch.object(watch, "sync_title"))
+        self.stack.enter_context(patch.object(usage, "collect", return_value={}))
+        asked = datetime.fromisoformat(AT).timestamp() + 1
         for harness, error, begun in (("claude", CASES[3], prompt("Your run ended.")), ("codex", CASES[7], started("turn-2"))):
-            for later, source, told, left in (
-                    ([], "stall", True, (True, True)), ([begun], "stall", True, (False, False)),
-                    ([begun], "stall", False, (False, False)),      # a bare rate limit's: the tick keeps no stall of it
-                    ([begun], "", True, (True, False)), ([begun], "auth", False, (True, False))):
-                with self.subTest(harness=harness, later=bool(later), source=source, told=told):
-                    name = self.record(harness, failed(harness, *error[1:4]) + later, "❯")
-                    watch.notify.record(name, "needs", "Which port?", watcher=bool(source), source=f"{source}:{name}:1")
+            went = failed(harness, *error[1:4])
+            for later, source, told, seat, left in (
+                    ([], "stall", True, "", (True, True, [])), ([begun], "stall", True, "", (False, False, [])),
+                    (went, "stall", True, "", (False, False, ["continue"])),    # an error of its own, typed past
+                    *(([begun], "stall", True, seat, (False, False, [])) for seat in ("blank", "paused", "exited", "legacy")),
+                    ([begun], "stall", False, "", (False, False, [])),      # a bare rate limit's: the tick keeps no stall of it
+                    ([begun], "", True, "", (True, False, [])), ([begun], "auth", False, "", (True, False, []))):
+                with self.subTest(harness=harness, later=len(later), source=source, told=told, seat=seat):
+                    later = [dict(entry, timestamp="2026-10-01T06:00:02.000Z") for entry in later]
+                    name = self.record(harness, went + later, "" if seat == "blank" else "❯")
+                    self.seat = {"name": name, **({seat: True} if seat in ("exited", "legacy") else {})}
+                    config.set_seat_paused(name, seat == "paused")
+                    watch.notify.record(name, "needs", "Which port?", watcher=bool(source), source=f"{source}:{name}:1",
+                                        time=asked if source else self.now)     # one asked before the prompt is answered by it
                     state = watch.load_state()
-                    state["stalls"].update({name: {"since": 1, "told": 2}} if told else {})
+                    state["stalls"].update({name: {"since": 1, "told": asked}} if told else {})
                     watch.save_state(state)
-                    self.health(name)
-                    self.assertEqual((bool(watch.notify.last(name)), name in watch.load_state()["stalls"]), left)
+                    stall = self.health(name)
+                    self.assertEqual((bool(watch.notify.last(name)), "told" in stall, self.typed), left)
 
     def test_an_answer_quoting_a_quota_is_no_stall_and_parks_nothing(self):
         for harness, pane in ANSWERS:

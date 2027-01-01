@@ -96,6 +96,13 @@ class ContinuedRollout(Sandbox):
         os.utime(self.saved, (40, 40))
         self.assertEqual(codex.error(*self.seat), "")
 
+    def test_a_continuation_holding_only_its_header_dates_no_turn(self):
+        self.assertEqual(codex.turn_at(*self.seat), harness.moment(completed("turn")["timestamp"]))
+        path = self.rollout(17, "_one", 20)
+        path.write_text(path.read_text().splitlines()[0] + "\n")
+        os.utime(path, (20, 20))
+        self.assertIsNone(codex.turn_at(*self.seat))
+
     def test_newer_files_must_belong_to_the_thread(self):
         self.rollout(17, "_one", 20, "Request declined")
         self.rollout(18, "_other", 30, "Other thread", id="other")

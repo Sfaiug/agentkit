@@ -516,6 +516,22 @@ def _answered(entry, content, cards):
     return said
 
 
+def _message(entry):
+    """Whether a transcript line is this conversation's own: a prompt, an answer or an interruption."""
+    if entry.get("type") == "assistant":
+        return not any(entry.get(key) for key in UNSAID)
+    # Claude marks both bookkeeping and prompts it starts itself as isMeta.
+    return not entry.get("isSidechain") and bool(begins(entry) or _interrupt(entry))
+
+
+def turn_at(record, cwd, conversation):
+    """When that conversation's last message was written."""
+    from . import last_entry, moment
+    path = transcript(record, cwd, conversation)
+    entry = path and last_entry(path, _message)
+    return moment(entry.get("timestamp")) if entry else None
+
+
 def error(record, cwd, conversation, kind=True):
     """The API error Claude Code recorded as that conversation's last message, "" where none
     ends it, or None where it has no transcript.
@@ -530,13 +546,7 @@ def error(record, cwd, conversation, kind=True):
     if not path:
         return None
 
-    def message_here(entry):
-        if entry.get("type") == "assistant":
-            return not any(entry.get(key) for key in UNSAID)
-        # Claude marks both bookkeeping and prompts it starts itself as isMeta.
-        return not entry.get("isSidechain") and (begins(entry) or _interrupt(entry))
-
-    entry = last_entry(path, message_here)
+    entry = last_entry(path, _message)
     if not entry or entry.get("type") != "assistant" or entry.get("isApiErrorMessage") is not True:
         return ""
     message = entry.get("message")

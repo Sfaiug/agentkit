@@ -71,6 +71,7 @@ def read_all(record, cwd, sid):
         "error_words": grokbuild.error_words(record, cwd, sid),
         "running": grokbuild.running(record, cwd, sid),
         "last_request": grokbuild.last_request(record, cwd, sid),
+        "turn_at": grokbuild.turn_at(record, cwd, sid),
         "session_title": grokbuild.session_title(record),
         "opened": grokbuild.opened(cwd, sid, record.get("account")),
     }

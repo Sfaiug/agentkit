@@ -2270,6 +2270,20 @@ def recorded_error_at(harness, name):
         return None, None
 
 
+def recorded_turn_at(harness, name):
+    """When a turn last began, went on or ended on that seat's record (`Harness.turn_at`), or None
+    where nothing there says."""
+    record = config.session_record(name) if name else None
+    if not record:
+        return None
+    plugin = orch.harness_plugin(harness)
+    cwd = record.get("cwd")
+    try:
+        return plugin.turn_at(record, cwd, plugin.conversation(record, cwd))
+    except OSError:
+        return None
+
+
 def recorded_refusal_at(harness, name):
     """(began, ended) of a conversation ending on a refusal step after its last owner step, or
     None where the plugin does not say or the conversation does not end on one."""
@@ -9137,6 +9151,15 @@ def health(cfg, state, dry_run, log, names=None):
                     with announcing(name):
                         if seat_read(name).get("stall") == SAFETY_REFUSAL:
                             seat_write(name, stall=stall_mark(harness, pane, name, lambda _: None))
+            # What ak gave up on is over once a later turn is on record, however that turn went and
+            # whatever the seat's screen shows.  Its alert dates it, or its stall where a question
+            # took the alert's place; a login's and a safety check's end by their own rules.
+            entry, notice = stalls.get(name, {}), notify.last(name)
+            gave_up = notice if notice and typed_past(notice) else None
+            told = (_stamp(gave_up.get("time")) if gave_up else
+                    None if entry.get("kind") or entry.get("signature") == SAFETY_REFUSAL else entry.get("told"))
+            if told and (recorded_turn_at(harness, name) or 0) > told:
+                clear_stall(name, {"told": True, "notice": gave_up and gave_up["text"]})
             if paused or config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
@@ -9242,9 +9265,6 @@ def health(cfg, state, dry_run, log, names=None):
             if session.get("legacy") or session.get("exited"):
                 continue        # auth is read-only on these seats; no catch-all or capacity recovery
             notice = notify.last(name)
-            gave_up = notice["text"] if notice and typed_past(notice) else None
-            if (gave_up or entry.get("told")) and recorded_error(harness, name) == "":      # a later turn is on record there
-                clear_stall(name, {"told": True, "notice": gave_up})
             if holds_typing(name) and continued is None:
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
                 continue        # an unanswered owner decision is never a reason to type a resume

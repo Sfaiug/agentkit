@@ -937,6 +937,19 @@ def last_request(record, cwd, conversation):
     return seconds(found[0][0]) if found else None
 
 
+def _last_turn(conversation):
+    """(type, time_created, data) of the row that last began or ended a turn of that session, in a list."""
+    return _query(conversation, "m.type, m.time_created, m.data",
+                  "m.type IN ('user', 'idle')", "m.seq DESC LIMIT 1")
+
+
+def turn_at(record, cwd, conversation):
+    """When that session's last turn began, or ended."""
+    from . import seconds
+    found = _last_turn(conversation)
+    return seconds(found[0][1]) if found else None
+
+
 def error(record, cwd, conversation):
     """The error OpenCode recorded as the end of that session's last turn, "" where the turn
     ended otherwise or a prompt came after it, None where opencode.db holds none of the session.
@@ -946,8 +959,7 @@ def error(record, cwd, conversation):
     -- which no model's answer is and no terminal width wraps.  One that names its wait
     (`retryAfterMs`, from the row's own stamp: 2.2.3's free limit) says when, as
     `turns.try_again_at` reads it."""
-    found = _query(conversation, "m.type, m.time_created, m.data",
-                   "m.type IN ('user', 'idle')", "m.seq DESC LIMIT 1")
+    found = _last_turn(conversation)
     if not found:
         return None
     kind, created, data = found[0]

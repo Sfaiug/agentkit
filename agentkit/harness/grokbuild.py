@@ -332,16 +332,9 @@ def compacted(record, cwd, conversation):
             and last["at"] is not None else None)
 
 
-def error(record, cwd, conversation):
-    """The error Grok Build recorded as the end of that session's last turn, "" where it ended
-    otherwise or the owner's words stand after it, or None where the session has no
-    updates.jsonl.
-
-    Grok Build ends every turn in a `turn_completed` update whose `stop_reason` says how; one
-    that failed holds `stop_reason: "error"` and the message in `agent_result`, and one stopped
-    by a rate limit holds `stop_reason: "rate_limit"` and the message in `error.data`.  A
-    `user_message_chunk` after it is the conversation going on.
-    """
+def _last_turn(record, cwd, conversation):
+    """The last line of that session's updates.jsonl that ends a turn or holds the owner's words, {}
+    where none does, or None where it has no such file."""
     from . import last_entry
 
     def pick(entry):
@@ -360,8 +353,29 @@ def error(record, cwd, conversation):
     if not path:
         return None
     try:
-        entry = last_entry(path, pick)
+        return last_entry(path, pick) or {}
     except FileNotFoundError:
+        return None
+
+
+def turn_at(record, cwd, conversation):
+    """When that session's last turn ended, or the owner's words after it began one."""
+    from . import moment
+    return moment((_last_turn(record, cwd, conversation) or {}).get("timestamp"))
+
+
+def error(record, cwd, conversation):
+    """The error Grok Build recorded as the end of that session's last turn, "" where it ended
+    otherwise or the owner's words stand after it, or None where the session has no
+    updates.jsonl.
+
+    Grok Build ends every turn in a `turn_completed` update whose `stop_reason` says how; one
+    that failed holds `stop_reason: "error"` and the message in `agent_result`, and one stopped
+    by a rate limit holds `stop_reason: "rate_limit"` and the message in `error.data`.  A
+    `user_message_chunk` after it is the conversation going on.
+    """
+    entry = _last_turn(record, cwd, conversation)
+    if entry is None:
         return None
     update = entry["params"]["update"] if entry else {}
     if update.get("sessionUpdate") != "turn_completed":

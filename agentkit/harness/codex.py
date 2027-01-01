@@ -1055,6 +1055,19 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     return text, moment(entry.get("timestamp")) if text else None
 
 
+def turn_at(record, cwd, conversation):
+    """When that thread's last turn began, or ended: a rollout that only continues it holds neither yet."""
+    from . import moment
+
+    def turn(entry):
+        payload = entry.get("payload")
+        return (entry.get("type") == "event_msg" and isinstance(payload, dict)
+                and payload.get("type") in ("task_started", "task_complete"))
+    path = transcript(record, cwd, conversation)
+    entry = path and _last_entry(path, conversation, turn)
+    return moment(entry.get("timestamp")) if entry else None
+
+
 def error_kind(record, cwd, conversation):
     """`error_at`'s error's kind (`codex_error_info`): "" where it typed none, None, no rollout."""
     return error_at(record, cwd, conversation, "codex_error_info")[0]
