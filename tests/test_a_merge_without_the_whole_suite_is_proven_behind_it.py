@@ -492,6 +492,45 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
     def test_a_second_confirmed_piece_keeps_the_repair_without_a_probe(self):
         self.assert_repair_without_probe(other="exit 1\n")
 
+    def test_two_confirmed_pieces_spare_only_the_whole_replays_after_passes_alone(self):
+        suite = NAMING.replace("2/*) tests=$(ls test_*.sh)",
+                               '2/*) tests="tax.sh total.sh";; */4) tests=case${AK_SHARD%/*}.sh')
+        recovers = 'test -n "$AK_ONLY" || { echo "FAIL $0 port in use"; exit 1; }\n'
+        fails = 'echo "FAIL $0 wrong total"; printf "%16000s\\n" trace; exit 1\n'
+        history.start_run("regress", started_at=1)
+        directory = self.merge("regress", **{"AGENTS.md": f"---\ntests: {suite}\n---\n",
+                               "case1.sh": recovers, "case3.sh": recovers,
+                               "tax.sh": fails, "total.sh": "exit 1\n", "case4.sh": fails})
+        # Room for both failures and 32 bytes per flaky record.
+        with (patch.object(gate, "derived_heavy_limit", return_value=4),
+              patch.object(turns, "PIECES_CAP", 2 * turns.OUT_CAP + 64),
+              patch.object(land, "_repair_merge") as shortcut, patch.object(land, "_blame_tip")):
+            land.check_line(self.turn)
+        shortcut.assert_not_called()
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["regress"]))
+        reds, flakes = ["tax.sh", "total.sh", "case4.sh"], ["case1.sh", "case3.sh"]
+        self.assertEqual(self.observed(), ("fail", True, {
+            "v": 1, "labels": landing_history._digests(reds), "flaky": landing_history._digests(flakes),
+            "attempts": [2, 2, 3, 3]}))
+        check = self.checks[0][2]
+        self.assertEqual(check["pieces"][suite], {f"{i}/4": 1 for i in range(1, 5)})
+        self.assertCountEqual(check["exits"], [[1, 0], [1, 0], [1, 1, 1], [1, 1, 1]])
+        self.assertEqual(check["confirmed"][suite], {"2/4": reds[:2], "4/4": reds[2:]})
+        with closing(history._connect(readonly=True)) as db:
+            self.assertCountEqual(db.execute("SELECT test, flaky FROM test_reds WHERE kind='tip'"),
+                                  [(name, 0) for name in reds] + [(name, 1) for name in flakes])
+        text = (directory / "target-probe.log").read_text()
+        for i in (1, 3):
+            part = text.split(f"--- AK_SHARD={i}/4 ---\n[exit 1]\n")[1].split("\n\n")[0]
+            self.assertIn("whole replay was omitted", part)
+            self.assertIn("AK_SHARD=2/4 already fails the check, tax.sh total.sh", part)
+            self.assertIn("AK_SHARD=4/4 already fails the check, case4.sh", part)
+            self.assertIn(f"FAIL case{i}.sh port in use", text)
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        brief = land._red(self.turn, tree)[1]["probe"]["text"]
+        for name in ("tax.sh", "case4.sh"):
+            self.assertIn(f"FAIL {name} wrong total", brief)
+
     def test_a_repair_not_owed_on_this_line_does_not_trigger_a_probe(self):
         self.assert_repair_without_probe(owed=False)
 
