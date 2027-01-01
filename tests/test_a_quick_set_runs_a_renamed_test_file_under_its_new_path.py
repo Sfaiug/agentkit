@@ -127,6 +127,51 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
             os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
             self.assertEqual(_chosen(wt, base, {peer: 1, old: 1}, red=[old]), (LINE, [new, peer]))
 
+    def _linked_repo(self, files, link, target):
+        wt, _ = _repo(self.enterContext(tempfile.TemporaryDirectory()), files)
+        (wt / link).symlink_to(target)
+        _git(wt, "add", link)
+        _git(wt, "commit", "-qm", "link")
+        return wt, _git(wt, "rev-parse", "HEAD")
+
+    def test_regular_test_replacing_a_link_joins_timed_peers_only_on_green_target(self):
+        peer, new, rev = "tests/test_price.py", "tests/test_volume.py", "tests/test_rev.py"
+        wt, base = self._linked_repo({peer: BODY, rev: BODY}, new, "test_price.py")
+        (wt / new).unlink()
+        (wt / new).write_text("def test_bulk(): assert False\n")
+        (wt / rev).unlink()
+        (wt / rev).symlink_to("test_price.py")
+        _git(wt, "commit", "-qam", "swap link and regular file")
+        # Regular-file checks still exclude file -> link even with core.symlinks=false.
+        _git(wt, "config", "core.symlinks", "false")
+        (wt / rev).unlink()
+        _git(wt, "checkout", "--", rev)
+        self.assertFalse((wt / rev).is_symlink())
+        self.assertEqual(_chosen(wt, base, {peer: 1.0}), (LINE, [new, peer]))
+        self.assertEqual(_chosen(wt, base, {"./" + peer: 1.0}), (LINE, ["./" + new, "./" + peer]))
+        for red in ([new], [new + "::test_bulk"], ["tests/test_unrelated.py"]):
+            self.assertEqual(_chosen(wt, base, {peer: 1.0}, red=red), (LINE, [peer]))
+
+    def test_held_test_moved_onto_a_link_stays_out_of_the_quick_set(self):
+        old, new, peer = "tests/test_old.py", "tests/test_new.py", "tests/test_peer.py"
+        for kept in ("nothing", "link", "stub"):
+            with self.subTest(kept=kept):
+                wt, base = self._linked_repo({old: BODY, peer: "def test_p(): pass\n"}, new, "test_old.py")
+                (wt / new).unlink()
+                _git(wt, "mv", old, new)
+                if kept == "link":
+                    (wt / old).symlink_to("test_new.py")
+                elif kept == "stub":
+                    (wt / old).write_text("from test_new import *\n")
+                _git(wt, "add", "-A")
+                _git(wt, "commit", "-qm", "move test onto link")
+                self.assertEqual(_chosen(wt, base, {old: 1.0, peer: 1.0}, red=[old]), (LINE, [peer]))
+                if kept == "nothing":
+                    self.assertEqual(_chosen(wt, base, {old: 1.0, peer: 1.0}), (LINE, [new, peer]))
+                    for red in ("./" + old, "./" + old + "::test_1"):
+                        got = _chosen(wt, base, {"./" + old: 1.0, "./" + peer: 1.0}, red=[red])
+                        self.assertEqual(got, (LINE, ["./" + peer]))
+
     def _renamed_repo(self, edit=True):
         tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="ak-renamed-"))
         wt, base = _repo(tmp, {"tests/test_old.py": BODY})
