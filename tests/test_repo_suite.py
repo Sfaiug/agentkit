@@ -573,7 +573,7 @@ class Pending(unittest.TestCase):
         base = self.git("rev-parse", "HEAD")
 
         # Another workspace can select this repository. Its own line stands in only where there is no suite.
-        work = self.root / "work"
+        work = self.root / "workspace"
         work.mkdir()
         (work / "AGENTS.md").write_text("---\ntests: true\n---\n")
         env = {"GIT_DIR": str(self.repo / ".git"), "GIT_WORK_TREE": str(work)}
