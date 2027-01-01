@@ -36,6 +36,7 @@ _ERRORS = (OSError, ValueError, TypeError, RuntimeError, OverflowError, Attribut
            ctypes.ArgumentError)
 _CLEAR = bytes(4)
 _PROGRESS = ".progress.json"
+_PUBLISHED = ("report.json", "report" + _PROGRESS)
 _DIGEST = hashlib.sha256().digest_size
 _PAYLOAD = _LIMIT - _DIGEST - len(_CLEAR)
 
@@ -116,6 +117,13 @@ def _frame(data):
     return len(data).to_bytes(len(_CLEAR), "little") + hashlib.sha256(data).digest() + data
 
 
+def _unpublish(fd):
+    # A duplicate can keep the lock after unmap. Restore the staging name without
+    # writing to the payload, which may have other links or have been replaced.
+    with suppress(*_ERRORS):    # retirement must not mask a stop from unlink
+        os.close(os.open("report", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd))
+
+
 def _remove_published(path, directory, payload):
     folder = path.parent
     fd = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -126,10 +134,15 @@ def _remove_published(path, directory, payload):
         if opened.st_mode & 0o300 != 0o300:
             os.chmod(f"/proc/self/fd/{fd}", 0o700)
         current = os.lstat(path.name, dir_fd=fd)
-        # An empty file may be mid-restore. Leave it to GC but retire its mapping.
-        if not current.st_size or not os.path.samestat(current, payload):
+        if not os.path.samestat(current, payload):
             return
-        os.unlink(path.name, dir_fd=fd)
+        if not current.st_size:    # mid-restore, leave the file to GC
+            return _unpublish(fd)
+        try:
+            os.unlink(path.name, dir_fd=fd)
+        except BaseException:
+            _unpublish(fd)
+            raise
         if os.path.samestat(folder.lstat(), opened):
             os.rmdir(folder)
     finally:
@@ -364,7 +377,7 @@ def writer_alive(match):
 def clear_report(folder, *, parent=None):
     """Only our own names, even if another file arrived or a link took the folder."""
     with record.writable_scratch(folder, parent) as fd:
-        for name in ("report", "report.json", "report" + _PROGRESS):
+        for name in ("report", *_PUBLISHED):
             with suppress(FileNotFoundError):
                 os.unlink(name, dir_fd=fd)
         os.rmdir(folder, dir_fd=parent)
@@ -380,6 +393,8 @@ def current(run_dir):
                 continue
             match = REPORT.fullmatch(name)
             for path in folder.glob("*.json"):
+                if match and (path.name not in _PUBLISHED or os.path.lexists(folder / "report")):
+                    continue
                 with suppress(OSError, ValueError, RecursionError, TypeError):
                     if work := _read(path, match):
                         found.append(work)

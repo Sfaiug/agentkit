@@ -10,7 +10,7 @@ while it waits; a run that ended is gone from it, whatever it delivered (their w
 Offline: a temporary HOME, fake run records, no tmux.
 """
 
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from pathlib import Path
 import fcntl
 import io
@@ -41,6 +41,24 @@ NOW = 1_800_000_000
 def run(name, **state):
     return Path(name), {"run_id": name, "launched_session": SEAT, "started_at": NOW - 600,
                         "task_file": f"/t/{name}.md", **state}
+
+
+@contextmanager
+def retained_lock():
+    lock, duplicate = activity._lock, None
+
+    def retain(fd, *args):
+        nonlocal duplicate
+        result = lock(fd, *args)
+        duplicate = os.dup(fd)
+        return result
+
+    try:
+        with patch.object(activity, "_lock", retain):
+            yield
+    finally:
+        if duplicate is not None:
+            os.close(duplicate)
 
 
 class CrewAndSquares(Sandbox):
@@ -343,6 +361,31 @@ class CrewAndSquares(Sandbox):
                 self.assertEqual(activity.current(directory), [])
                 raise record.StopRequested
 
+    def test_retained_lock_cannot_keep_a_finished_report_or_failed_attempt_visible(self):
+        for action in ("scope", "progress", "clear", "replace"):
+            directory = self.ended(action)
+            publish = activity.scope if action == "scope" else activity.progress
+            with (self.subTest(action=action), retained_lock(),
+                  patch.object(os, "unlink", side_effect=PermissionError)):
+                with publish(directory, "test") as show:
+                    if show:
+                        show(child=22)
+                    report, = directory.glob("*/*.json")
+                    backup = report.with_name("backup-" + report.name)
+                    backup.hardlink_to(report)
+                    raw = backup.read_bytes()
+                    self.assertEqual(len(activity.current(directory)), 1)
+                    if action in ("clear", "replace"):
+                        with patch.object(activity, "_copy", side_effect=OSError):
+                            if action == "clear":
+                                show()
+                            else:
+                                show(child=33)
+                        self.assertEqual(activity.current(directory), [])
+                self.assertEqual(activity.current(directory), [])
+                self.assertEqual(backup.read_bytes(), raw)
+                self.assertEqual((report.parent / "report").read_bytes(), b"")
+
     def test_cleanup_spares_a_directory_swapped_in_at_open_even_with_a_link_to_the_report(self):
         real_open = os.open
 
@@ -369,6 +412,7 @@ class CrewAndSquares(Sandbox):
                 expected = (incoming / report.name).stat()
             self.assertTrue(os.path.samestat(report.stat(), expected))
             self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(os.listdir(folder), [report.name])
 
     def test_cleanup_spares_a_report_linked_back_into_a_rebuilt_directory(self):
         for publish in (activity.scope, activity.progress):
@@ -493,7 +537,7 @@ class CrewAndSquares(Sandbox):
                 show(child=33)
             raise record.StopRequested
 
-        with activity.progress(directory, "test") as show:
+        with retained_lock(), activity.progress(directory, "test") as show:
             show(child=22)
             report, = directory.glob("*/*.progress.json")
             with (patch.object(activity, "_copy", side_effect=OSError),
@@ -507,17 +551,19 @@ class CrewAndSquares(Sandbox):
 
     def test_truncated_progress_replaced_before_exit(self):
         directory = self.ended("checks")
-        with activity.progress(directory, "test", clear_on_error=False) as show:
+        with retained_lock(), activity.progress(directory, "test", clear_on_error=False) as show:
             show(child=22)
             report, = directory.glob("*/*.progress.json")
             raw = report.read_bytes()
+            with patch.object(activity, "_copy", side_effect=OSError):
+                show(child=33)
+            self.assertEqual(activity.current(directory), [("test", 10000, {"child": 22})])
             with report.open("wb") as restore:
                 show()
                 restore.write(raw)
             show(child=44)
             self.assertEqual(activity.current(directory), [])
-            report.unlink()
-            report.parent.rmdir()
+            activity.clear_report(report.parent)
             report.parent.mkdir()
             report.write_text("unrelated")
         self.assertEqual(report.read_text(), "unrelated")
@@ -647,6 +693,7 @@ class CrewAndSquares(Sandbox):
         # Older shared-folder 5-field reports stay visible while their writer lives, not after.
         legacy = directory / ".activity"
         legacy.mkdir()
+        (legacy / "report").touch()
         with (legacy / "live.json").open("w") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             json.dump(["health", 1, {"v": 1}, pid, page], fh)
@@ -655,6 +702,7 @@ class CrewAndSquares(Sandbox):
             with patch.object(host, "alive", return_value=False):
                 self.assertEqual(activity.current(directory), [])
         (legacy / "live.json").unlink()
+        (legacy / "report").unlink()
         legacy.rmdir()
 
         # Live writers remain visible with /proc/<pid>/map_files masked and on a bind-mounted run.
