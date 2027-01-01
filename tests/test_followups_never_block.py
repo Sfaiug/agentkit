@@ -164,6 +164,19 @@ class Weighed(unittest.TestCase):
         self.assertIn("Before the task", hand_in.item_text(row))
         self.assertEqual(submitted.preexisting, [row])
 
+    def test_a_failure_of_another_cause_on_base_shows_no_older_defect(self):
+        self.lp.cmds = ["python3 api.py"]       # a check naming the product leaves base its own
+        for now, then, code, verdict in (
+                ("no price", "no price", 8, "FAIL"), ("no price", "", 7, "FAIL"), ("1", "", 7, "FAIL"),
+                ("KeyError: no price", "ImportError: no price", 7, "FAIL"),
+                ("no mode\\n1 failed in 0.2s", "no mode\\n1 failed, 3 passed in 0.2s", 7, "FAIL"),
+                # an older defect, whatever stands above the last line and whatever it counts or names
+                ("no mode\\nValueError: 3 rows in /tmp/a\\n\\n", "ValueError: 5 rows in /tmp/b", 7, "PASS"), ("", "", 7, "PASS")):
+            with self.subTest(now=now, then=then):
+                command = f"if grep -q branch api.py; then printf -- '{now}'; exit 7; fi; printf -- '{then}'; exit {code}"
+                row = {**followup(".gitignore:1", "the price is off", command), "kind": "finding"}
+                self.assertEqual(self.weigh(row)[0].verdict, verdict)
+
     def test_a_follow_up_the_change_caused_blocks_in_a_later_round_too(self):
         for rnd in (2, 3):
             with self.subTest(round=rnd):
