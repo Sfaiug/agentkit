@@ -368,7 +368,9 @@ class RedMain(unittest.TestCase):
                 # The fake wake leaves the head inactive, so the next pass retries it.
                 self.wake.reset_mock()
                 self.exhaust()
-        self.assertIn("fix", self.wait(first))
+        self.assertIn({"unavailable": f"ERROR: reviewed commit {head} is unavailable",
+                       "checkout": f"ERROR: checkout of {head} failed"}.get(failure, "rebase of origin/main failed"),
+                      self.wait(first)["fix"]["line"])
         self.assertIn("Tree: ", (later / "target-probe.log").read_text())
         if target_red:
             self.assert_parked(before)

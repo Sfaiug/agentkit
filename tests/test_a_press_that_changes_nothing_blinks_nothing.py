@@ -18,13 +18,12 @@ from test_key_features_screen import ROWS
 
 
 class APressThatChangesNothingBlinksNothing(Screens):
-    def test_left_at_first_value_blinks_nothing(self):
-        self.cfg["review_rounds"] = 0
+    def test_the_row_in_force_chosen_blinks_nothing_another_its_row(self):
         with patch.object(menu, "blink") as blinked, no_frame_passes():
-            screens = run(lambda: menu.config_settings(self.cfg), b"", b"\x1b[D", ESC)[1]
+            screens = run(lambda: menu.settings_page.show(self.cfg), b"", b" ", b" ", ESC, ESC)[1]
             self.assertEqual(blinked.call_args_list, [])
-            row = at(screens[0], "Review rounds")[1]
-            run(lambda: menu.config_settings(self.cfg), b"", RIGHT, ESC)
+            row = at(screens[0], "tasks of 250")[1]
+            run(lambda: menu.settings_page.show(self.cfg), b"", b" ", b"\x1b[A", b" ", ESC, ESC)
         self.assertEqual(blinked.call_count, 1)
         (cells,), _ = blinked.call_args
         self.assertEqual([cell[0] for cell in cells], [row])
@@ -120,7 +119,7 @@ class APressThatChangesNothingBlinksNothing(Screens):
 
     def test_space_on_the_orchestrator_in_use_on_your_runs_blinks_nothing(self):
         config.save(self.cfg)
-        runs = lambda *keys: run(lambda: menu.your_runs_screen(self.cfg), b"", *keys)[1]
+        runs = lambda *keys: run(lambda: menu.your_runs_page.show(self.cfg), b"", *keys)[1]
         row_of = lambda screens, text: next(
             at(screen, text)[1] for screen in screens if text in "\n".join(texts(screen)))
         with patch.object(menu, "blink") as blinked, no_frame_passes():

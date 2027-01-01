@@ -42,6 +42,8 @@ class RegressionFailsBefore(unittest.TestCase):
         run.git(self.wt, "config", "user.name", "Fixture")
         run.git(self.wt, "config", "user.email", "fixture@example.invalid")
         (self.wt / "tests").mkdir()
+        # A regular package: another project's on the search path would win over a namespace one.
+        (self.wt / "tests/__init__.py").touch()
         (self.wt / "broken.py").write_text("def first(items):\n    return items[0]\n")
         (self.wt / "keep.txt").write_text("base\n")
         (self.wt / "tests/check.py").write_text("assert True\n")

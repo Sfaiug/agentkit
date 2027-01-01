@@ -10,6 +10,8 @@ attribute on one of those spellings of its home's module, as written, names one 
 recovery helpers (tests/every_file.py RECOVERY), each at the line the attribute ends on.
 A rule with `statements` matches its pattern in each statement of that Python, its lines joined,
 for knowledge named by two words that wrapping a call puts on two lines.
+A rule with `asks` counts in that Python too, what only asks for one of those words left out
+(`unasked`), and by `git grep` in every other file.
 A count above `max` fails with every path:line; a count below it passes and says which `max`
 to lower.  Any task may lower a `max` in the area it touches, and no task raises one.
 Existing maxima cannot exceed origin/main's; an unreadable target skips that comparison.
@@ -288,22 +290,24 @@ RULES = [
      "home": ("agentkit/worktrees.py",),
      "max": 0},
     # The next three are asked elsewhere and written at home alone.  Each line naming one, or
-    # statement for the third, counts, whatever it does with it: a pattern of the ways to write
+    # statement for the third, counts, whatever else it does with it: a pattern of the ways to write
     # one missed more at each review.
     # A checkout whose work could not be saved is marked, and stays while it is: unmarked
-    # elsewhere, the only copy could go.  gc.py asks three times.
+    # elsewhere, the only copy could go.
     {"name": "kept checkout",
      "flags": (),
      "pattern": r"\bcheckout_kept\b",
+     "asks": ("checkout_kept",),
      "home": ("agentkit/worktrees.py",),
-     "max": 3},
+     "max": 0},
     # A job's receipt written past job.py is written past the claim that keeps two schedulers off
-    # one job.  Three lines ask whether a job has that name, and three print where its receipt is.
+    # one job.  Three lines print where its receipt is.
     {"name": "job receipt path",
      "flags": (),
      "pattern": r"\breceipt_path\(",
+     "asks": ("receipt_path",),
      "home": ("agentkit/job.py",),
-     "max": 6},
+     "max": 3},
     # How a seat's `ak wait` ended, and that it was told, is `wait_mark`'s to write, which first
     # makes sure the seat still has that wait.  notify.py clears a wait, and deliver.py copies a
     # mark of a run's own wait for its landing.
@@ -311,6 +315,7 @@ RULES = [
      "statements": True,
      "pattern": r"""\bwait\b.*\b(told|over)(["']|=)|\b(told|over)(["']|=).*\bwait\b|"""
                 r"seat_(write|put)\(.*\bwait\b",
+     "asks": ("told", "over"),
      "home": ("agentkit/watch.py",),
      "max": 2},
     # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,
@@ -411,6 +416,37 @@ def statements(text):
             start = token.start[0]
 
 
+def results(node):
+    """Each expression `node` can come to: both branches of an `if`/`else`, never its condition."""
+    return results(node.body) + results(node.orelse) if isinstance(node, ast.IfExp) else [node]
+
+
+def unasked(text, names):
+    """Python's `text` without what only asks for one of `names`: the key of a `.get`, or the
+    function whose path is asked if it `exists()`, each also as a branch of an `if`/`else` there.
+    Any other spelling counts, a question too: it is asked one of these ways instead, as following
+    values through Python would have no end.  A keyword so named is written `name=`."""
+    rows, spots = [row.encode() for row in text.split("\n")], []     # ast counts UTF-8 columns
+    for node in ast.walk(ast.parse(text)) if any(name in text for name in names) else ():
+        match node:
+            case (ast.Call(ast.Attribute(ast.Name("dict"), "get"), [_, key, *_])
+                  | ast.Call(ast.Attribute(attr="get"), [key, *_])):
+                spots += [(asked.end_lineno, asked.end_col_offset, b"")
+                          for asked in results(key) if isinstance(asked, ast.Constant)]
+            case (ast.Call(ast.Attribute(attr="exists") | ast.Name("exists"), [path])
+                  | ast.Call(ast.Attribute(attr="exists") | ast.Name("exists"), [],
+                             [ast.keyword("path", path)])
+                  | ast.Call(ast.Attribute(path, "exists"), [])):
+                spots += [(asked.func.end_lineno, asked.func.end_col_offset, b"")
+                          for asked in results(path) if isinstance(asked, ast.Call)]
+            case ast.keyword(str(name)):
+                spots.append((node.lineno, node.col_offset + len(name), rb"\1="))
+    ends = re.compile(rf"\b({'|'.join(names)})(?=[\"']*$)".encode())
+    for line, end, new in sorted(spots, reverse=True):      # a line's last first: none moves
+        rows[line - 1] = ends.sub(new, rows[line - 1][:end]) + rows[line - 1][end:]
+    return b"\n".join(rows).decode()
+
+
 def references(rules):
     """By rule name, each `path:line` outside a rule's home where one of its home's recovery
     helpers is reached through one of the rule's receivers: one scan serves every rule given."""
@@ -448,13 +484,18 @@ def outside(rule):
     `receivers`."""
     if "receivers" in rule:
         return references([rule])[rule["name"]]
+    python = dict(product_python()) if "asks" in rule else {}
+    pieces = statements if "statements" in rule else lambda text: enumerate(text.split("\n"), 1)
+    named = [f"{where}:{line}:{piece}" for where, text in python.items()
+             if where not in rule["home"]
+             for (line, piece), (_, left) in zip(pieces(text), pieces(unasked(text, rule["asks"])))
+             if re.search(rule["pattern"], left)]
     if "statements" in rule:
-        return [f"{where}:{line}:{statement}" for where, text in product_python()
-                if where not in rule["home"] for line, statement in statements(text)
-                if re.search(rule["pattern"], statement)]
+        return named
     proc = subprocess.run(["git", "-C", str(REPO), "grep", "-n", "-I", "--no-color", "-E",
                            *rule["flags"], "-e", rule["pattern"], *SCOPE,
-                           *(f":!{home}" for home in rule["home"])],
+                           *(f":!{home}" for home in rule["home"]),
+                           *(f":(exclude,literal){where}" for where in python)],
                           capture_output=True, text=True)
     if proc.returncode not in (0, 1):     # 1 is no match at all
         raise AssertionError(f"git grep failed: {proc.stderr}")
@@ -464,7 +505,7 @@ def outside(rule):
         case = re.I if "-i" in rule["flags"] else 0     # as git grep matched: `İ` folds to `i`
         found = [line for line in found if re.search(
             rule["pattern"], re.sub(rule["names"], "", line.split(":", 2)[2], flags=case), case)]
-    return found
+    return named + found
 
 
 def left_main():
