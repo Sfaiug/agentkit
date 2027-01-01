@@ -930,7 +930,10 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
                     self.refusal_tick()
                 self.assertEqual(self.answer()["word"], "needs you")
             self.assertEqual(self.typed, ["continue"] * tries)
+            stalls = watch.load_state()["stalls"]
             self.owner_types()
+            self.assertEqual(watch.session_state(NAME, session=self.seat, cfg=self.cfg, records=[],
+                                                 stalls=stalls)["word"], "working")
             self.assertEqual(self.answer()["word"], "working")
         config.record_hook_fact(NAME, {"session": NAME, "event": "Stop", "at": self.now + 2})
         watch.live_state(self.seat, "claude", pane=(REPO / "tests/fixtures/claude-prompt-pane.txt").read_text(), cfg=self.cfg)
@@ -953,15 +956,22 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         self.assertIsNone(notify.last(NAME))
 
     def types_at(self, read):
-        """A tick whose owner types as it reads their screen for that time."""
-        reads = []
+        """They type during either capture, or just as the tick takes the notice lock to alert."""
+        reads, lock = [], notify.name_lock
 
         def pane_text(_):
             reads.append(1)
             if len(reads) == read:
                 self.owner_types()
             return self.pane
-        with patch.object(watch, "pane_text", side_effect=pane_text):
+
+        def name_lock(*args, **kw):
+            if read == "lock" and len(reads) == 2:
+                reads.clear()
+                self.owner_types()
+            return lock(*args, **kw)
+
+        with patch.object(watch, "pane_text", side_effect=pane_text), patch.object(notify, "name_lock", name_lock):
             self.tick()
 
     def test_an_error_typed_past_leaves_a_refusal_already_acted_on_consumed(self):
@@ -973,7 +983,7 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         self.assertEqual((self.commands, config.session_records()[NAME]["account"]), ([], "default"))
 
     def test_a_tick_under_way_as_its_owner_types_alerts_of_no_older_error(self):
-        for read in 1, 2:
+        for read in 1, 2, "lock":
             self.setUp()
             self.meters(20, 20)
             self.pane = "API Error: 500"
@@ -984,7 +994,7 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
             self.assertIsNone(notify.last(NAME), read)
 
     def test_a_refusal_an_hour_old_as_its_owner_types_past_an_older_error_is_retried_anew(self):
-        for read in 1, 2:
+        for read in 1, 2, "lock":
             self.setUp()
             self.gives_up("API Error: 500")
             self.pane = "API Error: 429 rate limit"

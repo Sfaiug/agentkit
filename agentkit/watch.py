@@ -666,8 +666,10 @@ def standing(name, stall):
     (`stall_over`), though an older read holds it or puts it back: what is there then is a new one.  A login's and a
     safety check's ask on, and a limit acted on (`handled`) stays so."""
     stall = stall if isinstance(stall, dict) else {}
-    began = stall.get("kind") in (None, "quiet") and not stall.get("handled") and _stamp(stall.get("since", stall.get("at")))
-    return {} if began and began < (_stamp(seat_read(name).get("stall_over")) or 0) else stall
+    if stall.get("kind") not in (None, "quiet") or stall.get("handled"):
+        return stall
+    began = _stamp(stall.get("since", stall.get("at")))
+    return {} if began is not None and began < (_stamp(seat_read(name).get("stall_over")) or 0) else stall
 
 
 def sync_seen(data, current):
@@ -684,12 +686,12 @@ def sync_seen(data, current):
             if name in current["stalls"]:
                 data["stalls"][name] = dict(current["stalls"][name])
             seen[name] = stamp
-    for name in [name for name, entry in data.get("stalls", {}).items() if not standing(name, entry)]:
-        changed.add(name)
-        del data["stalls"][name]
     for name, entry in current["stalls"].items():
         if entry.get("told"):
             data["stalls"][name] = dict(entry)
+    for name in [name for name, entry in data.get("stalls", {}).items() if not standing(name, entry)]:
+        changed.add(name)
+        del data["stalls"][name]
     return changed
 
 
@@ -1710,8 +1712,9 @@ def owner_question(notice):
 
 
 def typed_past(notice):
-    """Whether what its owner types ends that alert: of an error ak gave up on, not of a safety check, which asks on."""
-    return str(notice.get("source")).startswith("stall:") and not any(words in notice["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF))
+    """Only an error ak gave up on can be typed past. A safety check asks on."""
+    return str(notice.get("source")).startswith("stall:") and not any(
+        words in notice["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF))
 
 
 def holds_typing(name):
@@ -1722,7 +1725,7 @@ def holds_typing(name):
     return not harness or _composer_open(harness, last_look(name, harness) or {})
 
 
-def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=None):
+def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=None, unless=None):
     """Advance the generation, retracting only our alert when `notice` identifies it."""
     try:
         with state_lock():
@@ -1731,6 +1734,8 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
             previous = state["seen_at"].get(name, 0)
             state["seen_at"][name] = max(time.time(), math.nextafter(previous, math.inf))
             last = notify.last(name)
+            if last and unless and unless(last):
+                return
             # the user is taking over the watcher's recovery, but from an alert that asks on
             theirs = opening and last and last.get("watcher") is True and not asks_on(name)
             if theirs:
@@ -4414,7 +4419,7 @@ def goes_back(name, harness, found, session, stalls):
     said = marks.get("stop_said")
     if (not harness or not (side or said) or found.get("state") != "at_prompt" or not found.get("authority")
             or found.get("screen_busy")
-            or marks.get("unasked") or standing(name, marks.get("usage_refusal")) or stalls.get(name)
+            or marks.get("unasked") or standing(name, marks.get("usage_refusal")) or standing(name, stalls.get(name))
             or session.get("legacy")):
         return False
     return not stop_answered(harness, marks, said, side)
@@ -4745,7 +4750,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # is over, and its last, until a hook is heard later than any was by then (`config.heard_at`
     # only grows).  What they were told is then of no turn any more, until a look takes it back or
     # finds that later turn refused too.
-    heard = (stalls.get(name) or {}).get("heard")
+    stall = standing(name, stalls.get(name))
+    heard = stall.get("heard")
     refused = heard is not None and (_stamp(found.get("hooked_at")) or 0) <= heard
     if heard is not None and not refused and last and last.get("watcher"):
         last = None
@@ -4811,7 +4817,6 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
 
     def retry():
         """3c. its turn stopped on an error the tick types it back past"""
-        stall = stalls.get(name) or {}
         error = found.get("stall") or (
             "its login works again" if found.get("login") and stall.get("kind") == "login"
             and not stall.get("nudged_at") else None)
@@ -5404,6 +5409,18 @@ def opened_now(name):
 def stuck_notice(name, harness):
     return (f"{name} ({harness}) is stuck with no progress for an hour; "
             "open the host, press this session's number, and check this session.")
+
+
+def tell_stall(name, entry, text, log):
+    """Their answer can win the notice lock even after the tick's last screen check."""
+    with suppress(config.Error, OSError, ValueError), notify.session_lock(name):
+        if not standing(name, entry):
+            return False
+        since = entry.get("since", entry.get("at"))
+        if notify.shaped("needs", text, session=name, event_id=f"stall:{name}:{since}") == 0:
+            return True
+    log(f"WARN {name}: notification was not accepted; retry required")
+    return False
 
 
 def observe(entry, pane, harness, now, name=None):
@@ -8171,9 +8188,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 if observed.get("told") or holds_typing(name):
                     return True     # a stall, and an open question is never a reason to type
                 if now - observed["at"] >= GIVE_UP:
-                    text = stuck_notice(name, harness)
-                    if notify.shaped("needs", text, session=name,
-                                     event_id=f"stall:{name}:{observed['at']}") == 0:
+                    if tell_stall(name, observed, stuck_notice(name, harness), log):
                         seat_write(name, usage_refusal={**observed, "told": now})
                 elif now - observed.get("nudged_at", 0) >= NUDGE_EVERY:
                     if type_into(current_seat, keystroke(harness, cue), log):
@@ -9283,9 +9298,7 @@ def health(cfg, state, dry_run, log, names=None):
                     if dry_run:
                         log(f"would notify needs: {text}")
                     else:
-                        event_id = f"stall:{name}:{entry['since']}"
-                        if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
-                            log(f"WARN {name}: notification was not accepted; retry required")
+                        if not tell_stall(name, entry, text, log):
                             continue
                         entry["told"] = now
                         if mark == SAFETY_REFUSAL:      # the one told error a later look takes back
