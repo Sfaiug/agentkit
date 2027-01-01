@@ -11,9 +11,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
 from fixtures.hand_in import submitting
-from agentkit import (activity, beside_review, config, gate, gitcall, helper, history, host, menu,
-                      piece_activity, prompts, record, retry_slot, round_tests, roundloop, suite_times,
-                      turns, worker)
+from agentkit import (activity, beside_review, config, delivery_latency, gate, gitcall, helper, history,
+                      host, menu, piece_activity, prompts, record, retry_slot, round_tests, roundloop,
+                      suite_times, turns, worker)
 
 SHA = "a" * 40
 WAIT = 'i=0; while [ ! -f {p} ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done'
@@ -95,6 +95,29 @@ class RoundsTestsSideBySide(Groups):
             (list("abcd"), {"a": 100.0, "b": 0.1}, 3, [["a"], list("bcd")]),
         ):
             self.assertEqual(roundloop._deal_chosen(tests, times, room), want)
+
+    def test_one_long_time_gives_the_others_one_more_group(self):
+        half, most = delivery_latency.TARGETS
+        crowded = [most] + [half] * 8
+        for times, room, want in (
+            (crowded, 18, ["a", "beh", "cfi", "dg"]),
+            (crowded, 4, ["a", "beh", "cfi", "dg"]),
+            (crowded, 3, ["a", "bdfh", "cegi"]),
+            (crowded, 2, ["agi", "bcdefh"]),
+            (crowded, 1, ["abcdefghi"]),
+            # the others just fill their group, or overfill it by a tenth
+            ([most, half, 0], 18, ["a", "bc"]),
+            ([most, half, 0.1], 18, ["a", "b", "c"]),
+            # the same where the second longest exceeds the target, or equals the longest
+            ([most, 2 * half, 0], 18, ["a", "bc"]),
+            ([most, 2 * half, 0.1], 18, ["a", "b", "c"]),
+            ([most, most, half, 0], 18, ["a", "b", "cd"]),
+            # the longest on the target, or just past it
+            ([half, half / 2, half / 2, 0], 18, ["ad", "bc"]),
+            ([half + 0.1, half / 2, half / 2 + 0.1, 0], 18, ["a", "c", "bd"]),
+        ):
+            times = dict(zip("abcdefghi", times))
+            self.assertEqual(roundloop._deal_chosen(list(times), times, room), list(map(list, want)))
 
     def test_zero_times_spread_across_nearly_even_groups(self):
         tests = list("abcdefghijk")

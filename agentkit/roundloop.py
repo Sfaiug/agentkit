@@ -29,9 +29,9 @@ from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from fractions import Fraction
 from pathlib import Path
 
-from . import (beside_review, change_rules, check_activity, config, gitcall, hand_in, handback, harness,
-               history, notify, piece_activity, prompts, record as run_record, round_tests, staffing,
-               suite_times, task as taskfile, transitions, turns, worker)
+from . import (beside_review, change_rules, check_activity, config, delivery_latency, gitcall, hand_in,
+               handback, harness, history, notify, piece_activity, prompts, record as run_record,
+               round_tests, staffing, suite_times, task as taskfile, transitions, turns, worker)
 
 
 BLOCKED_SAME = ("the same checks fail the same way after a fix round: "
@@ -651,7 +651,11 @@ CHOSEN_STOP_POLL = 0.5   # seconds between stop checks while chosen groups run
 
 def _deal_chosen(tests, times, room):
     """Deal `tests` longest recorded time first to the least-loaded group, up to
-    `ceil(total / longest)` and `room` places, at least one."""
+    `ceil(total / longest)` and `room` places, at least one.
+
+    The longest may take far less this time, leaving the others crowded for nothing: they get one
+    more group where they overfill theirs at the second longest time each, or at the median
+    change's target if that is more."""
     tests = list(tests)
     if len(tests) <= 1:
         return [tests]
@@ -659,17 +663,21 @@ def _deal_chosen(tests, times, room):
                   sum((Fraction(str(s)) for k, s in times.items()
                        if k.startswith(f"{t}::") and math.isfinite(s)), Fraction(0)))
                  for t in tests]
-    longest = max(s for _, s in durations)
-    most = min(len(tests), math.ceil(sum(s for _, s in durations) / longest)) if longest > 0 else 1
+    durations.sort(key=lambda item: -item[1])
+    total, longest, second = sum(s for _, s in durations), durations[0][1], durations[1][1]
+    most = min(len(tests), math.ceil(total / longest)) if longest > 0 else 1
     count = max(1, min(most, room)) if most > 1 else 1
     if count == 1:
         return [tests]
+    # Only ever true with the longest past that target and more tests than groups.
+    if count < room and total - longest > (count - 1) * max(min(delivery_latency.TARGETS), second):
+        count += 1
     # suite_times.passed rounds to tenths. A shorter estimate from another runner
     # could leave every zero in a group just a tenth lighter.
     zero_cost = max(Fraction(1, 10), min(s for _, s in durations if s > 0))
     loads, groups = [Fraction(0)] * count, [[] for _ in range(count)]
     zeros = [0] * count
-    for test, seconds in sorted(durations, key=lambda item: -item[1]):
+    for test, seconds in durations:
         slot = min(range(count), key=lambda i: (loads[i], zeros[i], len(groups[i]), i))
         groups[slot].append(test)
         loads[slot] += seconds or zero_cost
@@ -1142,10 +1150,10 @@ def chosen_tests(lp, named, head):
     "using only processors nothing else needs": "During the review (Recommended)",
     replacing "Once, after review passes" (20 Nov 2026).
 
-    Dealt longest recorded time first (`suite_times`) into up to `ceil(total / longest)` and
-    one per processor for a review. Only a clear pass on a suite helper saves a
-    local `gate.run_done_when` (`shard="1/1"`, keeping no times). Red lets siblings end; `None`
-    only when every group answers `None`; logs follow dealt order; a stop reaches every group.
+    Dealt by recorded time (`_deal_chosen`) into at most one group per processor for a review.
+    Only a clear pass on a suite helper saves a local `gate.run_done_when` (`shard="1/1"`,
+    keeping no times). Red lets siblings end; `None` only when every group answers `None`; logs
+    follow dealt order; a stop reaches every group.
     After a red of a round's `chosen` set, tests its deciding go named failed run once on
     `lp.base_sha` inside the same limit; any named run and failed by a run that ended by itself
     there are the target's, and any unreached tests behind them run on `head` without them before
