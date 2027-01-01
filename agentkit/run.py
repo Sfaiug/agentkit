@@ -242,7 +242,7 @@ def require_project_contract(repo):
     if repo is None:
         return
     tip, env = rules_tip(repo), gitcall.project_env(repo)
-    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env.update(gitcall.LOCAL_OBJECTS, GIT_NO_REPLACE_OBJECTS="1")
     try:
         text = git(repo, "show", f"{tip or config.RULES_REF}:AGENTS.md", env=env)
     except config.Error:

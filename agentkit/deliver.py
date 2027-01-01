@@ -643,7 +643,7 @@ def _missing_health(lp, tip):
     A PR review can itself repair that contract."""
     if lp.state.get("review_pr"):
         return None
-    env = {**gitcall.project_env(lp.wt), **_LOCAL_OBJECT_ENV, "GIT_NO_REPLACE_OBJECTS": "1"}
+    env = {**gitcall.project_env(lp.wt), **gitcall.LOCAL_OBJECTS, "GIT_NO_REPLACE_OBJECTS": "1"}
     rules = gitcall.ref_tip(lp.wt, config.RULES_REF, check=False, env=env)
 
     def declared(sha):
@@ -719,8 +719,6 @@ NOT_MERGEABLE = re.compile(r"Pull Request is not mergeable", re.I)
 _COMMIT_OID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
 # `git revert` writes "This reverts commit <full id>." (or ", reversing ..." on a merge commit).
 REVERT_COMMIT = re.compile(r"\bThis reverts commit ((?:[0-9a-f]{40}|[0-9a-f]{64}))(?![0-9a-fA-F])")
-# Never trigger a partial-clone promisor fetch when probing whether a commit is local.
-_LOCAL_OBJECT_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
 def landed(url, origin, sha, target, source, current, *, revert):
@@ -908,7 +906,7 @@ def _reverted_commits(git_dir, bases, out):
         if oid not in ancestor_cache:
             ancestor_cache[oid] = any(
                 gitcall.git_out(git_dir, "merge-base", "--is-ancestor", oid, base,
-                                timeout=10, env=_LOCAL_OBJECT_ENV)[0] == 0
+                                timeout=10, env=gitcall.LOCAL_OBJECTS)[0] == 0
                 for base in bases)
         return ancestor_cache[oid]
 
@@ -917,7 +915,7 @@ def _reverted_commits(git_dir, bases, out):
             return messages[oid]
         if oid not in body_cache:
             rc, text = gitcall.git_out(git_dir, "show", "-s", "--format=%B", f"{oid}^{{commit}}",
-                                       timeout=10, env=_LOCAL_OBJECT_ENV)
+                                       timeout=10, env=gitcall.LOCAL_OBJECTS)
             body_cache[oid] = text if rc == 0 else None
         return body_cache[oid]
 
@@ -983,7 +981,7 @@ def _mark_reverted(state, repo, sha, target, log=None):
         return warn(f"cannot read commits for {label}: {why}")
     try:
         rc, out = gitcall.git_out(git_dir, "log", "-z", "--topo-order", "--format=%H%n%B",
-                                  sha, "--not", *bases, "--", timeout=10, env=_LOCAL_OBJECT_ENV)
+                                  sha, "--not", *bases, "--", timeout=10, env=gitcall.LOCAL_OBJECTS)
         if rc != 0:
             return warn(f"cannot read commits for {label}: {out[-200:]}")
         reverted = _reverted_commits(git_dir, bases, out)
@@ -1705,7 +1703,7 @@ def _target_tip(lp, upstream, turn):
 
     def available():
         return gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet",
-                           f"{tip}^{{commit}}", check=False, env=_LOCAL_OBJECT_ENV) == tip
+                           f"{tip}^{{commit}}", check=False, env=gitcall.LOCAL_OBJECTS) == tip
 
     if available():
         return tip
