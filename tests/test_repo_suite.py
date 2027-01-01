@@ -888,7 +888,11 @@ class Pending(unittest.TestCase):
             link.unlink()
         # The root's own discovery never imports test_a.py, so only the run of tests/ makes these links.
         (tests / "zone").mkdir()
-        for late in ("test_z.py", "zone/__init__.py", "shared.py"):
+        for late in ("test_z.py", "zone/__init__.py", "shared.py", "test_cached.py"):
+            if late == "test_cached.py":
+                shutil.copy2(outside, tests / late)  # Keep the bytecode valid across the swap.
+                subprocess.run(["python3", "-E", "-m", "compileall", "-q", f"tests/{late}"],
+                               cwd=self.repo, check=True)
             (tests / "test_z.py").write_text("import shared\n" if late == "shared.py" else "")
             (tests / "test_a.py").write_text("import os\nos.symlink(os.path.abspath('outside.py'), 'link')\n"
                                              f"os.replace('link', 'tests/{late}')\n")
