@@ -158,6 +158,11 @@ def run_usage(cfg, since, until, fitted, *, meters=None):
     return _valued(logins, fitted, rows)
 
 
+# 1 Jan 2027, 11:00 UTC: from here on several models' final check counts an ask once (#7482). What
+# reads this goes with it once no check from before is left in a window, on 31 January.
+ASKS_ONCE = 1798801200
+
+
 def seat_usage(cfg, since, until, fitted, *, meters=None):
     """`(by_seat, turns, checks)` of the seats in (since, until], from one snapshot, so a turn
     and the usage a tick kept with it count together: `by_seat`, {(orchestrator, effort):
@@ -169,8 +174,8 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
     `done_checks` row in the window: a session starts a job at its first check and at the first
     after one that found no gap, its checks from before the window too saying where one starts,
     and a name another `seat` takes, or one made since the last check there, is another session.
-    A job is left out whose first check several models did, each its `checker_harness` (a model's
-    own name can hold a comma): an ask each of them found missing counts once for each.
+    A job is left out whose first check several models did by ASKS_ONCE, each its `checker_harness`
+    (a model's own name can hold a comma): an ask each of them found missing counted for each.
 
     A usage row with tokens to count (`_seat`) is valued under its login's plan at its time
     (`_valued`), keyed by its `orchestrator` and `effort` (each text or None).  None of a table
@@ -199,7 +204,8 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
                 f"SELECT model, effort, {release}, gaps FROM (SELECT *, LAG(gaps, 1, 0) OVER one "
                 f"= 0 OR LAG({key}) OVER one <> {key} OR LAG(at) OVER one < {key} AS starts "
                 "FROM done_checks WINDOW one AS (PARTITION BY session ORDER BY at, rowid)) "
-                f"WHERE at > ? AND at <= ? AND starts AND COALESCE({checkers}, '') NOT LIKE '%,%'"))
+                f"WHERE at > ? AND at <= ? AND starts AND (at > {ASKS_ONCE} "
+                f"OR COALESCE({checkers}, '') NOT LIKE '%,%')"))
     except (OSError, sqlite3.Error):
         return {}, [], []
     rows = []

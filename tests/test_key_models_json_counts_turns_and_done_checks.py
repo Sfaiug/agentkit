@@ -2,11 +2,10 @@
 entry, an orchestrator at an effort, holds the first `done_checks` row of each job in the window
 (`checks`) and the asks they found missing summed (`gaps`), a session's job beginning at its
 first check and at the first after one that found no gap, an earlier check too, and a name
-another seat takes being another session.  A job several models checked first is in none, nor is
-its next check.  An orchestrator and effort with done checks and no usage has an entry too, its
-`points` empty and `unrated` 0, after every entry of usage, by name and effort, null last; a
-check naming no effort counts in the entry of no name and no effort, where a team of no effort
-finds its seats' usage.
+another seat takes being another session.  An orchestrator and effort with done checks and no
+usage has an entry too, its `points` empty and `unrated` 0, after every entry of usage, by name
+and effort, null last; a check naming no effort counts in the entry of no name and no effort,
+where a team of no effort finds its seats' usage.
 
 Black-box: tests/test_key_models_json_run_usage.py's Home, `done_checks` written
 into its history.db as ak keeps them; judged by the output and exit code.  Fails against
@@ -59,12 +58,6 @@ class ModelsJsonCountsTurnsAndDoneChecks(WeekMeters):
         seat, = self.answer({**TABLES, "done_checks": f"{TABLES['done_checks']}, {columns}"}
                             )["runs"]["seats"]
         return seat["checks"], seat["gaps"]
-
-    def test_a_job_several_models_checked_first_counts_in_none(self):
-        one, two = ("opus, fast", "claude"), ("opus, astra", "claude, codex")    # a name's comma
-        self.assertEqual(self.told("checker, checker_harness", [
-            ("fix-api", 3, *one), ("fix-web", 40, *two), ("fix-web", 5, *one),
-            ("fix-web", 0, *one), ("fix-web", 7, *one)]), (2, 10))
 
     def test_another_seat_of_the_same_name_starts_a_job_of_its_own(self):
         # a seat ended on a gap, two checks from before ak kept their seat; then one of its name;

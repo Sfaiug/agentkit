@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import test_owner_words as fixture
-from agentkit import config, done_check, hand_in, history, plan, worker
+from agentkit import config, done_check, hand_in, history, plan, week_meters, worker
 
 ASK = "Email a receipt."
 STEP = "- [x] Send receipts"
@@ -92,6 +92,21 @@ class DoneCheckMeasurements(unittest.TestCase):
         saved = "\n".join(self.db.iterdump())
         self.assertNotIn(ASK, saved)
         self.assertNotIn(STEP, saved)
+
+    def test_a_job_several_models_checked_first_counts_since_they_count_an_ask_once(self):
+        one, two = ("opus, fast", "claude"), ("opus, astra", "claude, codex")    # a name's comma
+        once = week_meters.ASKS_ONCE
+        with self.db as db:
+            db.execute("CREATE TABLE done_checks "
+                       "(session, model, effort, at, gaps, checker, checker_harness)")
+            # left out, a job takes its next checks with it up to the clean one
+            db.executemany("INSERT INTO done_checks VALUES (?, 'opus', 'high', ?, ?, ?, ?)", [
+                ("fix-api", once - 9, 3, *one), ("fix-web", once - 8, 40, *two),
+                ("fix-web", once - 7, 5, *one), ("fix-web", once - 6, 0, *one),
+                ("fix-web", once - 5, 7, *one), ("fix-app", once, 20, *two),
+                ("fix-app", once + 1, 0, *two), ("fix-app", once + 2, 9, *two)])
+        *_, checks = week_meters.seat_usage(self.cfg, 0, once + 2, {}, meters={})
+        self.assertEqual(sorted(gaps for *_, gaps in checks), [3, 7, 9])
 
     def test_only_the_orchestrators_entry_at_the_end_of_the_check_counts(self):
         self.append(fixture.prompt(20, ASK))
