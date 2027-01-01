@@ -2164,6 +2164,16 @@ def continue_submission(name, expected, *args, refused=False, **kwargs):
         client, expected, refused and target.rollout), **kwargs)
 
 
+def start_submission(name, expected, line, message_id, allow, *args, **kwargs):
+    """Begin `line`, queued there under `message_id` with nothing beside it: an idle thread leaves it from its
+    owner's Escape to their next prompt (Codex 0.180.0, 27 Dec 2026).  One begun already is refused."""
+    def standing(client, _target):      # the queue last: what else waits there would follow the line
+        queue = client.call("thread/queue/list", {"threadId": expected})["data"] if allow() else []
+        return [entry["clientUserMessageId"] for entry in queue] == [message_id] and (
+            "thread/queue/start", {"threadId": expected, "queuedSubmissionId": queue[0]["id"]})
+    return queue_submission(name, expected, line, message_id, lambda: True, *args, goal=standing, **kwargs)
+
+
 def goal_stopped(record):
     return _asked(record, lambda client, thread: _goal_on(client, thread) is False)
 

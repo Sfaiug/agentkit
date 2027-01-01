@@ -5230,7 +5230,7 @@ def wait_over(cfg, log):
         if jobs._direct(typed):
             if not (wait.get("over") and _direct_mark(typed)):
                 continue
-            arrived = offer_arrived(name, typed, cfg)
+            arrived = offer_arrived(name, typed, cfg, stale=lambda held: not same_wait(seat_read(held).get("wait"), wait))
             if arrived and wait_mark(name, wait, expected_typed=typed, told=time.time()):
                 log(f"{name}: told that {wait['over']}; its wait is over")
             if arrived or arrived is None and not (closed and known_kind):
@@ -6794,18 +6794,17 @@ def _direct_mark(mark):
     return False
 
 
-def offer_arrived(name, mark, cfg=None, deadline=None):
+def offer_arrived(name, mark, cfg=None, deadline=None, stale=lambda held: False):
     """What became of the line queued under that mark (`_offer_main`): True where a turn of its
     conversation has it, None while it may still come, and False once it never will: nothing there
-    holds it, or the seat has left that conversation.  Only on False is it sent again."""
+    holds it, or the seat has left that conversation.  Only on False is it sent again.  One that
+    stands in its queue, as after its owner's Escape, is begun (`start_queued`) while it may be."""
     if not _direct_mark(mark):
         return None
-    there = mark["conversation"]
+    there, deadline = mark["conversation"], deadline or time.monotonic() + SENT_WAIT
     try:
         arrived = harness_load(mark["harness"]).result_seen(
-            name, there, mark["text"], mark["message_id"],
-            deadline=time.monotonic() + SENT_WAIT if deadline is None else deadline,
-            offered_at=mark["at"])
+            name, there, mark["text"], mark["message_id"], deadline=deadline, offered_at=mark["at"])
     except (OSError, config.Error):
         return None
     if arrived is None:
@@ -6814,6 +6813,11 @@ def offer_arrived(name, mark, cfg=None, deadline=None):
             kept = (config.resolved_record(name) or mark).get("conversation")
             if there != kept and _main_route(name, cfg)[1] not in (None, there):
                 return False
+            with notify.session_lock(name, wait=notify.holds_session(name)) as held, look.aside():
+                if held and _main_route(held, cfg)[1] == there:     # held elsewhere: tried next pass
+                    harness_load(mark["harness"]).start_queued(held, there, mark["text"], mark["message_id"], lambda: not (
+                        stale(held) or config.paused(held) or seat_closed_by_owner(held) or usage_out(held)
+                        or hook_may_ask(held, mark["harness"]) or seat_read(held).get("unasked")), deadline)
     return arrived
 
 
@@ -6852,7 +6856,7 @@ def _offer_main(session, mark, receipt, stale, cfg):
                 return False
     except (OSError, config.Error):
         return False
-    return receipt is None or _wait_ready(lambda name: offer_arrived(name, mark, cfg, deadline) is True, held)
+    return receipt is None or _wait_ready(lambda name: offer_arrived(name, mark, cfg, deadline, stale) is True, held)
 
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
@@ -6919,7 +6923,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     # as `type_checked` types it: marks match
     text = line = terminal_mod.keyed(text).removesuffix(REFUSED_TOO)
     if isinstance(typed, dict) and "message_id" in typed:
-        arrived = offer_arrived(session["name"], typed, cfg)
+        arrived = offer_arrived(session["name"], typed, cfg, stale=stale)
         if arrived is None:
             return False
         if arrived and typed["line"] == text or not arrived and receipt is None:
