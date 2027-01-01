@@ -3,8 +3,8 @@ reviewers now (`own`).
 The team now: each role's models [defaults] holds, in the order held, each at the effort a run
 launched now records.  A team of the last 30 days (`runs`, tests/
 test_key_models_json_counts_tasks_by_team.py) matches the builder or reviewer by model and
-effort.  Only a reviewer's unrecorded effort on a task whose first run never reached a review
-matches any effort; one reviewed at an unrecorded effort (including a blank) matches only none.
+effort.  A task that never reached a review matches the reviewer it was given, at any effort only
+where its run recorded none; one reviewed at an unrecorded effort (or a blank) matches only none.
 A role's rows: every model held (at its effort now, in use) and every model at an effort that
 did that role in the last 30 days, each carrying its `harness`, `model` and `name` (the name
 standing in for a model, none for a model's id) and summing the teams it did that role in whose
@@ -59,12 +59,12 @@ REVIEWS = [(row["run_id"], 1, "" if row["run_id"] == "fix-cache" else "medium")
            for row in RUNS if row["run_id"] != "fix-menu"]
 
 
-def summed(tasks, live, first_pass=None, reviews=None, issues=0, disputed=0, taken_back=0,
+def summed(tasks, live, first_pass=None, reviews=None, issues=0, findings=0, false_alarms=0,
            usage=EMPTY):
     return {"tasks": tasks, "live": live,
             "first_pass": tasks if first_pass is None else first_pass, "broke": 0,
             "reviews": tasks if reviews is None else reviews, "issues": issues,
-            "disputed": disputed, "taken_back": taken_back,
+            "findings": findings, "false_alarms": false_alarms,
             "hours": {"build": tasks, "review": tasks / 2, "checks": tasks / 4, "waiting": tasks},
             "usage": usage}
 
@@ -120,12 +120,12 @@ class ModelsJsonOwnRows(unittest.TestCase):
             row(None, "gale", "high", False, 2, 2), row(None, "ash", "high", False, 1, 0),
             row("codex", "bolt", "high", False, 1, 0), row("codex", "bolt", "low", False, 1, 1),
             row("codex", "bolt", None, False, 1, 0), row(None, "flux", "high", False, 0, 0)])
-        # a blank effort and none are one row; crux medium counts fix-sage too, and bolt, held for
-        # both roles, reviewed nothing
+        # fix-cache's blank effort reads as none, and fix-menu, never reviewed, is in no row; crux
+        # medium counts fix-sage too, and bolt, held for both roles, reviewed nothing
         self.assertEqual(own["reviewer"], [
             row("codex", "crux", "medium", True, 4, 3), row("codex", "bolt", "high", True, 0, 0),
-            row("codex", "crux", None, False, 2, 1, 1, 1),
-            row(None, "echo", "medium", False, 1, 1)])
+            row(None, "echo", "medium", False, 1, 1),
+            row("codex", "crux", None, False, 1, 1)])
 
     def test_a_role_s_row_sums_first_pass_reviews_and_issues_over_its_teams(self):
         runs = [
@@ -157,27 +157,27 @@ class ModelsJsonOwnRows(unittest.TestCase):
             row("codex", "crux", None, False, 1, 0, 0, 2, 4),
             row(None, "echo", "medium", False, 1, 1, 1, 1, 5)])
 
-    def test_a_role_s_row_sums_disputed_and_taken_back_over_its_teams(self):
+    def test_a_role_s_row_sums_findings_and_false_alarms_over_its_teams(self):
         runs = [run("fix-api", 1), run("fix-docs", 1, orchestrator_effort=None),
                 run("fix-mail", 1, reviewer="echo")]       # another reviewer: outside bolt's row
         reviews = [(run_id, 1, "medium") for run_id in ("fix-api", "fix-docs", "fix-mail")]
-        # each finding answered, `conceded` and `dropped` taken back
-        findings = [("fix-api", "upheld"), ("fix-api", "conceded"), ("fix-docs", "dropped"),
-                    ("fix-mail", "conceded"), ("fix-mail", "upheld")]
+        # a finding of each, given up once disputed where `conceded` or `dropped`
+        findings = [("fix-api", None), ("fix-api", "conceded"), ("fix-docs", None),
+                    ("fix-docs", "upheld"), ("fix-mail", None), ("fix-mail", "dropped")]
         done = own_of(runs, reviews, findings)
         self.assertEqual(done.code, 0, done.err)
         own = json.loads(done.out)["own"]
-        self.assertEqual(own["team"], team(2, 2, disputed=3, taken_back=2))
+        self.assertEqual(own["team"], team(2, 2, findings=2, false_alarms=1))
         self.assertEqual(own["orchestrator"], [
-            orch("claude", "nova", "high", True, 1, 1, disputed=2, taken_back=1),
-            orch("claude", "nova", None, False, 1, 1, disputed=1, taken_back=1)])
+            orch("claude", "nova", "high", True, 1, 1, findings=1, false_alarms=1),
+            orch("claude", "nova", None, False, 1, 1, findings=1)])
         self.assertEqual(own["executor"], [
             row("codex", "dune", "low", True, 0, 0),
-            row("codex", "bolt", "max", True, 2, 2, disputed=3, taken_back=2)])
+            row("codex", "bolt", "max", True, 2, 2, findings=2, false_alarms=1)])
         self.assertEqual(own["reviewer"], [
-            row("codex", "crux", "medium", True, 2, 2, disputed=3, taken_back=2),
+            row("codex", "crux", "medium", True, 2, 2, findings=2, false_alarms=1),
             row("codex", "bolt", "high", True, 0, 0),
-            row(None, "echo", "medium", False, 1, 1, disputed=2, taken_back=1)])
+            row(None, "echo", "medium", False, 1, 1, findings=1, false_alarms=1)])
 
     def test_a_role_s_row_sums_its_teams_usage(self):
         with Home() as home:

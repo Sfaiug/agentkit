@@ -23,9 +23,9 @@ TEAM = ["Your team now: 0 of 20 tasks merged, 38.0 h and $13.39 in all",
         "  orchestrating  ━━━━━━╸────  $3.23 in all",
         "  building       ━━━━━━━━━━━  $5.54 in all",
         "  reviewing      ━━━━━━━━━──  $4.62 in all"]
-ROWS = [f"● {NOVA} high 20 0% 0–16 •━━──────── - 8.0 h $3.23 in all",
+ROWS = [f"● {NOVA} high 20 0% 0–16 •━━──────── – 8.0 h $3.23 in all",
         "■ Bolt 3 max 20 0% 0–16 •━━──────── 0% 3.0 20.0 h $5.54 in all",
-        "■ Crux 2[ medium 20 0% 0–16 •━━──────── 4.0 - - 10.0 h $4.62 in all"]
+        "■ Crux 2[ medium 20 0% 0–16 •━━──────── 4.0 – - 10.0 h $4.62 in all"]
 
 
 class YourRunsRowNoneMergedSaysItsTotal(unittest.TestCase):
