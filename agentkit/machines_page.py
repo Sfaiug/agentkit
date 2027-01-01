@@ -1,19 +1,21 @@
-"""`config · machines`: what each machine has left by the tick's last reading (machines.known), and
-the lit one's readings over time (machines.hours): opened asking no machine and not history.db."""
+"""`config · machines`: what each machine has left by the tick's last reading (machines.known), how
+long a test takes on it by the hourly count (kept_count.tests), and the lit one's readings over time
+(machines.hours): opened asking no machine and not history.db."""
 
 from itertools import takewhile
 import json
 import math
 import time
 
-from . import config, machines, motion, readings, standby, table, terminal, watch
+from . import (config, history, kept_count, machines, motion, readings, standby, table, terminal,
+               watch)
 
 TITLE, ADD, ADDING, RANGE = "config · machines", ("row", "add"), "  + add a machine", ("range",)
 RANGES = (("24 hours", 86400, "%a %H:%M"), ("7 days", 7 * 86400, "%a %H:%M"),
           ("30 days", 30 * 86400, "%-d %b"))        # each with how it says a moment of it
 # as wide where no machine has a bar, so what one says there has the same room
-COLUMNS = ("", "processor".ljust(16), "memory".ljust(15), "storage free", "")
-NARROWER = (3, 2, 1)     # as the screen narrows, never a name or its marks
+COLUMNS = ("", "processor".ljust(16), "memory".ljust(15), "storage free", "a test takes", "")
+NARROWER = (4, 3, 2, 1)     # as the screen narrows, never a name or its marks
 
 
 def idle(machine):
@@ -27,10 +29,12 @@ def idle(machine):
             else "lid closed" if not here and machines.lid_closed(said) else "")
 
 
-def cells(machine, work):
+def cells(machine, took, work):
     """`machine`'s cells past its name: why it takes no work, else the load per core and the memory
     in use of its last answer; the storage free then, its host's where that is less, warning under
-    a tenth, dim unanswered; `work`.  An answer its history cannot take (readings) gives none."""
+    a tenth, dim unanswered; its test piece `took`; `work`.  An answer its history cannot take
+    (readings) gives none."""
+    from . import menu
     def meter(share, over, column):     # its percentage past `over` in the warning colour
         kind = "needs you" if (shown := round(100 * share)) > over else None
         return (terminal.share_line(float(min(1, share)), 10, kind or "working")
@@ -38,15 +42,16 @@ def cells(machine, work):
     said, why, stored = machine.said or {}, idle(machine), ""
     bars = why, ""
     if got := readings._usable(json.dumps({**said, "home": ""}).encode()):
-        _, load, memory, _, share, free, host = got[1]
+        _, load, memory, share, free, host = got[1]
         bars = bars if why else (meter(load, 100, 1), meter(memory, 90, 2))
         if free is not None:
             free = free if host is None else min(free, host)
             kind = ("needs you" if share is not None and 10 * free < said["disk_mb"] else
                     "muted" if machine.checks and machine.checks[-1][1] else "dim")
             stored = terminal.styled(machines._gb(free).rjust(len(COLUMNS[3])), kind)
-    full, empty = ("■", "□") if terminal.utf8() else ("#", "-")
-    return (*bars, stored, "  ".join(
+    full, empty, none = ("■", "□", "–") if terminal.utf8() else ("#", "-", "-")
+    took = (none if took is None else menu._typical(took)).rjust(len(COLUMNS[4]))
+    return (*bars, stored, terminal.styled(took, "muted"), "  ".join(
         terminal.styled(*((full, "accent") if word in work else (empty, "dim"))) + f" {shown}"
         for word, shown in (("turns", "builds"), ("tests", "tests"))))
 
@@ -73,13 +78,15 @@ def rows(cfg):
     apart_hosts = [host for same, host, _, _ in found if not same]
     apart = [(("stand-in", host), (
         machines.label(host, apart_hosts, cfg=cfg, record=record, host=host),
-        menu.stand_in_value(age, takes), "", "", ""))
+        menu.stand_in_value(age, takes), "", "", "", ""))
              for same, host, age, takes in found if not same]
-    names = [machine.name for machine in known]
+    names, tests = [machine.name for machine in known], kept_count.tests()
     taken = {row[0] for _, row in apart}
     made = [(("machine", machine.name), (
         machines.label(machine.name, names, taken, cfg=cfg, record=record),
-        *cells(machine, machines.work(machine.name, cfg)))) for machine in known]
+        *cells(machine, tests.get(history.machine_name(
+            None if machine.name == machines.HERE else machine.name)),
+               machines.work(machine.name, cfg)))) for machine in known]
     # a file that will not load closes the page, saying why on `c`; read last, so one
     # breaking under the reads above does too
     config.load()

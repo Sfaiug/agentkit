@@ -31,7 +31,7 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
 
     def listed(self, marks):
         self.term.wait(lambda screen: "config · machines" in screen
-                       and f"› this one never answered {marks}" in " ".join(screen.split())
+                       and f"› this one never answered – {marks}" in " ".join(screen.split())
                        and "esc back" in screen)
 
     def on_row(self, row):
@@ -54,7 +54,6 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
         flat = " ".join(self.on_row("builds and reviews ● on").split())
         self.assertIn("tests ● on", flat)
         self.assertLess(flat.index("builds and reviews"), flat.index("tests ● on"))
-        self.assertLess(flat.index("tests ● on"), flat.index("short of first"))
 
         self.term.keys("Down")
         self.on_row("tests ● on")

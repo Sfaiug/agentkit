@@ -49,7 +49,7 @@ class MachinesLiveSync(Sandbox):
         pages = self.pages()
         rows = lambda title: {label[1] if isinstance(label, tuple) else label: value
                               for label, value, *_ in pages[title]()[0]}
-        marks = lambda: terminal.plain(rows("machines")["acme"][4])
+        marks = lambda: terminal.plain(rows("machines")["acme"][5])
         self.assertEqual(marks(), "□ builds ■ tests")
         edit(lambda cfg: cfg.update(work=["tests"], machines={"acme": {"work": ["turns"],
                                                                        "max_runs": 3}}))

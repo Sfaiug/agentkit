@@ -23,7 +23,7 @@ TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
 AT = 1789000000 - 60                       # the tick that last read each machine
 COPY = "stand-in · copy 3m old"
-USED = "━━╸─────── 25% ━━━━━───── 50% 100 GB"
+USED = "━━╸─────── 25% ━━━━━───── 50% 100 GB –"
 OVER = "takes over when this one stops"
 
 

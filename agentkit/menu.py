@@ -138,8 +138,8 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import channels, command_help, config, gitcall, handback, history, matrix, motion, notifications_page, notify, orch, owner, staffing, terminal, transitions, update, usage, your_runs_page
-from . import (apply_panel, behind, carried, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
+from . import channels, command_help, config, gitcall, handback, matrix, motion, notifications_page, notify, orch, owner, staffing, terminal, transitions, update, usage, your_runs_page
+from . import (apply_panel, behind, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, standby, takers, warm
 from . import machines_page, table as tables, week_meters
@@ -7960,37 +7960,6 @@ def stand_in_value(age, takes):
                        *["home goes back to it once it is steady"] * (takes == "back")])
 
 
-def machine_hours(name, series=None):
-    """`name`'s last 24 hours of processors (machines.hours) as 24 marks (`▁`–`█`, 1 or more full,
-    `·` with no reading) and what those 24 hours ran short of, or `no readings yet` when none of
-    the 24 has one."""
-    series = machines.hours(name, time.time(), 24) if series is None else series
-    if not any(hour.processors is not None for hour in series):
-        return "no readings yet"
-    marks, empty = ("▁▂▃▄▅▆▇█", "·") if terminal.utf8() else ("_,-:=+*#", ".")
-    bars = "".join(empty if h.processors is None
-                   else marks[7 if h.processors >= 1 else min(6, max(0, round(8 * h.processors) - 1))]
-                   for h in series)
-    short = [f"short of {what} in {n} of {len(series)} hours"
-             for what in ("processors", "memory")
-             if (n := sum(what in hour.short_of for hour in series))]
-    return f"{bars} {' · '.join(short) if short else 'never short'}"
-
-
-def machine_short_first(series):
-    """What `series` (168 hours from machines.hours) ran short of first, over the hours with a reading."""
-    seen = sum(hour.processors is not None for hour in series)
-    if not seen:
-        return "no readings yet"
-    unit = f"{seen} hour{'' if seen == 1 else 's'}"
-    counts = sorted(((w, n) for w in ("processors", "memory")
-                     if (n := sum(w in h.short_of for h in series))), key=lambda x: -x[1])
-    if not counts:
-        return f"nothing in {unit}"
-    (top, n), *rest = counts
-    return " · ".join((f"{top} in {n} of {unit}", *(f"{w} in {k}" for w, k in rest)))
-
-
 def _typical(seconds):
     """A length of time on a screen: `69 s` below two minutes,
     `4 min` or `4.2 min` below an hour, `1.5 h` from an hour."""
@@ -8002,36 +7971,13 @@ def _typical(seconds):
     return f"{seconds / 3600:.1f}".removesuffix(".0") + " h"
 
 
-def machine_work(name, now):
-    """`name`'s builds and reviews and test pieces of the last 7 days (history.machine_work),
-    each half `<n> <what>, typically <length>` (the length left off when none is known) or
-    `no <what>`, joined by ` · `."""
-    who = history.machine_name(None if name == machines.HERE else name)
-    work = history.machine_work(now - carried.DAYS * 86400, now).get(who, {})
-
-    def half(key, one, many, none):
-        count, med = work.get(key, (0, None))
-        if not count:
-            return none
-        said = f"{count:,} {one if count == 1 else many}"
-        return (f"{said}, typically {_typical(med)}"
-                if med is not None and math.isfinite(med) else said)
-
-    return " · ".join((
-        half("turns", "build or review", "builds and reviews", "no builds or reviews"),
-        half("pieces", "test piece", "test pieces", "no test pieces"),
-    ))
-
-
 def config_machines(cfg):
-    """machines_page's rows; Enter opens each one's page with its work marks (mark_row), its 7-day
-    shortage (machine_short_first), the home's sessions at once (carried.value), its last 24
-    hours (machine_hours) and last 7 days (machine_work).  Each machine that copies
-    this one (standby.copies) is said over the history of the first listed one but the home whose
-    last reading names its host, one machine one row, else under them on a row of
-    its own; why they cannot be read under the rows.  One whose record says it takes over ends its
-    machine's page with the row that makes it home (home_rows), and its own row opens a page of
-    that row alone, else nothing.
+    """machines_page's rows; Enter opens each one's page with its work marks (mark_row).  Each
+    machine that copies this one (standby.copies) is said over the history of the first listed
+    one but the home whose last reading names its host, one machine one row, else under them on
+    a row of its own; why they cannot be read under the rows.  One whose record says it takes
+    over ends its machine's page with the row that makes it home (home_rows), and its own row
+    opens a page of that row alone, else nothing.
     Last, `+ add a machine` takes an ssh address, or with none typed finds those that ran the
     line making a new machine one it adds (machines.join_line, under its field; machines.found),
     and writes each to config.toml once it answers (machines.add), else says why not."""
@@ -8110,24 +8056,16 @@ def config_machines(cfg):
                         *((words, "dim") for words in said if not held)],
                 ("mark", flip))
 
-    def home_page(sessions, short_first, hours, week):
-        def page():
-            nonlocal cfg
-            cfg = _reread(cfg)
-            config.load()       # as on Machines' own page
-            return [mark_row(machines.HERE, "turns", "builds and reviews",
-                             "runs here only when no other machine takes it"),
-                    mark_row(machines.HERE, "tests", "tests",
-                             "run here only when no other machine takes them"),
-                    ("short of first", short_first, None),
-                    ("sessions at once", sessions, None), ("last 24 hours", hours, None),
-                    ("last 7 days", week, None)], ""
-        return page
+    def home_page():
+        nonlocal cfg
+        cfg = _reread(cfg)
+        config.load()       # as on Machines' own page
+        return [mark_row(machines.HERE, "turns", "builds and reviews",
+                         "runs here only when no other machine takes it"),
+                mark_row(machines.HERE, "tests", "tests",
+                         "run here only when no other machine takes them")], ""
 
-    def work_page(name, short_first, hours, week):
-        # the first draw uses the reading `opens` took under `waited`; later draws refresh it
-        first = [hours]
-
+    def work_page(name):
         def page():
             nonlocal cfg
             cfg = _reread(cfg)
@@ -8136,9 +8074,7 @@ def config_machines(cfg):
             config.load()       # as on Machines' own page
             return [*(mark_row(name, word, label)
                       for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
-                    ("short of first", short_first, None),
-                    ("last 24 hours", first.pop() if first else machine_hours(name), None),
-                    ("last 7 days", week, None), *home_rows(name)], ""
+                    *home_rows(name)], ""
         return page
 
     def stand_in_opens(host, shown):
@@ -8153,20 +8089,9 @@ def config_machines(cfg):
         return open_page
 
     def opens(name, label):
-        def read():
-            now = time.time()
-            series = machines.hours(name, now, 168)
-            args = machine_short_first(series), machine_hours(name, series[-24:]), machine_work(name, now)
-            return home_page(carried.value(now), *args) if name == machines.HERE else work_page(name, *args)
-
         def open_page(draw):
-            # the history and readings read once as the page opens
-            try:
-                page = waited(read, f"config · machines · {label}",
-                              doing=f"reading {label}'s history")
-            except Back:
-                return ""
-            config_page(f"machines · {label}", page)
+            config_page(f"machines · {label}",
+                        home_page if name == machines.HERE else work_page(name))
             return ""
         return open_page
 
