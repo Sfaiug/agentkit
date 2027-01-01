@@ -804,6 +804,7 @@ process.exitCode = 0;
         env = {"GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "0"}
         for number, (files, suite) in enumerate((
                 ({"AGENTS.md": rules, "test.sh": "#!/bin/sh\ntest -s order.txt\n"}, "sh test.sh"),
+                ({"test.sh": "#!/bin/sh\ntest -s order.txt\n"}, "sh test.sh"),
                 ({"AGENTS.md": rules, "pytest.ini": "[pytest]\n"}, suite_entry.CONFIGURED_PYTEST),
                 ({"tests/test_fee.py": "def test_fee(): assert 22 + 11 == 33\n"}, suite_entry.PYTEST),
                 ({"AGENTS.md": "---\ntests: sh check.sh\nhealth: none\n---\n"}, "sh check.sh"),
@@ -820,6 +821,8 @@ process.exitCode = 0;
                 (clone / "AGENTS.md").write_text("---\ntests: sh other.sh\n---\n")
                 reads = [partial(gitcall.declared_suite, clone, ref=ref, env=env)
                          for ref in ("HEAD", "HEAD^{tree}", "HEAD:")] + [partial(run.require_project_contract, clone)]
+                if "AGENTS.md" not in files:
+                    reads.append(partial(gitcall.suite_at_tip, clone, self.git("rev-parse", "HEAD"), env, ""))
 
                 def missing():
                     listed = self.git("-C", str(clone), "rev-list", "--objects", "--no-walk", "--missing=print", "HEAD")
