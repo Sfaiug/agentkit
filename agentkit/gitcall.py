@@ -3167,6 +3167,7 @@ def suite_at_tip(wt, oid, env, text):
     line = front_value(text, "tests")
     if line is not None:
         return line
+    env = {**env, **LOCAL_OBJECTS}
     return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
                                 lambda: _flat_suite(wt, oid, env),
                                 exists=lambda path: git(wt, "ls-tree", "-z", "--full-tree", oid, "--", path,
