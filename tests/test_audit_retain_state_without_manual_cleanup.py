@@ -9,6 +9,7 @@ import errno
 import fcntl
 import gzip
 import io
+import itertools
 import json
 import mmap
 import os
@@ -566,7 +567,7 @@ if not review:
         prefix = b"x" * (1024 * 1024)
         data = prefix + b"original"
         replacement = gzip.compress(prefix + b"modified")
-        sync = os.fsync
+        sync, link = os.fsync, os.link
         for stage in ("replace-part", "overwrite-part", "replace-published", "unchanged"):
             with self.subTest(stage=stage):
                 log, part, dest = (self.root / (stage + suffix) for suffix in ("", ".gz.part", ".gz"))
@@ -580,12 +581,15 @@ if not review:
                     if stat.S_ISREG(os.fstat(fd).st_mode):
                         if stage == "replace-part":
                             other.replace(part)
-                        elif stage == "overwrite-part":
-                            part.write_bytes(replacement)
                     elif stage == "replace-published":
                         other.replace(dest)
 
-                with patch.object(os, "fsync", change_output):
+                def change_before_link(*args, **kwargs):
+                    if stage == "overwrite-part":
+                        part.write_bytes(replacement)
+                    link(*args, **kwargs)
+
+                with patch.object(os, "fsync", change_output), patch.object(os, "link", change_before_link):
                     done = retention.compress(log, retention.fingerprint(log))
                 self.assertFalse(part.exists())
                 if stage == "unchanged":
@@ -1620,8 +1624,12 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
         ident, copy = retention.fingerprint(log), shutil.copyfileobj
 
         with patch.object(retention, "_supports_anonymous", return_value=False):
-            for stage, code in (("write", errno.ENOSPC), ("flush", errno.EDQUOT), ("sync", errno.EIO)):
+            for stage, code, legacy in (
+                    (*failure, legacy) for legacy in (False, True)
+                    for failure in (("write", errno.ENOSPC), ("flush", errno.EDQUOT), ("sync", errno.EIO))):
                 error = OSError(code, stage)
+                if legacy:
+                    part.write_bytes(b"old partial")
 
                 def fail(fd):
                     self.assertGreater(os.fstat(fd).st_blocks, 0)
@@ -1637,7 +1645,7 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
                     elif stage == "flush":
                         output.flush = lambda: fail(fd)
 
-                with self.subTest(stage=stage):
+                with self.subTest(stage=stage, legacy=legacy):
                     with patch.object(shutil, "copyfileobj", copy_then_fail), \
                             patch.object(os, "fsync", fail if stage == "sync" else os.fsync), \
                             self.assertRaises(OSError) as caught:
@@ -1795,14 +1803,24 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
                 if stage != "fresh":
                     part.write_bytes(b"old partial" if stage == "legacy" else b"")
 
+                synced = False
+
                 def link_on_query(fd, op, *args):
-                    if op == fcntl.F_GETLEASE and os.fstat(fd).st_size and not saved.exists():
+                    # A fresh partial's own writes query the lease too: wait for the check after them.
+                    if (op == fcntl.F_GETLEASE and (synced or stage == "legacy")
+                            and os.fstat(fd).st_size and not saved.exists()):
                         os.link(part, saved)
                     return control(fd, op, *args)
 
                 error = OSError(errno.EDQUOT, "full")
+
+                def fail_sync(fd):
+                    nonlocal synced
+                    synced = True
+                    raise error
+
                 with patch.object(retention, "_supports_anonymous", return_value=False), \
-                        patch.object(fcntl, "fcntl", link_on_query), patch.object(os, "fsync", side_effect=error):
+                        patch.object(fcntl, "fcntl", link_on_query), patch.object(os, "fsync", fail_sync):
                     if stage == "legacy":
                         self.assertFalse(retention.compress(log, retention.fingerprint(log)))
                         self.assertEqual(saved.read_bytes(), b"old partial")
@@ -1842,6 +1860,51 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
                 self.assertIs(caught.exception, error)
                 self.assertEqual(log.read_bytes(), data)
                 self.assertEqual(part.read_bytes()[-5:] if stage == "extend" else part.read_bytes()[:5], b"child")
+
+    def test_named_archive_protects_a_competing_writer_until_synced(self):
+        data, copy, sync = os.urandom(256 * 1024), shutil.copyfileobj, os.fsync
+        for legacy, stage, lost in itertools.product((False, True), ("start", "stall", "sync"), (False, True)):
+            with self.subTest(legacy=legacy, stage=stage, lost=lost):
+                name = f"{stage}-{legacy}-{lost}"
+                log, part, dest = (self.root / (name + suffix) for suffix in ("", ".gz.part", ".gz"))
+                log.write_bytes(data)
+                if legacy:
+                    part.write_bytes(b"old partial")
+                competed = []
+
+                def compete(fd):
+                    competed.append(os.fstat(fd).st_size)
+                    if lost:
+                        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                        part.write_bytes(b"new writer")
+                    else:
+                        with self.assertRaises(BlockingIOError):
+                            os.close(os.open(part, os.O_RDWR | os.O_NONBLOCK))
+
+                def compete_in_copy(source, packed):
+                    if stage == "stall":
+                        packed.write(source.read(len(data) // 2))
+                        packed.flush()
+                    if stage != "sync":
+                        compete(packed.fileobj.fileno())
+                    copy(source, packed)
+
+                def compete_in_sync(fd):
+                    sync(fd)
+                    if stage == "sync" and not competed:
+                        compete(fd)
+
+                with patch.object(retention, "_supports_anonymous", return_value=False):
+                    with patch.object(shutil, "copyfileobj", compete_in_copy), \
+                            patch.object(os, "fsync", compete_in_sync):
+                        self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                    self.assertEqual([size > 0 for size in competed], [stage != "start"])
+                    self.assertEqual((log.read_bytes(), dest.exists()), (data, False))
+                    if lost:
+                        self.assertEqual(part.read_bytes(), b"new writer")
+                    self.assertTrue(retention.compress(log, retention.fingerprint(log)))
+                self.assertEqual(gzip.decompress(dest.read_bytes()), data)
+                self.assertFalse(log.exists() or part.exists())
 
     def test_named_archive_refuses_competing_partials(self):
         log, part = self.root / "log", self.root / "log.gz.part"
