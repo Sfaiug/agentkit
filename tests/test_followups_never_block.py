@@ -131,7 +131,7 @@ class Weighed(unittest.TestCase):
         submitted, row = self.weigh(followup("api.py:1", "mode is wrong", "python3 smoke.py || exit 7"))
         self.assertEqual((submitted.verdict, row["evidence"]["base"]["returncode"]), ("FAIL", 0))
         # and the commit the last review judged runs the tool it had then
-        row = {**followup("tool.py:1", "tool is off", "python3 -m tool | grep -qx ready || exit 7"), "kind": "finding"}
+        row = {**followup("tool.py:1", "tool is off", "python3 -m tool 2>/dev/null | grep -qx ready || exit 7"), "kind": "finding"}
         review = prompts.weigh_review(self.lp, hand_in.Review([row, {"kind": "done"}]), self.head, since=since)
         self.assertEqual(review.verdict, "FAIL")
 

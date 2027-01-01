@@ -115,6 +115,14 @@ class ProofMustRun(unittest.TestCase):
         for note in self.lp.state["notes"]:
             self.assertIn("[exit 2]", note)
 
+    def test_a_test_only_the_reviewers_checkout_held_shows_no_defect_though_its_exit_is_the_same(self):
+        probe = ("import unittest\nclass Total(unittest.TestCase):\n"
+                 "    def test_both(self):\n        self.assertEqual(35, 70)\n")
+        self.assertEqual(self.review(proof.finding("api.py:1", "wrong total", "python3 -m unittest probe"),
+                                     edits={"probe.py": probe}), "PASS")
+        [note] = self.lp.state["notes"]
+        self.assertIn("No module named 'probe'", note)
+
     def test_a_proof_that_cannot_start_on_base_does_not_prove_an_old_defect(self):
         for command, code in (("./keep.txt", 126), ("./absent", 127)):
             with self.subTest(code=code):

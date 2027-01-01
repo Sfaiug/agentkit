@@ -642,10 +642,11 @@ def proof_before(lp, command, log_path, revision, head, cited=None):
 
 def fails_alike(proof, base):
     """Whether `base` shows the fault `proof` does: it fails with that exit code and its last line,
-    if any, says the same, words holding a digit or a slash (a count, a time, a path) left out.  Of 54
+    if any, says the same, numbers and words holding one or a slash (a time, a path) left out.  Of 54
     findings that failed on base too, 10 said otherwise there, most for want of what the change
-    adds; of 10,144 commands run twice on one commit, 110 did (Dec 2026)."""
-    now, then = ([[word for word in line.split() if not re.search(r"[\d/]", word)]
+    adds; of 10,144 commands run twice on one commit, 113 did (Dec 2026)."""
+    # unittest counts its `errors=` apart from its `failures=`: one could not start, one did
+    now, then = ([[word for word in re.sub(r"=\d\S*", "=", line).split() if not re.search(r"[\d/]", word)]
                   for line in each["output"].strip().splitlines()[-1:]] for each in (proof, base))
     return hand_in.fails_as(base, proof) and now == then
 
@@ -890,11 +891,13 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 evidence["base"] = {"sha": lp.base_sha, **proof_before(
                     lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
                     cited=row["path"])}
-            failing = hand_in.fails_as(evidence, row["evidence"])
+            # failing as base does, yet not as its reviewer saw, it lacks what only that checkout held
+            seen, base = row["evidence"], evidence.get("base")
+            failing = fails_alike(seen, evidence) or (
+                hand_in.fails_as(evidence, seen) and not (base and fails_alike(evidence, base)))
             if not failing:
                 kind = "note"
             elif not lp.scratch and not asked and not changed_line(lp, row, head):
-                base = evidence["base"]
                 if fails_alike(evidence, base):
                     kind = "follow-up"
                 elif not hand_in.proof_failed(base) and (base["returncode"] != 0 or base["killed"]):
