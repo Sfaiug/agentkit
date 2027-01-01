@@ -170,10 +170,10 @@ class ReloadOnWake(Sandbox):
         listed = [{"id": entry["model"], "label": "Acme choice", "efforts": ["high"]}]
         with patch.object(menu, "_offered", return_value=listed):
             self.keyed(key("enter", ("row", "Models")), key("enter", ("row", 0)),
-                       key("space", ("row", 0, 0)),         # the first model out
+                       key("space", ("listed", 0, 0)),      # the first model out
                        key(None, first=lambda: saved(            # its name reused meanwhile
                            lambda cfg: cfg["models"].update({self.first: reused}))),
-                       key("enter"), key("space", ("row", 0, 0)),     # it in again
+                       key("enter"), key("space", ("listed", 0, 0)),  # it in again
                        key("back"), key("back"), key("back"))
         cfg = config.load()
         self.assertEqual(cfg["models"][self.first]["model"], reused["model"])
