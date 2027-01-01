@@ -244,7 +244,7 @@ def settled_gate(lp):
         text = path.read_text(errors="replace")
     except OSError:
         return None
-    if "[killed at the limit]" in text or "[not run:" in text:
+    if re.search(r"^\[(killed at the limit\]|not run:)", text, re.M):    # the gate's own start a line
         return None
     cmds = lp.every
     passed, total = prompts.done_when_counts(text, cmds)
@@ -579,7 +579,8 @@ def regression_fails_before(lp):
 
     Only exit 1 there earns the record: a runner that finds no test on base ends otherwise
     (`python3` on a missing file with 2, pytest with 4 or 5). The probe's edits belong to neither
-    commit.
+    commit. Only the probe that earns the record becomes `regression-base.log`, which the reviewer
+    reads for as long as the record stands.
     """
     from . import gate  # here, not at the top: it reaches run
     script, base = turns.regression_script(lp.run_dir), lp.base_sha
@@ -589,8 +590,8 @@ def regression_fails_before(lp):
     if lp.state.get("regression_checked") == reads:
         return ""
     head = gitcall.git(lp.wt, "rev-parse", "HEAD") if reads and reads["tests_sha256"] else None
-    proof = prompts.proof_on(lp, f"bash {shlex.quote(str(script))}", lp.run_dir / "regression-base.log",
-                     base, tests_from=head)
+    probe = lp.run_dir / "regression-probe.log"
+    proof = prompts.proof_on(lp, f"bash {shlex.quote(str(script))}", probe, base, tests_from=head)
     code = None if proof["killed"] else proof["returncode"]
     if not gate.ran_to_end(code):
         return (f"regression.sh did not finish on base {base} "
@@ -599,6 +600,7 @@ def regression_fails_before(lp):
         return f"regression.sh passes on base {base}: it does not show the defect"
     if code != 1:
         return f"regression.sh ends with exit {code} on base {base}: only exit 1 there shows the defect"
+    probe.replace(lp.run_dir / "regression-base.log")
     lp.state["regression_checked"] = reads
     lp.save()
     return ""

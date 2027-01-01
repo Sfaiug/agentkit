@@ -185,7 +185,9 @@ class RegressionFailsBefore(unittest.TestCase):
         (self.wt / "tests/check.py").write_text(
             "import unittest\n\n\nclass New(unittest.TestCase):\n    def test_it(self):\n        pass\n")
         self.commit("Add a case")
-        self.script.write_text("echo '$ true'; echo '[exit 1]'; python3 -m unittest tests.check.New\n")
+        self.script.write_text("echo '$ true'; echo '[exit 1]'\n"
+                               "grep -q New tests/check.py || echo '[killed at the limit]'\n"
+                               "python3 -m unittest tests.check.New\n")
         lp = self.loop()
         ok, text = run.verify_work(lp)
         self.assertTrue(ok, text)

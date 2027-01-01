@@ -59,6 +59,18 @@ class RegressionEvidence(unittest.TestCase):
         self.commit("Weaken the test")
         self.assert_shown_again()
 
+    def test_a_restored_test_is_read_with_its_own_failure(self):
+        self.fix()
+        shown = (self.wt / "tests/check.py").read_text()
+        (self.wt / "tests/check.py").write_text("print('no longer looks')\n")
+        self.commit("Weaken the test")
+        self.assert_shown_again()
+        (self.wt / "tests/check.py").write_text(shown)
+        self.commit("Restore the test")
+        ok, text = self.gate()
+        self.assertTrue(ok, text)
+        self.assertRegex(text, r"(?s)\nregression\.sh on base, .*  IndexError: .*  \[exit 1\]$")
+
     def test_landing_never_takes_base_passing_for_a_red_target(self):
         self.fix()
         reviewed = run.git(self.wt, "rev-parse", "HEAD")
