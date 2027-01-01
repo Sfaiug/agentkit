@@ -88,12 +88,12 @@ def body(data, name, here, steps=()):
                   f"  {edge} {header} {edge}", f"  {edge} {' ' * size} {edge}",
                   f"  {edge} {terminal.pad(message, size)} {edge}",
                   "  " + terminal.styled(c + bar * (size + 2) + d, "border")])
-    if not told:        # no button to go to: on a short screen the marks' row goes on to the message
-        _, cells = spots[max(spots)]
-        spots[len(lines) - 2] = (here if any(key == here for *_, key in cells) else None,
-                                 [(1, 0, 0, key) for *_, key in cells])     # none for the pointer
-        return lines, spots, moves
     at = len(lines) - 2
+    if not told:        # no button: the message is the row, to be read on a short screen too
+        spots[at] = SEND, []
+        if here == SEND:
+            lines[at] = terminal.highlight(lines[at], band=False)
+        return lines, spots, moves
     if width < size + 12 + len(SEND):
         at = len(lines)
         lines.append("")
@@ -183,6 +183,7 @@ def show():
     dot = "•" if terminal.utf8() else "*"
     clock, top, said = motion.Clock(page=True), 0, ""
     here = name = channels.settings()["on"]
+    rows = [*PLACES, *WHEN, SEND]
     asked, setup = {}, False    # what is typed for each place; whether the steps of `name` are up
     # Sizes the page: the same wherever the pointer is, so what it lights never moves a line.
     sized = terminal.keys("esc back", enter="connect")
@@ -195,12 +196,11 @@ def show():
             asked[name] = (channels.new_phone() if name == "push" and name not in ready
                            else dict(data.get(name, {})))
         steps = [step.format(**asked[name]) for step in STEPS[name][:3] if setup]
-        rows = [*PLACES, *WHEN, *[SEND] * bool(steps or data["needs"] or data["done"])]
-        here = here if here in rows else rows[-1]
+        acts = steps or data["needs"] or data["done"]       # else the message alone is there, no button
         lines, spots, moves = body(data, name, here, steps)
         space = "mark" if here in WHEN else "choose" if (
             here in ready and not (here == name and setup)) else None
-        enter = "connect" if here in PLACES or steps else "send" if here == SEND else None
+        enter = "connect" if here in PLACES or steps else "send" if here == SEND and acts else None
         keys = terminal.keys("esc back", space=space, enter=enter)
         below = 0       # where the steps go on, on a screen too short for them all
         if steps:
@@ -243,7 +243,7 @@ def show():
                 pass
             except config.Error as exc:
                 said = str(exc)
-        if here == SEND and act in ("space", "enter") and not steps:
+        if here == SEND and act in ("space", "enter") and acts and not steps:
             try:
                 error = menu.waited(lambda name=name, line=example(data): channels.sample(name, line),
                                     TITLE, sending, doing="sending")

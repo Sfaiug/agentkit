@@ -45,17 +45,16 @@ class Notifications(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {
                 "on": "discord", "telegram": login, "needs": False, "done": False})
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            term.resize(100, 12)            # where the card is longer than the screen
-            term.keys("Up", "Down")
-            term.wait(lambda s: "when a session" in s and "No notifications selected" in s)
-            term.resize(100, 10)            # and where it does not fit under the marks
+            term.resize(100, 10)            # where the card does not fit under the marks
             term.wait(lambda s: "when a session" in s and "esc back" in s
                       and "No notifications selected" not in s)
             term.keys("Down")
-            term.wait(lambda s: "when a session" not in s and "No notifications selected" in s)
-            term.keys("Right")
+            term.wait("› │ No notifications selected")      # lit itself, so no mark out of view is
+            term.keys("Enter", "Space")     # nothing to press
             term.resize(100, 16)
-            term.keys("Down", "Space")      # the last row yet: the light stays on it
+            self.assertIn("□  needs me  □  is done", term.wait("□  is done"))
+            self.assertEqual(sink.pages(), [])
+            term.keys("Up", "Right", "Space")
             term.wait("✅ Done · checkout-speed")
             term.keys("Down", "Enter")
             term.wait("✓ sent")
