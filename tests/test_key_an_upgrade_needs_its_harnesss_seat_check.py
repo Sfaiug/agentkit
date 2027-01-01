@@ -1,14 +1,16 @@
 """A harness upgrade is kept only when that harness's own seat check (`6h <harness>`) passed.
 
-A harness that moved cannot keep its new release when `6h <harness>` failed on both the new
-release and the release before, nor when the live gate passed while skipping `6h <harness>` as
-spent or as not on this host: the release before goes back and stays, exit 1, and the result
-names `6h <harness>`.
-Another harness that did not move keeps today's judgement for its own seat check.  Black-box:
+A harness that moved cannot keep its new release when `6h <harness>`, or `6h.before-enter` or
+`6h.after-enter` in its place, failed on both the new release and the release before, nor when
+the live gate passed while skipping `6h <harness>` as spent or as not on this host: the release
+before goes back and stays, exit 1, and the result names that label.
+Another harness that did not move keeps today's judgement for its own seat check: a label failing
+on the release before too is excused, one way of failing never by another.  Black-box:
 the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, with fake
 `claude`, `codex` and `npm`, and the gates stood in for by tests/fixtures/akgates.py.
 """
 
+from itertools import permutations
 import json
 from pathlib import Path
 import shlex
@@ -42,6 +44,8 @@ case "$1 $2 $3" in
   *) echo "npm: not scripted in this test" >&2; exit 1 ;;
 esac
 """
+# A seat check's labels: in general, its first line given no Enter, and one left after its Enter.
+SEAT = ("6h", "6h.before-enter", "6h.after-enter")
 LATER = ["e2e-fresh"] if sys.platform.startswith("linux") else []
 
 
@@ -71,17 +75,21 @@ class UpgradeNeedsItsSeatCheck(unittest.TestCase):
         return json.loads(path.read_text()) if path.exists() else None
 
     def test_failing_own_seat_check_on_both_releases_keeps_the_old_release(self):
-        for _ in range(2):
-            self.gates.reset()
-            self.gates.exit("live", 1, ["6h claude"], run=1)
-            self.gates.exit("live", 1, ["6h claude"], run=2)
-            code, out, err = self.update()
-            self.assertEqual(code, 1, out + err)
-            self.assertEqual(self.release("claude"), OLD)
-            self.assertNotIn("e2e-fresh", self.gates.ran())
-            self.assertIn("6h claude", err)
-        self.assertIn("twice in a row (live): 6h claude. Log:", self.handed()["line"])
-        self.assertIsNone(self.handed("codex"))
+        for check in SEAT:
+            with self.subTest(check):
+                (self.home.path / ".agentkit/state/harness-gates/claude/handed").unlink(
+                    missing_ok=True)
+                for _ in range(2):
+                    self.gates.reset()
+                    self.gates.exit("live", 1, [f"{check} claude"], run=1)
+                    self.gates.exit("live", 1, [f"{check} claude"], run=2)
+                    code, out, err = self.update()
+                    self.assertEqual(code, 1, out + err)
+                    self.assertEqual(self.release("claude"), OLD)
+                    self.assertNotIn("e2e-fresh", self.gates.ran())
+                    self.assertIn(f"({check} claude) -- see ", err)
+                self.assertIn(f"twice in a row (live): {check} claude. Log:", self.handed()["line"])
+                self.assertIsNone(self.handed("codex"))
 
     def test_spent_own_seat_check_keeps_the_old_release(self):
         for _ in range(2):
@@ -164,6 +172,18 @@ class UpgradeNeedsItsSeatCheck(unittest.TestCase):
         self.assertEqual(self.gates.ran(), ["live", "live", *LATER])
         self.assertRegex(said, r"(?m)^update: .*live failed only agentkit's own checks \(6h codex\)")
         self.assertIsNone(self.handed())
+
+    def test_unmoved_harnesss_seat_check_failing_another_way_before_excuses_nothing(self):
+        for new, old in permutations(SEAT, 2):
+            with self.subTest(new=new, old=old):
+                self.gates.reset()
+                self.gates.exit("live", 1, [f"{new} codex"], run=1)
+                self.gates.exit("live", 1, [f"{old} codex"], run=2)
+                code, out, err = self.update()
+                self.assertEqual(code, 1, out + err)
+                self.assertEqual(self.release("claude"), OLD)
+                self.assertEqual(self.gates.ran(), ["live", "live"])
+                self.assertIn(f"({new} codex) -- see ", err)
 
     def test_unmoved_harnesss_seat_check_spent_keeps_the_new_release(self):
         self.gates.exit("live", 0, spent=["6h codex"])
