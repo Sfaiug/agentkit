@@ -608,7 +608,7 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
         # a pinned piece confirms none of the tests it failed: only those say a red is `over`'s,
         # or that one cut off is no outage's
         piece = "" if over or cut else piece
-        ok, probe, red = _check(directory, state, scratch, [suite], path, log,
+        ok, probe, red = _check(directory, state, scratch, [suite], path, log, suite=suite,
                                 shard=piece or None, kind="tip", over=over)
         if "over" in red:
             green.add(piece)
@@ -757,7 +757,7 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
     """Keep the target's own red, `probe` what `piece` of `suite` printed on its tip: held on the
     retry ladder, or repaired at once where its tests `again` failed again alone (`_probe_tip`)."""
     held = _red(turn, tree)[1] or {}
-    if (held.get("probe") or {}).get("command") != suite:
+    if (held.get("probe") or {}).get("command", suite) != suite:
         held = {}       # another command's red, landed over: its names are not this suite's
     # A repeat is kept as the whole ladder climbed: a later pass, after a PR's fixer took the
     # red or a crash came before its repair was noted, finds the target's own red, never a pause.
@@ -1810,7 +1810,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             silence=60 * state.get("silence_minutes", record.SILENCE_MINUTES), heavy=True,
             marks=marks, shard=shard, pieces=pieces, only=only, confirmed=confirmed,
             flaky=flaky, checked=checked, exits=exits, timings=timings, took=lengths,
-            absent=absent, known={suite: over} if over else {}, blamed=lead or kind == "landing",
+            absent=absent, known=over, blamed=lead or kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
             spare_replay=spare_replay if len(cmds) == 1 and not (shard or only or over) and (
                 kind == "landing" or kind == "tip" and attempt) else None,
