@@ -91,7 +91,11 @@ class DeliveryIntentUsage(SeatUsage):
             db.execute("UPDATE seat_usage SET tokens = 1 << 62 WHERE role NOTNULL")
         self.assertGreater(self.usage()[1][1], 2 ** 63)     # absurd, but it hides no other done
         with closing(sqlite3.connect(history.path())) as db, db:
-            db.execute("DELETE FROM seat_usage WHERE role NOTNULL")     # as before they were filed
+            db.execute("UPDATE seat_usage SET tokens = input + cache_write + cache_read + output WHERE role NOTNULL")
+            db.execute("DELETE FROM seat_usage WHERE role NOTNULL AND at = 160")     # as before they were filed
+        self.assertEqual(self.usage(), [(None, None), (1000, 1307)])     # its sum, beside the others' turns
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("DELETE FROM seat_usage WHERE role NOTNULL")
         self.assertEqual(self.usage(), [(None, None), (1000, 1300)])
 
     def test_a_usage_row_that_grows_keeps_the_seat_it_was_first_filed_under(self):

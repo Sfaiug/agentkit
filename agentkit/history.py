@@ -2210,18 +2210,18 @@ def _receipt_evidence(connection, since, until):
     return turns, reviews
 
 
-def _seat_tokens(connection, table, tokens, role="NULL"):
-    """The SQL summing `tokens` of the rows in `table` that name a done's seat, from its `began`
-    to its `at`: NULL for an intent begun before the first done naming a seat, as part of its
+def _seat_tokens(connection, table, tokens, role="NULL", since="began", until="dones.at"):
+    """The SQL summing `tokens` of the rows in `table` that name a done's seat, from `since`
+    to `until`: NULL for an intent begun before the first done naming a seat, as part of its
     rows may name none, and where the history lacks what it reads."""
     if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'seat'",
                                   (name,)).fetchone() for name in ("dones", table)):
         return "NULL"
     # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`)
     columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-    column = "part.role" if "role" in columns else "NULL"
-    return (f"(SELECT SUM({tokens}) FROM {table} AS part "
-            f"WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at AND {column} IS {role} "
+    column = f"{table}.role" if "role" in columns else "NULL"
+    return (f"(SELECT SUM({tokens}) FROM {table} "
+            f"WHERE {table}.seat = dones.seat AND {table}.at BETWEEN {since} AND {until} AND {column} IS {role} "
             "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))")
 
 
@@ -2234,8 +2234,8 @@ def delivery_receipts(since, until):
     run can still lack turn reports. Each review's usage_matched compares its recorded
     path against that run's reviewer turns, or is None where comparison is unavailable.
     The orchestrator's and the checker's usage are the seat's own (`_seat_tokens`).  The checker's is
-    the larger of its checks' own sums and of their turns': a check that came to nothing left turns
-    alone, and one from before 28 December 2026 its sum alone.
+    what its turns sum to and what each check's own sum holds beyond the turns filed while it ran:
+    a check that came to nothing left turns alone, one from before 28 December 2026 its sum alone.
     None if the database cannot answer.
     """
     by_done = {}
@@ -2243,11 +2243,15 @@ def delivery_receipts(since, until):
         with contextlib.closing(_connect(readonly=True)) as connection:
             connection.execute("BEGIN")
             orchestrator = _seat_tokens(connection, "seat_usage", "tokens")
-            sums = _seat_tokens(connection, "done_checks", "input + cache_write + cache_read + output")
             # as reals: one absurd count would overflow SQLite's integers and fail every done in the range
-            turned = _seat_tokens(connection, "seat_usage", "tokens + 0.0", "'reviewer'")
+            turns_of = functools.partial(_seat_tokens, connection, "seat_usage", "tokens + 0.0", "'reviewer'")
+            turned = turns_of()
+            # a seat's checks run one at a time (`done_check.ask`), so a turn in a check's time is its own
+            own = turns_of("MAX(began, done_checks.at - done_checks.seconds)", "done_checks.at")
+            unfiled = _seat_tokens(connection, "done_checks", "MAX(0, input + cache_write + cache_read + output "
+                                   f"- COALESCE({own}, 0))")
             rows = connection.execute(
-                f"SELECT conversation, began, at, {orchestrator}, {sums}, {turned} FROM dones "
+                f"SELECT conversation, began, at, {orchestrator}, {turned}, {unfiled} FROM dones "
                 "WHERE at BETWEEN ? AND ? ORDER BY at",
                 (since, until)).fetchall()
             if rows and connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone():
@@ -2276,7 +2280,7 @@ def delivery_receipts(since, until):
             if passed and None not in passed:
                 live = max(passed)
         usage = {"orchestrator": {"reported_tokens": orchestrator},
-                 "checker": {"reported_tokens": max((int(n) for n in checks if n is not None), default=None)}}
+                 "checker": {"reported_tokens": None if checks == [None, None] else sum(int(n or 0) for n in checks)}}
         for role in ("executor", "reviewer"):
             values = [value for run in runs.values() if isinstance(value := run[f"{role}_tokens"], int)]
             usage[role] = {"reported_tokens": sum(values) if values else None,
