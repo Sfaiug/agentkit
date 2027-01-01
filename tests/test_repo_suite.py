@@ -188,7 +188,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                      "exit 0\v", "exit +1", "printf --", "true#TODO", "echo 'ok';#\nfalse", "printf '%d' none"):
             self.assertEqual(discover(body, {"pytest.ini": b"[pytest]\n"}), "bash tests/run.sh", repr(body))
         self.assertEqual(discover("true", {"test.sh": b"#!/bin/sh\nexit 1\n"}), "sh test.sh")
-        self.assertEqual(discover("echo ok", {"pytest.ini": b"[pytest]\n"}), suite_entry.PYTEST)
+        self.assertEqual(discover("echo ok", {"pytest.ini": b"[pytest]\n"}), suite_entry.CONFIGURED_PYTEST)
 
     def test_only_tracked_root_pytest_settings_declare_pytest(self):
         rules = "---\nusers: none\nhealth: none\n---\n"
@@ -233,8 +233,8 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                 head = self.git("rev-parse", "HEAD")
                 self.git("update-ref", config.RULES_REF, head)
                 target.write_text("stale")
-                self.assertEqual(gitcall.declared_suite(self.repo, ref=head), suite_entry.PYTEST)
-                self.assertEqual(verification_history.subject(self.repo, head)[2], suite_entry.PYTEST)
+                self.assertEqual(gitcall.declared_suite(self.repo, ref=head), suite_entry.CONFIGURED_PYTEST)
+                self.assertEqual(verification_history.subject(self.repo, head)[2], suite_entry.CONFIGURED_PYTEST)
                 run.require_project_contract(self.repo)
                 self.assertFalse((self.repo / "ran").exists())
                 self.git("rm", "-f", path)
@@ -260,7 +260,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                 for sep in ("\n", "\r\n"):
                     with self.subTest(path=path, header=header, sep=sep):
                         raw = f"[other]{sep}k = v{sep}{header}{sep}addopts = -q{sep}".encode()
-                        self.assertEqual(discover(raw), suite_entry.PYTEST)
+                        self.assertEqual(discover(raw), suite_entry.CONFIGURED_PYTEST)
             bad = (b"", f"# [{section}]\n".encode(), f"[{section.capitalize()}]\n".encode(),
                    f"[{wrong}]\n".encode(), f"[{section}] off\n".encode(),
                    f"[other]\n  [{section}]\n".encode(), f"[other]\nvalue =\n  [{section}]\n".encode(),
@@ -282,7 +282,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                      b'[tool.pytest.markers]\nslow = "slow tests"\n',
                      b'[tool]\npytest = { addopts = ["-q"] }\n'):
             with self.subTest(good=good):
-                self.assertEqual(toml(good), suite_entry.PYTEST)
+                self.assertEqual(toml(good), suite_entry.CONFIGURED_PYTEST)
         for raw in (b"", b"# [tool.pytest.ini_options]\n", b"# [tool.pytest]\n",
                     b'[project]\nname = "acme"\ndependencies = ["pytest"]\n',
                     b'[project]\ndescription = "[tool.pytest.ini_options]"\n',
@@ -299,9 +299,9 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
 
         cfg = {"pyproject.toml": b'[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'}
         self.assertEqual(suite_entry.discover(lambda *p: {**cfg, "tox.ini": b"[tox]\nenvlist = py311\n"}),
-                         suite_entry.PYTEST)
+                         suite_entry.CONFIGURED_PYTEST)
         self.assertEqual(suite_entry.discover(lambda *p: {**cfg, "package.json": b'{"scripts":{"test":"exit 1"}}'}),
-                         suite_entry.PYTEST)
+                         suite_entry.CONFIGURED_PYTEST)
         self.assertEqual(suite_entry.discover(lambda *p: {**cfg, "package.json": b'{"scripts":{"test":"node t.js"}}'}),
                          "npm test")
         cfg["test.sh"] = b"#!/bin/sh\ntest -f AGENTS.md\n"
@@ -310,7 +310,8 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
             **cfg, "package.json": b'{"scripts":{"test":"node t.js"}}'}))
 
     def test_inferred_pytest_loads_the_installation_before_project_imports(self):
-        self.assertNotIn("\n", suite_entry.PYTEST)
+        command = suite_entry.CONFIGURED_PYTEST
+        self.assertNotIn("\n", command)
         env = self.root / "env"
         venv.EnvBuilder().create(env)
         site = next(env.glob("lib/python*/site-packages"))
@@ -321,7 +322,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         (self.repo / "src/src_helper.py").touch()
 
         def suite(path, status=0, reports="pass"):
-            return subprocess.run(["bash", "-c", suite_entry.PYTEST], cwd=self.repo, capture_output=True, env={
+            return subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, env={
                 **os.environ, "PATH": f"{env}/bin:{os.environ['PATH']}", "PYTHONPATH": path,
                 "STATUS": str(status), "REPORTS": reports})
 
@@ -536,12 +537,14 @@ class Pending(unittest.TestCase):
         self.assertEqual(suite(b"import math\n" + plain + b"def test_tax(): assert math.ceil(1.5) == 2\n"),
                          suite_entry.PYTEST)
         self.assertIsNone(suite(plain, b"import fees"))
-        for extra in ("def test_fee(): assert False", "test_fee = None", "def helper(): assert False",
-                      "def test_tax(): pass", "def test_tax(): 'assert tax'", "def test_tax(): return; assert False",
-                      "def test_tax():\n    def inner(): assert False", "def test_tax(): yield 1; assert False",
-                      "def test_tax(): yield from (); assert False", "async def test_tax(): assert False",
-                      "@skip\ndef test_tax(): assert False", "def test_tax(fee): assert fee", "def test_bad(:",
-                      "def test_tax() -> (test_fee := None): assert False",
+        for extra in ("def test_fee(): assert fee > 0", "test_fee = None", "def helper(): assert fee > 0",
+                      "def test_tax(): assert True", "def test_tax(): assert 1", "def test_tax(): assert 'todo'",
+                      "def test_tax(): assert (fee == 4, 'wrong fee')",
+                      "def test_tax(): pass", "def test_tax(): 'assert tax'", "def test_tax(): return; assert fee > 0",
+                      "def test_tax():\n    def inner(): assert fee > 0", "def test_tax(): yield 1; assert fee > 0",
+                      "def test_tax(): yield from (); assert fee > 0", "async def test_tax(): assert fee > 0",
+                      "@skip\ndef test_tax(): assert fee > 0", "def test_tax(fee): assert fee", "def test_bad(:",
+                      "def test_tax() -> (test_fee := None): assert fee > 0",
                       "from fees import *", "from fees import test_tax as tax", "from fees import fee as test_fee",
                       "from fees import TestTax", "from fees import flag as __test__", "__test__ = False",
                       "pytestmark = skip", "from fees import pytestmark", "from fees import pytest_plugins", CASE):
@@ -571,7 +574,7 @@ class Pending(unittest.TestCase):
         self.commit("---\nusers: none\nhealth: none\n---\n")
         head = self.git("rev-parse", "HEAD")
         (self.repo / "pytest.ini").unlink()
-        command = f"{suite_entry.NODE_TEST} && {suite_entry.PYTEST}"
+        command = f"{suite_entry.NODE_TEST} && {suite_entry.CONFIGURED_PYTEST}"
         self.assertEqual(gitcall.declared_suite(self.repo, ref=head), command)
         self.assertEqual(verification_history.subject(self.repo, head)[2], command)
 

@@ -810,7 +810,9 @@ class LocalObjects(Sandbox):
     def test_verification_worker_runs_plain_assertions_from_committed_revision(self):
         if subprocess.run(["python3", "-B", "-E", "-P", "-c", "import pytest"], capture_output=True).returncode:
             return
-        self._verify_flat_suite("from fees import fee\ndef test_fee(): assert fee == 4\n", suite_entry.PYTEST)
+        (self.root / "pytest.ini").write_text('[pytest]\naddopts = -k "not limit"\n')
+        self._verify_flat_suite("from fees import fee\ndef test_limit(): assert fee == 4\n"
+                                "def test_type(): assert isinstance(fee, int)\n", suite_entry.PYTEST)
 
     def _verify_flat_suite(self, source, command):
         repo = self.source

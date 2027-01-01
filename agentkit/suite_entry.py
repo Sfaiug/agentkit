@@ -75,7 +75,7 @@ NODE_TEST = shlex.join(["npm", "test", "--", "--test-reporter=data:text/javascri
 # reports count as in pytest's own Session, and pytest_sessionfinish gets the original status.
 # A project hook can exit before a hook of ours runs; the plugin manager's monitor still hears it.
 # The shell sees only a status's low byte, so 256, a raw os.system() failure, would read as 0.
-PYTEST = """python3 -B -E -P -c $'import os, sys
+CONFIGURED_PYTEST = """python3 -B -E -P -c $'import os, sys
 
 class Results:
     passed = failed = stopped = False
@@ -117,6 +117,11 @@ status = (status or results.status
 if isinstance(status, int):
     status = status & 255 or bool(status)
 sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
+
+# Without local settings pytest searches parent directories, where even a home
+# pytest.ini can deselect failing tests. Keep discovery inside the checkout.
+PYTEST = ("PYTEST_ADDOPTS= PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTEST
+          + " -c /dev/null --rootdir=. --confcutdir=.")
 
 UNITTEST = "python3 -B -E -P -c 'exec(" + json.dumps("""import os, sys, unittest
 
@@ -172,8 +177,8 @@ def discover(read, fallback=None, *, exists=None):
         if match and "\0" not in body and not all(map(_SHELL_PLACEHOLDER.fullmatch, body.split("\n"))):
             commands.append(f"{match[1]} {path}")
     # The native Node runner cannot collect pytest tests. Other scripts may already run both.
-    if commands == [NODE_TEST] and _python_suite(files) == PYTEST:
-        return f"{NODE_TEST} && {PYTEST}"
+    if commands == [NODE_TEST] and _python_suite(files) == CONFIGURED_PYTEST:
+        return f"{NODE_TEST} && {CONFIGURED_PYTEST}"
     if commands:
         return commands[0] if len(commands) == 1 else None
     return _python_suite(files, fallback)
@@ -181,7 +186,7 @@ def discover(read, fallback=None, *, exists=None):
 
 def _python_suite(files, fallback=None):
     if any(path in files and _ini_section(files[path], section) for path, section in _PYTEST_INI):
-        return PYTEST
+        return CONFIGURED_PYTEST
     raw = files.get("pyproject.toml", b"")
     if b"\0" in raw:
         return None
@@ -192,7 +197,7 @@ def _python_suite(files, fallback=None):
             return None
         pytest = tool.get("pytest")
         if isinstance(pytest, dict) and isinstance(pytest.get("ini_options", {}), dict):
-            return PYTEST
+            return CONFIGURED_PYTEST
         project = data.get("project", {})
         if not fallback or not isinstance(project, dict) or _task_settings(tool):
             return None
@@ -291,7 +296,8 @@ def _test_functions(body):
         if node.returns and not (isinstance(node.returns, ast.Constant) and node.returns.value is None):
             return False
         # A nested assertion may belong to a helper or a branch that never runs.
-        if not any(isinstance(stmt, ast.Assert) for stmt in node.body):
+        if not any(isinstance(stmt, ast.Assert) and not isinstance(
+                stmt.test, (ast.Constant, ast.Tuple, ast.List, ast.Set, ast.Dict)) for stmt in node.body):
             return False
         if any(isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)) for n in ast.walk(node)):
             return False
