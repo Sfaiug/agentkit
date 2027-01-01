@@ -5777,7 +5777,7 @@ def page_least(body, places):
     return min(len(body), 2 + max(*lines.values(), len(drop_list.hung(body)) + 1)) if listed else 0
 
 
-def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None, hold=True):
+def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None):
     """The page of a matrix screen's rows that fits between `over` and `under` (page_room): (top,
     room), the first line of `body` shown and how many are, a short page's counts (page_least)
     under them, which a line page_room leaves spare holds; one of a single line has them on the
@@ -5786,8 +5786,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
     page_said where the page has room for both, as it has for a list's row, else moves the least
     that makes it so, never past the last page; where page_said covers the page, the pointer
-    lighting a row on it, or leaving rows, never turns it -- but without `hold`, for a page whose
-    `keys` no hover changes: only a press shrinks that, and the row lit must not take a count's line."""
+    lighting a row on it, or leaving rows, never turns it."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
     room = max(2, room - 1) if short and room > 1 else max(1, room)
@@ -5795,7 +5794,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
     drawn = [line for line in places if here in rows_on(places, line)] or [0]
-    if (hold and terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
+    if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
                  and 0 <= (at := ptr.row - 3 - len(over)) < room and top + at in drawn)
@@ -5870,9 +5869,15 @@ def page_said(body, places, top, room):
 def page_shown(body, places, here, top, room, over=0):
     """The lines of a matrix screen's page, `room` from `top` and a short one's counts, and their
     places (page_places), what page_said has for them over all but the lines of `here`, whose
-    first line leads a short page turned past it."""
+    first line leads a short page turned past it.  Where `here` has the last line, held there by
+    the pointer (matrix_page), page_said's comes under it, on the one page_room leaves spare, or
+    the row that alone would be counted."""
+    said = page_said(body, places, top, room)
+    if room - 1 in said and room not in said and here in rows_on(places, top + room - 1):
+        said = page_said(body, places, top, room + 1)
+        room += room not in said
     shown, spots = body[top:top + room], page_places(places, top, room, over)
-    for at, line in page_said(body, places, top, room).items():
+    for at, line in said.items():
         if room == 1:       # its line whole, its name and the counts on the rule (page_rule)
             break
         if at == room:
@@ -5974,15 +5979,18 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
     first = 3 + len(over)     # the screen row of the page's first
+    # a count under the lit row, its key line on the spare line: the blank one between goes
+    packed = len(shown) > room and page_room([*shown, *below], keys, over, lead) < -1
+    after = first + len(shown) - packed       # and of the first line of `under`
     if began is not None and clock is None:
         clock = motion.Clock()
-    lines = [*over, *shown, *under, *said]
+    lines = [*over, *shown, *below[packed:]]
     if decorate:
         decorate(lines, visible)
     spots = terminal.frame(title, lines, keys, first=lead, said=page_rule(body, places, top, room),
         places={**(over_places or {}), **visible},
         drawn=clock and (lambda: clock.drawn(moves, lambda line: first + line if line < 0
-                                             else first + len(shown) + line - len(body)
+                                             else after + line - len(body)
                                              if line >= len(body) else first + line - top
                                              if top <= line < top + len(shown)
                                              and shown[line - top] == body[line] else None,
@@ -5994,7 +6002,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         blink(held_cells(places, *flash))
         return None, here, None, top
     if waits:                 # the last line drawn
-        clock.start([(first + len(shown) + len(below) - 1, 3)], motion.spinning(began))
+        clock.start([(after + len(below) - 1, 3)], motion.spinning(began))
     terminal.asked_again()    # a draw asked for before the one just made is answered
     waited = time.monotonic()
     if clock is None or clock.wait() is None and began is going is None:    # nothing moves or lands
@@ -6594,8 +6602,7 @@ def config_add(cfg, keyboard, through):
         if finding is None and len(body) > page_room(said, terminal.keys(*rest, enter=longest)):
             rest.insert(0, "/ find")          # past the screen: find in it
         keys = terminal.keys(*rest, enter=enter)
-        top, room = matrix_page(body, places, here, top, said, terminal.keys(*rest, enter=longest),
-                                hold=False)
+        top, room = matrix_page(body, places, here, top, said, terminal.keys(*rest, enter=longest))
         shown, visible = page_shown(body, places, here, top, room)
         spots = terminal.frame(title, shown + said, keys, said=page_rule(body, places, top, room),
                                places=visible, drawn=lambda: clock.drawn((), None))

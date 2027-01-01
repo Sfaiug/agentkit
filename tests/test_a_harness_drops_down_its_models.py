@@ -148,6 +148,24 @@ config.catalog = late
         lines = screen.frame(lambda lines: len(shown(lines)) + sum(hidden(lines)) == 3)
         self.assertEqual(lines.lit[0], row - 1)     # and stays under the pointer
 
+    def test_a_click_refused_under_the_page_leaves_its_row_there_over_the_count(self):
+        """On the only orchestrator marked: why not takes lines, and the row is the page's last."""
+        text = OLDER.replace("claude-opus-5-5", "claude-sonnet-5-5")
+        child = CHILD.replace("# a login", "config.catalog_held = lambda *a, **_kw: config.catalog(*a)\n"
+                                           "# a login")     # whole as it comes up
+        plain = lambda lines: [line[4:] for line in lines if line[4:5] in tuple("■□")]
+        at = lambda name, lines: next(row for row, line in enumerate(lines, 1) if name in line)
+        # at 40 columns the key line of the list, opened by a click, takes the spare line itself
+        for rows, cols, page, listed in ((15, 100, Screen.frame, shown), (12, 100, models_page, plain),
+                                         (16, 40, models_page, plain)):
+            screen = Screen(self, child=child, session=None, rows=rows, cols=cols, text=text)
+            row = at("■ Sonnet", screen.click(4, at("Claude Code", page(screen)), listed))
+            lines = screen.click(8, row, lambda lines: "is the only orch" in " ".join(lines))
+            self.assertEqual((listed(lines), hidden(lines)),
+                             (["□ Opus 5.5", "■ Sonnet 5.5"], (0, 3)), lines)
+            self.assertIn("■ Sonnet", lines[row - 1])
+            self.assertLess(len(lines), rows)       # as many would scroll it from under the pointer
+
     def test_a_press_is_answered_off_the_list_as_drawn_whatever_is_listed_since(self):
         cfg = tomllib.loads(TWO)
         page, listed, _ = menu.model_lists(cfg, None)
