@@ -201,6 +201,22 @@ class Join(JoinBench):
         lp.state["line_tree"] = run.git(lp.wt, "rev-parse", "origin/main^{tree}")
         self.assertFalse(self.decided(lp))
 
+    def test_a_replacement_keeps_its_place_when_the_target_moves_during_landing(self):
+        lp = self.passed(**{"AGENTS.md": contract("test -s work.txt", users="none")})
+        self.parked(lp)
+        wait = lp.state["waiting_on"]
+        joined = wait["joined"]
+        tree = lp.state["review"]["tree_sha"]
+        wait.update(land=tree, after={})
+        checks = land._landing_checks(lp.run_dir, lp.state, lp.wt, lp.base_sha)
+        self.assertEqual(checks, ("true", "test -s work.txt"))
+        land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=checks)
+        (self.owner / "other").write_text("merged meanwhile")
+        self.advance()
+        self.parked(lp)
+        self.assertEqual(lp.state["waiting_on"]["joined"], joined)
+        self.assertNotEqual(lp.state["review"]["tree_sha"], tree)
+
     def test_an_old_review_without_a_known_head_waits_only_if_there_is_a_suite(self):
         lp = self.passed(once="")
         del lp.state["review"]["reviewed_head_sha"]
