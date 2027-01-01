@@ -231,6 +231,7 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
               "Use -- before paths to request a file named -h or --help.",
               "ak fetch /Users/me/Desktop/report.pdf"),
     "macbridge": ("usage: ak macbridge [--reader]", "macOS only: forward requested files to the server over SSH.\n"
+                  "Without --reader it also moves ak here to the server's version about once a day.\n"
                   "--reader starts a detached reader under this terminal app for dropped files.",
                   "ak macbridge"),
     "standby": ("usage: ak standby [ALIAS]\n"
