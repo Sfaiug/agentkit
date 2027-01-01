@@ -2,6 +2,7 @@
 long a test takes on it by the hourly count (kept_count.tests), and the lit one's readings over time
 (machines.hours): opened asking no machine and not history.db."""
 
+import copy
 from itertools import takewhile
 import json
 import math
@@ -14,7 +15,9 @@ TITLE, ADD, ADDING, RANGE = "config · machines", ("row", "add"), "  + add a mac
 RANGES = (("24 hours", 86400, "%a %H:%M"), ("7 days", 7 * 86400, "%a %H:%M"),
           ("30 days", 30 * 86400, "%-d %b"))        # each with how it says a moment of it
 # as wide where no machine has a bar, so what one says there has the same room
-COLUMNS = ("", "processor".ljust(16), "memory".ljust(15), "storage free", "a test takes", "")
+COLUMNS = ("", "processor".ljust(16), "memory".ljust(15), "storage free", "a test takes",
+           "", "", " " * 10)
+MARKS = ("turns", "tests")  # columns 5 and 6; beside them is room for the widest word
 NARROWER = (4, 3, 2, 1)     # as the screen narrows, never a name or its marks
 
 
@@ -51,9 +54,9 @@ def cells(machine, took, work):
             stored = terminal.styled(machines._gb(free).rjust(len(COLUMNS[3])), kind)
     full, empty, none = ("■", "□", "–") if terminal.utf8() else ("#", "-", "-")
     took = (none if took is None else menu._typical(took)).rjust(len(COLUMNS[4]))
-    return (*bars, stored, terminal.styled(took, "muted"), "  ".join(
+    return (*bars, stored, terminal.styled(took, "muted"), *(
         terminal.styled(*((full, "accent") if word in work else (empty, "dim"))) + f" {shown}"
-        for word, shown in (("turns", "builds"), ("tests", "tests"))))
+        for word, shown in zip(MARKS, ("builds", "tests"))), "")
 
 
 def stand_ins(known):
@@ -78,7 +81,7 @@ def rows(cfg):
     apart_hosts = [host for same, host, _, _ in found if not same]
     apart = [(("stand-in", host), (
         machines.label(host, apart_hosts, cfg=cfg, record=record, host=host),
-        menu.stand_in_value(age, takes), "", "", "", ""))
+        menu.stand_in_value(age, takes), *[""] * 6))
              for same, host, age, takes in found if not same]
     names, tests = [machine.name for machine in known], kept_count.tests()
     taken = {row[0] for _, row in apart}
@@ -160,36 +163,49 @@ def charts(made, found, known, shown, at, lit):
 
 
 @terminal.clicks_its_own
-def show(read, opens, add):
-    """The page over `read()`'s config, until Esc: Enter or a click on a machine or a stand-in that
-    takes over calls what `opens(identity, label)` gives, on `+ add a machine` `add`, each with a
-    field's `draw` (config_page).  A row gone or come alone fades (menu.alone)."""
+def show(read, add):
+    """←→ move along the lit row's marks and word or along RANGES. Keep the selection by name
+    so a disappearing word leaves nothing selected. `+ add a machine` calls `add(draw)`."""
     from . import menu
     here, spot, top, said, was, placed, clock = None, 0, 0, "", None, {}, motion.Clock(page=True)
-    shown, at = machines.HERE, 1        # the machine whose history stands, and its range
+    # the machine whose history stands, its range, and what the lit row has lit, "" its first word
+    shown, at, on = machines.HERE, 1, ""
 
-    def lay(made, lit):     # the table of `made`, row `lit` lit, then `+ add a machine`
-        lines, places = table.laid(COLUMNS, NARROWER, made, terminal.layout_width(), lit, runs=True)
+    def takers(found):
+        return {("machine", same) if same else ("stand-in", host): host
+                for same, host, _, takes in found if takes in standby.OVER}
+
+    def lay(made, lit, words):  # the table of `made`, row `lit` lit, then `+ add a machine`
+        lines, places = table.laid(
+            COLUMNS, NARROWER, made, terminal.layout_width(), lit,
+            {lit: [(text, what) for what, text in words.items()]} if lit else None,
+            [*words].index(on) if on in words else None,
+            own=(5, 6) if len(words) > 1 else (), runs=True)
         places[len(lines) + 1] = ADD, []
         return [*lines, "", terminal.highlight(ADDING) if lit == ADD else ADDING], places
+
     while True:
-        made, found, why, known = rows(read())
+        cfg = read()
+        made, found, why, known = rows(cfg)
         ids, seen = [key for key, _ in made] + [ADD, RANGE], [(key, *row) for key, row in made]
-        here = here if here in ids else ids[min(spot, len(ids) - 1)]
+        if here not in ids:     # gone: the row that takes its place
+            here, on = ids[min(spot, len(ids) - 1)], ""
         if was is not None and [row[0] for row in was] != ids[:-2]:
             if gone := menu.alone(seen, was):
                 menu.fade_placed(clock, placed, gone[0])
             clock.forget()      # any other change lands at once
             if came := menu.alone(was, seen):
                 clock.touch(("came", came[0]))
-        over = {("stand-in", host) for _, host, _, takes in found if takes in standby.OVER}
-        acts = {key: opens(key, label) for key, label, *_ in seen
-                if key[0] == "machine" or key in over} | {ADD: add}
-        terminal.rows_are({None: here})     # what the key line's keys act on
-        lines, places = lay(made, None if terminal.away() else here)
-        # a row Enter does nothing on takes no pointer or click (config_page)
-        places = {line: (row, [(1, terminal.layout_width(), 0) if row in acts else (1, 0, None)])
-                  for line, (row, _) in places.items()}
+        over = takers(found)
+        words = dict.fromkeys(MARKS, "") if here[0] == "machine" else {}
+        if here in over:
+            words["home"] = "stay home" if cfg.get("home") == over[here] else "make home"
+        on = on or next((what for what in words if what not in MARKS), None)
+        terminal.rows_are({None: (here, on)})   # what the key line's keys act on
+        lines, places = lay(made, None if terminal.away() else here, words)
+        # a row with nothing to do takes no pointer or click (config_page)
+        places = {line: (row, [(1, 0, None)] if row[0] == "stand-in" and row not in over else cells)
+                  for line, (row, cells) in places.items()}
         shown = next(key[1] for key in (here, ("machine", shown), ids[0]) if key in ids
                      and key[0] == "machine")
         lines += ["", terminal.rule_line()]
@@ -198,33 +214,55 @@ def show(read, opens, add):
             places[len(lines)] = RANGE, spots or [(1, 0, None)]     # paged with it, never lit
             lines.append(line)
         ranged = [len(cells) for row, cells in places.values() if row == RANGE]
-        act, here, clicked, top = menu.matrix_key(
+        act, moved, clicked, top = menu.matrix_key(
             TITLE, lines, places, ids, here, top, "\n".join(filter(None, (said, why))),
-            terminal.keys("esc back", enter="open" if here in acts else None,
+            terminal.keys("esc back", space="mark" if on in MARKS else None,
+                          enter="open" if here == ADD else words.get(on),
                           move=("move", "range") if here == RANGE else True),
             timeout=menu.STIR, marks=0, clock=clock, placed=placed,
             keyed=(ranged.index(len(RANGES)), len(ranged) - 1),     # first in view, then to the last
-            room_keys=terminal.keys("esc back", enter="open"), moves=[
+            room_keys=terminal.keys("esc back", enter="make home"), moves=[
                 (line, ("came", row), None, motion.fading(lines[line]))
                 for line, (row, _) in places.items()])
         menu.came_in_view(clock)
-        spot, was, said = ids.index(here) if here in ids else spot, seen, "" if act else said
+        spot, was, said = ids.index(moved) if moved in ids else spot, seen, "" if act else said
+        if moved != here:
+            here, on, words = moved, "", {}
+        elif clicked is not None and words:
+            on = [*words][clicked]
+        what = on if on in words and act in ("click", "space" if on in MARKS else "enter") else None
         if act == "back":
             return
         if here == RANGE and act in ("left", "right", "click"):
             at = clicked if act == "click" else min(max(at + (act == "right") - (act == "left"),
                                                         0), len(RANGES) - 1)
-        if act in ("enter", "click") and here in acts:
+        elif act in ("left", "right") and words:
+            on = terminal.moved(on, [*words], (), 1 if act == "right" else -1)
+        elif act == "enter" and here == ADD:
             keys = terminal.keys("esc back", enter="save", move=False)
 
             def draw(under):    # the page as it is now behind a field, its rows as seen
                 nonlocal was
                 now, _, why, _ = rows(read())
                 was, note = [(key, *row) for key, row in now], menu.note_lines(why)
-                shown = [*lay(now, None)[0], *under]
+                shown = [*lay(now, None, {})[0], *under]
                 first, room = menu.matrix_page(shown, {len(shown) - len(under): ("lines", [])},
                                                "lines", top, note, keys)
                 terminal.frame(TITLE, [*shown[first:first + room], *note], keys)
                 return 3 + len(shown) - len(under) - first
             clock.forget()          # drawn off the clock: the page back is drawn as it is
-            said = acts[here](draw) or ""
+            said = add(draw) or ""
+        elif what:
+            before = copy.deepcopy(cfg)
+            if what in MARKS:       # in its table's `work`, the home's at the top
+                work, mine = machines.work(here[1], cfg), cfg
+                if here[1] != machines.HERE:
+                    mine = cfg.setdefault("machines", {}).setdefault(here[1], {})
+                mine["work"] = [word for word in MARKS if (word in work) != (word == what)]
+            elif takers(stand_ins(machines.known(cfg))[0]).get(here) != over[here]:
+                said = f"{dict(made)[here][0]} no longer takes over"
+            elif cfg.pop("home", None) != over[here]:   # it named another, or none: now this one
+                cfg["home"] = over[here]
+            said = said or menu._saved(cfg, cfg, before)
+            if not said:
+                menu.blink(menu.held_cells(places, here, [*words].index(on)))

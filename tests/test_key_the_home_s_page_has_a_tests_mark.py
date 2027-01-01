@@ -1,14 +1,11 @@
-"""The home's page on `c`, Machines has a `tests` mark after `builds and reviews`, on while the
-top of config.toml's `work` holds `tests` (machines.work), else `○ off` and dim words: tests
-run here only when no other machine takes them.  It is flipped and saved as `builds and reviews`
-is, each mark leaving the other's word as it was, and the home's `tests` mark on the Machines
-list follows (the owner, 30 Nov 2026: "Tests too, as last resort").
+"""The home's row on `c`, Machines has a `tests` mark after `builds`, on while the top of
+config.toml's `work` holds `tests` (machines.work).  It is flipped and saved as `builds` is, each
+mark leaving the other's word as it was (the owner, 30 Nov 2026: "Tests too, as last resort").
 
 Black-box: AK_BIN runs under a terminal in a temporary HOME with an invented machine.
 """
 
 from pathlib import Path
-import re
 import sys
 import unittest
 
@@ -16,9 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
-
-OFF = "run here only when no other machine takes them"
-SGR = r"((?:\x1b\[[0-9;]*m)+)"
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -34,49 +28,20 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
                        and f"› this one never answered – {marks}" in " ".join(screen.split())
                        and "esc back" in screen)
 
-    def on_row(self, row):
-        return self.term.wait(lambda screen: "config · machines · this one" in screen
-                              and f"› {row}" in " ".join(screen.split()))
-
-    def drawn_alike(self, _screen):
-        """Whether `○` and the off row's words are drawn in one colour."""
-        row = next((line for line in self.term.screen(colours=True).splitlines()
-                    if OFF in line), "")
-        # the mark drawn padded, ` ○ ` (terminal.toggle)
-        found = [re.search(SGR + " ?" + re.escape(text), row) for text in ("○", OFF)]
-        return None not in found and found[0][1] == found[1][1]
-
     def test_the_home_s_tests_are_switched_off_and_on_again(self):
         self.term = Terminal(self.home, size=(120, 40), env={"TERM": "xterm-256color"})
         self.term.open("Machines")
         self.listed("■ builds ■ tests")
-        self.term.keys("Enter")
-        flat = " ".join(self.on_row("builds and reviews ● on").split())
-        self.assertIn("tests ● on", flat)
-        self.assertLess(flat.index("builds and reviews"), flat.index("tests ● on"))
-
-        self.term.keys("Down")
-        self.on_row("tests ● on")
-        self.term.keys("Space")
-        self.on_row(f"tests ○ off {OFF}")
-        self.assertEqual(akconfig.read(self.home)["work"], ["turns"])
-        # its words as dim as the off mark once the highlight and the mark's flip are past
-        self.term.keys("Up")
-        self.on_row("builds and reviews ● on")
-        self.term.wait(self.drawn_alike)
-        self.term.keys("Escape")
+        self.term.keys("Left", "Space")     # from the row's first word to the mark before it
         self.listed("■ builds □ tests")
+        self.assertEqual(akconfig.read(self.home)["work"], ["turns"])
 
-        self.term.keys("Enter")
-        self.on_row("builds and reviews ● on")
-        self.term.keys("Space")
-        self.on_row("builds and reviews ○ off")
+        self.term.keys("Left", "Space")
+        self.listed("□ builds □ tests")
         self.assertEqual(akconfig.read(self.home)["work"], [])
-        self.term.keys("Down", "Space")
-        self.on_row("tests ● on")
-        self.assertEqual(akconfig.read(self.home)["work"], ["tests"])
-        self.term.keys("Escape")
+        self.term.keys("Right", "Space")
         self.listed("□ builds ■ tests")
+        self.assertEqual(akconfig.read(self.home)["work"], ["tests"])
         self.term.keys("Escape", "Escape", "Escape")
         self.assertEqual(self.term.exit_code(), 0)
 

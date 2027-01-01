@@ -1,7 +1,7 @@
 """A machine gone alone from an open `c` → Machines page fades out where it stood in
 `motion.LEAVES`, then the page without it is drawn as it is: the header does not write itself out
 again, and the rows that stay are written at their resting colours from their first write.  Two
-machines taken at once, or one taken while another machine's page is over Machines, as a row
+machines taken at once, or one taken while a field is over Machines, as a row
 that stays changes, while ak is suspended by ^Z, or while it is stopped and its pane shrinks and
 grows back to the size it was drawn at, land at once.  The owner, 24 Nov 2026: "a removed row
 fades out and a new one comes up, on every list"; 6 Dec 2026: "A single change animates and a
@@ -117,18 +117,13 @@ class AMachineGoneAloneFadesWhereItStood(LandsAtOnce, unittest.TestCase):
         self.assertNotIn(SECOND_LABEL, out)
         self.leave()
 
-    def test_a_machine_gone_while_another_page_is_over_machines_lands_at_once(self):
-        self.term.keys("Up", "Enter")       # open SECOND's page over Machines
-        self.term.wait("builds and reviews")
-        self.at(self.now + machines.PAST)
-        self.term.wait(f"config · machines · {SECOND_LABEL}")
-        self.inks(f"config · machines · {SECOND_LABEL}", self.since)
+    def test_a_machine_gone_while_a_field_is_over_machines_lands_at_once(self):
+        self.term.keys("Enter")             # `+ add a machine`'s field over Machines
+        self.term.wait("its ssh address")
         since = self.raw.stat().st_size
-
         akconfig.write(self.home, ["fable"], extra=f'[machines."{SECOND}"]\n')
-        self.term.keys("Escape")            # back to Machines: FIRST went while its page was away
-        self.term.wait(lambda screen: "config · machines" in screen
-                       and f"config · machines · {SECOND_LABEL}" not in screen
+        self.term.keys("Escape")            # back to Machines: FIRST went while the field was up
+        self.term.wait(lambda screen: "its ssh address" not in screen
                        and SECOND_LABEL in screen and FIRST not in screen)
         self.landed(since, "this one", SECOND_LABEL, added.ADD)
         self.assertNotIn(FIRST,

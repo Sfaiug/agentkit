@@ -59,8 +59,9 @@ def write(home, models, *, workers=None, orchestrator=None, reviewers=None, prov
     for table, keys in tables.items():
         text += f"\n[{table}]\n" + _keys(keys)
     path = home.path / ".agentkit" / "config.toml"
-    path.write_text(text + (f"\n{extra.strip()}\n" if extra else ""))
-    return path
+    new = path.with_name("config.new")      # swapped whole, as an ak that is up may read it now
+    new.write_text(text + (f"\n{extra.strip()}\n" if extra else ""))
+    return new.replace(path)
 
 
 def read(home):

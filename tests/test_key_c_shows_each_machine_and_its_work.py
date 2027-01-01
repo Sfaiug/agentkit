@@ -100,12 +100,11 @@ class MachinesOnC(unittest.TestCase):
         self.assertIn("Machines 3 machines Settings", " ".join(self.config_screen.split()))
         self.assertLess(shown.index("this one"), shown.index("acme-mac"))
         self.assertLess(shown.index("acme-mac"), shown.index("acme-linux"))
-        # This host has no marks; another machine opens its work with Enter.
+        # Nothing on a row is lit as it is reached, so Space and Enter do nothing there.
         self.term.keys("Space", "Down")
         same = self.term.wait("› acme-mac")
         keys = next(line for line in reversed(same.splitlines()) if line.strip())
-        self.assertIn("⏎ open", keys)
-        self.assertNotIn("␣", keys)
+        self.assertNotRegex(keys, "[⏎␣]")
         # The added machines are the last rows but the one that adds another.
         self.term.keys("Down", "Down")
         self.term.wait("› + add a machine")
@@ -173,16 +172,13 @@ class MachinesOnC(unittest.TestCase):
                 self.readings.unlink(missing_ok=True)
                 self.page()
                 # a save of another machine's marks writes none of this one's
-                self.term.keys("Down", "Down", "Enter")
-                self.term.wait("builds and reviews")
-                self.term.keys("Space")
-                self.term.wait(lambda screen: "builds and reviews ● on" in " ".join(screen.split()))
+                self.term.keys("Down", "Down", "Left", "Left", "Space")
+                self.term.wait(lambda s: "› acme-linux" in s and "[■ builds]" in s)
                 cfg = akconfig.read(self.home)
                 self.assertEqual(cfg["machines"]["acme-mac"], {})
                 self.assertEqual(cfg["machines"]["acme-linux"]["work"], ["turns", "tests"])
                 # a table nothing reads is kept as it was
                 self.assertEqual(cfg["google_cloud"], {"active": True, "work": "all"})
-                self.term.keys("Escape")
                 self.leave()
                 self.home.write(".agentkit/state/machines.json", {
                     "acme-mac": self.machine(system, 4, 8, 6, 1)})
@@ -191,14 +187,12 @@ class MachinesOnC(unittest.TestCase):
 
     def test_a_mac_s_builds_mark_turns_on_and_off(self):
         self.page()
-        self.term.keys("Down", "Enter")
-        self.term.wait(lambda screen: "builds and reviews ○ off" in " ".join(screen.split()))
-        for mark, work in (("● on", ["turns", "tests"]), ("○ off", ["tests"])):
+        self.term.keys("Down", "Left", "Left")
+        self.term.wait("[□ builds] ■ tests")
+        for mark, work in (("■", ["turns", "tests"]), ("□", ["tests"])):
             self.term.keys("Space")
-            self.term.wait(lambda screen: f"builds and reviews {mark}" in " ".join(screen.split()))
+            self.term.wait(f"[{mark} builds] ■ tests")
             self.assertEqual(akconfig.read(self.home)["machines"]["acme-mac"]["work"], work)
-        self.term.keys("Escape")
-        self.term.wait("› acme-mac")
         self.leave()
 
     def test_one_machine_is_counted_as_one(self):
@@ -221,8 +215,8 @@ class MachinesOnC(unittest.TestCase):
         self.home.write(".agentkit/state/machines.json", {"acme-mac": silent})     # no row has bars
         screen = self.page(
             f"acme-mac not answering since {minute(self.at)} 100 GB □ builds ■ tests",
-            "acme-linux never answered □ builds ■ tests", width=80)
-        self.assertTrue(all(len(line) <= 80 for line in screen.splitlines()))
+            "acme-linux never answered □ builds ■ tests", width=100)
+        self.assertTrue(all(len(line) <= 100 for line in screen.splitlines()))
         self.leave()
 
 

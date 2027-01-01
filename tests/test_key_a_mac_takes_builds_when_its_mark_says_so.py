@@ -60,13 +60,11 @@ class AMacTakesBuildsWhenItsMarkSaysSo(unittest.TestCase):
         term = Terminal(self.home, size=(120, 35), env={"NO_COLOR": "1"})
         term.open("Machines")
         term.wait(lambda screen: "config · machines" in screen and "acme-mac" in screen)
-        term.keys("Down", "Enter")
-        term.wait(lambda screen: "builds and reviews ○ off" in " ".join(screen.split()))
-        term.keys("Space")
-        term.wait(lambda screen: "builds and reviews ● on" in " ".join(screen.split()))
+        term.keys("Down", "Left", "Left", "Space")
+        term.wait(lambda screen: "› acme-mac" in screen and "■ builds" in screen.split("› ")[1])
         self.assertEqual(akconfig.read(self.home)["machines"]["acme-mac"]["work"],
                          ["turns", "tests"])
-        term.keys("Escape", "Escape", "Escape", "Escape")
+        term.keys("Escape", "Escape", "Escape")
         self.assertEqual(term.exit_code(), 0)
         self.assertEqual(self.placed(), (["apple-container"] * 2, "apple-container"))
 
