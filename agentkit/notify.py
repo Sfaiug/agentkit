@@ -393,7 +393,7 @@ def _left(asked, replies):
     return Counter(map(tuple, asked)) - Counter(map(tuple, replies))
 
 
-def _kept_answers(kept, replies, at, renewed, renewed_at, left):
+def _kept_answers(kept, replies, at, renewed, renewed_at, left, *, withdrawn=False):
     """Those `kept` which a native card's `replies` answer, each exact wording by its latest card even
     when a trailing plain copy follows it, and those whose place one took (`again`); then, for
     their waits, the first that took one, whose wait each is, and whether a reply answers one."""
@@ -401,6 +401,8 @@ def _kept_answers(kept, replies, at, renewed, renewed_at, left):
     latest.update(renewed)
 
     def answers(reply, q):
+        if withdrawn:
+            return q["text"] == reply
         key = question_key(q["text"])
         cards = [q.get("id"), *([latest[key]] if renewed_at.get(key, -math.inf) < at else ())]
         return not unanswered(left, q["text"]) and q.get("at", at) < at and any(
@@ -429,10 +431,8 @@ def _answered_kept(name, replies, at, renewed, renewed_at, left=(), *, after=Non
     with watch.seat_lock(name):
         data = watch.seat_read(name)
         kept = watch.questions_kept(data.get("unasked"))
-        if withdrawn:
-            found = [q for q in kept if q["text"] in replies]
-        else:
-            found, first, lead, answers = _kept_answers(kept, replies, at, renewed, renewed_at, left)
+        found, first, lead, answers = _kept_answers(kept, replies, at, renewed, renewed_at, left,
+                                                   withdrawn=withdrawn)
         if not found:
             return []
         watch._seat_put(name, data, {"unasked": watch._kept([q for q in kept if q not in found])})
@@ -533,9 +533,9 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
                 _prune_delivered(session, notice_ids)
 
         if (replies is not None or typed is not None) and previous:
-            matched = ([q for q in questions(previous) if q in replies] if withdrawn else
-                       [q for q in questions(previous) if said(previous, q) < typed] if replies is None
-                       else card_answered(previous, replies, reply_at, renewed, again(took), renewed_at, left))
+            matched = ([q for q in questions(previous) if said(previous, q) < typed] if replies is None
+                       else card_answered(previous, replies, reply_at, renewed, again(took), renewed_at, left,
+                                          withdrawn=withdrawn))
             if not matched:
                 return partial
             notice_ids = set(notice_question_ids(previous))
@@ -607,10 +607,11 @@ def unanswered(left, question):
                for card in left)
 
 
-def card_answered(notice, replies, at, renewed, before=-math.inf, renewed_at=None, left=()):
+def card_answered(notice, replies, at, renewed, before=-math.inf, renewed_at=None, left=(), *, withdrawn=False):
     """The questions that notice asks which a native card's `replies` answer, each said before
     `at`: by its own card, or the newer card of its words kept back since (`renewed`); and each
-    said `before`, whose place a kept question they answer took (`again`); none `left` `unanswered`."""
+    said `before`, whose place a kept question they answer took (`again`); none `left` `unanswered`.
+    A withdrawal names the question by its words alone and replaces the same earlier questions."""
     notice_ids = notice.get("question_ids") or {}
     said = notice.get("question_times") or notice.get("asked_at") or {}
     cards = {**said, **(notice.get("card_times") or {})}
@@ -620,9 +621,15 @@ def card_answered(notice, replies, at, renewed, before=-math.inf, renewed_at=Non
             ids[k] = qid
             if renewed_at and k in renewed_at:
                 cards[k] = renewed_at[k]
+
+    def answers(q):
+        if withdrawn:
+            return q in replies
+        key = question_key(q)
+        return replied(replies, q, ids.get(key)) and cards.get(key, notice.get("time", math.inf)) < at
+
     return [q for q in questions(notice) if not unanswered(left, q) and (
-        replied(replies, q, ids.get(question_key(q))) and cards.get(question_key(q), notice.get("time", math.inf)) < at
-        or said.get(question_key(q), notice.get("time", math.inf)) < before)]
+        answers(q) or said.get(question_key(q), notice.get("time", math.inf)) < before)]
 
 
 def again(kept):

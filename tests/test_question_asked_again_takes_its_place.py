@@ -78,6 +78,18 @@ class AskedAgain(Sandbox):
     def test_standing_its_answer_in_other_words_leaves_nothing(self):
         self.answered_in_other_words(self.standing, "tick")
 
+    def test_taking_back_the_new_card_leaves_neither_question_it_replaced(self):
+        self.standing(100.0, FIRST)
+        self.asks(110.0, THIRD)
+        self.reopened(200.0)
+        self.now = 210.0
+        watch.keep("acme", AGAIN, question_id="c2")
+        self.now = 220.0
+        with patch.dict("os.environ", {config.SESSION_ENV: "acme", "AK_RUN_ROLE": ""}):
+            self.assertEqual(notify.main(["settled", AGAIN]), 0)
+        self.assertEqual(self.turn_ends(230.0), ([], "idle"))
+        self.assertEqual(list(history.owner(0, 10_000)), [(100.0, "asked", None)])
+
     def cut_off_again(self, first):     # 2, 6
         first(100.0, FIRST)
         self.reopened(200.0)
