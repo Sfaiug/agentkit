@@ -22,7 +22,7 @@ class SideChat(MainResult):
         super().setUp()
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
-        self.overloaded = False
+        self.overloaded, self.escaped, self.standing, self.cursor, self.after_list = False, False, [], None, QUIET
         self.goal = "usageLimited"
         self.loaded = {}        # beside main: each thread's source, or the error its server answers of it
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
@@ -63,7 +63,8 @@ class SideChat(MainResult):
             return {"thread": {"id": params["threadId"], "ephemeral": False, "status": {"type": self.status},
                                "path": str(self.paths[params["threadId"]]), "updatedAt": 10000}}
         if method == "thread/queue/list":
-            return {"data": [], "nextCursor": None}
+            self.after_list()
+            return {"data": self.standing, "nextCursor": self.cursor}
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
@@ -73,8 +74,12 @@ class SideChat(MainResult):
             return self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "error": error}))
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
+            self.standing.append({"id": "queued", **params})
+        if method == "thread/queue/start" or method == "thread/queue/add" and not self.escaped:
+            begun = self.standing.pop()
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
-                "type": "userMessage", "clientId": params["clientUserMessageId"], "content": params["input"]}]})
+                "type": "userMessage", "clientId": begun["clientUserMessageId"], "content": begun["input"]}]})
+        if method.startswith("thread/queue/"):
             return None if self.lost else {"queuedSubmission": {"id": "queued", **params}}
 
     # Each caller: its pass, the mark it keeps and whether its seat was told.
@@ -138,6 +143,51 @@ class SideChat(MainResult):
             send()
             self.assertEqual((self.queued, mark(), told()), ([], None, False))
             undo()
+
+    def test_a_line_its_owner_s_escape_leaves_standing_begins_once_where_it_may(self):
+        self.escaped, theirs = True, {"clientUserMessageId": "theirs"}
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+            self.told_once(*caller())
+        self.standing, (send, _mark, told) = [theirs], self.wait_end()
+        send()
+        self.standing.remove(theirs)
+        for where, bar in (config, "paused"), (watch, "seat_closed_by_owner"), (watch, "usage_out"), (watch, "hook_may_ask"):
+            with patch.object(where, bar, return_value=True):
+                send()
+            self.assertEqual((told(), self.standing[0]["id"], self.queued), (False, "queued", ["main"]), bar)
+        stands = lambda: (send(), self.assertEqual((told(), len(self.standing), self.queued), (False, 1, ["main"])))
+        self.cursor = "more"        # what else waits is on the next page
+        stands()
+        self.cursor, sent = None, self.standing[0]["input"]
+        self.standing[0]["input"] = [{"type": "text", "text": "edited by its owner"}]
+        stands()
+        self.standing[0]["input"] = sent
+        watch.relaunched("acme", "codex", watch.MIDTURN_LINE, 10000, launched=False)    # its line goes first
+        stands()
+        watch.seat_write("acme", midturn=None)
+        # its owner is at the queue while the permission check runs
+        meanwhile = lambda change: patch.object(watch, "usage_out", lambda _name: change())
+        with meanwhile(lambda: self.standing.append(theirs)):
+            send()
+        self.assertEqual((told(), self.standing.pop(), len(self.standing)), (False, theirs, 1))
+        with meanwhile(lambda: self.standing[0].update(input=[{"type": "text", "text": "edited by its owner"}])):
+            stands()
+        self.standing[0]["input"] = sent
+        kept = watch.seat_read("acme")["wait"]
+        newer = lambda: watch.seat_write("acme", wait=WAIT | {"at": 10000, "over": None})
+        for last, change, undo in (
+                (2, newer, lambda: watch.seat_write("acme", wait=kept)),    # before the permission check
+                (3, newer, lambda: watch.seat_write("acme", wait=kept)),    # after it, as the last read is answered
+                (3, lambda: looker.record("acme", "PermissionRequest", "Bash", ""), config.hook_facts_path("acme").unlink),
+                (3, lambda: config.set_seat_paused("acme", True), lambda: config.set_seat_paused("acme", False))):
+            reads = []
+            self.after_list = lambda: reads.append(1) or len(reads) == last and change()
+            stands()
+            self.assertEqual(len(reads), last)
+            self.after_list = QUIET
+            undo()
+        send(), send()
+        self.assertEqual((told(), self.standing, self.queued), (True, [], ["main"]))
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True
