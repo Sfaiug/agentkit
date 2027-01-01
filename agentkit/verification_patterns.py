@@ -5,7 +5,7 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
-import fnmatch, hashlib, math, posixpath, re, subprocess
+import ast, fnmatch, hashlib, math, posixpath, re, subprocess, warnings
 from itertools import islice
 from operator import itemgetter
 from pathlib import PurePosixPath
@@ -432,6 +432,56 @@ def call_references(checkout, before, after, edited, timed, readers):
     union = set().union(*calls.values())
     covering = [path for path, pairs in calls.items() if pairs == union]
     return covering if len(covering) == 1 else []
+
+
+def _syntax(body):
+    # Python prints a warning for an odd escape in code ak only reads.
+    with warnings.catch_warnings(action="ignore"):
+        return ast.parse(body)
+
+
+def _methods(body):
+    """The syntax of each top-level class's methods other than its tests."""
+    found = defaultdict(list)
+    for owner in _syntax(body).body:
+        if isinstance(owner, ast.ClassDef):
+            for node in owner.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("test"):
+                    # A property and its setter share a name.
+                    found[owner.name, node.name].append(ast.dump(node))
+    return found
+
+
+def method_references(checkout, before, after, edited, readers):
+    """The only edited Python file with a changed or removed class method that unchanged readers
+    name as `module.Class.method`, and those readers. None without exactly one such file.
+    Raise where a file compared does not parse."""
+    if ((paths := _reference_paths(edited, readers)) is None
+            or (files := _reference_blobs(checkout, before, after, *map(sorted, paths))) is None):
+        return None
+    edits, same = files
+    lost = set()
+    for path, pair in edits.items():
+        old, new = map(_methods, pair)
+        lost.update((path, *key) for key, bodies in old.items() if new.get(key) != bodies)
+    if not lost:
+        return None
+    found = defaultdict(set)
+    for path, blob in same.items():
+        modules, nodes = defaultdict(set), list(ast.walk(_syntax(blob)))
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                for name in node.names:
+                    # Python looks in a script's own directory first. Elsewhere the same name can be another file.
+                    source = posixpath.join(posixpath.dirname(path), f"{name.name}.py")
+                    modules[name.asname or name.name].add(source)
+        for node in nodes:
+            match node:
+                case ast.Attribute(ast.Attribute(ast.Name(module), owner), method):
+                    for source in modules.get(module, ()):
+                        if (source, owner, method) in lost:
+                            found[source].add(path)
+    return found.popitem() if len(found) == 1 else None
 
 
 def _spellings(changed):

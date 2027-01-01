@@ -10,6 +10,7 @@ import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import warnings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures import live_runs
@@ -2193,6 +2194,125 @@ class SelectionEvidence(Selection):
                                  ["removed_reference", reason, "path_coedit"])
                 self.assertEqual(self._receipt(head), (got, saved))
                 self.assertEqual([call.args[-1]["solo_matches"] for call in fit.call_args_list], [["arg.t"]] * 2)
+
+    def test_method_reader_adds_only_the_cheapest_importer_to_an_empty_last_slot(self):
+        from agentkit import verification_selection
+
+        helper = "class Basket:\n    def discount(self):\n        return 2\n"
+        use = "import test_total as shop\ncompute = shop.Basket.discount\n"
+        key, peer = "test_other.py", "test_another.py"
+        self._commit({"test_total.py": helper, key: use, peer: use}, "base")
+        self.base = self.head()
+        self._commit({"test_total.py": helper.replace("2", "3")}, "edit")
+        head, target = self.head(), self.wt / key
+        path = self.round_dir / f"selection-{head}.json"
+        self.times = costs = {"test_total.py": 6, key: 2, peer: 4, "limit.py": 180, "recent.py": 119,
+                              "part.py": 1, "alert.t": 100}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py", "recent.py"]))
+        self.enterContext(patch.object(history, "round_audit", return_value=({}, [])))
+        prior = ["test_total.py", "limit.py", "recent.py", "part.py"]
+        v = verification_patterns
+        with patch.object(v, "method_references", return_value=None):
+            _, without = self._receipt(head)
+        path.unlink()
+        chosen, saved = self._receipt(head)
+        frozen = path.read_bytes()
+        self.assertEqual((chosen, chosen.fill), ([*prior, key], {"part.py"}))
+        added = dict(name=key, reason="method_reader", estimated_seconds=2)
+        self.assertEqual(saved, without | {"tests": [*without["tests"], added]})
+        self.assertEqual(saved["reference_matches"], [key, peer])
+
+        def check(*extra, **kw):
+            self.assertEqual(self._receipt(head, **kw), ([*prior, *extra], saved))
+            self.assertEqual(path.read_bytes(), frozen)
+
+        check(key)
+        # The edited test's time and the median deadline both bound the cost. Names break a tie.
+        for source, one, other, extra in ((6, 6, 7, [key]), (6, 6.1, 7, []), (6, 4, 4, [peer]),
+                                          (90, 60, 61, [key]), (90, 60.1, 61, [])):
+            with self.subTest(source=source, one=one, other=other):
+                self.times = costs | {"test_total.py": source, key: one, peer: other}
+                check(*extra)
+        self.times = costs
+        # An earlier kind of match keeps the slot.
+        with (patch.object(round_tests, "_path_matches", return_value=[dict(name=peer, estimated_seconds=4)]),
+              patch.object(verification_coedit, "matches", return_value=[peer])):
+            check(peer)
+            path.unlink()
+            self.assertEqual(self._receipt(head)[1]["tests"][-1]["reason"], "path_coedit")
+        path.write_bytes(frozen)
+        # An excused file leaves the slot to its peer. One failing the final checks does not.
+        check(peer, waiting_on={"fix": {"excused": [f"./{key}::case"]}})
+        with patch.object(verification_selection, "RECEIPT", len(frozen)):
+            check()
+        target.write_text("changed\n")
+        check()
+        target.write_text(use)
+        dup = self.wt / "copy"
+        dup.hardlink_to(target)
+        check()
+        dup.unlink()
+        with patch.object(v, "_origins_diff", return_value=""):
+            check()
+        check(line=LINE)
+        with patch.object(v, "method_references", side_effect=SyntaxError):
+            check()
+        for stop in (gitcall.Stopped, record.StopRequested):
+            with patch.object(v, "method_references", side_effect=stop("stop")):
+                self.assertRaises(stop, self._receipt, head)
+        check(key)
+
+    def test_method_references_need_a_changed_method_of_one_file_beside_its_importers(self):
+        v = verification_patterns
+        old = ("class Basket:\n    def discount(self):\n        return 2\n    def test_sum(self):\n        return 2\n"
+               "    @property\n    def rate(self): return 1\n    @rate.setter\n    def rate(self, n): self.n = n\n")
+        new = old.replace("return 2", "return 3", 1)
+        use = "import test_total as shop\ncompute = shop.Basket.discount\n"
+        cases = {
+            "body": (old, new, use, True),
+            "removed": (old, "class Basket: pass\n", use, True),
+            "class_gone": (old, "pass\n", use, True),
+            "setter": (old, old.replace("self.n = n", "self.n = 0"), use.replace("discount", "rate"), True),
+            "unnamed": (old, new, "def run():\n    import test_total\n    test_total.Basket.discount('\\d')\n", True),
+            "layout": (old, old.replace("return 2", "return (2)  # why", 1), use, False),
+            "test_case": (old, old.replace("test_sum(self):\n        return 2", "test_sum(self): pass"),
+                          use.replace("discount", "test_sum"), False),
+            "gained": (old, old + "    def total(self): pass\n", use.replace("discount", "total"), False),
+            "other_method": (old, new, use.replace("discount", "rate"), False),
+            "other_class": (old, new, use.replace("Basket", "Cart"), False),
+            "class_only": (old, new, use.replace(".discount", "") + "discount = 'shop.Basket.discount'\n", False),
+            "other_module": (old, new, use.replace("test_total", "test_totals"), False),
+            "elsewhere/below": (old, new, use, False),
+            "bad_before": ("def\n", new, use, None), "bad_after": (old, "def\n", use, None),
+            "bad_reader": (old, new, use + "def\n", None)}
+
+        def source(name):
+            return f"{name.partition('/')[0]}/test_total.py"
+
+        self._commit({path: body for name, (body, _, reader, _) in cases.items()
+                      for path, body in ((source(name), body), (f"{name}/reader.py", reader))}
+                     | {"body/both.py": use + "import test_sum as shop\n", "body/test_sum.py": old}, "before")
+        before = self.git(self.wt, "write-tree")
+        self._commit({source(name): body for name, (_, body, _, _) in cases.items()} | {"body/test_sum.py": new}, "after")
+        after = self.git(self.wt, "write-tree")
+
+        def find(edited, *readers):
+            return v.method_references(self.wt, before, after, edited, list(readers))
+
+        for name, (_, _, _, found) in cases.items():
+            with self.subTest(name), warnings.catch_warnings(action="error"):
+                args = [source(name)], f"{name}/reader.py"
+                if found is None:
+                    self.assertRaises(SyntaxError, find, *args)
+                else:
+                    self.assertEqual(find(*args), (source(name), {f"{name}/reader.py"}) if found else None)
+        both = ["body/test_total.py", "body/test_sum.py"]
+        self.assertEqual(find(both, "body/reader.py"), ("body/test_total.py", {"body/reader.py"}))
+        self.assertIsNone(find(both, "body/both.py"))
+        self.assertIsNone(find(["body/test_total.py", "removed/test_total.py"], "body/reader.py", "removed/reader.py"))
+        self.assertIsNone(find(["../bad.py"], "body/reader.py"))
+        with patch.object(v, "MAX_CHANGE_BYTES", 1):
+            self.assertIsNone(find(both, "body/reader.py"))
 
     def test_coedit_matches_name_only_unselected_files_once_per_receipt(self):
         chosen = self._coedited()
