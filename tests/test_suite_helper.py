@@ -321,7 +321,8 @@ class SuiteHelper(unittest.TestCase):
                         timings=timings, blamed=True, split_attempts=[],
                         checked=(run_dir, name, "landing", "a" * 40))
                 self.assertEqual((ok, flaky), (suite != fails, flakes), text)
-                self.assertCountEqual(raw, [[0]] * 5 + [[int(suite == quits)] + [0] * (len(rows) - 1)])
+                self.assertCountEqual(
+                    raw, [[0]] * 5 + [[int(suite == quits)] + [0] * (len(rows) - 1)])
                 self.assertEqual(timings, {suite: ({"t_price": 150}, 6)} if ok else {})
                 self.assertEqual(suite_times.read(suite_times.handed(self.repo)), {"t_price": 150})
                 self.assertCountEqual(asked, [f"{index}/6" for index in range(1, 7)])

@@ -1548,7 +1548,8 @@ class SuitePieces(unittest.TestCase):
                 ok, text = self.check([cmd], timings=timings)
                 self.assertEqual(ok, timed is not None, text)
                 self.assertEqual(timings, {cmd: (timed, 2)} if ok else {})
-                self.assertEqual(suite_times.read(suite_times.handed(self.root)), {"test_tax.py": kept})
+                self.assertEqual(suite_times.read(suite_times.handed(self.root)),
+                                 {"test_tax.py": kept})
                 (self.root / "once").unlink()
 
     def test_a_test_two_pieces_time_keeps_the_last_time_printed_by_a_go_that_passed_it(self):

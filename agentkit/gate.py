@@ -4499,7 +4499,8 @@ def _without_failed_reports(reports, failed, only=None):
     of a file it was handed only a part of (`only`), which a runner can time under any label."""
     if not reports or not (failed or only):
         return reports
-    bad, handed = (list(dict.fromkeys(map(_norm_test_label, tests or ()))) for tests in (failed, only))
+    bad, handed = (list(dict.fromkeys(map(_norm_test_label, tests or ())))
+                   for tests in (failed, only))
     return {label: seconds for label, seconds in reports.items()
             if not (_in_tests(norm := _norm_test_label(label), bad)
                     or any(item != norm and _in_tests(item, (norm,)) for item in bad + handed))}
