@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from test_a_long_models_list_says_what_it_hides import hidden
 from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen, highlighted
-from test_models_page import CHILD, ONE, TWO, shown
+from test_models_page import CHILD, ONE, TWO, models_page, shown
 from agentkit import config, menu, terminal
 
 SLOW = CHILD.replace("config.catalog = lambda harness, cfg=None: ",
@@ -87,7 +87,8 @@ class DropsItsModels(unittest.TestCase):
         clock.write_text("1000")        # held: no time passes between the two presses
         dated = OLDER.replace("claude-opus-5-3", "claude-opus-5-4-20260115")     # both one label
         for text, rows, on in ((OLDER, 30, "■ Opus 5.4"), (dated, 30, "■ Opus 5.4"),
-                               (OLDER, 20, "␣ on or off")):         # so few that the key line stays
+                               (OLDER, 20, "␣ on or off"),          # so few that the key line stays
+                               (dated, 20, "␣ on or off")):
             screen = Screen(self, child=CHILD, session=None, rows=rows, text=text,
                             env={"AK_MOTION_CLOCK": str(clock)})
             lines = screen.press(UP + ENTER, shown)
@@ -96,6 +97,7 @@ class DropsItsModels(unittest.TestCase):
             row = next(number for number, line in enumerate(lines, 1) if on in line)
             for _ in range(2):
                 screen.click(lines[row - 1].index(on) + 1, row)
+            screen.through(b"")         # the second click done with too, before the save is read
             self.assertEqual([*screen.saved()["models"]], ["opus", "b", "flash"])
 
     def test_a_list_the_screen_cuts_counts_its_own_models(self):
@@ -113,15 +115,18 @@ class DropsItsModels(unittest.TestCase):
                 screen.through(DOWN)
 
     def test_an_open_list_alone_is_counted_down_to_its_last_model(self):
+        plain = lambda lines: [line[4:] for line in lines if line[4:5] in tuple("■□")]
         every = ["■ Opus 5.5", "□ Sonnet 5.5", "□ Haiku 5", "■ Opus 5.4", "■ Opus 5.3"]
-        screen = Screen(self, child=CHILD, session=None, rows=18, text=OLDER)
-        screen.press(UP + ENTER, shown)
-        for name in every:
-            lines = screen.frame(lambda lines: name in lines[lines.lit[0]]
-                                 and {*shown(lines)} <= {*every})      # asked again
-            first, *others = map(every.index, shown(lines))
-            self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
-            screen.through(DOWN)
+        for rows, page, listed in (18, None, shown), (12, models_page, plain):
+            screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER)
+            page and page(screen)
+            screen.press(ENTER if page else UP + ENTER, listed)
+            for name in every:
+                lines = screen.frame(lambda lines: name in lines[lines.lit[0]]
+                                     and {*listed(lines)} <= {*every})      # asked again
+                first, *others = map(every.index, listed(lines))
+                self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
+                screen.through(DOWN)
 
     def test_a_model_listed_since_is_counted_with_the_pointer_on_the_last_one_shown(self):
         child = CHILD.replace("# a login", """catalog, asked = config.catalog, os.path.expanduser("~/asked")

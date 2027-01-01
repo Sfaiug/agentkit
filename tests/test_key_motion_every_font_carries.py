@@ -9,8 +9,8 @@ and the spinner beside what ak waits on turns through the quadrants a terminal d
 `▖▘▝▗`.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) with its
-colours, its harnesses the fakes of tests/fixtures/fakeadapter.py, what Claude Code says of a
-login just made held while the test needs it waited on.  Its clock injected: `AK_MOTION_CLOCK` names a file of seconds
+colours, its harnesses the fakes of tests/fixtures/fakeadapter.py, Claude Code's catalog held
+while the test needs it waited on.  Its clock injected: `AK_MOTION_CLOCK` names a file of seconds
 that stands still until the test moves it, so each motion is read off the screen at the moment
 set, however late the host's load makes a frame; every byte the pane is written, from tmux's
 `pipe-pane`, is looked through for a borrowed character.  Fails against `/bin/false`.
@@ -34,10 +34,10 @@ BORROWED = re.compile("[▣◉\u2800-\u28ff]")     # the old half marks, and eve
 
 
 def highlighted(screen, name):
-    """The highlighted line of the model `name` on a screen captured in colour, as aklooks.looks
-    reads it, or []."""
+    """The highlighted line of the model `name`, or its line in a list open over them, on a screen
+    captured in colour, as aklooks.looks reads it, or []."""
     return next((line for line in aklooks.looks(screen)
-                 if aklooks.plain(line).startswith(f"› {name} ")), [])
+                 if re.match(rf"(› |│ [□■] ){name} ", aklooks.plain(line))), [])
 
 
 def first(line):
@@ -60,13 +60,11 @@ class MotionEveryFontCarries(unittest.TestCase):
         self.home = Home()
         self.addCleanup(self.home.close)
         claude = fakeadapter.install(self.home, claude="pass", codex="pass")["claude"]
-        self.held = claude.dir / "login-end.held"      # a login's end waits while this is there
+        self.held = claude.dir / "models.held"      # its catalog waits while this is there
         claude.script.write_text(claude.script.read_text().replace("exec ", (
-            f'[ "$1" = login-end ] && while [ -e {shlex.quote(str(self.held))} ]; do sleep 0.05; '
+            f'[ "$1" = models ] && while [ -e {shlex.quote(str(self.held))} ]; do sleep 0.05; '
             "done\nexec "), 1))
         akconfig.write(self.home, {"fable": "claude", "astra": "codex"})
-        self.home.write(".agentkit/state/logins.json", {"anthropic": {"default": {      # near its
-            "email": None, "ends": time.time() + 86400}}})      # end, so signing in is offered
         self.clock = self.home.root / "clock"
         self.at(1000)
         self.term = Terminal(self.home, size=(100, 30), env={"AK_MOTION_CLOCK": str(self.clock)})
@@ -127,14 +125,14 @@ class MotionEveryFontCarries(unittest.TestCase):
         self.assertIsNone(BORROWED.search(out), out)
 
     def test_a_wait_turns_its_spinner_through_the_quadrants(self):
-        self.term.open("Subscriptions")
-        self.term.wait("⏎ sign in")
+        self.term.keys("c", "j", "j", "j", "Enter")
+        self.term.wait("› Claude Code")
         self.held.touch()
         self.addCleanup(self.held.unlink, missing_ok=True)
         self.term.keys("Enter")         # the wait begins now, on the clock as it stands
         for n, glyph in enumerate(TURN):
             self.at(1000 + (n + 0.5) * SPIN)
-            self.term.wait(f"{glyph} asking Claude's login")
+            self.term.wait(f"{glyph} reading the models claude offers")
         self.assertNothingBorrowed()
 
     def test_a_mark_fills_and_empties_through_its_full_shape_in_its_open_ink(self):
@@ -150,6 +148,18 @@ class MotionEveryFontCarries(unittest.TestCase):
         self.halved("6 Astra", empty)
         self.at(self.now + 10)
         self.shows("6 Astra", lambda ink, mark: (ink, mark) == (empty, "□"))
+        self.assertNothingBorrowed()
+
+    def test_a_model_taken_in_and_out_of_its_list_has_its_mark_in_these_shapes_too(self):
+        self.term.keys("c")
+        self.term.drop("Claude Code")
+        self.term.keys("Down")          # past Fable, the one it is open on
+        empty, _ = self.shows("Opus 5.5", lambda ink, mark: mark == "□")
+        for now in "■□":                # no half in a list: after its line's blink it is the other
+            self.term.keys("Space")
+            self.shows("Opus 5.5", lambda ink, mark: self.at(self.now + 1) or (
+                mark, ink == empty) == (now, now == "□"))
+            self.assertEqual("opus" in akconfig.read(self.home)["models"], now == "■")
         self.assertNothingBorrowed()
 
 

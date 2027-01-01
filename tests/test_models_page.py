@@ -12,7 +12,7 @@ and OpenCode's providers faked.
 import tomllib
 import unittest
 
-from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen
+from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen, highlighted
 
 TO_MAX = ["low", "medium", "high", "xhigh", "max"]
 CATALOGS = {"claude": [("claude-opus-5-5", "Opus 5.5", TO_MAX),
@@ -59,6 +59,17 @@ acme = {mode = "subscription"}
 opencode = {mode = "free", name = "OpenCode", colour = "#123456"}
 """
 ONE = TWO.split("[models.flash]")[0] + '[providers]\nacme = {mode = "subscription"}\n'
+
+
+def models_page(screen):
+    """`c`, the highlight walked down onto `Models`, and Enter: the page it opens."""
+    lines = screen.frame()
+    for _ in range(20):
+        if highlighted(lines).startswith("› Models"):
+            return screen.press(ENTER,
+                                lambda lines: lines[0].startswith("agentkit · config · models"))
+        lines = screen.through(DOWN)        # not a late draw's screen, a row behind
+    screen.case.fail(f"no `Models` row: {lines}")
 
 
 def shown(lines):

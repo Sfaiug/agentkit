@@ -4,7 +4,7 @@ each channel of it between the highlight's and the settled text's, and at rest t
 text's, on the highlight all the while.
 
 Black-box: the program `AK_BIN` names, in a person's terminal of 24-bit colour
-(tests/fixtures/akterm.py) in ak's black theme, opens Weekly audit by itself, its harnesses fakes of
+(tests/fixtures/akterm.py) in ak's black theme, opens `c`'s Models, its harnesses the fakes of
 tests/fixtures/fakeadapter.py.  Its motion clock injected (`AK_MOTION_CLOCK`) and held at each
 moment, so every frame then is the same, however late the host draws it.
 """
@@ -21,7 +21,7 @@ from fixtures.aklooks import looks, plain
 from fixtures.akterm import Terminal
 import test_key_a_screen_is_painted as painted
 
-LABEL = "On"
+LABEL = "Claude Code"
 _, TEXT, LIT = painted.BLACK      # the black theme's text and highlight
 OPENED = 1000.0
 
@@ -44,7 +44,7 @@ class ALabelFadesIntoItsHighlight(unittest.TestCase):
         self.clock = self.home.root / "clock"
         self.at(OPENED)
         self.term = Terminal(self.home, size=(100, 30), env={
-            "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)}, page="config_audit")
+            "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
 
     def at(self, seconds):
         """ak's motion at `seconds` from now on, its clock's file swapped whole."""
@@ -66,6 +66,10 @@ class ALabelFadesIntoItsHighlight(unittest.TestCase):
             time.sleep(0.05)
 
     def test_a_label_comes_up_out_of_its_highlight(self):
+        self.term.wait("esc leave")
+        self.term.keys("c", "j", "j", "j")
+        self.term.wait("› Models")
+        self.term.keys("Enter")
         first = self.label(lambda cells: True)
         self.assertEqual(first, [(LIT, LIT)] * len(LABEL))
         self.at(OPENED + 0.05)          # part way through the page's coming up
