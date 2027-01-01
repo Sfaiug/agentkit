@@ -520,6 +520,13 @@ class SilentLandings(LiveRuns):
         self.landed("third", self.other, one, two)
         self.assertEqual(self.silent(), (False, True, False))
 
+    def test_damaged_commands_neither_complete_nor_hide_a_split(self):
+        self.landed("first", self.repo, None, b"check", "AK_SHARD=1/² check",
+                    "AK_SHARD=1/01 check", "AK_SHARD=3/2 check", "AK_SHARD=1/2 check")
+        self.assertFalse(suite_times.unreported(self.repo))
+        self.sql("UPDATE checks SET command='AK_SHARD=2/2 check' WHERE command IS NULL")
+        self.assertTrue(suite_times.unreported(self.repo))
+
     def splittable(self):
         """The checkout on a line whose branch declares a suite that can run in pieces."""
         suite = ': "$AK_SHARD"; check'
