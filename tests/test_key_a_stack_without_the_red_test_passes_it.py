@@ -19,8 +19,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, akmachine
-from fixtures.akline import SUITE, Line
-from test_key_history_db import ORIGINAL
+from fixtures.akline import SUITE, Line, started
 
 
 class AStackWithoutTheRedTestPassesIt(unittest.TestCase):
@@ -31,12 +30,7 @@ class AStackWithoutTheRedTestPassesIt(unittest.TestCase):
         akconfig.write(line.home, ["opus", "astra"], settings={"suite_helper": "acme-linux"})
         akmachine.install(line.home, cpus=8)
         history = line.home.path / ".agentkit" / "history.db"
-        # a run with no row keeps no checks
-        with contextlib.closing(sqlite3.connect(history)) as db:
-            db.execute("CREATE TABLE runs (%s)" % ", ".join(map(" ".join, ORIGINAL)))
-            db.executemany("INSERT INTO runs (run_id) VALUES (?)",
-                           [(f"fix-{n}",) for n in range(1, 9)])
-            db.commit()
+        started(line.home, *(f"fix-{n}" for n in range(1, 9)))
         for n in range(1, 9):
             # the sixth adds new.sh, failing: no stack below it holds that test
             line.member({f"member-{n}.txt": f"{n}\n",
@@ -49,7 +43,8 @@ class AStackWithoutTheRedTestPassesIt(unittest.TestCase):
         self.assertEqual(line.verdict(6)["fix"]["tests"], ["new.sh"])
         with contextlib.closing(sqlite3.connect(history)) as db:
             rows = db.execute("SELECT run_id, tree, command, place FROM checks "
-                              "WHERE kind = 'landing' ORDER BY started_at, rowid").fetchall()
+                              "WHERE kind = 'landing' AND run_id LIKE 'fix-%' "
+                              "ORDER BY started_at, rowid").fetchall()
         # A whole check leaves a row a piece, `AK_SHARD=<share> <suite>`; a run of the red test
         # alone, a probe there or a step here, leaves one naming the suite.
         whole = [stack for stack, _ in groupby(
