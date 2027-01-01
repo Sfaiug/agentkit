@@ -2210,10 +2210,10 @@ def _receipt_evidence(connection, since, until):
     return turns, reviews
 
 
-def _seat_tokens(connection, table, tokens, role="NULL", since="began", until="dones.at"):
-    """The SQL summing `tokens` of the rows in `table` that name a done's seat, from `since`
-    to `until`: NULL for an intent begun before the first done naming a seat, as part of its
-    rows may name none, and where the history lacks what it reads."""
+def _seat_tokens(connection, table, tokens, role="NULL", span="BETWEEN began AND dones.at"):
+    """The SQL summing `tokens` of the rows in `table` that name a done's seat, in `span`:
+    NULL for an intent begun before the first done naming a seat, as part of its rows may name
+    none, and where the history lacks what it reads."""
     if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'seat'",
                                   (name,)).fetchone() for name in ("dones", table)):
         return "NULL"
@@ -2221,7 +2221,7 @@ def _seat_tokens(connection, table, tokens, role="NULL", since="began", until="d
     columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
     column = f"{table}.role" if "role" in columns else "NULL"
     return (f"(SELECT SUM({tokens}) FROM {table} "
-            f"WHERE {table}.seat = dones.seat AND {table}.at BETWEEN {since} AND {until} AND {column} IS {role} "
+            f"WHERE {table}.seat = dones.seat AND {table}.at {span} AND {column} IS {role} "
             "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))")
 
 
@@ -2234,7 +2234,7 @@ def delivery_receipts(since, until):
     run can still lack turn reports. Each review's usage_matched compares its recorded
     path against that run's reviewer turns, or is None where comparison is unavailable.
     The orchestrator's and the checker's usage are the seat's own (`_seat_tokens`).  The checker's is
-    what its turns sum to and what each check's own sum holds beyond the turns filed while it ran:
+    what its turns sum to and what each check's own sum holds beyond the turns filed since the one before:
     a check that came to nothing left turns alone, one from before 28 December 2026 its sum alone.
     None if the database cannot answer.
     """
@@ -2244,10 +2244,13 @@ def delivery_receipts(since, until):
             connection.execute("BEGIN")
             orchestrator = _seat_tokens(connection, "seat_usage", "tokens")
             # as reals: one absurd count would overflow SQLite's integers and fail every done in the range
-            turns_of = functools.partial(_seat_tokens, connection, "seat_usage", "tokens + 0.0", "'reviewer'")
-            turned = turns_of()
-            # a seat's checks run one at a time (`done_check.ask`), so a turn in a check's time is its own
-            own = turns_of("MAX(began, done_checks.at - done_checks.seconds)", "done_checks.at")
+            turned = _seat_tokens(connection, "seat_usage", "tokens + 0.0", "'reviewer'")
+            # a seat's checks run one at a time (`done_check.ask`), so a check's own turns ended after the
+            # check before it; its `seconds` stand still while the machine sleeps, and tell no start
+            own = _seat_tokens(connection, "seat_usage", "tokens + 0.0", "'reviewer'",
+                               "BETWEEN began AND done_checks.at AND seat_usage.at > COALESCE((SELECT MAX(at) "
+                               "FROM done_checks AS earlier WHERE earlier.seat = dones.seat "
+                               "AND earlier.at < done_checks.at), 0)")
             unfiled = _seat_tokens(connection, "done_checks", "MAX(0, input + cache_write + cache_read + output "
                                    f"- COALESCE({own}, 0))")
             rows = connection.execute(

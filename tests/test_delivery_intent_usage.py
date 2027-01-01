@@ -48,7 +48,7 @@ class SeatUsage(Sandbox):
             out.mkdir()
             (out / "events.jsonl").write_text(json.dumps({"type": "result", "modelUsage": {
                 model: dict(zip(KINDS, counts)) for model, counts in models.items()}}) + "\n")
-            os.utime(out / "events.jsonl", (at, at))     # it ended then, within the done's span
+            os.utime(out / "events.jsonl", (at - 1, at - 1))     # it ended before its check, by more than the check's `seconds`
             (out / "account").write_text("second")
             found = [{"kind": "finding", "path": "owner/1.md", "line": 1, "what": "No receipts",
                       "why": "Asked for", "evidence": {"quote": "continue"}}] if gap else []
@@ -92,7 +92,7 @@ class DeliveryIntentUsage(SeatUsage):
         self.assertGreater(self.usage()[1][1], 2 ** 63)     # absurd, but it hides no other done
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("UPDATE seat_usage SET tokens = input + cache_write + cache_read + output WHERE role NOTNULL")
-            db.execute("DELETE FROM seat_usage WHERE role NOTNULL AND at = 160")     # as before they were filed
+            db.execute("DELETE FROM seat_usage WHERE role NOTNULL AND at = 159")     # as before they were filed
         self.assertEqual(self.usage(), [(None, None), (1000, 1307)])     # its sum, beside the others' turns
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("DELETE FROM seat_usage WHERE role NOTNULL")
@@ -133,8 +133,8 @@ class FinalCheckInThePrices(SeatUsage):
         self.said("a", 10)
         self.check("fix-api", 160, {"lead": (10, 20, 30, 40), "helper": (0, 0, 0, 300)})
         self.assertEqual(self.rows(), [
-            ("claude", "helper", 160, 300, "second", 0, 0, 0, 300, "opus", "xhigh", 5, "reviewer"),
-            ("claude", "lead", 160, 100, "second", 10, 20, 30, 40, "opus", "xhigh", 5, "reviewer")])
+            ("claude", "helper", 159, 300, "second", 0, 0, 0, 300, "opus", "xhigh", 5, "reviewer"),
+            ("claude", "lead", 159, 100, "second", 10, 20, 30, 40, "opus", "xhigh", 5, "reviewer")])
         self.check("fix-api", 170, {"bad": (2 ** 63, 0, 0, 0), "lead": (1, 0, 0, 0)})
         self.assertIn("WARN history", (config.HOME / "history.log").read_text())
         out = self.root / "turn"
