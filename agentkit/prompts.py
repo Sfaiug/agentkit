@@ -912,7 +912,13 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             # where the fix left its line, whatever base has there: git's diff tells neither a
             # moved line nor one the change added from one it put back as base has it
             line, touched, sites = placed(lp, row, since, head)
-            row = {**row, "line": line, "finding_id": history.finding_id(row)}
+            # a later dispute's review still reads what `first` proved it, and evidence a review
+            # upheld it against counts no second time (`hand_in.checked`)
+            against = [*row.get("upheld_against", ()), *(
+                each["evidence"].get("run") or each["evidence"]["quote"]
+                for each in dispute_rows(lp) if each["finding"] == row)]
+            row = {"first": row["evidence"], **row, "upheld_against": against, "line": line,
+                   "finding_id": history.finding_id(row)}
             if not failing:
                 extra.append({**row, "handed": row["kind"], "kind": "note", "evidence": now,
                               "replayed": "fixed; its proof passes now"
@@ -920,8 +926,10 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                               else replay_word(row, now, failing)})
                 continue
             # Count a blocking proof the reviewer also submitted at this site only once.
-            if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
-                   and each["path"] == row["path"] and each["line"] in sites for each in handed):
+            if twins := [each for each in handed if each["evidence"].get("run") == now["run"]
+                         and each["kind"] == "finding" and each["path"] == row["path"]
+                         and each["line"] in sites]:
+                twins[0]["upheld_against"] = against
                 continue
             extra.append({**row, "kind": "finding", "evidence": now, "replayed": (
                 "still failing; it blocks until its proof passes"

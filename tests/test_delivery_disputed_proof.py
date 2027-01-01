@@ -142,6 +142,37 @@ class DisputedProof(unittest.TestCase):
         self.assertIn("api.py:2 - flag is wrong - disputed by the fixer", self.prompt())
         self.assertFalse((self.lp.round_dir / "replay-1.log").exists())
 
+    def fixer_disputes(self, *evidence):
+        """The next round's fixer disputing api.py:2 with each of `evidence`, as `ak hand-in` answers it."""
+        fixer = self.directory / f"round-{self.lp.rnd + 1}/executor"
+        fixer.mkdir(parents=True)
+        channel = hand_in.start(fixer, self.wt, role="fixer",
+                                findings=self.lp.round_dir / "reviewer" / hand_in.FINDINGS_FILE)
+        self.lp.state["dispute_files"] = [channel]
+        return [cli(self.wt, channel, "dispute", "api.py:2", "Intentional", *each) for each in evidence]
+
+    def test_evidence_a_review_upheld_a_finding_against_counts_no_second_time(self):
+        self.disputed()
+        uphold = ["uphold", "api.py:2", "Required"]
+        judged, other = ["--run", gate.probe("True")], ["--quote", 'flag = "branch"']
+        # the review that upheld it hands it in once more: its own record stands, and knows too
+        self.assertEqual(self.review(uphold, gate.finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
+        self.assertEqual([each.returncode for each in self.fixer_disputes(judged, other)], [2, 0])
+        self.assertEqual(self.review(uphold), "FAIL")
+        for refused in self.fixer_disputes(judged, other):
+            self.assertIn("upheld this finding against that very evidence", refused.stderr)
+
+    def test_a_dispute_after_a_replay_shows_what_first_proved_the_finding(self):
+        told = "python3 -S -c 'import api; print(api.mode, api.flag); raise SystemExit(7)'"
+        self.assertEqual(self.review(gate.finding("api.py:2", "flag is wrong", told)), "FAIL")
+        first = self.head
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
+        self.assertEqual(self.review(), "FAIL")
+        self.fixer_disputes(["--run", "true"])
+        self.assertEqual(self.review(CONCEDE), "PASS")
+        self.assertIn(f"As first proven - flag is wrong - breaks callers\n  $ {told}\n  Commit {first}:\n  [exit 7]\n"
+                      f"  branch branch\n  \n  Base {self.base}:\n  [exit 7]\n  base base", self.prompt())
+
     def dispute_at_shared_line(self, *sites):
         self.assertEqual(self.review(
             gate.finding("api.py:2", "flag is wrong", self.flag_fixed),

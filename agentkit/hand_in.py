@@ -123,7 +123,11 @@ def item_text(row, site=None):
     if row["kind"] in ANSWERS:
         return f"{row['path']}:{row['line']} - {row['why']}"
     if row["kind"] == "dispute":
-        text = item_text(row["finding"], row.get("answer_site")) + "\nDispute: " + row["why"]
+        finding = row["finding"]
+        text = item_text(finding, row.get("answer_site"))
+        if "first" in finding:      # a replay's evidence took its place since (`prompts.weigh_review`)
+            text += "\n" + item_text({**finding, "evidence": finding["first"], "replayed": ""}, "As first proven")
+        text += "\nDispute: " + row["why"]
     else:
         site = site or f"{row['path']}:{row['line']}"
         text = f"{site} - {row['what']} - {row['why']}"
@@ -506,6 +510,9 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error(f"`{guard}` makes the command pass whatever the code does, so its replay "
                            "could call a defect fixed, or win a dispute, without testing anything; "
                            "write a command whose exit is the check's")
+    if kind == "dispute" and (command or flags["--quote"]) in finding.get("upheld_against", ()):
+        raise config.Error("a review upheld this finding against that very evidence: mend it, or "
+                           "dispute it with other evidence")
     if on_line or (kind == "finding" and "--quote" in flags
                    and str(Path(name).parent) == shared_quote_dir):
         records = (row for row in records if row["kind"] != "finding"
