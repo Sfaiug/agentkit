@@ -1,5 +1,5 @@
-"""On a seat's `c`, a build effort step changes that seat's own efforts, in its record as it closes,
-nothing else: no other seat's record and not config.toml, whose entries are what new seats take.
+"""On a seat's `c`, its efforts are that seat's own, a build effort ticked in its record at once and
+its orchestrator's as it closes, nothing else: no other seat's record and not config.toml, whose entries are what new seats take.
 
 The owner (24 Oct 2026): inside a session, `c` edits only that session.  Black-box: the program
 `AK_BIN` names, as the menu over one of two seats on one model at the same efforts
@@ -80,17 +80,23 @@ class SeatEfforts(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), self.given)
         self.assertEqual(self.record("acme-ask")["efforts"], EFFORTS)
 
-    def test_a_step_on_a_seat_s_c_is_that_seat_s_alone(self):
+    def test_an_effort_changed_on_a_seat_s_c_is_that_seat_s_alone(self):
         term, screen = self.c("acme-fix")
         self.assertEqual(opus_efforts(screen), ["xhigh", "xhigh"])
-        term.keys("Right", "Right", "Right", "Space")      # onto the build effort, and a step
+        term.keys("Right", "Right", "Right")            # onto the build effort
+        term.tick("max", "xhigh")                       # one on, the other off
         # the orchestrator's effort beside it stays where it was
         term.wait(lambda screen: opus_efforts(screen) == ["xhigh", "max"])
-        self.assertEqual(self.record("acme-fix")["efforts"], EFFORTS)    # held till it closes
+        term.keys("Left", "Left")
+        term.tick("high")
+        term.wait(lambda screen: opus_efforts(screen) == ["high", "max"])
+        ticked = self.record("acme-fix")
+        self.assertEqual((ticked["role_choices"], ticked["efforts"]),    # one held till it closes
+                         ({"executor": {"opus": ["max"]}}, EFFORTS))
         term.keys("Escape")
-        self.until(lambda: self.record("acme-fix")["efforts"]["opus"] == {
-            "effort": "xhigh", "exec_effort": "max"},
-                   "acme-fix's record never took the step")
+        self.until(lambda: self.record("acme-fix")["efforts"]["opus"]["effort"] == "high",
+                   "acme-fix's record never took its orchestrator's")
+        self.assertEqual(self.record("acme-fix")["role_choices"], ticked["role_choices"])
         self.assertEqual(self.record("acme-fix")["efforts"]["astra"], EFFORTS["astra"])
         self.others_kept()
         self.assertEqual(opus_efforts(self.c("acme-ask")[1]), ["xhigh", "xhigh"])

@@ -1,4 +1,4 @@
-"""Steps walk each model's own catalog, as drawn on `c`. Offline."""
+"""A model's list holds its own catalog's efforts, as drawn on `c`. Offline."""
 
 from contextlib import ExitStack
 import os
@@ -12,6 +12,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, menu, terminal
+import test_config_editor
 
 DEEPSEEK, WONDER = "opencode/deepseek-v4.1-flash-free", "muse-wonder-1.0"
 CONFIG = f"""[defaults]
@@ -69,7 +70,13 @@ class OneList(unittest.TestCase):
         return line.split()[-1]
 
     def step(self, name, step=1):
-        self.assertEqual(menu.config_effort(self.cfg, name, step), "")
+        other = "wonder" if name == "deepseek" else "deepseek"
+        config.save(self.cfg, {"orchestrator": other, "workers": [other],
+                               "continue_with": {"orchestrator": [name]}})
+        to = ("down", "down") if name == "wonder" else ()
+        with patch.object(menu.update, "agentkit_version", return_value="test"):
+            test_config_editor.Editor.drive(*to, "right", "space", "down" if step > 0 else "up", "space", "esc")
+        self.cfg = config.load()
         return self.cfg["models"][name]["effort"]
 
     def test_deepseek_counts_and_walks_its_catalog_row(self):

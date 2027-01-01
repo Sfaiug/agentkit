@@ -57,9 +57,10 @@ class CFollowsTheSeat(unittest.TestCase):
 
     def test_every_role_and_effort_follows_without_moving_the_highlight_or_undoing_a_step(self):
         self.term.keys("Right", "Right", "Right")   # Opus's build effort
-        self.term.wait("␣ step")
+        self.term.wait("⏎ efforts")
         changed = json.loads(self.path.read_text())
-        changed.update(orchestrator="astra", workers=["opus", "astra"], reviewers=["opus"],
+        changed.update(orchestrator="astra", workers=["astra"], reviewers=["opus"],
+                       continue_with={"workers": ["opus"]},     # held on the page there
                        efforts={"opus": {"effort": "xhigh", "exec_effort": "low",
                                          "review_effort": "high"},
                                 "astra": {"effort": "max", "exec_effort": "high"}})
@@ -69,14 +70,14 @@ class CFollowsTheSeat(unittest.TestCase):
             opus = row(screen, "Opus 5.5")
             astra = row(screen, "6 Astra")
             return (opus.startswith("›") and opus.split()[3:] == [
-                "○", "■", "low", "■", "high"]
+                "○", "▒", "low", "■", "high"]
                 and astra.split()[2:] == ["●", "max", "■", "high", "□"]
-                and "␣ step" in screen)
+                and "⏎ efforts" in screen)
         self.term.wait(followed, bound=5)
-        self.term.keys("Space")                       # still Opus's build effort
+        self.term.tick("medium")                      # still Opus's build effort
         self.term.wait(lambda screen: "medium" in row(screen, "Opus 5.5"))
 
-        # A later record change proves another read landed after the step, held on the page.
+        # A later record change proves another read landed after the pick, held on the page.
         changed = json.loads(self.path.read_text())
         changed["efforts"]["astra"]["exec_effort"] = "low"
         self.home.write(".agentkit/state/replacement.json", changed).replace(self.path)
