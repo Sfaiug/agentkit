@@ -34,6 +34,7 @@ class ARewrittenSuiteLineCostsWhatTheSuiteDid(unittest.TestCase):
         line.home.env["AK_MAX_RUNS"] = ""    # heavy suite turns
         line.member({"fix-1.txt": "x\n"})
         self.check(line, 1)
+        line.proven(f"{SUITE} again")
         line.member({"AGENTS.md": rules(f"{SUITE} again")})
         self.assertEqual(self.check(line, 2), {"target": 1, "again": 1})
 

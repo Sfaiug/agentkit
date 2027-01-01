@@ -9,7 +9,8 @@ boxed check may write, in the project's Git storage (`Line.runs`).  Each
 member is a reviewed branch off main and a run directory (`run.json`, `task.md`) parked in the
 line, in join order, numbered with the members of every line in its Home.  Host readings are
 injected (`AK_HOST_READINGS`), and a woken member's resume refuses at once (a worker's worker's
-run), so a verdict stays on its record to be read.
+run), so a verdict stays on its record to be read.  A `tests:` line the project starts with that
+names `AK_SHARD` has passed here before (`Line.proven`), so its checks are an established split's.
 
     from fixtures.akline import Line
     line = Line({"t/ok.sh": "true\\n"})
@@ -18,11 +19,17 @@ run), so a verdict stays on its record to be read.
     line.close()
 """
 
+from contextlib import closing
 import hashlib
 import json
+import os
+import re
+import sqlite3
+import uuid
 
 from fixtures.akbin import Home
 from fixtures.gitrig import Rig
+from test_key_history_db import ORIGINAL
 
 READINGS = json.dumps({"cpus": 4, "load": 0, "free_mb": 16000})
 SUITE = ': "$AK_SHARD"; sh suite.sh'
@@ -46,16 +53,60 @@ def rules(suite):
     return f"---\ntests: {suite}\nhealth: none\n---\n# acme\n"
 
 
+def started(home, *runs):
+    """The rows the starts of `runs` left in the Home's history.db: a run with none keeps no checks."""
+    with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS runs (%s, suite_repository_id TEXT)"
+                   % ", ".join(map(" ".join, ORIGINAL)))
+        db.executemany("INSERT INTO runs (run_id) VALUES (?)", [(run,) for run in runs])
+
+
 class Line:
     def __init__(self, tests, home=None, name="acme"):
         """`tests`, path -> text, are the target's tests (`t/<name>`) and any other files; a
         `home` holding another line, which closes it, holds this one's project `name` too."""
         self.home = home or Home()
-        self.rig = Rig(self.home, name, files={"AGENTS.md": rules(SUITE), "suite.sh": RUNNER,
-                                               **tests})
+        files = {"AGENTS.md": rules(SUITE), "suite.sh": RUNNER, **tests}
+        self.rig = Rig(self.home, name, files=files)
         self.line = f".merge-{name}.lock"
         self.base = self.rig.head()
         self.members = []
+        suite = re.search("^tests: (.*)$", files["AGENTS.md"], re.M)[1]
+        if "AK_SHARD" in suite:
+            self.proven(suite)
+
+    def proven(self, command):
+        """Put on record, as an older ak left it, that the split `command` passed whole on this
+        line, in two pieces, for the repository the clone's config names now."""
+        tag = uuid.uuid4().hex[:24]
+        run, head, tree = f"passed-{tag}", "a" * 40, "b" * 40
+        here = hashlib.sha256(os.fsencode(self.rig.path.resolve())).hexdigest()[:12]
+        repository = self.rig.git("config", "--local", "--default", here, "--get", "ak.repository")
+        seal = json.dumps({"v": 1, "base": "c" * 40, "tree": tree,
+                           "commands": hashlib.sha256(json.dumps([command]).encode()).hexdigest()})
+        started(self.home, run)
+        with closing(sqlite3.connect(self.home.path / ".agentkit/history.db")) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS checks (run_id TEXT, round INTEGER, kind TEXT, "
+                       "command TEXT, tree TEXT, place TEXT, exit INTEGER, requested_at REAL, "
+                       "started_at REAL, finished_at REAL, rerun INTEGER, narrow INTEGER, "
+                       "repository_id TEXT, split_id TEXT)")
+            db.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
+            db.execute("CREATE TABLE IF NOT EXISTS landing_decisions (line TEXT, run_id TEXT, "
+                       "tree_sha TEXT, head_sha TEXT, members TEXT, batch_size INTEGER, "
+                       "decision TEXT, started_at REAL, finished_at REAL, outcome TEXT, "
+                       "after_check INTEGER, through_check INTEGER, verification_shadow TEXT)")
+            for k in (1, 2):
+                last = db.execute(
+                    "INSERT INTO checks (run_id, kind, command, tree, place, exit, requested_at, "
+                    "started_at, finished_at, rerun, narrow, repository_id, split_id) "
+                    "VALUES (?, 'landing', ?, ?, 'here', 0, 998, 998, 999, 0, 0, ?, ?)",
+                    (run, f"AK_SHARD={k}/2 {command}", head, repository, tag)).lastrowid
+            db.execute(
+                "INSERT INTO landing_decisions (line, run_id, tree_sha, head_sha, members, "
+                "batch_size, decision, started_at, finished_at, outcome, after_check, "
+                "through_check, verification_shadow) "
+                "VALUES (?, ?, ?, ?, ?, 1, 'check', 997, 1000, 'pass', ?, ?, ?)",
+                (self.line, run, tree, head, json.dumps([run]), last - 2, last, seal))
 
     def close(self):
         self.home.close()

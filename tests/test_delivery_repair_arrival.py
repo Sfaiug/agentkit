@@ -13,8 +13,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
-from agentkit import config, gate, gitcall, history, host, land, look, record
-from fixtures.akline import READINGS, SUITE, Line
+from agentkit import config, gate, gitcall, history, host, land, look, record, verification_result
+from fixtures.akline import READINGS, SUITE, Line, rules
 from fixtures.sandbox import Sandbox
 
 TARGET_TEST = ('s=$(git rev-parse --git-common-dir)\n'
@@ -61,6 +61,26 @@ class RepairArrivalLine(unittest.TestCase):
         (storage / "go").touch()
         self.assertEqual(lander.wait(timeout=300), 0, line.home.log("spawn-1.err").read_text())
 
+    def test_a_fixture_line_starts_proven_for_its_own_split_line_and_repository_alone(self):
+        line = Line({})
+        self.addCleanup(line.close)
+        other = Line({"AGENTS.md": rules("true")}, home=line.home, name="widgets")
+
+        def passed(on, command=SUITE, name=None):
+            return verification_result.suite_passed(name or on.line, history.suite_repository(str(on.rig.path)), command)
+
+        with patch.object(config, "HOME", line.home.path / ".agentkit"):
+            self.assertTrue(passed(line))
+            self.assertFalse(passed(line, f"{SUITE} again"))
+            self.assertFalse(passed(line, name=other.line))
+            self.assertFalse(passed(other, "true") or passed(other))    # no split, so no history
+            line.proven(f"{SUITE} again")
+            self.assertTrue(passed(line, f"{SUITE} again") and passed(line))
+            line.rig.git("config", "ak.repository", "0123456789ab")
+            self.assertFalse(passed(line))
+            line.proven(SUITE)
+            self.assertTrue(passed(line))
+
     def test_eligible_repair_joins_next_pass_after_green_prefix(self):
         for linked in (False, True):
             with self.subTest(linked=linked):
@@ -92,7 +112,7 @@ class RepairArrivalLine(unittest.TestCase):
                 self.run_arrival(line, stop)
                 with closing(sqlite3.connect(line.home.path / ".agentkit" / "history.db")) as db:
                     (outcome, ended, after, through), *_ = db.execute(
-                        "SELECT outcome, finished_at, after_check, through_check FROM landing_decisions WHERE decision='check' ORDER BY rowid").fetchall()
+                        "SELECT outcome, finished_at, after_check, through_check FROM landing_decisions WHERE decision='check' AND run_id LIKE 'fix-%' ORDER BY rowid").fetchall()
                     exits = [code for code, in db.execute("SELECT exit FROM checks WHERE rowid > ? AND rowid <= ?", (after, through))]
                 pieces = max(int(run[1].split("/")[1]) for run in line.runs() if run[0] == "piece")
                 # its red piece whole, then its named test alone, and no go after
