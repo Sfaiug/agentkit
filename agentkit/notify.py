@@ -1548,8 +1548,8 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     after = _pending_question_ids(session)
     if visible and (queue is None or queue != watch.queue_waits(session, after.record)):
         return None if recheck else ([], list(before), visible)     # a skip during the capture, or one being written
-    waits, back = queue if visible else ([], 0)
-    if back and (not waits and visible <= back or prior and prior.isdisjoint(waits)):
+    waits, back = queue if visible else ([], [])
+    if back and (not waits and visible <= len(back) or prior and prior.isdisjoint(waits)):
         return unconfirmed      # the seat took back each of them, or what this alert is of is over
     if not pane or not before:
         return [], [], 0
@@ -1558,7 +1558,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     if after != before:
         return [], [], 0
     if back:        # as if the cards of those were gone; more than all of these is one on no record
-        visible = min(visible, len(waits)) if visible <= len(waits) + back else 0
+        visible = min(visible, len(waits)) if visible <= len(waits) + len(back) else 0
     if not visible or visible > len(before):
         return [], [], 0
     ids = waits or list(before)

@@ -397,7 +397,9 @@ def path_for(record):
 
 
 def read(record, *, blocking=True, load=json.load):
-    return _with_receipt(record, blocking=blocking, load=load) or {}
+    """That launch's receipt, read once in `harness.one_read`: its next reader there waits for no writer."""
+    from . import once
+    return once((read, path_for(record), load), lambda: _with_receipt(record, blocking=blocking, load=load)) or {}
 
 
 def _with_receipt(record, use=None, *, blocking=True, load=json.load):

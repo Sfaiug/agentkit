@@ -59,7 +59,7 @@ from . import (activity, aside_editor, box, browser, change_rules, command_help,
 from . import record as run_record
 from . import terminal as terminal_mod
 from .harness import (LIMITED, SAFETY_REFUSAL, SPENT, _plugins, entries, input_receipt,
-                      load as harness_load, says, strictly)
+                      load as harness_load, one_read, says, strictly)
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import (LIVE, WATCH, facts as hook_facts, held_work, may_ask as hook_may_ask,
                         state as hook_state)
@@ -2986,20 +2986,30 @@ def _turn_questions(name, data=None, skipped=None):
 
 
 def queue_waits(name, seat):
-    """(the ids of that record's questions that wait in its harness's queue, how many more cards it draws of
-    those the seat took back), ([], 0) where it took none back, or None while a skip is being written."""
+    """(the ids of that record's questions that wait in its harness's queue, those the seat took back whose cards it
+    draws still), or None while a skip is being written, which could be of one that waits.  No look or card pass waits
+    for its writer: the conversation is found by the receipt too, so all of it is one read."""
     back, asked = (questions_kept(seat.get(key)) for key in ("taken_back", "unasked"))
     if not back:
-        return [], 0
+        return [], []
     both = _kept([*back, *asked])
-    try:
-        skipped = notify._skipped(config.session_record(name), both)
-    except BlockingIOError:
-        return None     # no look or card pass waits for its writer
-    except (OSError, ValueError, RecursionError, config.Error):
-        skipped = ()    # a damaged receipt names none
-    live = _turn_questions(name, {"unasked": both}, skipped)
-    return list(dict.fromkeys(q["id"] for q in asked if q in live)), len({q["id"] for q in back if q in live})
+    with one_read():
+        try:
+            skipped = notify._skipped(config.session_record(name), both)
+        except BlockingIOError:
+            return None if asked else ([], back)
+        except (OSError, ValueError, RecursionError, config.Error):
+            skipped = ()    # a damaged receipt names none
+        live = _turn_questions(name, {"unasked": both}, skipped)
+    return [*dict.fromkeys(q["id"] for q in asked if q in live)], [*{q["id"]: q for q in back if q in live}.values()]
+
+
+def _drop_gone(name, seat):
+    """Those the seat took back whose cards are gone leave its record, which tells Ctrl+] what it may be of (`codex_skip`)."""
+    if (queue := queue_waits(name, seat)) and (gone := [q for q in questions_kept(seat.get("taken_back")) if q not in queue[1]]):
+        with suppress(OSError, config.Error), seat_lock(name):
+            data = seat_read(name)
+            _seat_put(name, data, {"taken_back": _kept([q for q in questions_kept(data.get("taken_back")) if q not in gone])})
 
 
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
@@ -3328,6 +3338,7 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     """
     name = session["name"]
     previous = seat_read(name)
+    _drop_gone(name, previous)
     if harness is None:
         harness = seat_model(cfg if cfg is not None else config.load(), name)[0]
     if pane is None:
@@ -3420,8 +3431,8 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
         return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
     # A queue that draws none but cards of questions the seat took back asks nothing: its turn runs.
     seat = seat_read(name) if drawn["rule"] == notify.QUEUED_RULE and not side else {}
-    waits, back = queue_waits(name, seat) or ([], 0)
-    over = not waits and 0 < (notify._visible_queued(pane, drawn["evidence"]) or 0) <= back
+    waits, back = queue_waits(name, seat) or ([], [])
+    over = not waits and 0 < (notify._visible_queued(pane, drawn["evidence"]) or 0) <= len(back)
     if side or over or stopped and main == "at_prompt":
         found = {**classify(harness, "", *facts, "working" if over else main), "screen_working": drawn["screen_working"]}
     found["side"], found["screen_busy"] = side, busy and not side and found["state"] == "at_prompt"

@@ -945,6 +945,9 @@ class CodexLiveQuestions(Sandbox):
     def test_one_taken_back_asks_no_more_though_codex_still_draws_it(self):
         """Each row: the alerts so far, the word, and how many questions the look names after those steps.  A number draws as many cards, and a word that is no step asks."""
         self.status, launch, ids, said, pane, blind, blank, fact = "delivered", codex.prepare(SEAT, self.root, None), [], [], [], [], [], self.fact.update
+        watch.keep(SEAT, "Which way?", question_id=codex.question_id("call", 0)), notify.settled()
+        with patch.object(codex, "_with_receipt", wraps=codex._with_receipt) as reads:      # its conversation is found by it too: a second read could wait for a writer
+            self.assertEqual((len(watch.queue_waits(SEAT, watch.seat_read(SEAT))[1]), reads.call_count), (1, 1))
         [self.stack.enter_context(patched) for patched in (patch.multiple(orch, launch_pane=lambda *_a: None if blind else "%7", find=lambda _name: {"name": SEAT}), patch.object(watch.time, "time", lambda: self.now), patch.object(
             notify, "owner_messages", lambda *_a, **_k: said), patch.multiple(watch, hook_facts=lambda *_a, **_k: self.fact, pane_text=lambda *_a, **_k: blank.pop()() if blank else "\n".join(pane)))]
         skip = lambda qid: config._write_json(launch, {**(data := config._read_json(launch)), "skipped_questions": [*data.get("skipped_questions", []), qid]})
@@ -953,7 +956,9 @@ class CodexLiveQuestions(Sandbox):
                 "blank": lambda: blank.append(str), "skip-seen": lambda: blank.append(lambda: (skip(ids[-2]), "\n".join(pane))[1]), "open": lambda: pane.__setitem__(slice(None), PANES["open"]), "hush": self.fact.clear, "side": lambda: pane.insert(0, " Aside ×                 +  ›"), "asks": lambda: fact(event="PermissionRequest", text="?"), "over": lambda: watch.turn_ended(SEAT),
                 "esc": lambda: (fact(event="Interrupt", at=self.now), self.looked("prompt", COMPOSER), self.looked("worked-on")),
                 "refused": lambda: setattr(self, "status", "pending"), "taken": lambda: setattr(self, "status", "delivered"), "retry": notify.retry_pending,
-                "busy": codex._locked_receipt(launch)(notify.tick_cards),
+                "busy": codex._locked_receipt(launch)(notify.tick_cards), "busy-back": patch.object(notify, "_skipped", codex._locked_receipt(launch)(notify._skipped))(notify.settled),
+                "prompt": lambda: (fact(event="UserPromptSubmit", at=self.now), config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now})),
+                "clip-skip": lambda: (codex.skip_observer(SEAT, lambda: "\n  \x1b[38;5;75mWhich shape?\x1b[39m\n  \x1b[1;7m› 1. Circle      \x1b[0m\n\n", launch)() or str)(), "rest": lambda: pane.__setitem__(slice(None), COMPOSER),
                 "held": lambda: fact(event="Stop", kind="held"), "ends": lambda: fact(event="Stop", kind=""), "turn": lambda: (fact(event="UserPromptSubmit", at=self.now), config.write_latch(
                     config.stop_path(SEAT), {"session": SEAT, "turn": self.now}), watch.seat_write(SEAT, unasked=None), pane.clear(), self.looked("worked-on")),
                 **{str(cards): lambda cards=cards: pane.__setitem__(slice(None), [row.replace("2 q", f"{cards} q") for row in PANES["queued"]]) for cards in (1, 2, 3)}}
@@ -965,7 +970,10 @@ class CodexLiveQuestions(Sandbox):
                 # a skip while its alert looks, one being written, a turn Esc ended, and an alert refused, or naming none, as the capture fails
                 (11, "working", 0, "turn size 1 back shape color look minute skip-seen pass skip"), (11, "working", 0, "turn size 1 back shape color look minute busy skip-first skip"),
                 (12, "needs you", 0, "turn size 1 back esc 1"), (13, "working", 0, "turn hush size shape 1 refused look look blank back taken minute pass retry"),
-                (15, "needs you", 1, "turn hush size shape 1 look look blank back hue 2")):
+                (15, "needs you", 1, "turn hush size shape 1 look look blank back hue 2"),
+                (16, "working", 0, "turn blind size 1 refused look look busy-back taken minute pass retry"),
+                # one of an earlier turn, or answered, is not what Ctrl+] skips, so its turn's end asks nothing
+                (16, "idle", 0, "sees turn shape 1 look back minute prompt shape 1 look clip-skip rest ends"), (16, "idle", 0, "turn shape 1 look back shape reply-first 1 look clip-skip rest ends")):
             [does.get(step, lambda: (ids.append(codex.question_id(f"call-{len(ids)}", 0)), watch.keep(SEAT, f"Which {step}?", question_id=ids[-1])))() for step in steps.split()]
             self.assertEqual(([self.looked("", pane)[0] for _ in "ab"][-1], len(self.posts), len(watch.seat_read(SEAT)["queued_questions"])), (word, alerts, named), steps)
 
