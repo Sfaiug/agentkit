@@ -38,8 +38,8 @@ AT_40 = [*FOLDED[:7], f"○ {NOVA} low", "  tasks 20  merged 25% 11–47", "  mi
          *FOLDED[7:13], "□ gale high", "  tasks 20  merged 50% 30–70",
          "  passed 1st review 35%  reviews 2.1", "  time 2.0 h  -", *FOLDED[13:]]
 NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[4:7], AT_40[12:16], AT_40[22:26], AT_40[26:30]
-KEYS_40 = "  esc back"
-FULL_40 = (40, len(AT_40) + 7)      # KEYS takes two lines there, their last KEYS_40
+KEYS_40 = "  esc back"      # the last of the two lines KEYS takes there
+FULL_40 = (40, len(AT_40) + 6)
 
 
 def body_lines(shown):

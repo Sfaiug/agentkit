@@ -21,7 +21,7 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
 from test_key_one_highlight import BLACK, SELECTION, click, grounds, lit_rows, point
 from test_key_the_pointer_lights_nothing_a_click_ignores import unclocked
-from test_key_your_runs_highlight import COLOURED
+from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import KEYS, ORCH_KEYS, TEAMS, last_line
 
 
@@ -103,30 +103,37 @@ class TheOrchestratorInUseOffersNoPressOnYourRuns(unittest.TestCase):
         lit_low = self.calm(term, lambda s: lit_rows(s) == {low_row: list(range(1, 101))})
         self.assertEqual(self.tail(lit_low), KEYS)
 
-        # The pointer on the orchestrator in use (●), from `esc back` whose light going out says it
-        # was read, and a click there: nothing lit but the row that was, nothing changed.
-        esc = point(KEYS.index("esc back") + 1, keys_row)
-        for send in (point(1, high_row), click(60, high_row)):
-            term.type(esc)
-            self.calm(term, lambda s: set(lit_rows(s)) == {low_row, keys_row})
-            term.type(send)
-            hovered = self.calm(term, lambda s: keys_row not in lit_rows(s))
-            self.assertEqual(unclocked(hovered), unclocked(lit_low))
+        # Capture the blank-space reference screen from the same active highlight.
+        term.type(point(1, blank_row))
+        blank = self.calm(term, lambda s: not lit_rows(s))
+        self.assertLessEqual(grounds(blank), {BLACK})
 
-        # Marking Nova low swaps which orchestrator offers no press.
-        term.keys("Space")
+        # Pointer on the orchestrator mark in use (●): nothing lit, no highlight on any row.
+        term.type(point(1, low_row))
+        self.calm(term, lambda s: lit_rows(s) == {low_row: list(range(1, 101))})
+        term.type(point(60, high_row))
+        hovered = self.calm(term, lambda s: not lit_rows(s))
+        self.assertEqual(unclocked(hovered), unclocked(blank))
+
+        # Clicking it changes nothing; marking Nova low swaps which orchestrator offers no press.
+        term.type(click(60, high_row))
+        clicked = self.calm(term, lambda s: not lit_rows(s))
+        self.assertEqual(unclocked(clicked), unclocked(blank))
+        # First Space wakes highlight on Nova low without flipping; second Space marks it in use.
+        term.keys("Space", "Space")
         low_now = self.calm(term, lambda s: f"● {NOVA} low" in plain(s[low_row - 1])
                             and lit_rows(s) == {low_row: list(range(1, 101))})
         self.assertEqual(self.tail(low_now), ORCH_KEYS)
         self.assertIn(f"○ {NOVA} high", plain(low_now[high_row - 1]))
-        # Pointer on Nova high (now ○) lights it; pointer on Nova low (now ●) leaves it so.
+        # Pointer on Nova high (now ○) lights it; pointer on Nova low (now ●) lights nothing.
         term.type(point(1, high_row))
         lit_high = self.calm(term, lambda s: lit_rows(s) == {high_row: list(range(1, 101))})
         self.assertEqual(self.tail(lit_high), KEYS)
-        term.type(esc)
-        self.calm(term, lambda s: set(lit_rows(s)) == {high_row, keys_row})
         term.type(point(1, low_row))
-        self.calm(term, lambda s: lit_rows(s) == {high_row: list(range(1, 101))})
+        off_low = self.calm(term, lambda s: not lit_rows(s))
+        self.assertEqual(lit_rows(off_low), {})
+        self.assertLessEqual(grounds(off_low), {BLACK})
+        self.assertEqual(read(term.screen(colours=True))[1], [])
         self.assertEqual(self.config.read_bytes(), written)
 
 

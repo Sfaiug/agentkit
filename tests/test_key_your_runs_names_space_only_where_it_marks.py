@@ -2,8 +2,8 @@
 the mark of the keys' row: on every row but the orchestrator in use, at every size, as the row's
 first line is always on the page (at 40 by 7 and 40 by 6 it alone is); Space, a click on those
 words and a click on the row then turn it.  They take no body line from the orchestrator in use on
-24 by 7, and the pointer on the key line leaves the row lit: a click on them there turns the mark
-too, one on `esc back` goes back to `config`.  ↓ on the last row leaves it lit though a line under
+24 by 7, and the pointer on the key line, which puts the highlight out, leaves it as it was: a
+click on them there brings the highlight back, one on `esc back` goes back to `config`.  ↓ on the last row leaves it lit though a line under
 it is out of view.
 config.toml is never written.
 
@@ -60,7 +60,7 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         term.open("Your runs")
         return term
 
-    def test_space_and_the_key_line_turn_the_last_row_s_mark_wherever_the_pointer_is(self):
+    def test_space_and_the_key_line_turn_the_last_row_s_mark(self):
         # 120 by 8 holds two body lines: the last row (crux) stands over the blank line under it,
         # and ↓ there leaves it so, the line on the plan without a price out of view.
         self.home = used_home()
@@ -87,20 +87,20 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         # the mark restores it again.
         keys_row = back.index(KEYS) + 1
         term.type(click(KEYS.index("␣") + 1, keys_row))
-        marked = settled(term, [crux_open, KEYS], [crux_open, ""], KEYS)   # the pointer rests there
+        marked = settled(term, [crux_open], [crux_open, ""], KEYS)
         term.type(click(1, marked.index(crux_open) + 1))
         settled(term, crux, opened, KEYS)
-        # Hovering the key line keeps its targets in place: clicking Space's words turns the mark
-        # of the row, lit still, and clicking `esc back` returns to config, its `Your runs`
+        # Hovering the key line keeps its targets in place: clicking Space's words stays on Your runs
+        # (restoring the highlight) and clicking `esc back` returns to config, its `Your runs`
         # row under a title that is not Your runs'.
         mark_col = KEYS.index("␣") + 2
         term.type(point(mark_col, keys_row))
-        settled(term, [*crux, KEYS], opened, KEYS)
+        settled(term, [KEYS], opened, KEYS)
         term.type(click(mark_col, keys_row))
-        settled(term, [crux_open, KEYS], [crux_open, ""], KEYS)
+        settled(term, crux, opened, KEYS)
         esc_col = KEYS.index("esc back") + 2
         term.type(point(esc_col, keys_row))
-        settled(term, [crux_open, KEYS], [crux_open, ""], KEYS)
+        settled(term, [KEYS], opened, KEYS)
         term.type(click(esc_col, keys_row))
         term.wait(lambda shown: "Your runs" in shown and "your runs" not in lines(shown)[0])
 

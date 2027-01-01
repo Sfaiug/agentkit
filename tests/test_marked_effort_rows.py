@@ -102,7 +102,7 @@ reviewer = { acme = ["high"] }
             menu.your_runs_page._show(self.cfg, hub)
 
         def clickable(draw):
-            return [len(cells[0]) == 3 for (_, role, _), cells, *_ in draw.kwargs["places"].values()
+            return [cells[0][1] > 0 for (_, role, _), cells, *_ in draw.kwargs["places"].values()
                     if role == "orchestrator"]
 
         self.assertEqual([[one[-1] for one in call.args[1]["orchestrator"]]

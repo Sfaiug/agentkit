@@ -3,7 +3,7 @@ mark, its name, past its last number, another row's while the keys hold the high
 page's own mark of that row there, its title and key line as they were, so no row opens a page of
 its own, ↓ moves on from the row the highlight is on, and the same press again leaves the page as
 it opened, config.toml as it was.  A click answered after the page turned is on what it draws
-then, and the pointer onto `esc back` lights that beside the row.
+then, and the pointer onto `esc back` lights that alone.
 Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_screen.py's
 history, with a dead proxy, clicks typed as tests/test_key_one_highlight.py types them and the
 highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
@@ -75,24 +75,22 @@ class YourRunsIsOnePage(unittest.TestCase):
 
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
         term, title = self.open((40, FULL_40[1] - 3)), "agentkit · config · your runs"
-        settled(term, NOVA_40, body=AT_40[:-2], title=title, tail=ORCH_KEYS)
+        settled(term, NOVA_40, body=AT_40[:-3], title=title, tail=ORCH_KEYS)
         shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:-3], title=title, tail=KEYS_40)
         low, echo = (shown.index(row) + 1 for row in (AT_40[7], ECHO_40[0]))
         # where nova at low was, the turned page has the blank line over BUILDER
         term.type(point(1, echo) + click(1, low))
-        settled(term, ECHO_40, body=AT_40[3:], title=title, tail=KEYS_40)
-        term.keys("Space")
-        term.wait(lambda _: read(term.screen(colours=True))[1][:1] == ["■ echo medium"])
-        self.assertIn(AT_40[7], read(term.screen(colours=True))[0])
+        settled(term, [], body=AT_40[3:], title=title, tail=KEYS_40)
+        settled(term, ECHO_40, "Space", body=AT_40[3:], title=title, tail=KEYS_40)
 
-    def test_the_pointer_on_esc_back_lights_it_beside_the_row(self):
+    def test_the_pointer_on_esc_back_lights_it_alone(self):
         term = self.open()
         shown = settled(term, AT_100[3:4], tail=ORCH_KEYS)
         # Enter and a click on the orchestrator in use turn nothing before it
         term.keys("Enter")
         term.type(click(4, shown.index(AT_100[3]) + 1)
                   + point(ORCH_KEYS.index("esc back") + 1, shown.index(ORCH_KEYS) + 1))
-        settled(term, [AT_100[3], ORCH_KEYS], tail=ORCH_KEYS)
+        settled(term, [ORCH_KEYS], tail=ORCH_KEYS)
 
 
 if __name__ == "__main__":

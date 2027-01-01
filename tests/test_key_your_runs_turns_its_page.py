@@ -4,18 +4,20 @@ each row with its heading, and ↑ on the first row and ↓ on the last change n
 that holds the whole page, the row staying lit, as the row a key after them moves to or marks says.
 On a pane short of three lines ↓ to the last row takes the team line off it and ↑ to the first
 brings it back, as ↑ on it does; the pointer onto the first row lights it on a page that stands
-still under it, and onto no row leaves it lit, the next key moving on from there.
+still under it, and onto no row puts it out, the next key moving on from there.
+The only row there is turns to either end.
 Black-box: `AK_BIN` in a terminal in every colour over a home with no run, with a dead proxy, the
 highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
 import sys
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import HEADS, NOVA, home_of
+from test_key_models_own_tables import HEADS, MODELS, NOVA, home_of
 from test_key_one_highlight import point
 from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import AT_100, HEAD, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
@@ -57,6 +59,14 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, WHOLE[6:7], WHOLE[4:7], KEYS, "Up", "Down", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE[7:10], KEYS, "Down", head=HEAD)
         settled(self.term, WHOLE[3:4], WHOLE[1:4], ORCH_KEYS, "Down", "Up", "Up", head=HEAD)
+
+    def test_the_only_row_turns_to_the_lines_over_it_and_to_those_under_it(self):
+        with patch.dict(MODELS, bolt={**MODELS["bolt"], "exec_effort": ""},
+                        crux={**MODELS["crux"], "review_effort": ""}):
+            self.open((100, 11))
+        over, under = WHOLE[:5], [*WHOLE[3:6], *WHOLE[7:9]]
+        for body, *keys in ((over,), (under, "Down"), (over, "Up")):
+            settled(self.term, WHOLE[3:4], body, ORCH_KEYS, *keys, head=HEAD)
 
     def test_on_a_pane_holding_the_page_up_on_the_first_and_down_on_the_last_change_nothing(self):
         # the frame after ↑ or ↓ there is the one before it: the key after it says where it
