@@ -70,6 +70,16 @@ class Approved(unittest.TestCase):
         self.assertIn(tree, json.loads(turn.with_suffix(".green").read_text())["trees"])
         self.assertFalse(turn.with_suffix(".behind").exists())
 
+    def test_a_warm_suite_and_its_replacement_both_pass_before_merging(self):
+        line = self.line(**{"AGENTS.md": RULES})
+        self.start(line, whole.IMAGE)
+        replacement = RULES.replace(whole.SUITE, whole.SUITE + " next")
+        directory = self.start(line, {"AGENTS.md": replacement})
+        state = json.loads((directory / "run.json").read_text())
+        self.assertTrue(state["merged"], state)
+        self.assertEqual(state["final_check"]["where"], "landing")
+        self.assertEqual((line.whole(), line.whole("next")), (2, 1))
+
     def test_a_new_test_merges_first_only_where_its_review_ran_it(self):
         line = self.line("t/test_ok.sh", **{"AGENTS.md": RULES, "suite.sh": NESTED, "t/test_ok.sh": "true\n"})
         turn = deliver.merge_lock_path(str(line.rig.bare), "origin/main").with_suffix(".lander.lock").name
@@ -107,9 +117,9 @@ class JoinBench(unittest.TestCase):
             check.update({"exit": 0, "selected": dict.fromkeys(tests or ["t/ok.sh"], 1), **go})
         return receipt
 
-    def passed(self, users="none", kit="", once="true", body="", chosen="true", **files):
+    def passed(self, users="none", kit="", once="true", body="", chosen="true", suite="true", **files):
         _, self.owner, wt = step.make_repos(self.root)
-        (self.owner / "AGENTS.md").write_text(contract(users=users) + body)
+        (self.owner / "AGENTS.md").write_text(contract(suite, users=users) + body)
         (self.owner / "release.py").write_text(kit)
         self.advance()
         run.git(wt, "fetch", "origin")
@@ -154,6 +164,43 @@ class JoinBench(unittest.TestCase):
 
 
 class Join(JoinBench):
+    def test_a_first_suite_needs_the_line(self):
+        lp = self.passed(suite="none", once="", chosen=None, **{"AGENTS.md": contract("exit 4", users="none")})
+        self.parked(lp)
+        self.assertEqual(land._landing_checks(lp.run_dir, lp.state, lp.wt, lp.base_sha), ("exit 4",))
+
+    def test_a_checkout_fallback_cannot_make_a_first_suite_look_unchanged(self):
+        lp = self.passed(suite="", once="", **{"AGENTS.md": contract(users="none")})
+        self.assertEqual(gitcall.declared_suite(lp.wt, ref=lp.base_sha), "true")
+        self.parked(lp)
+
+    def test_an_unreadable_candidate_cannot_count_as_no_suite(self):
+        lp = self.passed(suite="none", once="", chosen=None,
+                         **{"AGENTS.md": contract("none", users="none") + "# acme\n"})
+        self.assertTrue(self.decided(lp))
+        blob = run.git(lp.wt, "rev-parse", "HEAD:AGENTS.md")
+        path = run.git(lp.wt, "rev-parse", "--git-path", f"objects/{blob[:2]}/{blob[2:]}")
+        (lp.wt / path).unlink()
+        self.assertFalse(self.decided(lp))
+
+    def test_a_discovered_replacement_needs_the_line(self):
+        lp = self.passed(**{"AGENTS.md": "---\nhealth: none\nusers: none\n---\n",
+                            "test.sh": "#!/bin/sh\ntest -f work.txt\n"})
+        self.parked(lp)
+        self.assertEqual(land._landing_checks(lp.run_dir, lp.state, lp.wt, lp.base_sha), ("true", "sh test.sh"))
+
+    def test_a_replacement_needs_both_commands_on_its_own_tree(self):
+        replacement = "test -s work.txt"
+        lp = self.passed(**{"AGENTS.md": contract(replacement, users="none")})
+        self.assertFalse(self.decided(lp))
+        lp.state.update(line_pass=deliver._approval(lp.state), line_checks=["true"],
+                        line_tree=lp.state["review"]["tree_sha"])
+        self.assertFalse(self.decided(lp))
+        lp.state["line_checks"].append(replacement)
+        self.assertTrue(self.decided(lp))
+        lp.state["line_tree"] = run.git(lp.wt, "rev-parse", "origin/main^{tree}")
+        self.assertFalse(self.decided(lp))
+
     def test_an_old_review_without_a_known_head_waits_only_if_there_is_a_suite(self):
         lp = self.passed(once="")
         del lp.state["review"]["reviewed_head_sha"]
