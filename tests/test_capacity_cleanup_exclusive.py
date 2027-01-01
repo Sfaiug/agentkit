@@ -232,6 +232,30 @@ class CleanupExclusive(unittest.TestCase):
             self.assertFalse(refused, self.told)
         self.assertEqual((self.root / "cleaned").read_text(), "done\n")
 
+    def test_an_empty_branch_lookup_leaves_the_merged_ending_to_retry(self):
+        (self.root / "during").write_text("true")
+        self.state["branch_removed"] = self.state["branch"]
+        self.write()
+        git = run.git
+        lookup = ("rev-parse", "--verify", "--quiet", "refs/heads/" + self.state["branch"])
+
+        def uncertain(repo, *args, **kw):
+            if (repo == self.state["repo"] and args == lookup and kw.get("check") is False
+                    and not self.wt.exists()):
+                return ""
+            return git(repo, *args, **kw)
+
+        with worktrees.removal_pass() as refused, patch.object(browser, "close_owned"):
+            with patch.object(run, "git", uncertain):
+                worktrees.settle_run(self.state, self.run_dir, self.told.append)
+            self.assertFalse(self.wt.exists())
+            self.assertTrue(self.branch())
+            self.assertFalse(refused, self.told)
+            retry = record.read_state(self.run_dir)
+            self.assertEqual(retry["branch_removed"], self.state["branch"])
+            worktrees.settle_run(retry, self.run_dir, self.told.append)
+            self.assertFalse(self.branch(), self.told)
+
     def test_a_failed_branch_drop_retries_and_a_later_pass_retires_an_interrupted_checkout(self):
         (self.root / "during").write_text("true")
         with self.assertRaisesRegex(KeyError, "acme"), worktrees.removal_pass():

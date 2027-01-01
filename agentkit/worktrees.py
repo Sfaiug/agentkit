@@ -186,8 +186,7 @@ def _drop_told(state, log, run_dir=None, told=None):
         # dual-version edit every other cleanup refuses to lose holds the checkout instead,
         # as does an unreadable index.
         wt = state.get("worktree")
-        removable = isinstance(wt, str) and checkout_removable(state)
-        if removable and os.path.lexists(wt):
+        if isinstance(wt, str) and checkout_removable(state) and os.path.lexists(wt):
             try:
                 artifacts = state.get("artifacts", ())
                 gitcall.refuse_undone_deletions(wt, artifacts)
@@ -195,8 +194,11 @@ def _drop_told(state, log, run_dir=None, told=None):
             except (config.Error, OSError) as exc:
                 log(gitcall.shown(f"WARN left worktree {wt}: {exc}"))
                 return
-        dropped = drop_checkout(state, log, keep_branch=False, told=told, run_dir=run_dir)
-        if dropped is True and removable and removed is not None:
+        # A successful drop can also mean Git could not read the branch tip.
+        deleted = []
+        dropped = drop_checkout(state, log, keep_branch=False, told=told, run_dir=run_dir,
+                                on_deleted=deleted.append)
+        if dropped is True and removed is not None and deleted == [snapshot.get("branch")]:
             removed.append(snapshot)
         return
     if state.get("state") in (*run_record.FAILED, "stopped"):
@@ -241,7 +243,7 @@ def _branch_stays(told, current, run_dir):
 
 
 def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, run_dir=None, *,
-                  only_if=None, automatic=False):
+                  only_if=None, automatic=False, on_deleted=None):
     """Remove a finished run's checkout, and the local branch with a merged run.
 
     A merged run's work is carried by the remote, so its branch goes with the
@@ -253,7 +255,8 @@ def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, 
     only the collection that takes its run directory takes it (`with_run`), never an
     ending, a hand-back or a seat's stop, however old the run. A `--no-worktree`
     run worked in the repo itself and is left there. True when nothing asked to go
-    is left, like the stop it funnels through.
+    is left, like the stop it funnels through. Only a branch Git deleted in this
+    call is reported to `on_deleted`.
     """
     log = log or (lambda _message: None)
     if not tree_released(state, with_run):
@@ -272,7 +275,7 @@ def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, 
             return True
         return False
     return stop_checkout(state, log, keep_branch=keep_branch, told=told, run_dir=run_dir,
-                         only_if=only_if, automatic=automatic)
+                         only_if=only_if, automatic=automatic, on_deleted=on_deleted)
 
 
 def settle_run(state, run_dir, log=None):
@@ -752,7 +755,7 @@ def tree_missing(tree):
 
 
 def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
-                  missing_only=False, only_if=None, automatic=False):
+                  missing_only=False, only_if=None, automatic=False, on_deleted=None):
     """Remove a run's worktree, and its local branch unless kept: the one way a checkout goes.
 
     A kept branch takes the checkout's committable work first, without repository hooks;
@@ -781,12 +784,12 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
     """
     return _stop_checkout(state, log, keep_branch=keep_branch, told=told, run_dir=run_dir,
                           missing_only=missing_only, only_if=only_if, recorded=True,
-                          automatic=automatic)
+                          automatic=automatic, on_deleted=on_deleted)
 
 
 def _stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
                    missing_only=False, only_if=None, recorded=True,
-                   automatic=False):
+                   automatic=False, on_deleted=None):
     if missing_only:
         wt = Path(state["worktree"])
         try:
@@ -834,7 +837,7 @@ def _stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
                 return _refuse(state, wt, log, "its run cannot be verified")
             return _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                                     locked=locked, only_if=only_if,
-                                    automatic=automatic)
+                                    automatic=automatic, on_deleted=on_deleted)
         except (OSError, RuntimeError, ValueError, config.Error) as exc:
             return _refuse(state, wt, log, exc, run_dir)
 
@@ -856,7 +859,7 @@ def _refuse(state, wt, log, why, run_dir=None):
 
 
 def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
-                     *, locked, only_if=None, automatic=False):
+                     *, locked, only_if=None, automatic=False, on_deleted=None):
     """Hold the checkout throughout, but let the project's command ask for its run's status."""
     def verify(current):
         if told or not _same_ending(state, current):
@@ -898,7 +901,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                     worker.kill_marked(_line_mark(wt))
                 removed = _take_checkout(current, wt, log, keep_branch,
                                          locked=locked, only_if=only_if, receipt=current,
-                                         automatic=automatic)
+                                         automatic=automatic, on_deleted=on_deleted)
                 if "branch_removed" in current:
                     state["branch_removed"] = current["branch_removed"]
                 return removed
@@ -909,7 +912,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
             return False
         return _take_checkout(state, wt, log, keep_branch,
                               locked=locked, only_if=only_if, receipt=current,
-                              automatic=automatic)
+                              automatic=automatic, on_deleted=on_deleted)
 
 
 def _git_path(path):
@@ -1010,7 +1013,7 @@ class _BranchMoved(ValueError):
 
 
 def _take_checkout(state, wt, log, keep_branch, *,
-                   locked, only_if=None, receipt=None, automatic=False):
+                   locked, only_if=None, receipt=None, automatic=False, on_deleted=None):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
     from . import gc, run
     repo, branch = state.get("repo"), state.get("branch")
@@ -1117,10 +1120,12 @@ def _take_checkout(state, wt, log, keep_branch, *,
         return kept()
     if dropped is False and not locked:
         return _refuse(state, wt, log, "could not release its branch", run_dir)
-    if dropped:
+    if dropped is True:
         # A later deletion also overrides retention implied by the original ending.
         if (receipt is not None and (not locked or receipt.get("branch_kept") == branch)
                 and not run_record.branch_gone(receipt)):
             receipt["branch_removed"] = True
         state["branch_removed"] = branch
+        if on_deleted is not None:
+            on_deleted(branch)
     return dropped is not False
