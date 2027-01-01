@@ -32,7 +32,7 @@ if not status and not results.passed:
     sys.exit("pytest reported no passing test calls")
 sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
 
-UNITTEST = "python3 -B -I -c 'exec(" + json.dumps("""import os, sys, unittest
+UNITTEST = "python3 -B -E -P -c 'exec(" + json.dumps("""import os, sys, unittest
 
 class Results(unittest.TextTestResult):
     passed = False
@@ -74,11 +74,16 @@ def discover(read, fallback=None):
         return commands[0] if len(commands) == 1 else None
     if _has_pytest(files):
         return PYTEST
-    return fallback() if fallback else None
+    if fallback and not any(re.search(rb"\b(tox|nox|testenv|scripts)\b", files.get(path, b""), re.I)
+                            for path in ("pyproject.toml", "setup.cfg")):
+        return fallback()
+    return None
 
 
-_OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|cy\.|e2e|package\.json"
-                          r"|check\b|verify\b|run\b)|(?:Tests?|Specs?)\.|\.(?:ba)?sh$")
+_OTHER_SUITE = re.compile(r"(?:^|[./_-])(?i:test|spec|pytest|conftest|runtest|e2e|noxfile|runner|suite"
+                          r"|(?:check|verify|run)(?:\b|_))|(?:Tests?|Specs?)\.")
+_PROJECT_FILES = {".gitignore", ".gitattributes", ".python-version", ".keep", ".gitkeep",
+                  "LICENSE", "pyproject.toml", "setup.cfg"}
 
 
 def unittest_paths(paths):
@@ -89,8 +94,11 @@ def unittest_paths(paths):
             continue
         if path.startswith("tests/"):
             path = path.removeprefix("tests/")
-            if not re.fullmatch(r"\w+\.py", path, re.ASCII):
+            if path == "__main__.py" or not re.fullmatch(r"\w+\.py", path, re.ASCII):
                 return None
+        # A build file or another language can define tests without any test-shaped paths.
+        elif path not in _PROJECT_FILES and not path.endswith((".py", ".pyi", ".md", ".rst", ".txt")):
+            return None
         if _OTHER_SUITE.search(path):
             return None
     if modules and "tests/__init__.py" in paths:

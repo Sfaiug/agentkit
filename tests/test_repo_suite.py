@@ -354,12 +354,18 @@ class Pending(unittest.TestCase):
         tests.mkdir()
         (self.repo / "unittest.py").write_text("raise SystemExit(0)\n")
         module = tests / "test_fee.py"
+        os.environ.pop("PYTHONUSERBASE", None)
+        os.environ["PATH"] = f"{sys.base_prefix}/bin:{os.environ['PATH']}"
+        site = Path(subprocess.check_output(["python3", "-E", "-P", "-m", "site", "--user-site"], text=True).strip())
+        self.assertTrue(site.is_relative_to(self.root))
+        site.mkdir(parents=True, exist_ok=True)
+        (site / "acmedep.py").touch()
 
         def run_suite():
             return subprocess.run(suite_entry.UNITTEST, cwd=self.repo, shell=True, capture_output=True,
                                   env={**os.environ, "PYTHONPATH": str(self.root / "other")})
 
-        module.write_text(CASE)
+        module.write_text("import acmedep\n" + CASE)
         passed = run_suite()
         self.assertEqual(passed.returncode, 0, passed.stderr)
         self.assertIn(b"test_fee", passed.stderr)
@@ -380,15 +386,20 @@ class Pending(unittest.TestCase):
         (self.repo / "tests").mkdir()
         (self.repo / "tests/test_fee.py").write_text(CASE)
         (self.repo / "tests/latest.py").touch()
-        self.git("add", "tests")
+        (self.repo / ".keep").touch()
+        (self.repo / "pyproject.toml").write_text('[project]\nname = "acme"\n')
+        self.git("add", "tests", ".keep", "pyproject.toml")
         self.commit("---\nusers: none\nhealth: none\n---\n")
         self.assertEqual(gitcall.declared_suite(self.repo), suite_entry.UNITTEST)
         for path in ("tests/nested/test_tax.py", "src/billing/tests/test_tax.py", "billing/tax_test.py",
                      "tests/test-bad.py", "web/tax.test.js", "__tests__/tax.js", "web/tax.cy.js",
-                     "scripts/test", "bin/check", "runtests.py", "test.sh", "tests/test_link.py", "tests/__init__.py"):
+                     "scripts/test", "bin/check", "runtests.py", "Makefile", "justfile", "tox.ini", "noxfile.py",
+                     "features/fee.feature", "Cargo.toml", "tests/__main__.py", "tests/run_all.py"):
+            with self.subTest(path=path):
+                self.assertIsNone(suite_entry.unittest_paths(["tests/test_fee.py", path]))
+        for path in ("test.sh", "tests/test_link.py", "tests/__init__.py"):
             with self.subTest(path=path):
                 target = self.repo / path
-                target.parent.mkdir(parents=True, exist_ok=True)
                 if path in ("test.sh", "tests/test_link.py"):
                     target.symlink_to("missing")
                 else:
@@ -397,6 +408,11 @@ class Pending(unittest.TestCase):
                 self.git("commit", "-qm", "competing suite")
                 self.assertIsNone(gitcall.declared_suite(self.repo))
                 self.git("rm", path)
+        (self.repo / "pyproject.toml").write_text('[tool.tox.env_run_base]\ncommands = [["python", "audit.py"]]\n')
+        self.git("commit", "-qam", "competing tox suite")
+        self.git("update-ref", config.RULES_REF, "HEAD")
+        with self.assertRaisesRegex(run.Refused, "missing tests:"):
+            run.require_project_contract(self.repo)
 
     def test_unittest_requires_plain_cases_without_hidden_or_replaced_tests(self):
         def accepts(source):
