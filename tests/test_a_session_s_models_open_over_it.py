@@ -36,8 +36,9 @@ ROWS = ["┌" + "─" * 110 + "┐",
         "reviews         esc close  │", "│Claude Code" + " " * 99 + "│", "└" + "─" * 110 + "┘"]
 # Opus builds only once Astra cannot: one effort, held like its orchestrator's till the box closes
 BUILDERS = {"workers": ["astra"], "continue_with": {"workers": ["opus"]}}
-HELD = {"effort": "max", "exec_effort": "max", "review_effort": "xhigh"}
-BUILDS = {"effort": "xhigh", "exec_effort": "max"}    # what needs no restart
+HELD = {"opus": {"effort": "max", "exec_effort": "max", "review_effort": "xhigh"},
+        "astra": {"effort": "xhigh"}}
+BUILDS = {**HELD, "opus": {"effort": "xhigh", "exec_effort": "max"}}    # what needs no restart
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
@@ -69,20 +70,23 @@ class ModelsOpenOverIt(unittest.TestCase):
     def step(self, term, name="night-charts"):
         """Opus's efforts to orchestrate and to build picked in their lists, which its page holds
         till it closes: both on its row, no list open."""
-        term.keys("Right", "Enter", "Down", "Space", "Escape")
-        term.keys("Right", "Right", "Enter", "Down", "Space", "Escape")
+        term.keys("Right", "Enter", "Down")
+        term.wait("○ max")
+        term.keys("Space", "Escape", "Right", "Right", "Enter", "Down", "Space", "Escape")
         term.wait(lambda screen: re.search("› Opus 5.5 .*● max .*▒ max", screen)
                   and screen.count("┌") < 2)
         self.assertEqual(self.efforts(name, 0), {})
 
     def efforts(self, name="night-charts", bound=600):
-        """Opus's efforts in `name`, once no box of it is left running."""
+        """`name`'s efforts, once no box of it is left running."""
         for _ in range(bound):
             if self.home.run("pgrep", "-f", f"box {name} .*{self.home.path}").code:
                 break
             time.sleep(0.1)
-        state = self.home.path / f".agentkit/state/session-{name}.json"
-        return json.loads(state.read_text()).get("efforts", {}).get("opus", {})
+        return self.record(name).get("efforts", {})
+
+    def record(self, name="night-charts"):
+        return json.loads((self.home.path / f".agentkit/state/session-{name}.json").read_text())
 
     def test_it_stands_over_the_session_above_the_bar_and_esc_keeps_what_it_held(self):
         term = self.boxed()
@@ -168,9 +172,12 @@ class ModelsOpenOverIt(unittest.TestCase):
         self.home.tmux("set-environment", "-g", "AGENTKIT_ADAPTER_DIR", self.home.env["AGENTKIT_ADAPTER_DIR"])
         term = self.boxed()
         self.step(term)
+        term.keys("Down", "Down", "Down", "Enter", "Down", "Space", "Escape")
+        term.wait("■ xhigh, max")       # Astra builds at each effort ticked
         term.keys("C-d")
         term.wait(lambda screen: "esc close" not in screen and "┌" not in screen)
         self.assertEqual(self.efforts(), BUILDS)
+        self.assertEqual(self.record()["role_choices"], {"executor": {"astra": ["xhigh", "max"]}})
 
 
 class TerminalGone(unittest.TestCase):
