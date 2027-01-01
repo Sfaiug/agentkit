@@ -4,6 +4,7 @@ from functools import partial
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import unittest
@@ -77,10 +78,10 @@ class ProjectPaths(unittest.TestCase):
         self.home = home = self.enterContext(Home())
         Seat(home, "fix-api", cwd=home.path, alive=False)
 
-    def project(self, repo, tree, base, *, env=None, cwd=None):
+    def project(self, repo, tree, base_sha, *, env=None, cwd=None, **recorded):
         self.home.write(".agentkit/runs/build/run.json", {
             "state": "running", "launched_session": "builder", "repo": str(repo),
-            "worktree": str(tree), "base_sha": base})
+            "worktree": str(tree), "base_sha": base_sha, **recorded})
         done = self.home.ak("orch", "project", "fix-api", repo.name, env=env, cwd=cwd)
         self.assertEqual(done.code, 0, done.err)
         return [line for line in done.out.splitlines() if line.startswith("    changing:")]
@@ -105,6 +106,97 @@ class ProjectPaths(unittest.TestCase):
         self.assertEqual(
             self.project(repo.path, work, base),
             ["    changing: branch.py, dirty.py, moved.py, old.py, shared.py, staged.py"])
+
+    def caught_up(self, name, how):
+        """A worker forked at A that took in the target's B, the target then moved on to C."""
+        rig = Rig(self.home, name)
+        a = rig.commit({name: "a\n" for name in ("own.py", "staged.py", "dirty.py", "kept.py")})
+        work = self.home.path / f".agentkit/wt/{name}"
+        rig.git("worktree", "add", "-q", "-b", "worker", str(work), a)
+        git = partial(rig.git, "-C", str(work))
+        (work / "own.py").write_text("worker\n")
+        git("commit", "-qam", "worker")
+        own = git("rev-parse", "HEAD")
+        b = rig.commit({"inherited.py": "b\n", "staged.py": "b\n", "dirty.py": "b\n"})
+        git(*how, "origin/main")
+        rig.commit({"later.py": "c\n", "own.py": "c\n"})
+        git("push", "-q", "origin", "worker")
+        return rig, work, git, a, b, own
+
+    def test_a_worktree_caught_up_to_the_target_before_its_receipt(self):
+        for how, target in ((("merge", "-q", "--no-edit"), "origin/main"),
+                            (("rebase", "-q"), "main")):
+            with self.subTest(how[0]):
+                rig, work, git, a, _, _ = self.caught_up(f"acme-{how[0]}", how)
+                changing = partial(self.project, rig.path, work, a, base="origin/main",
+                                   target=target)
+                self.assertEqual(changing(), ["    changing: own.py"])
+                (work / "staged.py").write_text("a\n")
+                git("add", "staged.py")
+                (work / "dirty.py").write_text("a\n")
+                self.assertEqual(changing(), ["    changing: dirty.py, own.py, staged.py"])
+
+    def test_without_one_newer_fork_the_recorded_base_is_compared(self):
+        rig, work, git, a, b, own = self.caught_up("acme", ("merge", "-q", "--no-edit"))
+        from_a = ["    changing: dirty.py, inherited.py, own.py, staged.py"]
+        tree = rig.git("rev-parse", f"{b}^{{tree}}")
+        for ref, parents in (("divergent", [f"{a}^"]), ("ambiguous", [own, b])):
+            tip = rig.git("commit-tree", tree, "-m", ref,
+                          *(arg for parent in parents for arg in ("-p", parent)))
+            rig.git("update-ref", f"refs/remotes/origin/{ref}", tip)
+        # The target `origin/main` is main, not the branch of origin's literally named that.
+        rig.git("update-ref", "refs/remotes/origin/origin/main", b)
+        rig.git("symbolic-ref", "refs/remotes/origin/alias", "refs/remotes/origin/main")
+        # A fetch of origin's HEAD stores the default branch's commit here, with no alias to see.
+        rig.git("update-ref", "--no-deref", "refs/remotes/origin/HEAD", b)
+        # Git finds this branch when asked for the missing remote-tracking ref as a revision.
+        rig.git("update-ref", "refs/heads/refs/remotes/origin/gone", b)
+        oversized = "x" * os.sysconf("SC_ARG_MAX")
+        for base, target in (
+                ("origin/main", "release"), ("origin/main", None), ("main", "main"),
+                (None, None), ("origin/origin/main", "origin/main"), ("origin/HEAD", "HEAD"),
+                ("origin/alias", "alias"), ("origin/main~0", "main~0"), ("origin/mai[n]", "mai[n]"),
+                ("origin/ma\0in", "ma\0in"), (f"origin/{oversized}", oversized),
+                ("origin/gone", "gone"), ("origin/divergent", "divergent"),
+                ("origin/ambiguous", "ambiguous")):
+            with self.subTest(base=str(base)[:30], target=str(target)[:30]):
+                self.assertEqual(self.project(rig.path, work, a, base=base, target=target), from_a)
+        with self.subTest("abbreviated recorded base"):
+            self.assertEqual(
+                self.project(rig.path, work, a[:12], base="origin/main", target="main"), from_a)
+
+        with self.subTest("absent tree"):
+            repo = self.home.path / "code/partial"
+            clone = partial_clone(rig, repo, "--filter=tree:0", "-b", "worker")
+            clone("cat-file", "-p", f"{a}^{{tree}}")
+            upload = self.home.refuse("upload-pack", LOG + 'exec git-upload-pack "$@"\n')
+            clone("config", "remote.origin.uploadpack", shlex.quote(str(upload)))
+            self.assertEqual(self.project(repo, repo, a, base="origin/main", target="main"), from_a)
+            self.assertEqual(self.home.calls("upload-pack"), [])
+            self.assertEqual(objects(clone, b), [b, "?" + tree])
+
+        state = {"worktree": str(work), "base_sha": a, "base": "origin/main", "target": "main"}
+        communicate = subprocess.Popen.communicate
+        for question in ("for-each-ref", "--is-ancestor"):
+            calls = []
+
+            def timeout_at(proc, **kw):
+                calls.append(proc.args)
+                if question in proc.args:
+                    raise subprocess.TimeoutExpired(proc.args, kw["timeout"])
+                return communicate(proc, **kw)
+
+            with (self.subTest("timeout", question=question),
+                  patch.object(subprocess.Popen, "communicate", timeout_at)):
+                self.assertEqual(orch.changed_files(state, self.home.path), [])
+                self.assertIn(question, calls[-1])
+
+        with self.subTest("a name Git cannot be given by its supervising parent"):
+            self.addCleanup(signal.signal, signal.SIGCHLD,
+                            signal.signal(signal.SIGCHLD, signal.SIG_IGN))
+            state.update(base="origin/ma\0in", target="ma\0in")
+            self.assertEqual(sorted(orch.changed_files(state, self.home.path)),
+                             ["dirty.py", "inherited.py", "own.py", "staged.py"])
 
     def test_empty_successful_diff_is_final(self):
         repo = Rig(self.home, "acme", files={"main_only.py": "v0\n"})

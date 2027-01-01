@@ -39,7 +39,7 @@ MAC = {"uname": "case $1 in -s) echo Darwin ;; -m) echo arm64 ;; esac",
        "pmset": "echo \"Now drawing from 'AC Power'\"",
        "df": "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
              "echo '/dev/disk3s5 971350180 700000000 220200960 77% /System/Volumes/Data'"}
-SIZE = "━━╸─────── 24% ━━━━━━━━── 80% 210 GB □ builds ■ tests"
+SIZE = "━━╸─────── 24% ━━━━━━━━── 80% 210 GB – □ builds ■ tests"
 ADD = "+ add a machine"
 
 

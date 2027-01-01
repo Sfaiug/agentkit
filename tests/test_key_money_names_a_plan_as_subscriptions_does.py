@@ -33,7 +33,7 @@ class ModelsNoteNamesAPlanAsSubscriptionsDoes(unittest.TestCase):
         done = home.ak("models", env={**ENV, "COLUMNS": str(WIDE)})
         self.assertEqual(done.code, 0, done.err)
         self.assertNotIn("20x", done.out)
-        self.assertEqual(done.out.splitlines()[-2:], [
+        self.assertEqual([line.strip() for line in done.out.splitlines()[-2:]], [
             "", "no amount: no price in euros for Anthropic · ULTRA, OpenAI · pro (c, Subscriptions)"])
 
 

@@ -1,7 +1,4 @@
-"""A seat's build or review effort step its `c` applies sets its
-keys on its record as it stands, so a key saved since the screen opened is kept; a step of its
-orchestrator's effort writes nothing itself, handing the level to the seat's move; the open
-screen then holds what was saved.
+"""A seat holds picks until close and saves ticks immediately.
 
 In-process, in a throwaway HOME (tests/fixtures/sandbox.py): seat `fix-api` on the shipped
 config, its record changed behind an open screen's back.
@@ -15,27 +12,32 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
+from test_hover import DOWN, RIGHT, run
+from test_config_matrix import UP, SPACE, ENTER
 from agentkit import audit, config, menu, usage
 
 
 class SeatEffortSteps(Sandbox):
     def setUp(self):
         super().setUp()
+        self.stack.enter_context(patch.multiple(menu, blink=lambda *_: None, _saving=lambda work, _: work()))
         self.stack.enter_context(patch.object(usage, "unready", return_value=None))
-        config.save_session(self.cfg, "fix-api", "opus", ["opus"], {"reviewers": ["opus"]})
+        config.save_session(self.cfg, "fix-api", "opus", ["astra"],
+                            {"reviewers": ["opus"], "continue_with": {"workers": ["opus"]}})
         self.selected = config.load_session(self.cfg, "fix-api")      # as the screen opened
-        config.change_efforts("fix-api", lambda record: {
-            **record["efforts"], "opus": {**record["efforts"]["opus"], "review_effort": "high"}})
 
     def held(self):
         return config.load_session(self.cfg, "fix-api")["efforts"]
 
     def stepped(self, role):    # Opus's `role` effort on its lowest, held on the page alone
-        held, before = {}, self.held()
-        note = menu.config_effort(self.cfg, "opus", 2, role=role, wrap=True,
-                                  seat=(self.selected, held))
-        self.assertEqual((note, self.held()), ("", before))
-        return held
+        before = self.held()
+        with patch.object(menu, "apply_held", return_value="") as apply:
+            run(lambda: menu.config_matrix(self.cfg, None, "fix-api", self.selected),
+                DOWN + RIGHT * (3 if role == "executor" else 1) + SPACE + UP * 3 + SPACE + ENTER)
+        self.assertEqual(self.held(), before)
+        config.change_efforts("fix-api", lambda record: {
+            **record["efforts"], "opus": {**record["efforts"]["opus"], "review_effort": "high"}})
+        return apply.call_args.args[2]
 
     def test_a_step_keeps_a_key_saved_since(self):
         note = menu.apply_held(self.cfg, ("fix-api", self.selected), self.stepped("executor"), None)
@@ -44,18 +46,17 @@ class SeatEffortSteps(Sandbox):
                          {"effort": "xhigh", "review_effort": "high", "exec_effort": "low"})
         self.assertEqual(self.selected["efforts"], self.held())
 
-    def test_a_step_moves_the_one_effort_a_seat_ticks_and_nothing_else(self):
+    def test_a_tick_moves_the_efforts_a_seat_ticks_and_nothing_else(self):
         # its page and its runs go by the tick; Astra's waits for when it builds here again
         ticks = {"executor": {"opus": ["high"], "astra": ["low"]}, "reviewer": {"opus": ["low", "max"]}}
         for name in ("acme", audit.NAME):       # the audit's seat holds no efforts of its own
             with self.subTest(name):
                 config.save_session(self.cfg, name, "opus", ["opus", "astra"], {"role_choices": ticks})
                 config.update_session(name, workers=["opus"])
-                selected, held = config.load_session(self.cfg, name), {}
+                selected = config.load_session(self.cfg, name)
                 before = dict(selected)
-                self.assertEqual(menu.config_effort(self.cfg, "opus", 1, role="executor",
-                                                    seat=(selected, held)), "")
-                self.assertEqual(menu.apply_held(self.cfg, (name, selected), held, None), "")
+                run(lambda: menu.config_matrix(self.cfg, None, name, selected),
+                    DOWN + RIGHT * 3 + SPACE + DOWN + SPACE + UP + SPACE + ENTER)
                 now = {**ticks, "executor": {**ticks["executor"], "opus": ["xhigh"]}}
                 after = {**before, "role_choices": now, "given": [["reviewer", "opus", e] for e in ("low", "max")]}
                 self.assertEqual(config.load_session(self.cfg, name), after)

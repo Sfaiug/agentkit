@@ -6,7 +6,7 @@ model marked constraining nothing, its first line saying `Marked together`, ever
 its opening place under the highlight; config.toml stays byte for byte as it was.  A model
 config.toml holds at no effort opens unmarked, as `ak models` draws it, its rows at an effort
 recorded staying for Space to mark them, and an unmarked role constrains nothing from opening,
-returning to `Your team now` once the marks match those the page opened with; with no row to
+returning to `Your team` once the marks match those the page opened with; with no row to
 list, the page holds its tables' headings, ↓ and Space changing nothing.  The key line reads
 `↑↓ move   ␣ in the team or not   esc back`.  Black-box: `AK_BIN` in a terminal in every colour over
 tests/test_key_your_runs_screen.py's history, with a dead proxy, the highlight read as
@@ -28,11 +28,7 @@ from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, counted, l
 HIGH, LOW = AT_100[3][1:], AT_100[4][1:]
 
 
-def orchestrated(team, orchestrators):
-    """The page with `orchestrators` marked beside bolt and crux: switching orchestrator keeps
-    every count (44 tasks, 23 live), only the first line's lead and the orchestrator marks
-    change."""
-    return [AT_100[0].replace("Your team now", team), "", AT_100[2], *orchestrators, *AT_100[5:]]
+TURNED = [*AT_100[:3], "○" + HIGH, "●" + LOW, *AT_100[5:]]     # no count changes, nor a word
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -79,8 +75,7 @@ class YourRunsSpaceMarks(Opened):
     def test_another_orchestrators_row_takes_the_mark(self):
         self.open()
         rested(self.term, AT_100[4:5], AT_100, "Down")
-        rested(self.term, ["●" + LOW], orchestrated(
-            "Marked together", ["○" + HIGH, "●" + LOW]), "Space")
+        rested(self.term, ["●" + LOW], TURNED, "Space")
 
     def test_space_on_the_one_in_use_leaves_the_page_and_the_config(self):
         self.open()
@@ -98,8 +93,7 @@ class YourRunsSpaceMarks(Opened):
         opened = [*AT_100[:3], "○" + HIGH, *AT_100[4:]]
         self.open(opened)
         rested(self.term, opened[4:5], opened, "Down")
-        rested(self.term, ["●" + LOW], orchestrated(
-            "Marked together", ["○" + HIGH, "●" + LOW]), "Space")
+        rested(self.term, ["●" + LOW], TURNED, "Space")
 
 
 def held_at_no_effort(home):
@@ -135,21 +129,21 @@ class ModelsHeldAtNoEffort(Opened):
         def body(team, nova, builders, crux):
             """The page, its first line `team` over `crux`'s tasks, its rows (mark, name, tasks),
             each saying `live` of its tasks and what `said` does after."""
-            return [f"{team}: {crux[2]} of {crux[2]} tasks merged, 1.5 h per merged task",
+            return [f"  {team}   {crux[2]} tasks    100% merged    1.5 h of work a merged task",
                     "", *[line for heading, rows in (
                         ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
                         for line in [f"{heading:<25}{heads[heading]}",
                                      *(f"{mark} {name:<21}{tasks:>7}  {live[tasks]}{said[heading]}"
                                        for mark, name, tasks in rows), ""]]][:-1]
         nova, bolt, gale, crux = f"{NOVA} high", "Bolt 3 max", "gale high", "Crux 2[ medium"
-        opened = body("Your team now", ("○", nova, 40), [("□", bolt, 20), ("□", gale, 20)],
+        opened = body("Your team", ("○", nova, 40), [("□", bolt, 20), ("□", gale, 20)],
                       ("□", crux, 40))
         self.open(opened, width=90)
         # bolt marked alone narrows to bolt's 20 tasks, and clearing it restores the opening 40
         counted(self.term, "Marked together: 20 of 20", "○20 ■20 □20 □20", "Down", "Space")
         rested(self.term, opened[6:7], opened, "Space")
         # nova alone counts both builders' tasks; bolt then narrows it back to its 20, then crux
-        counted(self.term, "Marked together: 40 of 40", "●40 □20 □20 □40", "Up", "Space")
+        counted(self.term, "Your team: 40 of 40", "●40 □20 □20 □40", "Up", "Space")
         counted(self.term, "Marked together: 20 of 20", "●20 ■20 □20 □20", "Down", "Space")
         counted(self.term, "Marked together: 20 of 20", "●20 ■20 □20 ■20", "Down", "Down", "Space")
 
@@ -162,7 +156,7 @@ class NoRowToList(Opened):
         # the team now held at no effort, and no run: no row, none highlighted, and ↓ and Space
         # change nothing
         held_at_no_effort(self.home)
-        opened = ["Your team now has no task yet", "",
+        opened = ["  Your team   no tasks yet", "",
                   *[line for heading in ("ORCHESTRATOR", "BUILDER", "REVIEWER")
                     for line in (f"{heading:<14}{HEADS[heading]}", "")]][:-1]
         self.open(opened, lit=[])

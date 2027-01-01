@@ -3,6 +3,7 @@
 import contextlib
 import errno
 import functools
+import hashlib
 import json
 import math
 import os
@@ -244,7 +245,7 @@ CREATE TABLE IF NOT EXISTS findings (
     at REAL
 )
 """
-FINDING_MIGRATIONS = (("inside_fix", "INTEGER"),)
+FINDING_MIGRATIONS = (("inside_fix", "INTEGER"), ("finding_id", "TEXT"))
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
 # rename or reused seat name moves it. NULL with no record, an unknown conversation or an older row.
@@ -1869,12 +1870,6 @@ def _moment(path):
         return None
 
 
-def _dispute_target(row):
-    """The finding a dispute answers: its handed snapshot's site where kept, else its own."""
-    target = row.get("finding") if isinstance(row.get("finding"), dict) else row
-    return target["path"], target["line"]
-
-
 def record_review(run_id, review_id, *, harness, model, blocking, followup, note, round, verdict,
                   effort=None, approved_at=None, reviewed_head_sha=None, records=(), log=None):
     """Keep one finished review's weighed counts, its round, the round's verdict (the review's,
@@ -1899,43 +1894,46 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
             # One dispute row per finding in a review carries `outcome`: an uphold beats a
             # concession/drop regardless of row order, so retry traversal order cannot flip
             # whether an upheld finding counts as taken back.
-            kept = [row for row in records if row["kind"] not in (*hand_in.CLOSING, "concede")]
-            winner = {}
-            for index, row in enumerate(kept):
-                if row["kind"] == "dispute" and isinstance(row.get("outcome"), str):
-                    site = _dispute_target(row)
-                    if site not in winner or (
-                            kept[winner[site]]["outcome"] in ("conceded", "dropped")
-                            and row["outcome"] not in ("conceded", "dropped")):
-                        winner[site] = index
-            rows = [
-                (run_id, review_id, round,
-                 *_finding({**row, "outcome": None}
-                           if row["kind"] == "dispute" and isinstance(row.get("outcome"), str)
-                           and winner[_dispute_target(row)] != index else row),
-                 at)
-                for index, row in enumerate(kept)]
+            kept = [dict(row) for row in records if row["kind"] not in (*hand_in.CLOSING, *hand_in.ANSWERS)]
+            counted = []
+            for row in sorted(kept, key=lambda row: row.get("outcome") in ("conceded", "dropped")):
+                if row["kind"] == "dispute" and "finding" in row and isinstance(row.get("outcome"), str):
+                    if row["finding"] in counted:
+                        row["outcome"] = None
+                    else:
+                        counted.append(row["finding"])
+            rows = [(run_id, review_id, round, *_finding(row), at) for row in kept]
             connection.executemany(
                 "INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, proof, "
-                "commit_exit, base_exit, replayed, reason, outcome, inside_fix, at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                "commit_exit, base_exit, replayed, reason, outcome, inside_fix, finding_id, at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     _write(insert, log)
 
 
+def finding_id(row):
+    """Keep the original finding across replays without storing its proof output in history.
+    The loop adds inside_fix only to history's copy, after handing the finding to the fixer."""
+    if "finding_id" in row:
+        return row["finding_id"]
+    snapshot = {key: value for key, value in row.items() if key != "inside_fix"}
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+
+
 def _finding(row):
-    """A record's `findings` columns from `path` to `inside_fix`.  Its exit on base is its proof's
+    """A record's `findings` columns from `path` to `finding_id`.  Its exit on base is its proof's
     `base` part, or the proof itself where ak ran it on base alone: a follow-up handed in from
     before the task (`before`) and proven with no base part (`prompts.weigh_review`), never one
     on a reviewed commit that is base's own.  A record whose kind weighing left alone was handed
     in as that kind."""
     evidence = row["evidence"]
     on_base = evidence.get("base") or (evidence if "before" in row and "commit" in evidence else {})
+    target = row if row["kind"] == "finding" else row.get("finding")
     return (row["path"], row["line"], row.get("handed", row["kind"]), row["kind"],
             evidence.get("run", evidence.get("quote")),
             None if on_base is evidence else evidence.get("returncode"), on_base.get("returncode"),
             row.get("replayed"), row.get("conceded") or row.get("outside") or row.get("dropped"),
-            row.get("outcome"), row.get("inside_fix"))
+            row.get("outcome"), row.get("inside_fix"), finding_id(target) if target else None)
 
 
 def reviewed_runs(harness, model):
@@ -1971,9 +1969,9 @@ def _reviews_read():
     transaction of `reviews` and `findings`: each run's review rows in the order written, the
     first written of its lowest positive round, and its findings: each its reviews handed in and
     not ak's replay, that stood as one or made a note as its proof passed on the reviewed commit,
-    and of them the false, those notes and each given up once disputed (a dispute of its path and
-    line `conceded` or `dropped`); ({}, {}, {}) where the database cannot answer, and no
-    findings where `findings` cannot be read."""
+    and of them the false, those notes and each given up once disputed (`conceded` or `dropped`).
+    Only old rows without finding ids keep their site-based count. Returns ({}, {}, {}) where
+    the database cannot answer, and no findings where `findings` cannot be read."""
     _ensure_migrated()      # a reviews table from before rounds and efforts has neither column
     try:
         with _LOCK:
@@ -1992,10 +1990,12 @@ def _reviews_read():
                 try:
                     findings = {run: (found, false) for run, found, false in connection.execute(
                         "SELECT f.run_id, COUNT(*), SUM(f.kind = 'note' OR g.run_id IS NOT NULL) "
-                        "FROM findings f LEFT JOIN (SELECT DISTINCT run_id, path, line "
+                        "FROM findings f LEFT JOIN (SELECT DISTINCT run_id, "
+                        "COALESCE(finding_id, path || ':' || line) AS target "
                         "FROM findings WHERE kind = 'dispute' AND outcome IN ('conceded', "
-                        "'dropped')) g ON g.run_id = f.run_id AND g.path IS f.path "
-                        "AND g.line IS f.line WHERE f.handed = 'finding' AND f.replayed IS NULL "
+                        "'dropped')) g ON g.run_id = f.run_id "
+                        "AND g.target = COALESCE(f.finding_id, f.path || ':' || f.line) "
+                        "WHERE f.handed = 'finding' AND f.replayed IS NULL "
                         "AND (f.kind = 'finding' OR f.kind = 'note' AND f.commit_exit = 0) "
                         "GROUP BY f.run_id")}
                 except (OSError, sqlite3.Error, TypeError, ValueError):
@@ -3076,88 +3076,35 @@ def rules_size(repo):
     return row[0] if row else None
 
 
-def slot_waits(since, until):
-    """For the home's `sessions at once` (carried.value): of the runs REAL_WORK counts that
-    finished from `since` to `until` with a session, a start before their finish and a wait that
-    is a number or none, each (session, started_at, finished_at, slot_wait_seconds), the wait 0
-    where none is held.  [] where the database cannot answer."""
-    try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            try:
-                # a read connection adds no column: a history from before slot_wait_seconds
-                # counted no wait
-                wait = ("COALESCE(slot_wait_seconds, 0)" if "slot_wait_seconds" in {
-                    row[1] for row in connection.execute("PRAGMA table_info(runs)")} else "0")
-                # CASE keeps the column checks ahead of REAL_WORK, which SQLite reorders a plain
-                # AND around, so rows outside the window never open run records; a REAL column
-                # keeps text it was given, which is no wait
-                return connection.execute(
-                    f"SELECT session, started_at, finished_at, {wait} FROM runs WHERE CASE WHEN "
-                    "session <> '' AND started_at < finished_at AND finished_at BETWEEN ? AND ? "
-                    f"AND typeof({wait}) IN ('integer', 'real') THEN {REAL_WORK} END",
-                    (since, until)).fetchall()
-            finally:
-                connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return []
-
-
 def machine_name(name=None):
     """The machine name `turn_usage` and `checks` record: `name`, or this host's own."""
     return name or socket.gethostname()
 
 
-def machine_work(since, until):
-    """For each machine's `last 7 days` row (menu.machine_work): `{machine: {'turns': (count,
-    median_seconds), 'pieces': (count, median_seconds)}}` over `[since, until)`.  Turns come from
-    `turn_usage` grouped by turn (latest `at` in range, length latest `at` less earliest `began`,
-    no `began` counted without a length); pieces from finished `AK_SHARD=` rows of `checks` whose
-    `started_at` is in range and whose `exit` is none of `helper`'s own failures.  A missing
-    table or column leaves that half empty, and any read error gives `{}`."""
+def piece_lengths(since, until):
+    """Each machine's median test piece in seconds, by the name `checks` records: of its finished
+    `AK_SHARD=` rows whose `started_at` is in `[since, until)` and whose `exit` is none of
+    `helper`'s own failures.  A missing table or column, or any read error, gives `{}`."""
     from . import helper
-    turns, pieces = {}, {}
+    pieces = {}
     try:
         if not (math.isfinite(since) and math.isfinite(until) and since < until):
             return {}
         with _LOCK:
             connection = _connect(readonly=True)
             try:
-                cols = lambda table: {
-                    row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-                if {"turn", "machine", "began", "at"} <= cols("turn_usage"):
-                    num = lambda col: f"CASE WHEN typeof({col}) IN ('integer', 'real') THEN {col} END"
-                    for who, began, ended in connection.execute(
-                        f"SELECT machine, MIN({num('began')}), MAX({num('at')}) FROM turn_usage "
-                        "WHERE typeof(machine) = 'text' AND machine <> '' "
-                        "GROUP BY machine, COALESCE(NULLIF(turn, ''), rowid) "
-                        f"HAVING MAX({num('at')}) >= ? AND MAX({num('at')}) < ?",
-                        (since, until)):
-                        if not math.isfinite(ended):
-                            continue
-                        entry = turns.setdefault(who, [0, []])
-                        entry[0] += 1
-                        if isinstance(began, (int, float)) and math.isfinite(began):
-                            if math.isfinite(length := ended - began):
-                                entry[1].append(length)
-                if {"place", "command", "exit", "started_at", "finished_at"} <= cols("checks"):
+                if {"place", "command", "exit", "started_at", "finished_at"} <= {
+                        row[1] for row in connection.execute("PRAGMA table_info(checks)")}:
                     failed = (*helper.GONE, helper.FULL)
                     marks = ",".join("?" * len(failed))
                     for who, started, finished in connection.execute(
                         "SELECT place, started_at, finished_at FROM checks "
                         "WHERE typeof(place) = 'text' AND place <> '' "
-                        "AND command GLOB 'AK_SHARD=*' "
-                        "AND typeof(started_at) IN ('integer', 'real') "
-                        "AND typeof(finished_at) IN ('integer', 'real') "
-                        "AND started_at >= ? AND started_at < ? "
+                        f"AND {_TIMED_SHARDS} AND started_at >= ? AND started_at < ? "
                         f"AND typeof(exit) = 'integer' AND exit NOT IN ({marks})",
                         (since, until, *failed)):
-                        if not (math.isfinite(started) and math.isfinite(finished)):
-                            continue
-                        entry = pieces.setdefault(who, [0, []])
-                        entry[0] += 1
                         if math.isfinite(length := finished - started):
-                            entry[1].append(length)
+                            pieces.setdefault(who, []).append(length)
             finally:
                 connection.close()
     except Exception:
@@ -3165,20 +3112,11 @@ def machine_work(since, until):
 
     def middle(values):
         # halving before adding avoids float overflow when two large lengths average
-        if not values:
-            return None
         ordered = sorted(values)
         mid = len(ordered) // 2
         return ordered[mid] if len(ordered) % 2 else ordered[mid - 1] / 2 + ordered[mid] / 2
 
-    return {
-        who: {
-            "turns": (t[0], middle(t[1])),
-            "pieces": (p[0], middle(p[1])),
-        }
-        for who in turns.keys() | pieces.keys()
-        for t, p in ((turns.get(who, (0, ())), pieces.get(who, (0, ()))),)
-    }
+    return {who: middle(lengths) for who, lengths in pieces.items()}
 
 
 def _runs_where(condition, values, suite=None):

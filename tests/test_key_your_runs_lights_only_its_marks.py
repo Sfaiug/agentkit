@@ -87,7 +87,7 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         term.type(click(4, crux))
         flipped = ["□" + AT_100[11][1:]]
         term.wait(lambda _: read(term.screen(colours=True))[1] == flipped)
-        self.assertIn("Marked together:", term.screen())
+        self.assertIn("Marked together", term.screen())
         term.type(click(100, crux))
         self.settled(term, AT_100[11:12])
 
@@ -100,7 +100,7 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         for col, line in ((4, 0), (1, 1), (40, 3)):
             term.type(point(col, bolt + line))
             self.settled(term, BOLT_40, body=AT_40, width=40, tail=KEYS_40)
-            self.settled(term, AT_40[16:20], "Down", body=AT_40, width=40, tail=KEYS_40)
+            self.settled(term, AT_40[17:21], "Down", body=AT_40, width=40, tail=KEYS_40)
         term.type(click(1, bolt + 1))
         term.wait(lambda _: read(term.screen(colours=True))[1] == ["□ Bolt 3 max", *BOLT_40[1:]])
         term.type(click(4, bolt))
@@ -112,14 +112,15 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         term = self.open((40, FULL_40[1] - 3), env={"AK_MOTION_CLOCK": str(clock)})
 
         def lit(rows, ground):        # on the lines both models of ORCHESTRATOR stand on in turn
-            frame = looks(term.screen(colours=True, blank=True))[6:9]
+            frame = looks(term.screen(colours=True, blank=True))[nova:nova + 3]
             return [plain(line).rstrip() for line in frame] == rows and grounds(frame) == {ground}
-        term.wait(lambda screen: AT_40[0] in screen and "esc back" in screen)
+        opening = term.wait(lambda screen: AT_40[0] in screen and "esc back" in screen)
+        nova = opening.splitlines().index(NOVA_40[0])
         term.keys(*["Down"] * 5, *["Up"] * 4)
-        term.wait(lambda _: lit(AT_40[7:10], COMES))
+        term.wait(lambda _: lit(AT_40[8:11], COMES))
         next_clock.write_text("1010")
         next_clock.replace(clock)
-        term.wait(lambda _: lit(AT_40[7:10], SELECTION))
+        term.wait(lambda _: lit(AT_40[8:11], SELECTION))
         term.keys("Up")
         term.wait(lambda _: lit(NOVA_40, COMES))
 

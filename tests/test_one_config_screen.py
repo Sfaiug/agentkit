@@ -378,11 +378,11 @@ class OneConfigScreen(unittest.TestCase):
         self.assertEqual(menu.defaults(), elsewhere)
         menu.screen(lambda lines: title("config")(lines)
                     and marks(model(lines, "opus")) == "□□■", after=mark)
-        menu.press(DOWN + RIGHT * 3 + SPACE,              # its review effort saved
+        menu.press(DOWN + RIGHT * 3 + SPACE + DOWN + SPACE,     # its review effort saved
                    lambda lines: model(lines, "opus").endswith(" max"))
-        self.assertEqual(tomllib.loads(menu.config.read_text())["models"]["opus"]
-                         ["review_effort"], "max")
-        self.assertEqual(menu.defaults(), elsewhere)      # kept
+        menu.press(ESC, lambda lines: "│" not in "".join(lines))
+        self.assertEqual(menu.defaults(), {      # the rest kept
+            **elsewhere, "role_choices": {"reviewer": {"opus": ["xhigh", "max"]}}})
         menu.press(ESC)
         lines = menu.models()                 # a heading's new seat: the last creation's crew
         rows = roles(lines)

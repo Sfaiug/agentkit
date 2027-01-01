@@ -788,14 +788,17 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual([row["run_id"] for row in rows], ["now"])
         self.assertEqual([Path(call.args[0]).name for call in saved.call_args_list], ["now"])
 
-    def test_slot_waits_check_only_the_window_for_suite_runs(self):
+    def test_piece_lengths_are_the_medians_of_what_each_machine_finished_in_the_window(self):
+        piece = "AK_SHARD=1/4 pytest"
         with closing(history._connect()) as db, db:
-            db.executemany("INSERT INTO runs (run_id, repo, session, started_at, finished_at) "
-                           "VALUES (?, 'acme', 'seat', 0, ?)",
-                           (("old", 9), ("now", 10), ("later", 21), ("going", None)))
-        with patch.object(record, "saved", return_value=None) as saved:
-            self.assertEqual(history.slot_waits(10, 20), [("seat", 0, 10, 0)])
-        self.assertEqual([Path(call.args[0]).name for call in saved.call_args_list], ["now"])
+            db.executemany("INSERT INTO checks (place, command, exit, started_at, finished_at) "
+                           "VALUES (?, ?, ?, ?, ?)", (
+                ("acme", piece, 0, 10, 40), ("acme", piece, 1, 19, 69), ("mac", piece, 0, 12, 18),
+                ("acme", piece, 0, 9, 19), ("acme", piece, 0, 20, 21),      # begun outside it
+                ("acme", piece, None, 10, None), ("acme", piece, 0, 10, 9),
+                ("acme", "pytest", 0, 10, 11),
+                ("acme", piece, 252, 10, 11), ("acme", piece, 255, 10, 11)))    # the helper's own
+        self.assertEqual(history.piece_lengths(10, 20), {"acme": 40, "mac": 6})
 
     def test_ended_runs_read_real_rows_in_an_inclusive_range_without_writing(self):
         self.assertEqual(history.ended_runs(10, 20), [])

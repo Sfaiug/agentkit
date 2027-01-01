@@ -58,14 +58,14 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
     def test_builder_and_reviewer_sum_both_orchestrators_and_each_orchestrator_its_own(self):
         with home_with(TEAMS) as home:
             term, _ = self.open_your_runs(home)
-            counted(term, "Your team now: 28 of 44", "●24 ○20 ■44 ■44")
+            counted(term, "Your team: 28 of 44", "●24 ○20 ■44 ■44")
             # switching the marked orchestrator keeps the first line and every row's counts
-            counted(term, "Marked together: 28 of 44", "○24 ●20 ■44 ■44", "Down", "Space")
+            counted(term, "Your team: 28 of 44", "○24 ●20 ■44 ■44", "Down", "Space")
 
     def test_unreviewed_assigned_effort_and_seatless_task_stay_accounted_for(self):
         # One reviewed task under nova, one blocked before review under sage with assigned
         # reviewer_effort="medium" (matching marked crux medium), and one seatless task
-        # (orchestrator None). Your team now and Bolt count all 3, Crux medium counts the 2
+        # (orchestrator None). Your team and Bolt count all 3, Crux medium counts the 2
         # reviewed tasks, and neither sage's 1 task nor crux's at no effort recorded has a row.
         teams = [
             ("nova", 1, 1, {}),
@@ -78,7 +78,7 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
         with home_with(teams) as home:
             _, shown = self.open_your_runs(home)
             body = body_lines(shown)
-            self.assertEqual(body[0], "Your team now: 3 tasks")
+            self.assertEqual(body[0], "  Your team   3 tasks")
             rows = {line.rsplit(None, 1)[0].strip(): int(line.rsplit(None, 1)[1])
                     for line in body if line.startswith(("●", "○", "■", "□"))}
             self.assertEqual(rows, {

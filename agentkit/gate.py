@@ -4712,7 +4712,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     stopped for silence. A test that passed alone once is a flake of this tree. With
     `shard` and `only`, those of them its run named both as run and as failed (`AK_FAILED`)
     under the same rule: one the shell or a signal ended, or killed otherwise, repeats nothing;
-    for a command not split, under `1/1`, those its failing run named as failed.
+    for a command not split, under `1/1`, those its completed failing run named as failed.
     `flaky`, a list, gets the tests that failed, then passed on this tree: those a command named
     so (`AK_FLAKY`), here or on the suite helper, and a red piece's named tests that passed run
     alone.  `named`, a list, gets those a failing run of the command as one piece (not split,
@@ -4882,7 +4882,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 pieces.pop("1/1", None)    # a retry decides, even after a memory kill
         if failures is not None:
             failures[:] = failed
-        confirmed["1/1"] = failed if code > 0 and not starved else []
+        confirmed["1/1"] = failed if code and ran_to_end(code) and not killed and not starved else []
         if named is not None and code > 0:
             named.extend(failed)
         if measured and not killed and code != SUITE_BUSY:
@@ -5837,11 +5837,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                 def settled_by():
                     """The confirmed tests beside which the remaining whole goes decide nothing.
-                    A single red on the tip still needs the replays for repair attribution."""
+                    A tip check that keeps `split_attempts` may excuse a single red for a repair
+                    merged meanwhile (`land._one_confirmed_piece`), which needs the replays."""
                     if known or doubtful or None in results:
                         return []
                     if whole_tip:
-                        if (len(confirmed) < 2 or not all(confirmed.values()) or pending
+                        if (len(confirmed) < (1 if split_attempts is None else 2)
+                                or not all(confirmed.values()) or pending
                                 or pieces_left.lost or last):
                             return []
                         tests = [test for names in confirmed.values() for test in names]
@@ -6240,7 +6242,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     `pieces`, a dict, gets `run_suite`'s final results by command then share; `shard` runs
     every command as that one piece alone, a command like any other, its re-run included,
     and with `only` just those of its tests.  `confirmed`, a dict, gets by command what
-    `run_suite` confirms: the tests a red piece named that failed again alone. `split_attempts`
+    `run_suite` confirms. A whole command retried here confirms names only when both
+    attempts ran to completion and named the same failures. `split_attempts`
     gets each split attempt's original share, whether it ran selected tests and its set of
     failed names, or None for an unclear attempt. Empty refusals leave no entry. `flaky`, a
     list, the tests it found failing, then passing, those a command run whole named failed
@@ -6589,6 +6592,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             if split(cmd):
                 out = piece_text
             else:
+                if (shard is None and first_span is not None and reds
+                        and (left <= 0 or set(first) != set(reds["1/1"]))):
+                    reds["1/1"] = []
                 with log_path.open("rb") as progress:
                     out = turns.cut_file(progress, offset, run_dir or log_path.parent,
                                          log_path.stem)

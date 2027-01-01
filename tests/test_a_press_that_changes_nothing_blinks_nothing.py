@@ -99,8 +99,8 @@ class APressThatChangesNothingBlinksNothing(Screens):
         with patch.object(menu, "blink") as blinked, no_frame_passes():
             screens = grid(DOWN, b" ", ESC)
             self.assertEqual(blinked.call_args_list, [])
-            # a step on a model of one effort changes nothing and blinks nothing
-            with patch.object(menu, "efforts_now", return_value=["xhigh"]):
+            # Space on a model of one effort changes nothing and blinks nothing
+            with patch.object(menu, "effort_levels", return_value=["xhigh"]):
                 grid(DOWN + RIGHT, b" ", ESC)
             self.assertEqual(blinked.call_args_list, [])
             # a seat's orchestrator press that draws its Restart card blinks nothing

@@ -40,7 +40,8 @@ class ModelsAscii(unittest.TestCase):
                 shown = self.models(home, 120, env)
                 self.assertTrue(next(line for line in shown if line.startswith(
                     "* Acme Nova 7 Plus")).endswith("  EUR 0.15"), shown)
-                self.assertEqual(shown[-2:], ["", "no amount: no price in euros for OpenAI - pro (c, Subscriptions)"])
+                self.assertEqual(shown[-2:], [
+                    "", "  no amount: no price in euros for OpenAI - pro (c, Subscriptions)"])
 
 
 if __name__ == "__main__":

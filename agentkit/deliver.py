@@ -88,7 +88,8 @@ def push(lp):
     if not _origin_ready(lp):
         return False
     branch = lp.state["branch"]
-    head = gitcall.git(lp.wt, "rev-parse", "HEAD", check=False)
+    # The checkout can move between review and any push attempt.
+    head = lp.state["review"]["head_sha"]
     if lp.state.get("merge_method") == "rebase":
         # Rebase merges preserve the branch's messages, ignoring a merge commit body.
         # Change only the message: staged or untracked files cannot become checked code.
@@ -125,10 +126,10 @@ def push(lp):
         lp.state["delivery_origin"] = _origin(lp)
     ours.append(head)
     lp.write()
-    # Pin the lease so a sibling fetch cannot move it. A tag can share the branch's name.
+    # Pin the lease so a sibling fetch cannot move it.
     try:
-        rc, out = git_push(lp, f"--force-with-lease={branch}:{seen}", "-u", "origin",
-                           f"refs/heads/{branch}")
+        rc, out = git_push(lp, f"--force-with-lease={branch}:{seen}", "origin",
+                           _refspec(head, branch))
     except _OriginChanged as exc:
         return roundloop.note(lp, str(exc), failed=True)
     if rc != 0:
@@ -141,7 +142,25 @@ def push(lp):
     lp.log(f"--- merge: pushed {branch} to origin")
     lp.state["delivery_sha"] = head
     lp.write()
+    _track(lp, "origin")
     return True
+
+
+def _refspec(head, branch):
+    """Push exactly `head`: the checkout can move meanwhile, and a tag can share the branch's
+    name or a bare ID."""
+    return f"{head}^{{commit}}:refs/heads/{branch}"
+
+
+def _track(lp, remote):
+    """Push -u sets the upstream only for a named branch. A narrow clone can lack the
+    tracking ref that git branch --set-upstream-to would need."""
+    branch = lp.state["branch"]
+    upstream = {"remote": remote, "merge": f"refs/heads/{branch}"}
+    if gitcall.git(lp.wt, "config", "branch.autoSetupRebase", check=False).lower() in ("remote", "always"):
+        upstream["rebase"] = "true"
+    for key, value in upstream.items():
+        gitcall.git(lp.wt, "config", "--replace-all", f"branch.{branch}.{key}", value, check=False)
 
 
 def _wait_out(lp, delay):
@@ -537,10 +556,12 @@ def fork_and_pr(lp, target_branch, upstream_repo, permission):
             if gitcall.stopped(rc, out):
                 raise gitcall.Stopped(out)
             return roundloop.note(lp, f"gh repo fork failed: {out[-400:]}", failed=True)
-    rc, out = gitcall.git_out(lp.wt, "push", "--force-with-lease", "-u", FORK_REMOTE, branch)
+    rc, out = gitcall.git_out(lp.wt, "push", "--force-with-lease", FORK_REMOTE,
+                              _refspec(lp.state["review"]["head_sha"], branch))
     if rc != 0:
         return roundloop.note(lp, f"pushing {branch} to the fork failed: {out[-400:]}", failed=True)
     lp.log(f"--- merge: pushed {branch} to {FORK_REMOTE}")
+    _track(lp, FORK_REMOTE)
     if not lp.state.get("pr"):
         rc, me = gitcall.gh(lp.run_dir, "api", "user", "-q", ".login")
         # classify before reducing to the last line: the remedy tool_run appends is the last
@@ -2262,7 +2283,7 @@ def merge_own_pr(lp, url):
             lp.state["review_stale"] = True
             return fail_pr_landing(lp, {"line": path.read_text().strip(), "log": str(path)},
                                    landing=False)
-        pinned = gitcall.git(lp.wt, "rev-parse", "HEAD")
+        pinned = lp.state["review"]["head_sha"]
         # Keep the intended push before calling Git: a killed push may have gone through.
         if not lp.state.get("delivery_sha"):
             origin = lp.state["delivery_origin"] = _origin(lp)
@@ -2272,7 +2293,7 @@ def merge_own_pr(lp, url):
         lp.state["delivery_sha"] = pinned
         lp.write()
         if remote["sha"] != pinned:
-            push_pr_branch(lp, remote, remote["sha"])
+            push_pr_branch(lp, remote, pinned, remote["sha"])
         lp.state["head_sha"] = pinned
         lp.write()
         return wait_checks(lp, url) and do_merge(lp, url, upstream)
@@ -2334,14 +2355,14 @@ def _pr_branch(remote):
     return branch, source if sendable(source) else None
 
 
-def push_pr_branch(lp, remote, lease):
-    """The checkout's HEAD onto the PR branch GitHub describes (`remote`, the PR's head), over
+def push_pr_branch(lp, remote, head, lease):
+    """The commit `head` onto the PR branch GitHub describes (`remote`, the PR's head), over
     `lease` and nothing else: a push made by hand meanwhile is never overwritten."""
     branch, source = _pr_branch(remote)
     if not source:
         raise config.Error("cannot locate the PR branch to push to")
     rc, out = git_push(lp, f"--force-with-lease=refs/heads/{branch}:{lease}",
-                       "--", source, f"HEAD:refs/heads/{branch}")
+                       "--", source, _refspec(head, branch))
     if rc:
         raise config.Error(f"pushing to the PR branch failed: {gitcall.diagnostic(out)[-400:]}")
 

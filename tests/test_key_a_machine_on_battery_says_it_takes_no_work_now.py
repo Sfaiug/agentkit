@@ -21,7 +21,7 @@ from fixtures.akterm import Terminal
 
 MINUTE = 60
 LISTED = ("acme-laptop", "acme-plugged", "acme-shut")
-USED = "━━╸─────── 25% ━━╸─────── 25% 100 GB □ builds ■ tests"
+USED = "━━╸─────── 25% ━━╸─────── 25% 100 GB – □ builds ■ tests"
 TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's request
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
 
@@ -61,12 +61,12 @@ class AMachineOnBatterySaysItTakesNoWorkNow(unittest.TestCase):
         rows = self.rows()
         self.assertEqual(
             rows["acme-laptop"],
-            "acme-laptop on battery 100 GB □ builds ■ tests")
+            "acme-laptop on battery 100 GB – □ builds ■ tests")
         self.assertEqual(rows["acme-plugged"], f"acme-plugged {USED}")
         self.assertRegex(
             rows["acme-shut"],
             r"^acme-shut "
-            r"not answering since (?:\d{1,2} [A-Z][a-z]{2} )?\d{2}:\d{2} 100 GB □ builds ■ tests$")
+            r"not answering since (?:\d{1,2} [A-Z][a-z]{2} )?\d{2}:\d{2} 100 GB – □ builds ■ tests$")
         # its own page holds its marks as ever
         self.term.keys("Down", "Enter")
         page = self.term.wait(lambda screen: "config · machines · acme-laptop" in screen
@@ -84,7 +84,7 @@ class AMachineOnBatterySaysItTakesNoWorkNow(unittest.TestCase):
         rows = self.rows(AK_NOW=LATER)
         self.assertEqual(
             rows["acme-laptop"],
-            "acme-laptop on battery 100 GB □ builds ■ tests")
+            "acme-laptop on battery 100 GB – □ builds ■ tests")
         self.assertEqual(rows["acme-plugged"], f"acme-plugged {USED}")
         self.term.keys("Down")
         self.term.wait(lambda s: "takes over when this one stops, copied 3m ago" in s

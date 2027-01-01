@@ -5216,13 +5216,47 @@ def changed_files(state, directory):
                 return None
             return os.fsdecode(out).strip() or None
 
-        try:
+        def forks(ref):
             try:
                 out = run([*git, "-c", "core.fsmonitor=false", "merge-base", "--all",
-                           base, "HEAD"], env=local_env)
-                bases = list(dict.fromkeys(os.fsdecode(out).split()))
+                           ref, "HEAD"], env=local_env)
             except subprocess.CalledProcessError:
-                bases = []
+                return []
+            return list(dict.fromkeys(os.fsdecode(out).split()))
+
+        def newer_fork():
+            """Where the worktree last took in its target, when that is past the recorded base."""
+            target = run_record.text(state, "target") or ""
+            upstream = "origin/" + target.removeprefix("origin/")
+            # However Git stores it, `origin/HEAD` is no branch: it follows origin's default one.
+            if upstream != state.get("base") or upstream == "origin/HEAD":
+                return None
+            ref = f"refs/remotes/{upstream}"
+            try:
+                # Only a ref of this very name that is no alias answers with the name alone:
+                # never `main~1` or a lookalike.
+                out = run([*git, "-c", "core.fsmonitor=false", "for-each-ref",
+                           "--format=%(objectname) %(symref)%(refname)", ref], env=local_env)
+                tip, _, name = os.fsdecode(out).removesuffix("\n").partition(" ")
+                if name != ref:
+                    return None
+                found = bases if tip == base else forks(tip)
+                if len(found) != 1 or found == bases:
+                    return None
+                run([*git, "-c", "core.fsmonitor=false", "merge-base", "--is-ancestor",
+                     base, found[0]], env=local_env)
+            except subprocess.TimeoutExpired:
+                raise
+            except (OSError, ValueError, subprocess.SubprocessError):
+                # A name no command line can carry, holding a NUL or too long, names no ref.
+                return None
+            return found[0]
+
+        try:
+            bases = forks(base)
+            # A fork past the recorded base needs HEAD to descend from that base, given in full.
+            if bases == [base] and (fork := newer_fork()) and probe(fork):
+                return worktree_diff(fork)
             head = None
             if len(bases) == 1 and probe(bases[0]):
                 return worktree_diff(bases[0])

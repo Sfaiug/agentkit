@@ -189,7 +189,7 @@ class FirstYourRunsRead(Sandbox):
             self.assertIsNone(read_key(0), "a key typed on the wait was left for the next screen")
         self.assertTrue(self.release.is_set())
         opens = action in ("keys", "stream", "arrow", "wheel", "scrolled keys")
-        self.assertEqual(tables, ["config · your runs"] if opens else [])
+        self.assertEqual(tables, ["config · your runs, last 30 days"] if opens else [])
 
     def test_input_queued_when_the_count_finishes_belongs_to_the_wait(self):
         for action in ("esc", "click", "failure", "keys", "paste", "stream", "split click",

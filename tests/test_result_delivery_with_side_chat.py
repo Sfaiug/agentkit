@@ -23,7 +23,7 @@ class SideChat(MainResult):
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
         self.overloaded, self.escaped, self.standing, self.cursor, self.after_list = False, False, [], None, QUIET
-        self.goal = "usageLimited"
+        self.goal, self.whole = "usageLimited", 0       # seconds a turn takes to read whole
         self.loaded = {}        # beside main: each thread's source, or the error its server answers of it
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
         codex.time.time = watch.time.time
@@ -66,6 +66,7 @@ class SideChat(MainResult):
             self.after_list()
             return {"data": self.standing, "nextCursor": self.cursor}
         if method == "thread/turns/list":
+            self.now += self.whole if "itemsView" in params else 0
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
             return {"goal": None if self.goal is None else {"status": self.goal}}
@@ -188,6 +189,16 @@ class SideChat(MainResult):
             undo()
         send(), send()
         self.assertEqual((told(), self.standing, self.queued), (True, [], ["main"]))
+
+    def test_a_look_that_takes_all_its_time_leaves_a_standing_line_its_own_to_begin(self):
+        self.escaped, self.whole = True, 5.1
+        self.after_list = lambda: setattr(self, "now", self.now + 1.6)      # three reads begin it: 4.8 s
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+            send, _mark, told = caller()
+            for standing, done in (1, False), (0, False), (0, True):    # queued, begun, seen
+                send()
+                self.assertEqual((len(self.standing), told(), self.queued), (standing, done, ["main"]))
+            self.queued.clear()
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True

@@ -617,7 +617,7 @@ def keys(*rest, space=None, enter, move=True):
     as nothing moves there (a field typed in), or for words what ↑↓, then ←→, do there,
     `↑↓ move`, then what Space does there (`space`) and what Enter
     does (`enter`), each left out where None, as it does nothing there, then that screen's own keys, `rest`.  Enter has no word of its own: each screen names what it does there.  Space only
-    changes the highlighted thing in place -- marks it, moves the ● to it, steps its effort --
+    changes the highlighted thing in place -- marks it, moves the ● to it, opens its efforts --
     and a click on a mark does the same; Enter goes forward -- opens, starts, answers -- and
     flips no mark but a main row's option, which either presses (`seat_options`)."""
     ascii_ = not utf8()

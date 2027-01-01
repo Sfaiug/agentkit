@@ -40,22 +40,17 @@ import zlib
 from . import config, history
 
 HOUR = 3600
-_US = 1_000_000
 _DAY, _EPOCH, _SUM = 86400, datetime.date(1970, 1, 1), ".sum"
-_MAGIC, _HEAD, _REC = b"AKRD0002", struct.Struct("<8sI"), struct.Struct("<dqqddqdd")
+_MAGIC, _HEAD, _REC = b"AKRD0003", struct.Struct("<8sI"), struct.Struct("<dqqdddd")
 _I64_MAX, _F64_INT = 1 << 63, 1 << 53
 _NONBLOCK = lambda path, flags: os.open(path, flags | os.O_NONBLOCK)  # noqa: E731
 _STAMP = lambda st: [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]  # noqa: E731
 _Num = namedtuple("_Num", "value text")  # JSON float kept as both float (`at`) and decimal text (`load`)
-PROCESSORS_SHORT = 1       # above 1, work stood in line for a processor
-# a tenth or more: on 25 Nov 2026 the busiest home's hours all read 0, and anything near a tenth
-# is an hour a person would have felt
-MEMORY_WAIT_SHORT = Fraction(1, 10)
 
 
-class Hour(namedtuple("Hour", "start processors memory memory_wait short_of storage storage_free_mb")):
+class Hour(namedtuple("Hour", "start processors memory storage storage_free_mb")):
     """One slot over `[start, start + its length)`: means `processors`, `memory`, `storage` (None if no
-    reading gives both disk sizes), `memory_wait`, last usable `storage_free_mb`, and `short_of`."""
+    reading gives both disk sizes), and last usable `storage_free_mb`."""
 
 
 def keep(at, said):
@@ -98,18 +93,14 @@ def hours(name, until, count, *, home, include_host=True, length=HOUR):
     edges = [until - (count - i) * length for i in range(count + 1)]
     seen, storage_n = [0] * count, [0] * count
     processors, memory, storage = [0.0] * count, [0.0] * count, [0.0] * count
-    free_at, free_last, raw_proc, packed_bufs, before, ordered = [None] * count, [None] * count, {}, [], None, []
-    for rows, packed, prior in _days(name, home, edges[0], edges[-1], pack=True):
-        if prior and (before is None or prior[0] >= before[0]):
-            before = prior
+    free_at, free_last, raw_proc, packed_bufs = [None] * count, [None] * count, {}, []
+    for rows, packed in _days(name, home, edges[0], edges[-1], pack=True):
         if packed:
             packed_bufs.append(packed)
-        for at, proc, mem, stall, stor, dfree, host_free in rows:
+        for at, proc, mem, stor, dfree, host_free in rows:
             # against the very edges the hours start at, so no rounding moves a line
             index = bisect.bisect_right(edges, at) - 1
             if not 0 <= index < count:
-                if at < edges[0] and (before is None or at >= before[0]):
-                    before = (at, stall)
                 continue
             seen[index] += 1
             if packed:
@@ -122,26 +113,11 @@ def hours(name, until, count, *, home, include_host=True, length=HOUR):
             if dfree is not None and (free_at[index] is None or at >= free_at[index]):
                 free_at[index] = at
                 free_last[index] = min(dfree, host_free) if include_host and host_free is not None else dfree
-            ordered.append((at, stall, index))
-    wait_us = [None] * count
-    ordered.sort(key=lambda item: item[0])
-    prev = before
-    for at, stall, index in ordered:
-        if prev is not None and stall is not None and prev[1] is not None:
-            prev_at, prev_stall = prev
-            wait_us[index] = wait_us[index] or 0
-            if stall > prev_stall:
-                delta, raw_dt = stall - prev_stall, at - prev_at
-                wait_us[index] += (min(delta, length * _US) if raw_dt >= length + 1 else delta if delta < raw_dt * _US - 1
-                                   else min(delta, min(length, Fraction(at) - Fraction(prev_at)) * _US))
-        prev = (at, stall)
     return [_hour(edges[i], seen[i],
-                  raw_proc.get(i, Fraction(0)) + sum(
-                      (Fraction(pn, pd) for lo, hi, buf in packed_bufs if hi >= edges[i] and lo < edges[i + 1]
-                       for at, pn, pd, *_ in _REC.iter_unpack(buf) if edges[i] <= at < edges[i + 1]), Fraction(0))
-                  if seen[i] and (i in raw_proc or abs(processors[i] / seen[i] - PROCESSORS_SHORT) < 1e-6) else processors[i],
-                  memory[i], wait_us[i], storage[i] / storage_n[i] if storage_n[i] else None,
-                  free_last[i], length)
+                  sum((Fraction(pn, pd) for lo, hi, buf in packed_bufs if hi >= edges[i] and lo < edges[i + 1]
+                       for at, pn, pd, *_ in _REC.iter_unpack(buf) if edges[i] <= at < edges[i + 1]), raw_proc[i])
+                  if i in raw_proc else processors[i],
+                  memory[i], storage[i] / storage_n[i] if storage_n[i] else None, free_last[i])
             for i in range(count)]
 
 
@@ -159,7 +135,7 @@ def simulated_reserve(until, floor_mb):
     edges = [until - days * _DAY for days in range(7, 0, -1)]
     start = edges[0] - HOUR
     samples = {}
-    for rows, _, _ in _days(socket.gethostname(), True, start, until, pack=False):
+    for rows, _ in _days(socket.gethostname(), True, start, until, pack=False):
         for at, *_, guest, host in rows:
             if start <= at < until:
                 # Even a check without disk data tells us the cadence. Last valid value per disk wins.
@@ -201,19 +177,15 @@ def simulated_reserve(until, floor_mb):
     return max(floor_mb, math.ceil(2 * Fraction(peak))), len(days)
 
 
-def _hour(start, count, proc_sum, mem_sum, wait_us, storage, free_mb, length):
+def _hour(start, count, proc_sum, mem_sum, storage, free_mb):
     if not count:
-        return Hour(start, None, None, None, (), None, None)
-    proc = proc_sum / count
-    wait = None if wait_us is None else min(wait_us, length * _US) / Fraction(length * _US)
-    short = (*(("processors",) if proc > PROCESSORS_SHORT else ()),
-             *(("memory",) if wait is not None and wait >= MEMORY_WAIT_SHORT else ()))
+        return Hour(start, None, None, None, None)
     free_mb = int(free_mb) if isinstance(free_mb, float) and free_mb.is_integer() else free_mb
-    return Hour(start, float(proc), float(mem_sum / count), None if wait is None else float(wait), short, storage, free_mb)
+    return Hour(start, float(proc_sum / count), float(mem_sum / count), storage, free_mb)
 
 
 def _days(name, home, start, until, *, pack):
-    """Yield decoded rows, any packed buffer for exact sums, and any earlier stall counter."""
+    """Yield decoded rows, and any packed buffer for exact sums."""
     folder = config.STATE / "readings"
     try:
         files = sorted((d, e) for e in os.listdir(folder) if (d := _day(e)) is not None)
@@ -226,15 +198,12 @@ def _days(name, home, start, until, *, pack):
         if hit is None:
             continue
         kind, data = hit
-        if kind == "before":
-            yield (), None, data
-        elif kind == "packed":
-            rows = ((at, pn / pd, mem, None if st < 0 else st, None if sr < 0 else sr,
-                     None if df < 0 else df, None if hf < 0 else hf)
-                    for at, pn, pd, mem, sr, st, df, hf in _REC.iter_unpack(data[2]))
-            yield rows, data, None
+        if kind == "packed":
+            rows = ((at, pn / pd, mem, *(None if said < 0 else said for said in disk))
+                    for at, pn, pd, mem, *disk in _REC.iter_unpack(data[2]))
+            yield rows, data
         else:
-            yield data, None, None
+            yield data, None
 
 
 def _day_rows(path, sum_path, slot, over, e0, e_end):
@@ -261,15 +230,13 @@ def _write_sum(sum_path, stamp, groups):
     payload, packed = bytearray(), {}
     for tag, rows in groups.items():
         off = len(payload)
-        for at, proc, mem, stall, storage, dfree, host_free in rows:
-            if (isinstance(at, int) and at >= _F64_INT or isinstance(dfree, int) and dfree >= _F64_INT
-                    or isinstance(host_free, int) and host_free >= _F64_INT
-                    or max(proc.numerator, proc.denominator, stall or 0) >= _I64_MAX):
+        for at, proc, mem, *disk in rows:
+            if (any(isinstance(said, int) and said >= _F64_INT for said in (at, *disk))
+                    or max(proc.numerator, proc.denominator) >= _I64_MAX):
                 return
             payload += _REC.pack(float(at), proc.numerator, proc.denominator, mem,
-                                 -1.0 if storage is None else storage, -1 if stall is None else stall,
-                                 -1.0 if dfree is None else float(dfree), -1.0 if host_free is None else float(host_free))
-        packed[tag] = [float(rows[0][0]), float(rows[-1][0]), rows[-1][3], off, len(payload) - off, zlib.crc32(memoryview(payload)[off:])]
+                                 *(-1.0 if said is None else float(said) for said in disk))
+        packed[tag] = [float(rows[0][0]), float(rows[-1][0]), off, len(payload) - off, zlib.crc32(memoryview(payload)[off:])]
     with suppress(OSError, ValueError):
         hdr = json.dumps({"s": stamp, "n": len(payload), "m": packed}, separators=(",", ":"), allow_nan=False).encode()
         tmp = sum_path.with_name(f".{sum_path.name}.{os.getpid()}.{id(payload)}.tmp")
@@ -292,13 +259,12 @@ def _read_sum(sum_path, stamp, slot, e0, e_end):
             return None
         if (span := hdr["m"].get(slot)) is None:
             return ("none", None)
-        lo, hi, stall, off, ln, crc = span
+        lo, hi, off, ln, crc = span
         if (not isinstance(span, list) or _finite(lo) is None or _finite(hi) is None or lo > hi
-                or (stall is not None and (type(stall) is not int or stall < 0))
                 or not all(type(v) is int for v in (off, ln, crc)) or off < 0 or ln <= 0 or ln % _REC.size or off + ln > hdr["n"]):
             return None
         if hi < e0 or lo >= e_end:
-            return ("before", (hi, stall)) if hi < e0 else ("none", None)
+            return ("none", None)
         buf = raw[end + off:end + off + ln]
         return ("packed", (lo, hi, buf)) if len(buf) == ln and zlib.crc32(buf) == crc else None
 
@@ -325,15 +291,13 @@ def _usable(raw, slot=None):
             or at < 0 or load < 0 or cores < 1 or memory_mb < 1
             or not (0 <= free_mb <= memory_mb)):
         return None
-    stall = line.get("memory_stall_us")
-    stall = stall if type(stall) is int and stall >= 0 else None
     dfree, disk_mb = _finite(line.get("disk_free_mb")), _finite(line.get("disk_mb"))
     dfree = None if dfree is None or dfree < 0 else dfree
     storage = (disk_mb - dfree) / disk_mb if disk_mb is not None and dfree is not None and disk_mb >= 1 and dfree <= disk_mb else None
     proc = Fraction(load, cores) if type(load) is int and type(cores) is int else Fraction(load) / Fraction(cores)
     host_free = _finite(line.get("host_free_mb"))
     host_free = None if host_free is None or host_free < 0 else host_free
-    return tag, (at, proc, (memory_mb - free_mb) / memory_mb, stall, storage, dfree, host_free)
+    return tag, (at, proc, (memory_mb - free_mb) / memory_mb, storage, dfree, host_free)
 
 
 def _finite(value, *, exact=False):

@@ -18,7 +18,7 @@ from fixtures.akscreen import ENV
 from test_key_models_own_tables import HEADS
 
 # On 100 cells the three tables fit as columns
-OWN = ["Your team now has no task yet", "",
+OWN = ["  Your team   no tasks yet", "",
        f"ORCHESTRATOR      {HEADS['ORCHESTRATOR']}",
        "● Acme Mid 5 low      0", "",
        f"BUILDER           {HEADS['BUILDER']}",

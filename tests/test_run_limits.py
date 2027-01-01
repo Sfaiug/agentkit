@@ -1286,7 +1286,7 @@ class Limits(unittest.TestCase):
         state = {"run_id": directory.name, "title": "fork fixture", "state": "running",
                  "verdict": None, "executor": "opus", "reviewer": "astra", "rounds": 1,
                  "round_summaries": [], "base": "origin/main", "base_sha": "0" * 40,
-                 "branch": "ak/fork-fixture", "target": "origin/main",
+                 "branch": "ak/fork-fixture", "review": {"head_sha": "1" * 40}, "target": "origin/main",
                  "worktree": str(self.work), "pr": None}
         run_record.save_state(directory, state)
         lp = run.Loop(self.cfg, directory, state, {}, lambda message: None, self.work,

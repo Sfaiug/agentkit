@@ -74,7 +74,7 @@ class FixerContinuesTheExecutorsSession(Run, unittest.TestCase):
     steps = {"claude": ["work", {"final": "## Summary\nlooked again",
                                  "hand_in": fakeadapter.DISPUTE["hand_in"],
                                  "session": FIX_SESSION}, "dispute"],
-             "codex": "fail"}
+             "codex": ["fail", "uphold"]}
 
     def test_the_run_fails_after_three_rounds_of_one_executor_and_two_fixes(self):
         self.assertEqual(self.done.code, 1, self.done.out + self.done.err)

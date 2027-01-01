@@ -30,11 +30,15 @@ def _never():
 
 class _Statx(ctypes.Structure):
     # Linux UAPI struct statx: the kernel writes all 256 bytes, in native byte order.
-    _fields_ = [("mask", ctypes.c_uint32), ("_to_0x90", ctypes.c_uint8 * 140),
+    _fields_ = [("mask", ctypes.c_uint32), ("_to_0x10", ctypes.c_uint8 * 12),
+                ("st_nlink", ctypes.c_uint32), ("_to_0x1c", ctypes.c_uint8 * 8),
+                ("st_mode", ctypes.c_uint16), ("_to_0x30", ctypes.c_uint8 * 18),
+                ("st_blocks", ctypes.c_uint64), ("_to_0x90", ctypes.c_uint8 * 88),
                 ("mnt_id", ctypes.c_uint64), ("_to_0x100", ctypes.c_uint8 * 104)]
 
 
 _AT_EMPTY_PATH = 0x1000
+_STATX_FILE = 0x0001 | 0x0004 | 0x0400  # STATX_TYPE | STATX_NLINK | STATX_BLOCKS
 _STATX_MNT_ID = 0x1000
 _STATX_MNT_ID_UNIQUE = 0x4000
 
@@ -50,18 +54,16 @@ def _statx():
     return call
 
 
-def _reported_mount(fd):
-    """The mount ID Linux reports for open `fd` without opening a proc file, else None."""
+def _mount_report(fd):
+    """Keep only reports with an ordinary mount ID comparable to fdinfo's mnt_id."""
     call, out = _statx(), _Statx()
-    if call is None or call(fd, b"", _AT_EMPTY_PATH, _STATX_MNT_ID, out) != 0:
+    if call is None or call(fd, b"", _AT_EMPTY_PATH, _STATX_MNT_ID | _STATX_FILE, out) != 0:
         return None
-    # The unique ID shares the field but is another number than fdinfo's mnt_id.
-    return out.mnt_id if out.mask & (_STATX_MNT_ID | _STATX_MNT_ID_UNIQUE) == _STATX_MNT_ID else None
+    return out if out.mask & (_STATX_MNT_ID | _STATX_MNT_ID_UNIQUE) == _STATX_MNT_ID else None
 
 
-def _same_mount(fd, expected, actual=None):
-    if actual is None:
-        actual = retention.mount_id(fd)
+def _same_mount(fd, expected, report=None):
+    actual = report.mnt_id if report is not None else retention.mount_id(fd)
     return actual is not None and not isinstance(actual, bool) and actual == expected
 
 
@@ -95,7 +97,7 @@ def tree_bytes(fd, mount, cancelled):
                 or not hasattr(os, "O_PATH") or not hasattr(os, "O_NOFOLLOW")):
             return None
         path_flags, dir_flags = os.O_PATH | os.O_NOFOLLOW, retention.read_flags(directory=True)
-        if not stat.S_ISDIR(os.fstat(fd).st_mode) or not _same_mount(fd, mount, _reported_mount(fd)):
+        if not stat.S_ISDIR(os.fstat(fd).st_mode) or not _same_mount(fd, mount, _mount_report(fd)):
             return None
         stack.append((fd, False, os.scandir(fd)))
         while stack:
@@ -116,12 +118,15 @@ def tree_bytes(fd, mount, cancelled):
             child_fd, pushed = None, False
             try:
                 try:
-                    if not _same_mount(entry_fd, mount, _reported_mount(entry_fd)):
+                    info = _mount_report(entry_fd)
+                    if not _same_mount(entry_fd, mount, info):
                         return None
-                    info = os.fstat(entry_fd)
+                    if info is None or info.mask & _STATX_FILE != _STATX_FILE:
+                        info = os.fstat(entry_fd)
                     if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                         blocks = getattr(info, "st_blocks", None)
-                        if blocks is None or blocks < 0:
+                        # statx exposes unsigned bits for fstat's signed block count.
+                        if blocks is None or not 0 <= blocks < 1 << 63:
                             return None
                         total += blocks * 512
                     elif stat.S_ISDIR(info.st_mode):
@@ -134,7 +139,7 @@ def tree_bytes(fd, mount, cancelled):
                 finally:
                     os.close(entry_fd)
                 if child_fd is not None:
-                    if not _same_mount(child_fd, mount, _reported_mount(child_fd)):
+                    if not _same_mount(child_fd, mount, _mount_report(child_fd)):
                         return None
                     stack.append((child_fd, True, os.scandir(child_fd)))
                     pushed = True

@@ -1,5 +1,5 @@
 """On `ak models` a row of 20 tasks or more with no merge says its time and price in all,
-its last cell ending ` in all`, and the team line says them likewise in its own words, so what
+its last cell ending ` in all`, and the team's lines say them likewise in their own words, so what
 tasks that never merged took is on a screen, split across the three roles (the owner, 24 Nov
 2026: "with thrown away rounds as well, all spend we do shall flow in the calcualtion and
 correctly split across the three roles").
@@ -19,17 +19,16 @@ from test_key_models_own_tables import MODELS, NOVA, WIDE, used_home
 
 # orchestrating 7 points of a $200 plan, building 12 of another, reviewing 4 of a $500 plan,
 # each week 12/52 of a month, over all 20 tasks
-TEAM = ["Your team now: 0 of 20 tasks merged, 38.0 h and $13.39 in all",
-        "  orchestrating  ━━━━━━╸────  $3.23 in all",
-        "  building       ━━━━━━━━━━━  $5.54 in all",
-        "  reviewing      ━━━━━━━━━──  $4.62 in all"]
+TEAM = ["  Your team   20 tasks    0% merged    38.0 h of work and $13.39 in all",
+        "  orchestrating  ━━───────  $3.23 in all  building       ━━━╸─────  $5.54 in all  "
+        "reviewing      ━━━──────  $4.62 in all"]
 ROWS = [f"● {NOVA} high 20 0% 0–16 •━━──────── – 8.0 h $3.23 in all",
         "■ Bolt 3 max 20 0% 0–16 •━━──────── 0% 3.0 20.0 h $5.54 in all",
         "■ Crux 2[ medium 20 0% 0–16 •━━──────── 4.0 – - 10.0 h $4.62 in all"]
 
 
 class YourRunsRowNoneMergedSaysItsTotal(unittest.TestCase):
-    def test_the_team_line_and_each_row_say_what_unmerged_tasks_took_in_all(self):
+    def test_the_team_s_lines_and_each_row_say_what_unmerged_tasks_took_in_all(self):
         with used_home("reviewer", merged=0) as home:
             akconfig.write(home, MODELS, orchestrator="nova", workers=["bolt"],
                            reviewers=["crux"], settings={"money": {"currency": "USD"}},

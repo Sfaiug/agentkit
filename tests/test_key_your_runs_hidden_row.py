@@ -15,7 +15,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import home_of
 from test_key_your_runs_highlight import COLOURED, read, rested
-from test_key_your_runs_screen import AT_100, HEAD, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import AT_100, HEAD_40, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
 from test_key_your_runs_screen import AT_40, CRUX_40, ECHO_40, KEYS_40, counted
 
 
@@ -47,12 +47,13 @@ class YourRunsHiddenRow(unittest.TestCase):
     def test_on_40_by_6_no_line_of_a_draw_that_scrolled_stays_under_the_next(self):
         rested(self.term, AT_100[4:5], AT_100, "Down")
         self.term.resize(40, 6)
-        self.term.wait(lambda _: read(self.term.screen(colours=True))[0][1:3] == [AT_40[7], ""])
+        self.term.wait(lambda _: read(self.term.screen(colours=True))[0][1:3] == [AT_40[8], ""])
         self.term.keys("Up")
         shown = []                      # its key line is the last a draw writes
         self.term.wait(lambda _: shown.append(read(self.term.screen(colours=True))[0])
                        or shown[-1][4] == ORCH_KEYS)
-        self.assertEqual((shown[-1][0][:len(HEAD)], shown[-1][2:4]), (HEAD, [AT_40[4], ""]))
+        self.assertEqual((shown[-1][0][:len(HEAD_40)], shown[-1][2:4]),
+                         (HEAD_40, [AT_40[5], ""]))
 
     def test_on_40_by_7_the_rows_first_line_shows_and_space_there_unmarks_it(self):
         written, tail = self.config.read_bytes(), KEYS_40
