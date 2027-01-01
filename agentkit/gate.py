@@ -4951,10 +4951,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         if bool(away) != bool(hold) and (look := getattr(_GATE_HELD, "seen", None)):
             readings, memory, running, more = look
             rest = _at_rest(readings, memory, cpu, mem, rejoining=True)
+            pairs = _long_pairs(path, cpu)    # a long suite can cover turns that free as it runs
             if away:
-                joining = 2 * min(max(1, running + more(cpu, mem)), rest)
-            else:    # a long suite has pieces for the turns that free as it runs
-                count = max(count, 2 * min(rest, _long_pairs(path, cpu)))
+                joining = 2 * min(rest, max(1, running + more(cpu, mem), pairs - away.most))
+            else:
+                count = max(count, 2 * min(rest, pairs))
 
         checkout = gitcall.integration.get()
         with ThreadPoolExecutor(max_workers=2 * (count + joining) + 1,
