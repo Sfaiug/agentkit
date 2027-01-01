@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
+from itertools import chain, repeat
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -134,29 +135,27 @@ class TwoWriters(unittest.TestCase):
                 self.assertTrue(back.regression(bad, good, [], "", Mock(side_effect=BrokenPipeError)))
 
     def test_only_the_watchdog_s_completed_put_back_on_a_home_is_kept(self):
-        def put_back(argv=("--when-broken",), age=back.WAIT + 60, alias="", broken=False,
+        def put_back(argv=("--when-broken",), age=back.WAIT + 60, alias=None, broken=False,
                      exchange=versions.exchange, connect=history._connect):
-            """A real move and `ak back`: its exit code, whether it went back, what was kept."""
+            """A real move and `ak back`: its exit code, whether it went back, what was kept.
+            Only its first read of `alias` answers: a later one may fail, or find it cleared."""
             move = switches.InstallSwitchesInOneStep()
             self.addCleanup(move.doCleanups)
-            # an install.sh that finds itself on a server clears the alias of the one it copied
-            with patch.object(switches.base, "INSTALL", switches.base.INSTALL
-                              + '\nrm -f "$HOME/.agentkit/state/server"\n'):
-                move.setUp()
+            move.setUp()
             move.go_live(final=False)
             move.age_keep(age, time.time())
             self.merge("mine", move.new, repo=move.clone)
-            if alias:
-                (config.STATE / "server").write_text(alias)
             if broken:
                 (move.root / "broken").touch()
             with patch.dict(os.environ, {"AK_NOTIFY_SINK": "dry-run"}), \
+                    patch.object(config, "server_alias", side_effect=chain([alias], repeat(None))), \
                     patch.object(versions, "exchange", exchange), \
                     patch.object(history, "_connect", connect), \
-                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
                 code = back.main(list(argv))
-            self.assertIsNone(config.server_alias())
-            self.assertFalse((config.HOME / "history.log").exists())    # opening it could block
+            # a lost measurement is unsaid: history.log could block, and a full stderr fail the exit
+            self.assertFalse((config.HOME / "history.log").exists())
+            self.assertNotIn("WARN history:", err.getvalue())
             kept = [(run, type(at), sha == move.old, *rest) for run, at, sha, *rest in self.rollbacks()]
             went = switches.git(move.clone, "rev-parse", "HEAD") == move.old
             move.doCleanups()
@@ -164,7 +163,7 @@ class TwoWriters(unittest.TestCase):
 
         self.assertEqual(put_back(), (0, True, [("mine", float, True, 25, "tip")]))
         for name, case, code, went in (
-                ("by hand", {"argv": ()}, 0, True), ("client or standby", {"alias": "acme\n"}, 0, True),
+                ("by hand", {"argv": ()}, 0, True), ("client or standby", {"alias": "acme"}, 0, True),
                 ("too early", {"age": 0}, 0, False), ("failed install", {"broken": True}, 1, True),
                 ("failed exchange", {"exchange": Mock(side_effect=OSError("cut"))}, 1, False)):
             with self.subTest(name):

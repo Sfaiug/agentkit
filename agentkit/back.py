@@ -38,17 +38,16 @@ def main(argv):
         return put_back(f": its install.sh has not passed within {within}"
                         if (config.STATE / update.PENDING).exists()
                         else f": no pass of it copied {machines.label(alias)} within {within}" if alias
-                        else f": no tick of it completed within {within}", WAIT)
+                        else f": no tick of it completed within {within}", WAIT, measure=not alias)
 
 
-def put_back(why, wait=0, *, role=()):
+def put_back(why, wait=0, *, role=(), measure=False):
     """Put back the last move once `wait` has passed from the link's time and page with `why`.
     The restored install.sh gets the same `role` arguments as the move, empty by default or
-    `--client ALIAS` for the Mac bridge.  The caller holds `update.MOVING`.  Return the exit code.
+    `--client ALIAS` for the Mac bridge.  `measure` keeps it, once installed, in the history: only
+    for a home's own watchdog.  The caller holds `update.MOVING`.  Return the exit code.
     """
     live, link = update.agentkit_dir().resolve(), versions.keep_link()
-    # a home's own watchdog, not a hand; read now, as the install.sh put back may clear the alias
-    watchdog = wait and not config.server_alias()
     with versions.holding():    # as a tick making the move final holds it
         kept = versions.kept()
         if not kept:
@@ -77,9 +76,10 @@ def put_back(why, wait=0, *, role=()):
         link.unlink()
     said = f"went back from {moved[:12]} to {back[:12]}{why}"
     code = _restored(live, moved, said, kept=kept, role=role)
-    if watchdog and not code:
-        # said where this command's own lines go: opening history.log can wait for ever, as on a pipe
-        _measure(live, moved, back, lambda line: print(line, file=sys.stderr))
+    if measure and not code:
+        # a loss goes unsaid: opening history.log can wait for ever, as on a pipe, and a line a full
+        # disk keeps in stderr's buffer makes python exit 120
+        _measure(live, moved, back, lambda _line: None)
     return code
 
 
