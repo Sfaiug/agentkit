@@ -303,6 +303,14 @@ class LanderWakes(Sandbox):
         self.assertEqual(self.events, [("final-fixer", 3), ("reviewer", "round-3")])
         self.assert_rounds(state)
 
+    def test_a_repair_rejected_as_another_attempt_spent_the_last_review_names_the_check(self):
+        self.verdicts = iter(["FAIL"])
+        red = self.park(spent=2, broken=True)["fix"]["line"]
+        self.ended("again", state="fail", verdict="FAIL", change="run", round_summaries=self.history[:1])
+        self.assertEqual(run.cmd_resume([self.directory.name]), 1)
+        self.assertEqual(record.read_state(self.directory)["state"], "blocked")
+        self.assertIn(f"\nfinal check: failed at landing: {red}\n", (self.directory / "result.md").read_text())
+
     def test_required_pr_check_failure_is_red(self):
         self.check_result = (False, "required checks failed: unit")
         self.park()
@@ -398,6 +406,8 @@ class LanderWakes(Sandbox):
         self.assertIn("landing failed four times", state["merge_note"])
         self.assertIn(SUITE, state["merge_note"])
         self.assertIn(last_log, state["merge_note"])
+        self.assertIn(f"\nfinal check: failed at landing: {state['landing_red']}\n",
+                      (self.directory / "result.md").read_text())
         self.assertEqual(len(self.events), 6)
 
     def assert_conflict(self, method):

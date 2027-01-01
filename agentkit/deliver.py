@@ -1306,8 +1306,8 @@ def landing_count(failure):
 
 
 def count_landing(lp, failure):
-    """Count a landing failure, and keep what a red check said for the result of a run whose
-    repair fails (`handback.final_check_line`), until the lander's pass is recorded."""
+    """Count a landing failure, and keep what a red check said for the run's result
+    (`handback.final_check_line`) until the lander's pass is recorded."""
     count = landing_count(failure)
     lp.state[count] = lp.state.get(count, 0) + 1
     if count == "landing_reds":

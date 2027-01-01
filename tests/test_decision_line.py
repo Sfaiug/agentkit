@@ -112,6 +112,7 @@ class DecisionLine(Sandbox):
 
     def test_a_rejected_rebase_names_its_resume_only_while_a_review_is_left(self):
         directory, state = self.ending("late", spent=2, state="fail", verdict="FAIL", base="origin/main",
+                                       review_records=[CLAIM, {"kind": "done"}],    # cut short in the seat's line
                                        merge_note="done-when or review after the rebase of origin/main did not pass")
         state["round_summaries"][-1].update(head_sha="b" * 40)
         record.save_state(directory, state)

@@ -166,9 +166,9 @@ def retry_command(state):
 
 def final_check_line(state, cmds):
     """The run's `final check:` result.md line: what the once-commands came to, and where, and
-    the red landing check a failed run's repair did not get past (`deliver.count_landing`)."""
+    the red landing check it has not got past since, however it ended (`deliver.count_landing`)."""
     record = state.get("final_check") or {}
-    if state.get("state") == "fail" and (red := state.get("landing_red")):
+    if red := state.get("landing_red"):
         passed = (final_check_line({**state, "landing_red": None}, cmds) + "; "
                   if record.get("outcome") == "passed" else "final check: ")
         return f"{passed}failed at landing: {red}"
@@ -1796,9 +1796,9 @@ def decision_line(state, run_dir, outcome=None, save=True, report=False, way=...
     if way is ...:
         way = _way_on(state, run_dir)
     move = next_move(state, way)
-    # A sibling can spend rounds. On refresh even a split can supersede an old resume footer.
+    # A sibling can spend a FAIL's reviews. On refresh even a split can supersede an old resume.
     current = ""
-    if _at_budget(state) and (way or not report):
+    if state.get("state") == "fail" and (way or not report):
         current = f"{move[0]}\n{way}" if way else "".join(move)
     return decision(run_dir, state, word, handback_reason(state, outcome, whole=True), move, save, report, current)
 
