@@ -129,10 +129,10 @@ def show():
             raise menu.Back
         return typed.strip()
 
-    def discord():      # each of the two is saved by itself, and blinks where that changed it
-        who, hook = channels.discord_shown()
-        for step, secret, kept in (2, "discord_webhook", hook), (3, "discord_user_id", who):
-            was, typed = channels.saved_secret(secret), ask(step, kept)     # as the field opens
+    def discord():      # another program may write between fields
+        for step, secret in enumerate(("discord_webhook", "discord_user_id"), 2):
+            who, hook = channels.discord_shown()
+            was, typed = channels.saved_secret(secret), ask(step, hook if step == 2 else who)
             channels.keep_discord(secret, typed)
             if typed not in ("", was):
                 menu.blink([(under(step, "")[1], 1, terminal.layout_width())])

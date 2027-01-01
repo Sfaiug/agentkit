@@ -38,8 +38,9 @@ class ADiscordSecretSavedBlinksItsRow(unittest.TestCase):
         anew = "Up", "Up", "Right", "Right", "Right", "Enter", "Enter"      # its steps, a field
         for keys, field, end, then in (
                 (["Enter"], HOOK, "blinks", "link\n\n"), ([], "12a4", "Enter", "only digits"),
-                (["Enter", "Enter"], USER, "blinks", "disabled"), (anew, HOOK, "Enter", "id …5678"),
-                ([], "9", "Escape", "connect"), (["Enter"], "9", "Escape", "connect"),
+                (["Enter", "Enter"], USER, "blinks", "disabled"),
+                (anew, HOOK, "over", "id …5432"), ([], USER, "blinks", "disabled"),
+                ([*anew, "Enter"], "9", "Escape", "connect"), (["Enter"], "9", "Escape", "connect"),
                 (["Enter"], "…a1B2c3", "Enter", "id …5678"), ([], "id …5678", "Enter", "disabled"),
                 ([*anew, "Enter"], USER, "Enter", "disabled"),
                 ([*anew, "Enter"], USER, "over", "disabled")):
