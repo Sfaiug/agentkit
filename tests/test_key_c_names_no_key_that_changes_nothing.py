@@ -82,9 +82,10 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
             time.sleep(0.05)
 
     def check_grid(self, term, tail, saved, marks=True, opens="", orch="●"):
-        orch_opens = opens if orch == "■" else ""       # a seat's orchestrator has no list
+        orch_opens = opens if orch == "■" else ""       # a seat's orchestrator: not on its mark
         no_press = f"  ↑↓←→ move   {orch_opens}{tail}"
-        orch_step = f"  ↑↓←→ move   ␣ step   {orch_opens}{tail}"
+        orch_keys = "␣ step   " * (orch == "■") + (opens or "␣ efforts   ")
+        orch_step = f"  ↑↓←→ move   {orch_keys}{tail}"
         w_tail = f"w ▒ continue with   {tail}" if marks else tail
         mark_keys = f"  ↑↓←→ move   ␣ {'main' if marks else 'mark'}   {w_tail}"
         ticked_keys = mark_keys.replace(w_tail, opens + w_tail)      # with a list to open
@@ -103,11 +104,10 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         blank_row = row_of(first, "esc back")[1] - 1
         self.assertEqual(plain(first[blank_row - 1]).strip(), "")
 
-        # Keys on the orchestrator in use's effort: key line names `␣ step` and no `w`, and `w`
+        # Keys on the orchestrator in use's effort: key line names its keys and no `w`, and `w`
         # changes nothing on disk or on screen.
         term.keys("Right")
         on_orch_effort = calm(term, lambda s: starts(s, "› Opus 5.5") and last_line(s) == orch_step)
-        self.assertIn("␣ step", last_line(on_orch_effort))
         self.assertNotIn("w ", last_line(on_orch_effort))
         term.keys("w", "Right")
         after_w = calm(term, lambda s: starts(s, "› Opus 5.5") and last_line(s) == ticked_keys)

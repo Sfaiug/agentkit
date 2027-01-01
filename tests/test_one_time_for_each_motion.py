@@ -77,10 +77,10 @@ class OneTime(Screens):
         return sorted(cell for cell in seen(REST)[0] if cell[0] >= row)
 
     def stepped(self):
-        """Opus's effort on `c` for fix-api stepped onto the highest the catalog lists (`seen`)."""
+        """Opus's effort on `c` for fix-api picked in its list: the highest the catalog lists."""
         config.change_efforts("fix-api", lambda data: config.orchestrating_at(
             self.cfg["models"], data, "opus", CATALOG["claude-opus-5-5"][-2]))
-        seen = self.seen([None] * 4 + [Key("down"), Key("right"), Key("space"),
+        seen = self.seen([None] * 4 + [*map(Key, ("down", "right", "space", "down", "space")),
                                        *self.moments(0.09, 0.1, 0.44, 0.45, REST)],
                          lambda: menu.show_config(False, Keyboard(), "fix-api"))
         self.assertEqual(config.load_session(self.cfg, "fix-api")["efforts"]["opus"]["effort"],
@@ -131,9 +131,9 @@ class OneTime(Screens):
         with self.subTest("none through an effort with no word, `c` drawn"), \
                 patch.dict(CATALOG, {"claude-opus-5-5": ["low", ""]}):
             seen = self.stepped()
-            rest = self.under(seen)
+            rest = self.under(seen)     # its list open all the while
             for seconds in (0, 0.09, 0.44):
-                self.assertEqual(*([seen(at)[0][cell] for cell in rest] for at in (seconds, REST)))
+                self.assertEqual(*([seen(at)[0][cell] for cell in rest] for at in (seconds, 0.45)))
 
     def test_a_light_going_round_along_a_line_with_no_plan_takes_a_breath(self):
         self.words["fix-api"] = "working"

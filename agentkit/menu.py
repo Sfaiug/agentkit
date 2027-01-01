@@ -5236,15 +5236,27 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", seat=None,
     at = at % len(levels) if wrap else at
     if not 0 <= at < len(levels) or (to := levels[at]) == current:
         return ""
-    if seat:
-        held = seat[1]
+    if lone is not None and not save:
+        save = lambda changed: defaults_saved(cfg, defaults, changed)
+    return pick_effort(cfg, name, to, role, record, seat and seat[1], save, hold)
+
+
+def pick_effort(cfg, name, to, role, record, held=None, save=None, hold=()):
+    """`to` picked for `name` in `role`, where it runs at one effort: a seat's orchestrator, or what
+    `record`'s role continues with.  `held` on a seat's page till it closes (held_over, apply_held),
+    and no more back where it began; else in `record` by `save`, or saved to its entry, `hold`'s
+    keys staying at the efforts they stand at.  Unchanged where it runs at `to` already."""
+    entry, key = cfg["models"][name], config.ROLE_EFFORTS[role]
+    current = cell_efforts(cfg, held_over(cfg, record, held or {}), name, role)[0]
+    if to in (current, "?"):
+        return Unchanged()
+    if held is not None:
         was = held.pop((name, key), (current,))[0]
         if to != was:       # back where it began: the record's again, whatever it holds
             held[name, key] = was, to
         return ""
-    if save or lone is not None:
-        changed = _stepped(cfg, defaults, [(name, key, to)])
-        return save(changed) if save else defaults_saved(cfg, defaults, changed)
+    if save:
+        return save(_stepped(cfg, record, [(name, key, to)]))
     before = dict(entry)
     _set_effort(entry, key, to, hold)
     return _saved(cfg, entry, before)
@@ -5880,17 +5892,18 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     changing till Enter on `a` gives them to the seats ticked under the models (apply_defaults).
     ↑/↓, k/j and the wheel move between rows, the keys line by line where each role has one
     (_role_lined), and ←/→ between each mark and the effort beside a marked one, on that line
-    alone there (config_columns).  Space on an effort steps that role's alone up,
+    alone there (config_columns).  Space on an effort ticked alone steps that role's alone up,
     from its highest round to its lowest: each
     change is saved where it is new seats' (config_effort), a seat's page holding it till it
     closes or a model is picked on it, which apply it first (apply_held), and drawn at
     once. A step onto the model's highest sends a light through its word (config_body). Nothing
     replays after another screen.
-    Enter on a marked model's mark or effort drops that role's efforts open there, over the rows
+    Enter on a model's mark or effort drops that role's efforts open there, over the rows
     under it (effort_row.listed, drop_list.laid), as does a click on the effort's words, and
-    Space where several are ticked; not the orchestrator's of one seat, which runs at one effort,
-    and not by Enter on `born`'s screen.  ↑/↓ move in it, and Space or a click ticks or unticks
-    one effort, saved at once, the last one taking the model out of the role (tick_effort).
+    Space where it steps none; not by Enter on a seat's orchestrator's mark, nor on `born`'s
+    screen.  ↑/↓ move in it, and Space or a click ticks or unticks one effort, saved at once,
+    the last one taking the model out of the role (tick_effort), or picks the one a seat's
+    orchestrator, or a model its role continues with, runs at (pick_effort), held as a step is.
     Enter, Esc, a click beside it, which does nothing else, or its model unmarked closes it.
     A harness on `c` drops its models open the same way (model_lists).
     A model's label takes no click: only its marks and efforts do.  Enter or a
@@ -5975,12 +5988,16 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 *models[len(names):]]
         shows = {name: config_columns(cfg, selected, name, pool=pool) for name in names}
         as_drawn = held_over(cfg, selected, held)
-        ticked = ticked_efforts(cfg, as_drawn, *opened) if opened else []
-        if opened and not ticked:       # its model unmarked since, here or by another screen:
-            here, column, opened = ("model", opened[0]), opened[1] % 3, None   # onto the mark
+        if opened and (opened[1] % 3 + 3 not in shows.get(opened[0], ())    # unmarked since, here
+                       or ticked and not one and not ticked_efforts(cfg, as_drawn, *opened)):
+            here, column, opened = ("model", opened[0]), opened[1] % 3, None    # or elsewhere
+        role = opened and list(config.ROLE_EFFORTS)[opened[1] % 3]
+        ticked = cell_efforts(cfg, as_drawn, opened[0], role) if opened else []
+        one = opened and (not pool and role == "orchestrator" or not ticked_efforts(    # or a `▒`
+            cfg, as_drawn, *opened))
         listed = opened and effort_row.listed(
             effort_levels(cfg["models"][opened[0]], cfg), ticked,
-            dict(sheet.kept if sheet else ()).get((opened[0], opened[1] % 3), ()))
+            dict(sheet.kept if sheet else ()).get((opened[0], opened[1] % 3), ()), one)
         if dropped and asked is None:       # asked again, behind what it last listed
             asked = Fetch(lambda harness=dropped: (config.catalog(harness, cfg), (
                 config.listed_providers(harness) if harness in config.provider_hosts() else None)))
@@ -6012,35 +6029,31 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column, pool=pool)
         opens = lambda row: row[0] in ("row", "usage") and row != SAFETY_PAUSE     # else in place
         continues = not born and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w", pool=pool)
+        steps = on_model and column >= 3 and (pool or column % 3) and len(  # one ticked alone
+            ticked_efforts(cfg, as_drawn, here[1], column)) == 1
 
-        def listing():
-            """The efforts ticked in the cell at hand, where it has a list to open: a seat's
-            orchestrator has none, as it runs at one effort."""
-            at = here[0] == "model" and (pool or column % 3) and (cfg, as_drawn, here[1], column)
-            chosen = at and ticked_efforts(*at)
-            offered = at and effort_levels(cfg["models"][at[2]], cfg)
-            return chosen if at and len({*offered, *chosen}) > 1 else []
-        words = listing() if not sheet or column >= 3 else []    # on a mark there Enter applies
-        ticks = here == SAFETY_PAUSE or listed and here[1] is not None and (
-            dropped or ticked != [here[1]] or cell_acts(
-                cfg, as_drawn, selected, opened[0], opened[1] % 3, pool=pool))
-        several = column >= 3 and len(words) > 1
-        steps = acts and not several
+        # Enter starts born's session, applies on a mark of Apply's; a mark of one effort opens none
+        enters = on_model and not born and (column >= 3 or not sheet and (pool or column)) and (
+            column % 3 + 3 in columns and cell_acts(
+                cfg, as_drawn, selected, here[1], column % 3 + 3, pool=pool))
+        ticks = here == SAFETY_PAUSE or listed and here[1] is not None and (dropped or (
+            here[1] not in ticked if one else ticked != [here[1]] or cell_acts(
+                cfg, as_drawn, selected, opened[0], opened[1] % 3, pool=pool)))
 
         def make_keys(shown, apply=None):
             if listed:
-                space = "log in" if here[0] == "login" else "on or off"
+                space = "pick" if one else "log in" if here[0] == "login" else "on or off"
                 return terminal.keys("esc back", space=space if ticks else None,
                                      enter="close the list", move=("move",))
             return terminal.keys(
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
                 *([APPLY_KEY] if under else []), "esc back",
-                space="mark" if ticks else "efforts" if born and several and shown else
-                None if not (steps and shown) else
-                "step" if column >= 3 else "main" if continues or not (born or column) else "mark",
+                space="mark" if ticks else None if not (acts and shown) else "step" if steps else
+                ("efforts" if born else None) if column >= 3 else
+                "main" if continues or not (born or column) else "mark",
                 enter="models" if here[0] == "harness" else "open" if opens(here) else
                 "start" if born else
-                "efforts" if words and shown else apply)
+                "efforts" if enters and shown else apply)
 
         keys, drawn_room = make_keys(True), terminal.layout_width()
         in_use = {}
@@ -6124,7 +6137,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     ("harness", dropped), column)
                 opened = dropped = None
             continue
-        if sheet and (at := sheet.press(act, here, top, words and on_page)) is not None:
+        if sheet and (at := sheet.press(act, here, top, enters and on_page)) is not None:
             here = at
             continue
 
@@ -6192,16 +6205,15 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 note, asked = press(here), None if here[0] == "login" else asked
                 if not note:
                     blink(held_cells(places, here))
-            elif here[0] == "effort":         # Space, or a click on it: on or off
+            elif here[0] == "effort":         # Space, or a click on it: picked, or on or off
                 screen = terminal.on_screen()
-                note = tick_effort(cfg, session, selected, held, *opened, here[1], providers,
-                                   ask, born, save)
+                note = (pick_effort(
+                    cfg, opened[0], here[1], role, selected, held if seat else None, sheet and save,
+                    effort_hold(shows[opened[0]], opened[1] % 3 + 3))
+                        if one else tick_effort(cfg, session, selected, held, *opened, here[1],
+                                                providers, ask, born, save))
                 if not note and not isinstance(note, Unchanged) and terminal.on_screen() == screen:
                     blink(held_cells(places, here))
-            elif act == "enter" and on_page and words:
-                # the first ticked, as drawn
-                here, opened = ("effort", None), (here[1], column)
-                presses.worked = [list(config.ROLE_EFFORTS)[column % 3]]
             elif act in ("left", "right"):      # along the line it is on
                 if boxes[here[1], 0][0]:       # the first role is under the name
                     columns = [col for col in columns if col % 3 == column % 3]
@@ -6221,20 +6233,23 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     clock.touch(("mark", here[1], mark))
                 elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
                     blink(held_cells(places, here, mark))
-            elif can_act and act in ("space", "click"):
+            elif act == "enter" and on_page and enters or can_act and (
+                    act == "click" or act == "space" and not steps):
+                config.catalog_now(cfg["models"][here[1]]["harness"], cfg)      # behind it
+                if cell_acts(cfg, as_drawn, selected, here[1], column % 3 + 3, pool=pool):
+                    # on the first ticked, as drawn; roles_shown has no effort of a `▒`
+                    here, opened = ("effort", None), (here[1], column)
+                    presses.worked = [list(config.ROLE_EFFORTS)[column % 3]]
+            elif can_act and act == "space" and steps:
                 role = list(config.ROLE_EFFORTS)[column - 3]
                 before = cell_efforts(cfg, as_drawn, here[1], role)
                 hold = effort_hold(shows[here[1]], column)
-                if (act == "click" or len(before) > 1) and listing():
-                    here, opened, presses.worked = ("effort", None), (here[1], column), [role]
-                    continue
                 page, screen = seat and (selected, held), terminal.on_screen()
                 note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
                                      defaults=None if seat else selected, save=sheet and save)
-                if not note and cell_efforts(cfg, held_over(cfg, selected, held), here[1], role) != before:
-                    presses.worked = [role]     # roles_shown has no effort of a model continued with
-                    if terminal.on_screen() == screen:
-                        blink(held_cells(places, here, column))
+                if (not note and terminal.on_screen() == screen and before
+                        != cell_efforts(cfg, held_over(cfg, selected, held), here[1], role)):
+                    blink(held_cells(places, here, column))
             if here[0] == "model" and (act in ("left", "right") or (
                     on_page or clicked is not None) and act in ("space", "w", "click")):
                 if mine := [line for line, (row, _) in places.items() if row == here]:

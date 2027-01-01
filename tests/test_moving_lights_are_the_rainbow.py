@@ -179,13 +179,14 @@ class Lights(Screens):
         self.terminals(check)
 
     def stepped(self, highest):
-        """`frames` of Opus's effort on `c` stepped from xhigh to `highest`, and its cells."""
+        """`frames` of Opus's effort on `c` picked, `highest` for xhigh, and its cells."""
         config.save_session(self.cfg, "fix-api", "opus", ["astra"], {"cwd": "/", "created": 0})
         config.change_efforts("fix-api", lambda data: config.orchestrating_at(
             self.cfg["models"], data, "opus", "xhigh"))
         with patch.dict(CATALOG, {"claude-opus-5-5": ["low", "medium", "high", "xhigh", highest]}):
-            frames, moved = self.frames([None] * 4 + [Key("down"), Key("right"), Key("space")],
-                                        1, lambda: menu.show_config(False, Keyboard(), "fix-api"))
+            keys = map(Key, ("down", "right", "space", "down", "space"))
+            frames, moved = self.frames([None] * 4 + [*keys], 1,
+                                        lambda: menu.show_config(False, Keyboard(), "fix-api"))
         return frames, moved, self.cells(moved[0][2], "Opus 5.5", highest)
 
     def test_an_effort_stepped_to_its_highest_sends_the_rainbow_through_its_word(self):

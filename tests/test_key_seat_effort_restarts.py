@@ -1,4 +1,4 @@
-"""Closing a seat's `c` types a step of its orchestrator's effort into the harness running in
+"""Closing a seat's `c` types the effort picked for its orchestrator into the harness running in
 its pane, asking nothing (orch.switch_lines); where that harness has ended it asks first, and
 `Restart` restarts the seat's harness at it; Esc changes nothing.
 
@@ -49,8 +49,9 @@ class SeatEffortRestarts(unittest.TestCase):
         self.term = models_page(self, home, SEAT, env={"NO_COLOR": "1", **OFFLINE})
         self.term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
 
-    def stepped(self):      # the orchestrator's effort at max, held on the page
-        self.term.keys("Right", "Space")
+    def stepped(self):      # the orchestrator's effort at max, picked in its list and held
+        self.term.keys("Right")
+        self.term.tick("max")
         self.term.wait(lambda screen: any(line.lstrip("› ").startswith("Opus 5.5")
                                           and line.replace("]", "] ").split()[4] == "max" for line in lines(screen)))
 

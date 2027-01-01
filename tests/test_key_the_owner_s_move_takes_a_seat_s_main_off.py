@@ -90,10 +90,9 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
         self.assertEqual(self.state(), ("acme-two", None))
 
     def test_a_step_of_effort_keeps_its_main(self):
-        self.term.keys("Right", "Space")    # Acme Three's next effort, taken as the page closes
-        self.term.wait(lambda screen: "max" in next(
-            row for row in rows(screen) if row.startswith("› Acme Three")).split())
-        self.term.keys("Escape")
+        self.term.keys("Right")
+        self.term.tick("max")
+        self.term.keys("Escape")            # Acme Three's effort, taken as the page closes
         self.assertEqual(self.seat.wait_lines(1), ["/effort max"])
         self.assertEqual(self.state(), ("acme-three", "acme-one"))
 

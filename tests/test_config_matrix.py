@@ -271,6 +271,14 @@ class Screen:
         """`name`'s effort as the seat's record holds it, where a step on its `c` is saved."""
         return self.record()["efforts"][name]["effort"]
 
+    def runs_at(self, effort):
+        """Another window takes the seat's orchestrator, Opus, to `effort`, its builds left."""
+        record, swap = self.record(), self.session.with_suffix(".swap")
+        was = record["efforts"]["opus"]["effort"]
+        record["efforts"]["opus"] = {"effort": effort, "exec_effort": was, "review_effort": was}
+        swap.write_text(json.dumps(record))
+        swap.replace(self.session)
+
     def leave(self):
         mark = len(self.text())
         os.write(self.master, ESC)
@@ -447,10 +455,12 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, workers=["opus", "haiku"])
         screen.frame()
         given, record = screen.path.read_bytes(), screen.session.read_bytes()
-        # opus takes low to max: up from xhigh is max, and up from max is low again
-        screen.press(DOWN + RIGHT + SPACE, lambda lines: effort(lines, "opus") == "max")
-        screen.press(SPACE, lambda lines: effort(lines, "opus") == "low")
-        screen.press(b" ", lambda lines: effort(lines, "opus") == "medium")
+        # opus takes low to max, picked in the list Space opens: a seat's orchestrator runs at one
+        screen.through(DOWN + RIGHT + SPACE)
+        screen.press(DOWN + SPACE, lambda lines: effort(lines, "opus") == "max")
+        screen.press(UP * 4 + SPACE, lambda lines: effort(lines, "opus") == "low")
+        screen.press(DOWN + b" ", lambda lines: effort(lines, "opus") == "medium")
+        screen.through(ESC)
         # haiku takes only none, its word alone: from xhigh its build effort lands there, and
         # none is all there is
         built = lambda lines: row(lines, "haiku")[1].split()[-4:-2] == ["■", "none"]
@@ -472,7 +482,9 @@ class Matrix(unittest.TestCase):
         number, line = row(screen.frame(), "opus")
         screen.press(DOWN + RIGHT + SPACE, lambda lines: effort(lines, "opus") == "low")
         # A save can discard a probe queued behind Space. Wait for the new effort itself.
-        for keys, word in ((b"", "medium"), (RIGHT * 2, "xhigh"), (UP, "max"), (DOWN + RIGHT * 2, "xhigh")):
+        # Fable, which builds go on with, picks max in its list.
+        for keys, word in ((b"", "medium"), (RIGHT * 2, "xhigh"), (UP + SPACE + DOWN, "●"),
+                           (ESC + DOWN + RIGHT * 2, "xhigh")):
             screen.through(keys)
             screen.press(SPACE, lambda lines: lines.lit and lines.lit[1] == word)
         lines = screen.through(DOWN + SPACE)
@@ -501,10 +513,13 @@ class Matrix(unittest.TestCase):
         lines = screen.frame()
         number, line = row(lines, "opus")
         word = line.index("xhigh") + 1                  # its last letter, blank once it is max
+        point = lambda column: f"\x1b[<35;{column};{number}M".encode()
+        screen.press(point(word + 4), lambda lines: lit(lines, "opus") == "xhigh")
         mark = len(screen.text())
-        screen.press(f"\x1b[<0;{word + 4};{number}M\x1b[<0;{word + 4};{number}m"
-                     f"\x1b[<35;{word + 3};{number}M".encode(),     # and on, still past max
-                     lambda lines: lines[number - 1][word - 1:].startswith("max "))
+        screen.runs_at("max")
+        short = lambda lines: lines[number - 1][word - 1:].startswith("max ")
+        screen.frame(short, after=mark)
+        screen.press(point(word + 3), short)            # and on, still past max
         self.assertNotIn("›", screen.text()[mark:])    # no frame drawn it, not even at first
         screen.leave()
 
@@ -593,6 +608,7 @@ class Matrix(unittest.TestCase):
         screen.press(b"\x1b[<35;1;1M", lambda lines: lines.lit is None)
         self.assertIsNotNone(screen.press(f"\x1b[<35;{col};5M".encode(),
                                           lambda lines: lines.lit is not None).lit)
+        screen.through(b"")     # that drawn, the page waits again
         mark = len(screen.text())
         fcntl.ioctl(screen.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 14, 20, 0, 0))
         screen.proc.send_signal(signal.SIGWINCH)

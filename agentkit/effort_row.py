@@ -12,13 +12,13 @@ from . import terminal
 MARKS = ("■□−", "x.-")
 
 
-def listed(offered, chosen, kept=()):
+def listed(offered, chosen, kept=(), one=False):
     """The rows of the list a cell's efforts drop open (drop_list.laid): each effort `offered`, in
     order, each once, then each of `chosen` no longer offered, each a row ("effort", word), its
     mark, its word as no other is drawn (_label) and whether it is on: `chosen` on, any other in
-    `kept` on in only some of Apply's sessions, `−`."""
+    `kept` on in only some of Apply's sessions, `−`; where the role runs at `one` effort, `●`."""
     plain = not terminal.utf8()
-    on, off, some = MARKS[plain]
+    on, off, some = (*("●○", "*.")[plain], "") if one else MARKS[plain]
     return [(("effort", word), on if word in chosen else some if word in kept else off,
              _label(word, plain), word in chosen or word in kept)
             for word in dict.fromkeys([*offered, *chosen])]

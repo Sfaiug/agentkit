@@ -72,12 +72,16 @@ class SessionMarks(Lists):
         screen.leave()
         self.assertEqual(screen.record(), ticked)       # the step went with the tick
 
-    def test_the_orchestrators_effort_opens_no_list_and_steps(self):
+    def test_the_orchestrators_mark_opens_no_list_and_its_effort_picks_one(self):
         screen = self.open(session="fix-api")
-        for keys in (DOWN + ENTER, RIGHT + ENTER):      # its mark, its effort
-            lines = screen.through(keys)
-            self.assertEqual((listed(lines), "⏎" in lines[-1]), ("", False))
-        self.click_on(screen, "high", "")
+        lines = screen.through(DOWN + ENTER)            # its mark
+        self.assertEqual((listed(lines), "⏎" in lines[-1]), ("", False))
+        picks = "orchestrates ○ low ○ medium ● high ○ xhigh"
+        self.assertEqual(listed(screen.through(RIGHT + ENTER)), picks)      # its effort
+        self.click_on(screen, "high", "")               # folded, and open again
+        self.click_on(screen, "high", picks)
+        self.shows(screen, DOWN + SPACE, "orchestrates ○ low ○ medium ○ high ● xhigh")
+        screen.through(ESC)
         screen.leave()
         self.assertEqual(screen.effort("opus"), "xhigh")
 
