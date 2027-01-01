@@ -133,27 +133,44 @@ class SubscriptionActs(Sandbox):
         run.assert_not_called()
 
     def test_the_page_is_drawn_while_the_runs_are_being_read_and_says_what_they_say_after(self):
-        read = threading.Event()
-        wait = {"state": "waiting_login", "waiting_for": "relay", "login_wait": {
+        (config.STATE / "logins.json").write_text(json.dumps(
+            {"openai": {"default": {"plan": "pro", "checked_at": 10000}}}))
+        wait = {"state": "waiting_login", "waiting_for": "codex", "login_wait": {
             "provider": "openai", "account": "default", "after": time.time_ns()}}
+        # what the request lights is sign-in, as on a page opened after it, but for a pick by hand
+        for press, lit in (None, ["200", "200", "200", "sign in"]), (
+                "right", ["200", "200", "remove", "remove"]):
+            read, full = threading.Event(), [RuntimeError("can't start new thread")]
 
-        def run_records(**_kw):
-            self.assertTrue(read.wait(20), "the page waited for the runs")
-            return [(config.RUNS / "fix-api", wait)]
+            class Starved(menu.Fetch):        # no thread to be had for the first draw
+                def start(self):
+                    if full:
+                        raise full.pop()
+                    super().start()
 
-        def keys():
-            yield None, None
-            read.set()
-            for thread in threading.enumerate():
-                if isinstance(thread, menu.Fetch):
-                    thread.join()
-            yield None, None
-            yield "back", None
-        with patch.object(menu, "run_records", run_records):
-            frames = self.keyed(lambda: menu.config_subscriptions(
-                self.cfg, None, ("openai", config.DEFAULT_ACCOUNT)), keys())
-        self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
-                         [False, False, True])
+            def run_records(**_kw):
+                self.assertTrue(read.wait(20), "the page waited for the runs")
+                return [(config.RUNS / "fix-api", wait)]
+
+            def keys():
+                yield None, None
+                yield press, None
+                read.set()
+                for thread in threading.enumerate():
+                    if isinstance(thread, menu.Fetch):
+                        thread.join()
+                yield None, None
+                yield "back", None
+            with self.subTest(press=press), patch.object(menu, "run_records", run_records), \
+                    patch.object(menu, "Fetch", Starved), \
+                    patch.object(terminal, "width", return_value=120):
+                frames = ["\n".join(frame) for frame in self.keyed(
+                    lambda: menu.config_subscriptions(
+                        self.cfg, None, ("openai", config.DEFAULT_ACCOUNT)), keys())]
+                self.assertEqual(["physical security key" in frame for frame in frames],
+                                 [False, False, False, True])
+                self.assertEqual([re.findall(r"\[(.+?)\]", frame) for frame in frames],
+                                 [[act] for act in lit])
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""

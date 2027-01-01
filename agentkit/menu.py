@@ -6972,7 +6972,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
     opened, on, top, said, seen, places, flash = None, None, 0, "", None, None, None
     fresh = None                      # the login just added, until its question is answered
-    runs, fetch = [], None            # those a worker waits for a login in (_login_waits)
+    runs, fetch = None, None          # those a worker waits for a login in (_login_waits), if read
+    early = False                     # `on` lit by the page before they were, so lit anew till then
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6986,8 +6987,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
-        fetch = fetch or Fetch(_login_waits)
-        if not fetch.is_alive():
+        with suppress(RuntimeError):  # no thread to be had on a full host: asked at the next draw
+            fetch = fetch or Fetch(_login_waits)
+        if fetch and not fetch.is_alive():
             runs, fetch = fetch.answer(), None
         if here[0] != "sub":
             opened, on = None, on if here == tables.OPEN else None
@@ -7006,7 +7008,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             # its acts, email and plan from the one read of the logins its meter was drawn by
             ends, email, raw_plan = ending[number - 1]
             was_plan = money.plan_before(cfg, name, sub[3], raw_plan, prov)
-            waits = key_harness(login, runs)
+            waits = key_harness(login, runs or ())
             plan = terminal.plain(plan_name(cfg, name, raw_plan) if raw_plan else none)
             month = bool(week and (usage._number(week.get("window_secs")) or 0) > week_meters.WEEK)
             named.append((terminal.cut(label, 12), plan, prices[number]))
@@ -7071,8 +7073,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
                     if priced or asked or act[0] != "price"}
             line = whose, here in visible     # the question and the usual acts each open once
-            if not opened or line != opened[0]:
+            if early or not opened or line != opened[0]:
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
+                early = runs is None
             elif (on and on[0] == "login") or (on is None and key and key != opened[1]):
                 on = ("login", key)     # a new key request lights sign-in only once
             opened = line, key
@@ -7175,6 +7178,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             clock.touched = {key: lights.get(key, since) for key, since in clock.touched.items()
                              if (key[0] != "spent" or key in lights)
                              and (key[0] != "added" or key in coming)}
+        early = early and clicked is None and act not in ("left", "right", "enter")
         if clicked is not None:
             if moved != at and moved in visible:    # a standing answer, pressed from another row
                 at, lit, acts = moved, moved[1], visible[moved]
