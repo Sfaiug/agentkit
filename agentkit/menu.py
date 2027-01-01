@@ -5834,28 +5834,27 @@ def page_said(body, places, top, room):
         return {}
     short, last, end = room < least, top + room - 1, len(body)
 
+    def rows(first, end):
+        return {row for line in range(first, end) for row in rows_on(places, line)}
     # the keys move in an open list alone, so its rows are all that is counted
-    opened = any(row[0] in LISTS for line in places for row in rows_on(places, line))
-
-    def rows(first, end, listed=opened):
-        return {row for line in range(first, end) for row in rows_on(places, line)
-                if (row[0] in LISTS) == listed}
+    counted = {row for row in rows(0, end) if row[0] in LISTS} or rows(0, end)
     hung = drop_list.hung(body)
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
                   and any(row[0] in ("model", *LISTS) for at in range(top + 1, end)
                           for row in rows_on(places, at))), "")
     # whether the first line is theirs, what a list hangs from over it covering rows of it too
-    lead = bool(names or not short and rows(0, top + len(hung)))
+    lead = bool(names or not short and counted & rows(0, top + len(hung)))
     kept = [line for at, line in enumerate(hung[:room - 1])      # a line left for the lit row
             if line < top + lead + at]
-    shows, below = top + lead + len(kept), rows(last + 1, end)
+    shows, below = top + lead + len(kept), counted & rows(last + 1, end)
     # and what the count itself covers: a list's last row too, as its box's side is under it
     if (below or hung) and not short:
-        below |= rows(last, end)
+        below |= counted & rows(last, end)
+    above = rows(0, shows)
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
-                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (rows(0, shows), below)))
-    nameless = rows(0, shows, False) - {places[line][0] for line in hung}
+                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (counted & above, below)))
+    nameless = above - {places[line][0] for line in hung}
     said = {line - top: "" for line in range(top, last + short)
             if places.get(line, (None,))[0] in nameless}
     if short:

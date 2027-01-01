@@ -127,6 +127,22 @@ class AtManyHeights(Sandbox):
                                 mock.patch.object(terminal, "height", return_value=height):
                             top = self.moved(*laid, others, here, top, (mine[0], mine[nth]), listed)
 
+    def test_a_page_s_open_list_s_row_folded_over_lines_shows_none_without_its_name(self):
+        """As `config · models` lists a model with the newer one its provider has."""
+        ids = [("listed", 0, n) for n in range(6)]
+        with mock.patch.object(terminal, "layout_width", return_value=24):
+            body, places = menu.page_body([(("row", 0), "Acme", "Model 0"), *(
+                (row, None, [("□", "dim"), (f"Model {row[2]}", None), *[("newer: Model 12", "muted")] * (
+                    row[2] % 2)]) for row in ids)])
+            listed = {row: [line for line, at in places.items() if at[0] == row] for row in ids}
+            self.assertEqual([len(lines) for lines in listed.values()], [1, 2] * 3)
+            for height in range(8, 20):
+                top = 0
+                for here in [*ids, *reversed(ids)]:
+                    with self.subTest(height=height, here=here), \
+                            mock.patch.object(terminal, "height", return_value=height):
+                        top = self.moved(body, places, listed, here, top, (), listed)
+
     def moved(self, body, places, rows, here, top, over=(), listed={}):
         """The top of the page once the highlight comes to `here` from a page at `top`, `over`
         the lines of the model a list is open for, its name alone on a page of two, and `listed`
