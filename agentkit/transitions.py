@@ -892,28 +892,47 @@ def _rejected_rebased_review(state, run_dir=None):
         return False
 
 
-def passed_review(state, identity):
-    """The recorded PASS of exactly that commit and tree, the last review's before a round's, else
-    None: an integration FAIL standing on it resumes at the merge and spends no round."""
-    return next((row for row in (state.get("review"), *reversed(state.get("round_summaries") or []))
-                 if identity and isinstance(row, dict) and row.get("verdict") == "PASS"
-                 and row.get("done_when") is True
-                 and all(row.get(key) == identity[key] for key in ("head_sha", "tree_sha"))), None)
+def restore_pass(state, cfg, identity):
+    """Give an integration FAIL back the recorded PASS of exactly the commit and tree it holds,
+    so its resume goes on at the merge: its last review's, else a round's under the providers its
+    models have now."""
+    def passed(row):
+        return (isinstance(row, dict) and row.get("verdict") == "PASS" and row.get("done_when") is True
+                and all(row.get(key) == identity[key] for key in ("head_sha", "tree_sha")))
+    if not passed(state.get("review")):
+        if not any(map(passed, state.get("round_summaries") or [])):
+            return
+        executor, reviewer = state.get("executor"), state.get("reviewer")
+        try:
+            exec_provider, review_provider = review_providers(cfg, executor, reviewer)
+        except config.Error:
+            return
+        if not exec_provider or not review_provider:
+            return
+        state["review"] = {"executor": executor, "executor_provider": exec_provider,
+                           "reviewer": reviewer, "reviewer_provider": review_provider,
+                           "returncode": 0, "verdict": "PASS", "done_when": True,
+                           "head_sha": identity["head_sha"], "tree_sha": identity["tree_sha"]}
+    state["verdict"] = "PASS"
 
 
-def passed_at_head(state):
-    """`passed_review` of what the run's checkout holds now."""
+def resumes_at_merge(state):
+    """Whether an integration FAIL's resume spends no review: the PASS it gets back
+    (`restore_pass`) is one the resumed run keeps (`invalidate_saved_pass`)."""
+    state = {**state, "verdict": None}
     try:
-        return passed_review(state, gitcall.commit_identity(state["worktree"])) is not None
+        cfg = config.as_launched(config.load(), state)
+        restore_pass(state, cfg, gitcall.commit_identity(state["worktree"]))
     except (config.Error, OSError):
         return False
+    return review_pass(state, cfg)
 
 
 def continue_line(state, run_dir=None):
     """The way on from a FAIL at its round budget, an integration FAIL below it,
     a judged FAIL after the rebase with rounds left, a recorded post-rebase rejection
-    pending recovery, a reviewer that never answered, or a run parked `stalled`.  A FAIL with
-    `no_round_left` has none, unless the commit it holds passed and only its merge is left."""
+    pending recovery, a reviewer that never answered, or a run parked `stalled`.  A FAIL whose
+    change has no review left has none, unless only its merge is left (`resumes_at_merge`)."""
     if not state.get("run_id") or recorded_rescope(state):
         return ""
     if state.get("state") == "stalled":
@@ -939,9 +958,13 @@ def continue_line(state, run_dir=None):
             # --rounds takes only decimal digits. If the cap needs hex, offer one more round.
             rounds = str(spent + 1)
         return f"continue: ak run resume {state['run_id']} --rounds {rounds}"
-    if (failed_in_integration(state, run_dir) and (not no_round_left(state) or passed_at_head(state))
-            or judged_in_integration(state, run_dir) and not no_round_left(state)
-            or _rejected_rebased_review(state, run_dir)):
+    unjudged = failed_in_integration(state, run_dir)
+    if unjudged or judged_in_integration(state, run_dir):
+        if (state.get("state") == "fail" and change_spent(state)
+                and not (unjudged and resumes_at_merge(state))):
+            return ""
+        return f"continue: ak run resume {state['run_id']}"
+    if _rejected_rebased_review(state, run_dir):
         return f"continue: ak run resume {state['run_id']}"
     return ""
 
@@ -2415,13 +2438,6 @@ def change_spent(state):
         return change_budget(state, config.RUNS / (state.get("run_id") or "-"), 1, own)[1] is not None
     except config.Error:
         return False
-
-
-def no_round_left(state):
-    """Whether a failed run's next round would be refused (`round_allowed`): its change's reviews
-    are spent, by other runs too, and its own record opens no extra one."""
-    return (state.get("state") == "fail" and change_spent(state)
-            and not extra_round(state, len(state.get("round_summaries") or []) + 1))
 
 
 def allowed_rounds(lp):

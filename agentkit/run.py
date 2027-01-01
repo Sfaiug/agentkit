@@ -49,8 +49,8 @@ from .staffing import (best_pair, better_reviewer, collect_usage, handed_from,
 from .transitions import (change_budget, change_on, replacement_refusal,
     change_reviewed, delivery, drop_error_retry, extra_round, failed_at_budget, failed_in_integration,
     history_finish, history_start, integration_note, interrupt,
-    invalidate_saved_pass, judged_in_integration, landing_line, launched_session, leaves_line, needs_recovery, over_lineage, park_error, park_exhausted, passed_review, PR_PARTS,
-    queued, report_config, rescope, rescoped, review_pass, review_providers, round_budget, run_kind, run_session, seat_lines, settled,
+    invalidate_saved_pass, judged_in_integration, landing_line, launched_session, leaves_line, needs_recovery, over_lineage, park_error, park_exhausted, PR_PARTS,
+    queued, report_config, rescope, rescoped, restore_pass, review_pass, review_providers, round_budget, run_kind, run_session, seat_lines, settled,
     stands_on_dependency)
 from .prompts import (commit_pair, done_when_block, fix_body, fixer_words, linked_outcome,
     overridden_section, placed, plan_context, saved_findings, without_followups)
@@ -2950,28 +2950,13 @@ def resume_run(argv, seen=None):
             identity = {}
         if not identity.get("head_sha") or not identity.get("tree_sha"):
             identity = {}
-        match = passed_review(state, identity)
-        if match is not None and match is state.get("review"):
-            state["verdict"] = "PASS"
-        elif identity:
-            summaries = state.get("round_summaries") or []
-            if match is not None:
-                try:
-                    exec_provider, review_provider = review_providers(
-                        cfg, state["executor"], state["reviewer"])
-                except config.Error:
-                    exec_provider = review_provider = None
-                if exec_provider and review_provider:
-                    state["review"] = {
-                        "executor": state["executor"], "executor_provider": exec_provider,
-                        "reviewer": state["reviewer"], "reviewer_provider": review_provider,
-                        "returncode": 0, "verdict": "PASS", "done_when": True,
-                        "head_sha": identity["head_sha"], "tree_sha": identity["tree_sha"]}
-                    state["verdict"] = "PASS"
+        if identity:
+            restore_pass(state, cfg, identity)
             if state.get("verdict") != "PASS":
                 # a finished-but-unverified tree, as the reported race left behind: no
                 # recorded review covers this HEAD, so re-verify it in place.  A pending
                 # review spends the round number below, never an executor turn.
+                summaries = state.get("round_summaries") or []
                 last = summaries[-1] if summaries else {}
                 state["review_pending"] = {
                     "round": len(summaries) + 1,

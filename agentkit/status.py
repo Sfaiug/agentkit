@@ -1066,7 +1066,7 @@ def _recovery_line(state, run_id):
     only with the `--rounds` its `continue_line` names."""
     reason = transitions.recovery_reason(state)
     if (transitions.failed_at_budget(state) or not Path(state.get("worktree") or ".").is_dir()
-            or transitions.no_round_left(state)):
+            or state.get("state") == "fail" and transitions.change_spent(state)):
         return reason
     return f"{reason}; ak run resume {run_id} offers recovery"
 
