@@ -2283,16 +2283,18 @@ class SelectionEvidence(Selection):
             "imported_twice": (old, new, f"def one():\n    import test_total as shop\n{use}", True),
             # Neither a later binding nor one in a scope that is not around the use changes what it names.
             **{f"sure_{i}": (old, new, reader, True) for i, reader in enumerate((
-                f"{use}shop = 1\n", f"{use}from stock import *\n", f"{load}[shop for shop in ()]\n{name}\n",
+                f"{use}shop = 1\n", f"{use}from stock import *\n",
+                f"{load}[shop for shop in ()]\n{name}\n", f"{load}class Shelf: shop = 1\n{name}\n",
                 f"{load}class Shelf:\n    def one(self, shop): pass\n    def two(self): {name}\n",
                 f"{load}class Shelf:\n    kept = {name}\n    def shop(self): pass\n"))},
             # The scopes around these disagree, or something out of sight can bind the alias.
             **{f"unsure_{i}": (old, new, reader, False) for i, reader in enumerate((
                 f"{load}def one():\n    {other}    {name}\n", f"{load}def one():\n    from stock import shop\n    {name}\n",
                 f"{load}def one(shop): {name}\n", f"{load}class shop: pass\n{name}\n",
-                f"{load}def one(): {name}\nshop = 1\n", f"{other}@{name}\ndef one():\n    {load}", f"{other}class Shelf:\n    {load}    [{name} for _ in ()]\n",
+                f"{load}def one(): {name}\nshop = 1\n", f"{other}@{name}\ndef one():\n    {load}",
+                f"{other}class Shelf:\n    {load}    [{name} for _ in ()]\n",
                 f"{load}class Shelf:\n    {other}    def one(self, price={name}): pass\n",
-                f"{load}[price for shop in () for price in {name}]\n", f"{load}[shop := 1 for _ in ()]\n{name}\n",
+                f"{load}[{name} for shop in () for _ in {name}]\n", f"{load}[shop := 1 for _ in ()]\n{name}\n",
                 f"{load}def one():\n    global shop\n    shop = 1\none()\n{name}\n",
                 f"{load}match {{}}:\n    case {{**shop}}: {name}\n",
                 f"{load}from stock import *\n{name}\n", f"from stock import *\ndef one():\n    {load}{name}\n"))},
