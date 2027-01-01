@@ -225,6 +225,7 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
         cmds = [f"printf 'PASS  {slow} (5s)'", f"printf 'PASS  {big} (3s)'", "true"]
         with patch.object(helper, "start", return_value=(Mock(alias="acme-mac"), "")), \
                 patch.object(helper, "piece", side_effect=lambda _a, _p, s: s), \
+                patch.object(helper, "reports", return_value=(b"",) * 4), \
                 patch.object(helper, "finish"), \
                 patch.object(worker, "limited", side_effect=run_there):
             ok, text = gate.run_round(cmds, self.root, self.sandbox / "gate.log",

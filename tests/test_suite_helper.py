@@ -957,6 +957,64 @@ class SuiteHelper(unittest.TestCase):
                 finally:
                     helper.finish(away)
 
+    def test_a_round_needs_a_readable_empty_failure_report_to_pass_on_the_helper(self):
+        run_dir = config.RUNS / "acme"
+        run_dir.mkdir()
+        history.start_run(run_dir.name, repo=self.repo)
+        log, calls = run_dir / "check.log", self.fake / "calls"
+        (self.repo / "test_price.py").touch()
+        (self.fake / "ssh").write_text(FAKE_SSH.replace("case $5 in", r"""
+export AK_FAILED="$here/failed"
+mode=$(cat "$here/mode")
+case $5 in
+run) : >"$AK_FAILED"; export ON_HELPER=yes ;;
+reports) [ "$mode" = together ] || exit 253
+  printf '\0'; cat "$AK_FAILED"; printf '\0\0\0'; exit ;;
+failed) [ "$8" = failed ] && [ "$mode" = separate ] || exit 255
+  cat "$AK_FAILED"; exit ;;
+finish) awk 'END{print "1-1 1250000 1048576", $2 * 1048576}' "$here/sizes"; exit ;;
+esac
+case $5 in"""))
+        price = 'echo test_price.py >>"$AK_FAILED"'
+        for i, (mode, there, here, expected) in enumerate((
+                ("together", price, price, 1),
+                ("separate", price, "true", 1),
+                ("together", price + "; exit 7", "true", 7),
+                ("lost", "true", "true", helper.LOST),
+                ("together", "true", "false", 0))):
+            with self.subTest(mode=mode, there=there, here=here):
+                calls.write_text("")
+                (self.fake / "mode").write_text(mode)
+                cmd = (f'if [ "$ON_HELPER" = yes ]; then printf "PASS  test_price.py (3s)"; '
+                       f'{there}; else {here}; fi')
+                cmds = ["echo first", cmd, "echo last"]
+                ok, text = gate.run_round(cmds, self.repo, log, set(), 30, None, 30, run_dir,
+                                          checked=(run_dir, i, "done-when", "a" * 40))
+                self.assertEqual(ok, here != price, text)
+                self.assertEqual(text, log.read_text())
+                verbs = calls.read_text().split()
+                read = ["reports"] if mode == "together" else ["reports", "failed"]
+                self.assertEqual(verbs[verbs.index("run"):], ["run", *read, "finish"])
+                with closing(history._connect(readonly=True)) as db:
+                    rows = list(db.execute("SELECT place, exit, command, helper_cpu_seconds "
+                                           "FROM checks WHERE round=? ORDER BY rowid", (i,)))
+                    reds = list(db.execute("SELECT test FROM test_reds WHERE round=?", (i,)))
+                self.assertEqual(rows[0], ("acme-mac", expected, "\n".join(cmds), 1.25))
+                local = [("echo first", 0), (cmd, 0), ("echo last", 0)]
+                if here == price:
+                    local[1:2] = [(cmd, 1)] * 2
+                self.assertEqual(rows[1:], [(history.machine_name(), code, line, None)
+                                            for line, code in local] if expected else [])
+                if expected in (1, 7):
+                    self.assertIn("[named as failed (AK_FAILED): test_price.py]", text)
+                    self.assertIn(("test_price.py",), reds)
+                if expected == helper.LOST:
+                    self.assertIn("[could not read AK_FAILED]", text)
+                if expected in (1, helper.LOST):
+                    self.assertIn("[raw exit 0]", text)
+                self.assertEqual(suite_times.read(suite_times.handed(self.repo)),
+                                 {} if expected else {"test_price.py": 3})
+
     def test_a_round_keeps_its_own_helper_cost(self):
         run_dir = config.RUNS / "fix-api"
         run_dir.mkdir(parents=True)
