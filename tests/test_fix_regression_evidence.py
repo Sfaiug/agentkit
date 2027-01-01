@@ -127,15 +127,17 @@ class RegressionEvidence(unittest.TestCase):
         self.assertFalse(ok, "no test ran on base")
         self.assertIn("ends with exit 2 on base", text)
         self.assertFalse(record.read_state(self.directory).get("regression_checked"))
-        # the record of an ak that did not keep how it ended, on a run resumed by this one
-        lp = self.loop(state=record.read_state(self.directory))
-        lp.state["regression_checked"] = {key: value for key, value in
-                                          roundloop.regression_reads(lp).items() if key != "ended"}
-        lp.step("reviewer")
-        self.assertIsNone(roundloop.settled_gate(lp))
-        ok, text = self.gate()
-        self.assertFalse(ok, "an older ak's record stood for a test that never ran")
-        self.assertIn("ends with exit 2 on base", text)
+        # the records of older aks, which did not keep how it ended, on a run resumed by this one
+        reads = roundloop.regression_reads(self.loop(state=record.read_state(self.directory)))
+        for older in (True, {key: value for key, value in reads.items() if key != "ended"}):
+            with self.subTest(older):
+                lp = self.loop(state=record.read_state(self.directory))
+                lp.state["regression_checked"] = older
+                lp.step("reviewer")
+                self.assertIsNone(roundloop.settled_gate(lp))
+                ok, text = self.gate()
+                self.assertFalse(ok, "an older ak's record stood for a test that never ran")
+                self.assertIn("ends with exit 2 on base", text)
 
     def test_a_script_that_is_gone_passes_no_gate(self):
         self.fix()

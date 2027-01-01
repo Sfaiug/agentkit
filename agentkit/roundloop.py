@@ -570,7 +570,8 @@ def regression_reads(lp):
     beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
     files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
              if path.is_file() and "__pycache__" not in path.parts]
-    return {"base_sha": lp.base_sha, "ended": (lp.state.get("regression_checked") or {}).get("ended"),
+    saved = lp.state.get("regression_checked")      # True from the oldest ak
+    return {"base_sha": lp.base_sha, "ended": saved.get("ended") if isinstance(saved, dict) else None,
             "script_sha256": hashlib.sha256(repr(files).encode()).hexdigest(),
             "tests_sha256": hashlib.sha256(repr(overlaid).encode()).hexdigest() if overlaid else None}
 
