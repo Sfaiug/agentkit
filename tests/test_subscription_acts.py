@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 import io
 import json
 import re
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -118,13 +119,41 @@ class SubscriptionActs(Sandbox):
             yield "enter", None
             yield "back", None
 
-        with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED) as run:
+        class Read(menu.Fetch):       # answered before the draw that asks, as a quick disk does
+            def start(self):
+                super().start()
+                self.join()
+        with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED) as run, \
+                patch.object(menu, "Fetch", Read):
             frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None, whose), keys())
         self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
                          [False, True, False])
         for frame in frames:
             self.assertIn("[sign in]", "\n".join(frame))
         run.assert_not_called()
+
+    def test_the_page_is_drawn_while_the_runs_are_being_read_and_says_what_they_say_after(self):
+        read = threading.Event()
+        wait = {"state": "waiting_login", "waiting_for": "relay", "login_wait": {
+            "provider": "openai", "account": "default", "after": time.time_ns()}}
+
+        def run_records(**_kw):
+            self.assertTrue(read.wait(20), "the page waited for the runs")
+            return [(config.RUNS / "fix-api", wait)]
+
+        def keys():
+            yield None, None
+            read.set()
+            for thread in threading.enumerate():
+                if isinstance(thread, menu.Fetch):
+                    thread.join()
+            yield None, None
+            yield "back", None
+        with patch.object(menu, "run_records", run_records):
+            frames = self.keyed(lambda: menu.config_subscriptions(
+                self.cfg, None, ("openai", config.DEFAULT_ACCOUNT)), keys())
+        self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
+                         [False, False, True])
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""

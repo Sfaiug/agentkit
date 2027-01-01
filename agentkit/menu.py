@@ -6960,12 +6960,19 @@ def config_subscriptions(cfg, keyboard, whose=None):
         _held = outer
 
 
+def _login_waits():
+    """The runs with a login to wait for, read off a page's thread: the main screen's pass holds
+    that read, on a busy disk for most of a minute (1 Jan 2027)."""
+    return [run for run in run_records(rest_may_lag=True) if "login_wait" in run[1]]
+
+
 def _subscriptions(cfg, keyboard, whose, hub=None):
     """config_subscriptions' page over `cfg`, read until Esc."""
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
     opened, on, top, said, seen, places, flash = None, None, 0, "", None, None, None
     fresh = None                      # the login just added, until its question is answered
+    runs, fetch = [], None            # those a worker waits for a login in (_login_waits)
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6979,7 +6986,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
-        runs = [run for run in run_records(rest_may_lag=True) if "login_wait" in run[1]]
+        fetch = fetch or Fetch(_login_waits)
+        if not fetch.is_alive():
+            runs, fetch = fetch.answer(), None
         if here[0] != "sub":
             opened, on = None, on if here == tables.OPEN else None
         at = None if terminal.away() else here
