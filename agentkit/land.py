@@ -541,15 +541,15 @@ def _isolation(directory, state, covered):
 
 
 def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, log, green,
-               tests=None, over=(), behind=False, cut=False, covered=None):
+               tests=None, over=(), behind=False, cut=False, covered=None, lead=False, ended=None):
     # The same comparison can continue on a newer target or walk back to the first red.
     with _isolation(directory, state, covered):
         return _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
-                            log, green, tests, over, behind, cut)
+                            log, green, tests, over, behind, cut, lead, ended)
 
 
 def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, log, green,
-                 tests, over, behind, cut):
+                 tests, over, behind, cut, lead, ended):
     """Run the red `piece` of `suite` ("" for the suite whole) on `scratch`, the target's tip
     alone, for the member in `directory`: True when it passes there, so the red is the
     member's own, the piece then in `green`, what the tip passed on this pass.  Where
@@ -560,13 +560,15 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
     repeats, which no step of the retry ladder would clear: the target's own, repaired at once,
     and the piece need not run either.  A probe that neither passes nor confirms one of them
     (the tests are not on the tip, as a test the member added is not; its runner named nothing)
-    proves nothing, so the whole piece then decides, but for a lead (`probe_siblings`), which is
-    dropped, and a member `behind` green stacks (`blame`): the red stays the member's own and no
-    whole piece runs on the tip, as the member alone on the tip did fail them, nothing says the tip
-    does, and a piece on the tip for every member blamed for its own new test would cost each pass
-    minutes -- but beside `over`, the target's named red, only the tip naming them as not there
-    (`absent`) says so: a run that skipped them unnamed, or was cut off, may hide an outage the
-    suite whole there shows.
+    proves nothing, so the whole piece then decides, but for a member `behind` green stacks
+    (`blame`): the red stays the member's own and no whole piece runs on the tip, as the member
+    alone on the tip did fail them, nothing says the tip does, and a piece on the tip for every
+    member blamed for its own new test would cost each pass minutes -- but beside `over`, the
+    target's named red, only the tip naming them as not there (`absent`) says so: a run that
+    skipped them unnamed, or was cut off, may hide an outage the suite whole there shows. A probe
+    ended for silence names the tests it had yet to end, which may never have started: only where
+    its runner ended each run failing does `ended`, a list, get the tests it confirmed, and a
+    `lead` (`probe_siblings`) without that is dropped, True.
     Red there is the target's: the entry under `tree` counts the probe and holds the line
     (`paused`) until the retry ladder's next step, and red through the whole ladder starts the
     target's one repair (`_repair`); a repeat of named tests keeps them in the entry, with those
@@ -580,8 +582,10 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
     confirming none (`red_part`'s `interrupted`) that its tests leave unanswered, as for a red
     that named no piece."""
     path = directory / "target-probe.log"
-    again, absent, tip_marks, tip_exits = None, [], [], []
+    from . import gate
+    again, clean, absent = None, False, []
     if tests:
+        tip_marks, tip_exits = [], []
         ok, probe, red = _check(directory, state, scratch, [suite], path, log, suite=suite,
                                 shard=piece or None, only=tests, kind="tip", absent=absent,
                                 marks=tip_marks, exits=tip_exits)
@@ -591,6 +595,16 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
                 f"AK_SHARD={piece}, run alone: that red is not the target's")
             return True
         _put_back(scratch, tip)
+        clean = (bool(again) and not red.get("interrupted") and not red.get("short")
+                 and len(tip_marks) == 1 and type(tip_marks[0]) is int
+                 and tip_marks[0] != 0 and gate.ran_to_end(tip_marks[0])
+                 and len(tip_exits) == 1 and isinstance(tip_exits[0], list) and bool(tip_exits[0])
+                 and all(type(code) is int and code != 0 and gate.ran_to_end(code)
+                         for code in tip_exits[0]))
+        if clean and ended is not None:
+            ended.extend(again)
+        if lead and not clean:
+            return True
         if behind and not again and (absent or not over):
             return True
     if not again:       # a repeat needs no piece to say the tip is red
@@ -616,15 +630,8 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
              red={tree: None})
         green.add(piece)
         return True
-    from . import gate
-    tip_clean = (bool(again) and not red.get("interrupted") and not red.get("short")
-                 and len(tip_marks) == 1 and type(tip_marks[0]) is int
-                 and tip_marks[0] != 0 and gate.ran_to_end(tip_marks[0])
-                 and len(tip_exits) == 1 and isinstance(tip_exits[0], list) and bool(tip_exits[0])
-                 and all(type(code) is int and code != 0 and gate.ran_to_end(code)
-                         for code in tip_exits[0]))
     return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe,
-                    again, log, recheck=bool(tip_clean and not over and not cut
+                    again, log, recheck=bool(clean and not over and not cut
                                              and not state.get("review_pr")
                                              and not state.get("repair")))
 
@@ -2695,8 +2702,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 """The first stack's `tests` repeated on the tip: ask it too for the other parts the
                 last red whole check confirmed, or each of the target's own reds costs a whole suite
                 more to find (four at one target, 1 Jan 2027).  They are only leads: one failing
-                there again joins the target's red, and any other answer says nothing of anyone,
-                so each runs as `behind` and without `over`, which never runs a whole piece."""
+                there again joins the target's red, and any other answer says nothing of anyone."""
                 member, saved, scratch = stacks[0][:3]
                 for part in carried:
                     if (part["command"] != suite or set(part["tests"]) & set(tests)
@@ -2707,7 +2713,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         return
                     _put_back(scratch, tip)
                     _probe_tip(turn, member, saved, scratch, tip, upstream, target_tree, suite,
-                               part["piece"], log, tip_green, part["tests"], behind=True,
+                               part["piece"], log, tip_green, part["tests"], lead=True,
                                covered=batch(0)[1])
 
             def decide():
@@ -2741,12 +2747,14 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         if stopped():
                             return
                         _put_back(scratch, tip)
+                        ended = []
                         if not _probe_tip(turn, member, saved, scratch, tip, upstream,
                                           target_tree, suite, piece, log, tip_green, tests,
-                                          excused, cut=fix.get("interrupted"), covered=batch(index)[1]):
+                                          excused, cut=fix.get("interrupted"),
+                                          covered=batch(index)[1], ended=ended):
                             target_red = True
-                            if (tests and not fix.get("interrupted") and not saved.get("review_pr")
-                                    and set(tests) & set(red_tests(turn, target_tree))):
+                            if (ended and not fix.get("interrupted")
+                                    and not saved.get("review_pr")):
                                 probe_siblings(tests)
                             return
                     if "fix" in answer:

@@ -655,6 +655,21 @@ class RedOnTheTip(unittest.TestCase):
                     self.assertFalse(land._probe_tip(
                         self.turn, first, state, self.repo, tip, "origin/main", tree, NAMING,
                         "2/2", lambda _: None, set(), ["test_tax.sh"], over=over, cut=cut))
+            # A run stopped for silence names tests it may never have started.
+            for mark, code, kept in ((1, [1, 1], ["test_tax.sh"]), (None, [None], []),
+                                     (1, [None, 1], [])):
+                with self.subTest("lead", code=code), \
+                        patch.object(land, "_check", side_effect=fake_check(mark, code)):
+                    land.note(self.turn, [], first.name, red={tree: {"tests": ["test_other.sh"]}})
+                    before, ended = land._red(self.turn, tree), []
+                    self.assertEqual(land._probe_tip(
+                        self.turn, first, base_state, self.repo, tip, "origin/main", tree, NAMING,
+                        "2/2", lambda _: None, set(), ["test_tax.sh"], lead=True, ended=ended),
+                        not kept)
+                    self.assertEqual(ended, kept)
+                    self.assertEqual(land.red_tests(self.turn, tree), ["test_other.sh", *kept])
+                    if not kept:
+                        self.assertEqual(land._red(self.turn, tree), before)
             for label, red_entry, recheck in (
                     ("existing_hold", {"probe": {"sha": tip, "command": NAMING, "piece": "2/2",
                                                  "check": NAMING, "text": "fail"},
