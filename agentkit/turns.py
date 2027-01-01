@@ -1226,6 +1226,8 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         + "A change drops no asked-for behaviour to fit.\n\n")
     if (checks or {}).get("base"):
         budget += change_rules.told(checks)
+        if worker.users_declared(workspace, checks["base"]) == "real":     # not first from the review it fails
+            budget += f"{worker.REAL_USERS}\n\n"
 
     def opened(text):
         # the executor and fixer bodies already carry the note in the context header; the

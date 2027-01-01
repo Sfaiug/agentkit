@@ -1,12 +1,13 @@
-"""Workers get the project's AGENTS.md whole, and `users: real` gives each reviewer one more rule.
+"""Workers get the project's AGENTS.md whole, and `users: real` gives each of them one more rule.
 
 A project's AGENTS.md is how its owner instructs every model working on it, and nothing ak hands
 a model is cut: each prompt of a run, every role and round, carries the body whole
 however long, as on the base commit, so the work under review cannot rewrite the rules it is
 judged by; the front matter is ak's own to read and is left out.  Its `users:` line is read as
-the YAML word it is, quotes and a trailing comment aside: `real` gives a reviewer, and only a
-reviewer, the rule that new user-visible behaviour must sit behind the feature switch, and in a
-run it is read at the target, so a branch's own change to it never changes its own review.
+the YAML word it is, quotes and a trailing comment aside: `real` gives a reviewer, and who builds
+and mends what it judges, the rule that new user-visible behaviour must sit behind the feature
+switch, and in a run it is read at the target, so a branch's own change to it never changes its own
+review.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a
 project from gitrig.py, a config from akconfig.py, a task from taskfile.py and scripted harnesses
 from fakeadapter.py, judged by the prompt files ak writes; this test fails against `/bin/false`.
@@ -110,12 +111,12 @@ class ARun(unittest.TestCase):
         self.assertTrue(found["round-2/executor"].startswith("You are the executor, continuing"))
         return found
 
-    def test_every_turn_gets_the_body_whole_without_its_front_matter_and_reviewers_the_rule(self):
+    def test_every_turn_gets_the_body_whole_without_its_front_matter_and_the_rule(self):
         for where, prompt in self.prompts("widgets", REAL, "work").items():
             with self.subTest(where):
                 self.assertIn(BODY, prompt)
                 self.assertNotIn(REAL, prompt)
-                self.assertEqual(RULE in prompt, where.endswith("reviewer"))
+                self.assertEqual(prompt.count(RULE), 1)
 
     def test_a_branch_rewriting_its_agents_md_changes_neither_its_rules_nor_its_review(self):
         rewrite = {"write": {"retry.txt": "hello\n",

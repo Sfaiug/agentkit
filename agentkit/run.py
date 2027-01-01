@@ -3643,7 +3643,9 @@ def fix_own_pr(cfg, run_dir, url, state, opts, log):
                 lp.executor = state["executor"] = state["own_orchestrator"]
             log(f"--- {'landing fixer' if state.get('landing_fix') else f'round {lp.rnd}/{lp.rounds}: fixer'} "
                 f"{lp.executor} (findings on PR #{number})")
+            planned = plan_context(run_session(state))      # a fix may bear on more than its finding
             lp.context = (fix_body(state, current.get("body"), lp.cmds, number)
+                          + (planned and f"\n\n{planned}The review judges this PR against them.")
                           + repo_rules(lp.wt, state["base_sha"]))
             fix = (f"{lp.context}\n\n{overridden_section(lp.state, with_log=True)}"
                    f"## Reviewer findings to fix\n{without_followups(lp.findings)}")
@@ -3851,7 +3853,9 @@ def review_pr_round(cfg, run_dir, url, opts, log):
                  f"{(info.get('body') or '(no description)').strip()}\n\n")
     body = (f"# {title}\n\n## Goal\nJudge {url} by {info['author']} against this repository: "
             f"its AGENTS.md, README, tests and conventions. {wrote}"
-            + planned + done_when_block(cmds))
+            + (planned and f"{planned}An outcome on this repository that this PR claims to deliver "
+               "but misses is a finding whose proof is that line's check, run with `--run`.\n\n")
+            + done_when_block(cmds))
     (run_dir / "task.md").write_text(f"---\nrepo: {repo}\nrounds: {n_rounds}\n---\n{body}")
     state = stamp_origin({**(run_record.read_state(run_dir) or {}), "run_id": run_dir.name,
              "title": title, "task": str(run_dir / "task.md"),

@@ -21,8 +21,9 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
-from fixtures.own_pr import OwnPr
-from agentkit import config, deliver, gitcall, hand_in, machine_turn, roundloop, run, staffing, turns, worker
+from fixtures.own_pr import OwnPr, plan_line
+from agentkit import (config, deliver, gitcall, hand_in, machine_turn, plan, roundloop, run, staffing, turns,
+                      worker)
 from agentkit import record
 
 _PROOF_DIFF = re.compile(r"^if git diff --quiet ([0-9a-f]{40}) HEAD -- (.+); then exit 1; fi$")
@@ -114,6 +115,8 @@ class OwnPrFixer(OwnPr):
                     patch.object(machine_turn, "call", side_effect=fixer):
                 return self.call(cfg, name, body, workspace, out_dir, role, session, **kw)
 
+        planned = plan_line("grep -q oak fence.txt")
+        plan.write("fix-api", [planned])
         # the fixer's turn as execute takes it, through to the harness
         self.stack.enter_context(patch.object(run, "execute", roundloop.execute))
         self.stack.enter_context(patch.object(worker, "call", side_effect=submitting(harness)))
@@ -137,6 +140,7 @@ class OwnPrFixer(OwnPr):
         self.assertIn("# Fix PR #7: Mend the fence\n\n## Goal\nThe pull request passes its review", fix)
         self.assertIn("## The PR says\nFix the fence", fix)
         self.assertIn("## Done when", fix)
+        self.assertIn(f"{planned}\nThe review judges this PR against them.\n\n## Repository AGENTS.md\n", fix)
         self.assertNotIn("Judge https://", fix)
         self.assertNotIn("is a finding", fix)
         fixed = state["round_summaries"][1]["head_sha"]
