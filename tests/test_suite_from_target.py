@@ -66,7 +66,7 @@ class FinalCheckFromTarget(RepoSuiteFixture, unittest.TestCase):
         self.git("commit", "--allow-empty", "-qm", "no file")
         self.commit("---\nusers: none\n---\n")
         (self.repo / "AGENTS.md").write_text("---\ntests: echo local\n---\n")
-        for ref in ("missing", "missing^{tree}", "HEAD^", "HEAD"):
+        for ref in ("missing", "missing^{tree}", "HEAD^", "HEAD~9", "HEAD:missing", "HEAD"):
             with self.subTest(ref=ref):
                 self.assertIsNone(gitcall.declared_at(self.repo, ref, "tests"))
                 self.assertEqual(gitcall.declared_suite(self.repo, ref=ref), "echo local")
@@ -80,8 +80,9 @@ class FinalCheckFromTarget(RepoSuiteFixture, unittest.TestCase):
         parent = self.git("rev-parse", "HEAD^")
         for name, unreadable, absent in (
                 ("HEAD:docs", ["HEAD:docs/missing"], ["HEAD~9", "HEAD^2", "HEAD:missing"]),
-                ("HEAD^{tree}", ["HEAD^{tree}", "HEAD:", "HEAD:missing"], ["HEAD~9", "HEAD^2"]),
-                ("HEAD^", ["HEAD~2", "HEAD~9", "HEAD^^{tree}", f"{parent}^{{commit}}"],
+                ("HEAD^{tree}", ["HEAD^{tree}", "HEAD:", "HEAD:missing"], ["HEAD~9", "HEAD^2", "HEAD^{/no: match}"]),
+                ("HEAD^^{tree}", ["HEAD^^{tree}"], ["HEAD~9", "HEAD^2", "HEAD:missing"]),
+                ("HEAD^", ["HEAD~2", "HEAD~9", "HEAD^^{tree}", "HEAD^{/no: match}", f"{parent}^{{commit}}"],
                  ["HEAD^2", "HEAD:missing", "HEAD:docs/missing"])):
             oid = self.git("rev-parse", name)
             path = self.repo / ".git/objects" / oid[:2] / oid[2:]

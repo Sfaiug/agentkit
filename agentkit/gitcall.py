@@ -3146,15 +3146,16 @@ def _suite_oid(wt, ref, env):
     code, oid = git_out(wt, "rev-parse", "--verify", "--quiet", "--end-of-options", ref, env=env)
     if code == 1:
         # A missing commit or tree on the way answers the same. Reading only what the last step
-        # (~2, ^2, ^{tree} or :path) needs raises on one; otherwise the expression names nothing.
-        step = re.fullmatch(r"(.+)(?:([~^])\d*|\^\{.*\}|:(.*))", ref)
+        # needs raises on one; otherwise the expression names nothing. As Git splits it, a path
+        # starts at the first colon outside braces.
+        step = re.fullmatch(r"((?:[^:{]|\{[^}]*\})+)(~|\^\{/|\^\{|\^|:)(.*)", ref, re.S)
         if step and (oid := _suite_oid(wt, step[1], env)):
-            if step[2]:
-                git(wt, "rev-list", "--quiet", "--first-parent" if step[2] == "~" else "--no-walk",
-                    oid, "--", env=env)
+            walk = {"~": ["--first-parent"], "^": ["--no-walk"], "^{/": []}.get(step[2])
+            if walk is None:
+                path = [step[3]] if step[2] == ":" and step[3] else []
+                git(wt, "ls-tree", "--full-tree", oid, "--", *path, env={**env, **EXACT_PATHS})
             else:
-                git(wt, "ls-tree", "--full-tree", oid, "--", *([step[3]] if step[3] else ()),
-                    env={**env, **EXACT_PATHS})
+                git(wt, "rev-list", "--quiet", *walk, oid, "--", env=env)
         return None
     if code:
         raise config.Error(f"git rev-parse failed in {wt}: {diagnostic(oid, env)}")
