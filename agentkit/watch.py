@@ -1274,6 +1274,9 @@ def screen(harness):
              else None,
              "queue_rows": (v if isinstance(v := block.get("queue_rows"), int)
                             and not isinstance(v, bool) else None),
+             # the keys that skip the questions waiting there, one opens them, one skips each, and what tmux
+             # has to find as it sends them (`put_away`)
+             "queue_skip": tuple(block.get("queue_skip") or ()), "queue_shut": block.get("queue_shut"),
              "folded": _pattern(block.get("folded"), path),
              "scrolled": _pattern(block.get("scrolled"), path),
              # the top rule of a ruled composer scrolled past its height, opening it in place of
@@ -3232,13 +3235,19 @@ def announcing(name):
 
 def seat_write(name, **fields):
     """Merge fields into that seat's live-state record; a renamed seat is written under its name."""
+    return seat_change(name, **fields)[1]
+
+
+def seat_change(name, **fields):
+    """The record before and after the same locked write."""
     try:
         with seat_lock(name):
-            return _seat_put(name, seat_read(name), fields)
+            before = seat_read(name)
+            return before, _seat_put(name, before, fields)
     except (OSError, config.Error) as exc:
         if not terminal_mod.taken():
             print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
-        return {}
+        return {}, {}
 
 
 def _seat_put(name, data, fields):
@@ -5635,7 +5644,7 @@ _UNREAD_TIMEOUT = threading.local()     # tighter ceiling when called inside a t
 
 
 def pane_unread(session):
-    """Unread input on either tty; a terminal that cannot be asked keeps the old behavior.
+    """Unread input on either tty; None where one cannot be asked, which most take for none.
 
     A wrapper can drain the pane's tty while its harness reads nothing from the inner one.
     Ask the kernel without taking those bytes, on the same pane and server we type into.
@@ -5647,22 +5656,26 @@ def pane_unread(session):
                                   socket=orch.seat_socket(session),
                                   timeout=5 if bound is None else min(5, bound))
     except (OSError, ValueError, AttributeError):
-        return False
+        return None
     if rc != 0:
-        return False
-    for path in paths.split("\t"):
+        return None
+    paths = [path for path in paths.split("\t") if path]
+    unread = False if paths else None
+    for path in paths:
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
             try:
-                if os.isatty(fd):
+                if not os.isatty(fd):
+                    unread = None
+                else:
                     count = fcntl.ioctl(fd, termios.FIONREAD, struct.pack("i", 0))
                     if struct.unpack("i", count)[0] > 0:
                         return True
             finally:
                 os.close(fd)
         except (OSError, ValueError):
-            pass
-    return False
+            unread = None
+    return unread
 
 
 def pane_cursor(session):
@@ -8442,6 +8455,40 @@ def dismiss(session, harness):
             if (wait := deadline - time.monotonic()) > 0:
                 time.sleep(min(SENT_POLL, wait))
         return took
+
+
+def put_away(name, cards):
+    """Have its harness put away the questions it draws queued over that seat's composer, as the
+    seat has just taken back all it asks: drawn on, they would ask until its turn ends.  `cards`
+    is how many of those its record held that can still be drawn.
+
+    Their owner's own keys for it (`[screen] queue_skip`) go in one go to the pane its launch made,
+    and only while a read there finds no more of them drawn than `cards`, each of which gets its
+    skip, drawn by then or not.  Nor may its record hold one asked since: it is there before its
+    card is (`keep_questions`), and waits for the record's lock while the keys go.
+
+    One that is open stays, as its owner may be halfway to an answer.  They can open it at any
+    moment, or answer it, so tmux itself looks as it sends (`queue_shut`), and whether it would
+    hand the keys on to other panes."""
+    harness = seat_model(config.load(), name)[0]
+    block = screen(harness) if harness else {}
+    server = os.environ.get(orch.SOCKET_ENV, orch.home_socket())   # empty names the owner's server
+    if not server or not block.get("queue_skip") or not block.get("queue_shut"):
+        return
+    pane = orch.running_pane(name, server)
+    if not pane:
+        return
+    seat = {"name": name, "pane": pane}
+    text = pane_text(seat)
+    _, rule, evidence = screen_state(harness, text)
+    if rule != notify.QUEUED_RULE or not 0 < notify.shut_count(evidence) <= cards or side_chat(harness, text):
+        return
+    opens, skips = block["queue_skip"]
+    with seat_lock(name):
+        record = seat_read(name)        # one that cannot be read may hold a new one
+        if record and not record.get("unasked") and pane_unread(seat) is False:
+            orch.tmux_out("if-shell", "-F", "-t", pane, f"#{{?#{{pane_synchronized}},0,{block['queue_shut']}}}",
+                          " ".join(("send-keys -t", pane, opens, *[skips] * cards)), socket=server)
 
 
 def settle_account(cfg, session, log, records=None):

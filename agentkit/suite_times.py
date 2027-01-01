@@ -132,17 +132,19 @@ def unreported(repo):
         return False
     shares, whole = {}, False
     for run, tree, command, code in checks:
-        if not gate.ran_to_end(code):
+        if not isinstance(command, str) or not gate.ran_to_end(code):
             continue
         share, _, rest = command.partition(" ")
         if command == suite and not gate.names_shard(suite):
             whole = True
             break
-        if rest == suite and share.startswith("AK_SHARD="):
-            index, _, count = share.removeprefix("AK_SHARD=").partition("/")
-            shares.setdefault((run, tree, count), set()).add(index)
-    whole = whole or any(len(found) == int(count) for (_, _, count), found in shares.items()
-                         if count.isdigit())
+        piece = rest == suite and re.fullmatch(r"AK_SHARD=([1-9][0-9]*)/([1-9][0-9]*)", share)
+        if piece:
+            index, count = piece.groups()
+            # Compare canonical decimals without parsing unbounded integers from history.
+            if (len(index), index) <= (len(count), count):
+                shares.setdefault((run, tree, count), set()).add(index)
+    whole = whole or any(str(len(found)) == count for (_, _, count), found in shares.items())
     if not whole and any(command == suite for _, _, command, _ in checks):
         from . import landing_report, verification_result
 
