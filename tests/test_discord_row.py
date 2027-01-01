@@ -49,7 +49,7 @@ class DiscordRow(unittest.TestCase):
                 data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 owner.requests.append((self.path, data))
                 mentions = [{"id": found, "username": "acme-owner", "global_name": "Acme"}
-                            for found in re.findall(r"<@(\d+)>", data.get("content", ""))]
+                            for found in re.findall(f"<@({USER})>", data.get("content", ""))]
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -85,18 +85,13 @@ class DiscordRow(unittest.TestCase):
                     if line.startswith("  Notifications "))
 
     def page(self, *typed):
-        """The Discord page with each of `typed` typed under its row in turn, a row down from
-        the one before, then Esc; its rows as it drew them last, the highlight's mark aside."""
-        keys = [key for number, text in enumerate(typed) for key in (
-            *[Key("down")] * bool(number), Key("enter"), *(Key("char", c) for c in text),
-            Key("enter"))]
+        keys = [Key("right")] * 3 + [Key("enter")] * (1 if self.row() == "not connected" else 2) + [
+            key for text in typed for key in (*(Key("char", c) for c in text), Key("enter"))]
         out = io.StringIO()
-        with patch.object(terminal, "read_key", side_effect=[*keys, Key("esc")]), \
+        with patch.object(terminal, "read_key", side_effect=[*keys, Key("esc"), Key("esc")]), \
                 redirect_stdout(out):
-            menu.config_discord()
-        last = terminal.ANSI.sub("", out.getvalue()).split("agentkit · config · discord")[-1]
-        return [" ".join(line[1:].split()) for line in last.splitlines()
-                if line[2:].startswith(("Mention", "Webhook"))]
+            menu.notifications_page.show()
+        return terminal.ANSI.sub("", out.getvalue())
 
     def deliver(self):
         receipt = {}
@@ -110,7 +105,9 @@ class DiscordRow(unittest.TestCase):
         self.assertEqual(self.requests[0][0], "/api/webhooks/42/tokena1B2c3?wait=true")
         self.assertEqual(self.requests[0][1]["content"], f"🙋 Needs you · seat <@{USER}>")
         self.assertEqual(self.row(), "@acme-owner · webhook …a1B2c3")
-        self.assertEqual(self.page(), ["Mention @acme-owner", "Webhook …a1B2c3"])
+        shown = self.page("", "")
+        self.assertRegex(shown, "(?s)Paste its link\n     …a1B2c3\n.* Enter\n     @acme-owner\n")
+        self.assertNotIn("tokena1B2c3", shown)
         state = "".join(path.read_text() for path in config.STATE.rglob("*") if path.is_file())
         self.assertIn("acme-owner", state)
         self.assertNotIn("a1B2c3", state)            # none of the URL is kept, not even its tail
@@ -118,18 +115,23 @@ class DiscordRow(unittest.TestCase):
     def test_changing_the_secrets_on_the_page_changes_the_row_at_once(self):
         self.deliver()
         # another user: not the one named; the page says so at once, as the row does
-        self.assertEqual(self.page("987654321098765432"),
-                         ["Mention id …5432", "Webhook …a1B2c3"])
+        self.page("", "987654321098765432")
+        self.assertRegex(self.page("", ""), "\n     …a1B2c3\n(?s:.*)\n     id …5432\n")
         self.assertEqual(self.row(), "id …5432 · webhook …a1B2c3")
-        self.page(USER, self.base + "tokenZ9y8x7")    # the named user again, a new webhook
+        self.page(self.base + "tokenZ9y8x7", USER)    # the named user again, a new webhook
         self.assertEqual(self.row(), "@acme-owner · webhook …Z9y8x7")
         for name in ("discord_webhook", "discord_user_id"):    # their owner's alone to read
             self.assertEqual(stat.S_IMODE((config.SECRETS / name).stat().st_mode), 0o600)
         self.page("", "")                             # Enter with nothing typed keeps both
         self.assertEqual(self.row(), "@acme-owner · webhook …Z9y8x7")
-        self.page("@acme-owner")                      # a name is no user id: refused
+        for no_id in "@acme-owner", "12a4", "12\t4":  # refused, as is what is no link: no message
+            self.assertIn("a user id is only digits", self.page("", no_id))
         self.assertEqual((config.SECRETS / "discord_user_id").read_text(), USER + "\n")
-        self.assertEqual(len(self.requests), 1)       # setting the secrets posts nothing
+        for no_link in ("acme", "https://.../a", f"https://{'a' * 64}.test/a", "https://a:99999/a",
+                        "https://a:port/a", "ftp://a/a", "https://a/x y", "https://a/x\ty"):
+            self.assertIn("a webhook's link reads like https://discord.com", self.page(no_link))
+        self.assertRaises(config.Error, channels.keep_discord, "discord_webhook", f"https://a:{'9' * 5000}/a")
+        self.assertEqual((self.row(), len(self.requests)), ("@acme-owner · webhook …Z9y8x7", 5))
 
     def test_a_field_opened_on_a_short_screen_stays_on_it(self):
         frames, rows = [], []
@@ -146,19 +148,24 @@ class DiscordRow(unittest.TestCase):
                 patch.object(terminal, "frame", side_effect=frame), \
                 patch.object(terminal, "field", side_effect=field), \
                 patch.object(terminal, "read_key",
-                             side_effect=[Key("down"), Key("enter"), Key("esc")]):
-            menu.config_discord()
+                             side_effect=lambda *_a, **_kw: Key("esc" if rows else "enter")):
+            menu.notifications_page.show()
         keys = len(terminal.key_line(terminal.keys("esc back", enter="open")))
         for body in frames:
             self.assertLessEqual(2 + len(body) + 1 + keys, 8, body)
         opened = next(body for body in frames if "typed here" in body)
         self.assertEqual(rows, [3 + opened.index("typed here")])   # the cursor on its line
+        self.assertEqual(opened[rows[0] - 4], "  2  Paste its link")
 
     def test_no_webhook_is_not_connected_and_no_user_id_names_no_one(self):
         (config.SECRETS / "discord_user_id").unlink()
         self.assertEqual(self.row(), "webhook …a1B2c3")
         (config.SECRETS / "discord_webhook").unlink()
         self.assertEqual(self.row(), "not connected")
+        (config.SECRETS / "notify.json").write_text('{"on": "push"}')
+        self.assertIn("✓ sent", self.page(self.url, ""))    # typed under its step it is, and chosen
+        self.assertEqual((self.row(), self.requests[-1][1]["content"]),
+                         ("webhook …a1B2c3", "🙋 Needs you · agentkit"))
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ and space should be select / unselect ... Be thorough. I want it to be consisten
 screen Enter opens the highlighted seat, `⏎ open`, and on the row `n` makes it starts one,
 `⏎ start`.  A yes-or-no card has a key line of its own, Enter named for the answer highlighted
 -- `⏎ keep` on Keep, `⏎ stop` on the other -- and so has one asked in a row, `⏎ no`, `⏎ yes`.  A
-field typed in on `c`'s Discord page saves on Enter, and the arrows move nothing there.
+field typed in on `c`'s Notifications saves on Enter, and the arrows move nothing there.
 Black-box: `AK_BIN`'s menu in a person's terminal (tests/fixtures/akterm.py) beside seats of
 tests/fixtures/akseat.py, a second one the owner stopped.
 """
@@ -75,8 +75,6 @@ class EnterNamedEverywhere(unittest.TestCase):
 
     def test_a_field_typed_in_on_discord_saves_on_enter(self):
         self.menu.open("Notifications")
-        self.menu.keys("Enter")
-        self.menu.wait(lambda screen: "\n› Mention" in screen)
         self.menu.keys("Enter")
         self.menu.wait(ends("  ⏎ save   esc back"))
 

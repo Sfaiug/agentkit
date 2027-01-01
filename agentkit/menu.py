@@ -137,7 +137,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import channels, command_help, config, gitcall, handback, matrix, motion, notifications_page, notify, orch, owner, staffing, terminal, transitions, update, usage, your_runs_page
+from . import command_help, config, gitcall, handback, matrix, motion, notifications_page, notify, orch, owner, staffing, terminal, transitions, update, usage, your_runs_page
 from . import (apply_panel, behind, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, standby, takers, warm
@@ -5818,7 +5818,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
                    or item == "+" else None)
             here, act = (beside, "enter") if act is None and beside else (here, act)
         else:
-            act = "enter" if here[0] in ("row", "usage", "harness", "listed") else None   # its step
+            act = ("enter" if isinstance(here, str) or here[0] in ("row", "usage", "harness", "listed")
+                   else None)   # runs its step
             if column is not None:
                 act = "space" if column < marks else "click"
     if clock is not None and act is not None:
@@ -7708,41 +7709,6 @@ def model_lists(cfg, keyboard):
             return tick(harness, model, row) if model else log_in(harness, row, [])
         return rows, press
     return page, listed, harnesses
-
-
-def config_discord():
-    """`Discord`: who a card mentions and the webhook it goes to, a row each (config_page),
-    each typed anew under its row (discord_secret)."""
-    def page():
-        who, hook = channels.discord_shown()
-        return [("Mention", who or "nobody", lambda draw: discord_secret(
-                    draw, "discord_user_id", "your Discord user id")),
-                ("Webhook", hook or "not connected", lambda draw: discord_secret(
-                    draw, "discord_webhook", "your channel's webhook URL"))], ""
-    config_page("discord", page)
-
-
-def discord_secret(draw, name, hint):
-    """One of `Discord`'s secrets typed under its row (terminal.field) and written the way
-    install.sh writes it; Enter with nothing typed, or Esc, keeps what is there, and a user id
-    that is not digits is refused.  What to say under the rows, `New` where what it wrote
-    differs from the secret as the field opened on it, or ""."""
-    # the person's change is from what they opened on: install.sh may write it meanwhile
-    was = channels.saved_secret(name)
-    value = terminal.field("    ", hint, around=lambda line: draw([line]))
-    value = "" if value is None or terminal.is_esc(value) else value.strip()
-    if not value:
-        return ""
-    if name == "discord_user_id" and not re.fullmatch(r"[0-9]+", value):
-        return "a user id is only digits: Discord's Copy User ID gives it"
-    try:
-        config.ensure_dirs()
-        path = config.SECRETS / name
-        path.write_text(value + "\n")
-        os.chmod(path, 0o600)
-    except OSError as exc:
-        return f"discord: {exc}"
-    return "" if value == was else New()
 
 
 def audit_value(cfg):

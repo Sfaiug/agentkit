@@ -2297,7 +2297,7 @@ def pressed(key):
 
 
 @clicks_its_own
-def field(prompt, placeholder="", around=None, tabs=False, text="", most=None):
+def field(prompt, placeholder="", around=None, tabs=False, text="", most=None, mask=""):
     """One answer typed a key at a time on a taken keyboard: `readline`'s while the menu has it.
 
     What was typed on Enter; ESC the moment Esc is pressed, which every question reads as going
@@ -2309,7 +2309,7 @@ def field(prompt, placeholder="", around=None, tabs=False, text="", most=None):
     end, so the line is drawn over in place and never wraps.  `around` draws the screen with the
     field's line and returns its row, counted from 1; a resize draws that frame again too,
     keeping its keys below the field.  In a cell, `most` wide, it returns the (row, column) of the
-    cursor, told whether the line is the placeholder.
+    cursor, told whether the line is the placeholder.  A `mask` replaces each typed character.
     """
     sys.stdout.write("\033[?25h")        # the cursor, where the answer goes
     fresh = True
@@ -2323,7 +2323,7 @@ def field(prompt, placeholder="", around=None, tabs=False, text="", most=None):
                 end -= 1
                 used += cells(text[end])
             shown = "" if text else cut(placeholder, room)
-            typed = text[end:].replace("\t", " ")
+            typed = mask * min(room, len(text)) if mask else text[end:].replace("\t", " ")
             line = f"{prompt}{typed}{styled(shown, 'dim')}"
             if around:
                 row, column = around(line, bool(shown)) if most else (
