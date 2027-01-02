@@ -647,12 +647,12 @@ def failed(away, shard, named="failed"):
     """The tests the ended piece of `shard` named as failed there (`AK_FAILED`), or with `named`
     "flaky" as failed, then passed (`AK_FLAKY`), "ran" as run (`AK_RAN`), or "not-there" as not
     there (`AK_NOT_THERE`), from the file piece.sh gives it, never from what it printed, each as
-    written (`worker.parse_names`); None where the helper does not answer."""
+    written (`worker.parse_names`), "ran" with repeats; None where the helper does not answer."""
     try:
         reply = _remote(away.alias, "failed", away.key, _vm(away, shard), named, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return None if reply.returncode else worker.parse_names(reply.stdout)
+    return None if reply.returncode else worker.parse_names(reply.stdout, named == "ran")
 
 
 def reports(away, shard):
@@ -680,7 +680,7 @@ def report_names(away, shard, keys):
         return {key: failed(away, shard, "not-there" if key == "absent" else key)
                 for key in keys}
     files = dict(zip(("ran", "failed", "flaky", "absent"), raw))
-    return {key: worker.parse_names(files[key]) for key in keys}
+    return {key: worker.parse_names(files[key], key == "ran") for key in keys}
 
 
 def finish(away, *, limits=None):

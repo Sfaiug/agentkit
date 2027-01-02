@@ -125,6 +125,8 @@ class TheLogNamesAQuickSetsGoByWhatItWasHanded(Sandbox):
                 (self.CLEAN + 'echo a >"$AK_FLAKY"\n', True, 1),
                 (self.CLEAN + 'echo a >"$AK_NOT_THERE"\n', True, 1),
                 (self.CLEAN + 'echo c >>"$AK_RAN"\n', True, 1),
+                (self.CLEAN + 'echo b >>"$AK_RAN"\n', True, 1),
+                (self.RAN + 'echo b >>"$AK_RAN"\n' + self.A, True, 1),    # b twice, without a time
                 (self.CLEAN + self.A, True, 1),
                 (self.RAN + self.A + "echo 'PASS  b (fast)'\n", True, 1),
                 (self.CLEAN + "printf 'PASS  c (1.0s)'\n", True, 1),
