@@ -65,6 +65,12 @@ class Usage:
         return {"points": plans, "unrated": self.unrated.total()}
 
 
+def lacking(unrated, valued):
+    """Mark amounts missing at least a hundredth of their tokens. On 31 Dec 2026 four rows
+    of ten were marked for a thousandth of theirs, hiding the marks that mattered."""
+    return unrated > 0 and 100 * unrated >= unrated + valued
+
+
 def _weighed(tokens):
     """`tokens`'s counts weighed in twentieths of an input token."""
     return sum(count * WEIGHTS[kind] for kind, count in tokens.items())
