@@ -631,12 +631,14 @@ def keys(*rest, space=None, enter, move=True, tab=False):
         space, enter, move = None, "open", True
     named = ([MOVE_KEYS[ascii_]] if move is True else
              [f"{arrows} {word}" for arrows, word in zip(ARROWS[ascii_], move or ())])
-    acts = [f"{'space' if ascii_ else '␣'} {space}"] if space else []
-    acts += [f"{'enter' if ascii_ else '⏎'} {enter}"] if enter else []
-    line = "   ".join((*named, "tab next tab", *acts, *rest))
-    if tab and OVER.tab and (cells(line) <= layout_width() - 2 or not OVER.drawn()[0]):
-        return line         # all on one line, or nothing else says so, no tab being drawn
-    return "   ".join((*named, *acts, *rest))
+    after_move = len(named)
+    named += [f"{'space' if ascii_ else '␣'} {space}"] if space else []
+    named += [f"{'enter' if ascii_ else '⏎'} {enter}"] if enter else []
+    if tab and OVER.tab:
+        named.insert(after_move, "tab next tab")
+        if cells("   ".join((*named, *rest))) > layout_width() - 2 and OVER.drawn()[0]:
+            named.pop(after_move)
+    return "   ".join((*named, *rest))
 
 
 def key_line(text, term_width=None, first=None):

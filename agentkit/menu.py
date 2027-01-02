@@ -5776,8 +5776,10 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
     first, head, (_, heads, led) = terminal.top(), terminal.OVER, terminal.OVER.drawn()
-    heads, meters = ((dict.fromkeys(heads, (beside, [])), []) if beside and not terminal.BOX else
-                     (heads, [cell[3] for _, cells in heads.values() for cell in cells if cell[3:]]))
+    if beside and not terminal.BOX:    # the list covers the page and its meters, never the tabs
+        heads = {line: (beside, [cell for cell in cells if cell[3][0] == "tab"])
+                 for line, (_, cells) in heads.items()}
+    meters = [cell[3] for _, cells in heads.values() for cell in cells if cell[3:]]
     if began is not None and clock is None:
         clock = motion.Clock()
     lines = [*shown, *under, *said]
@@ -5854,9 +5856,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         at = terminal.moved(at, rows, drawn, along=1 if act == "right" else -1)
     if head.at and at not in meters:        # ↓ gives the page its light back, where it was
         act, at = None, here
+    if step and at != head.at and at in meters and at[0] == "tab":
+        at = "tab", head.tab       # from a line above or below: the open one
     was_over, head.at = bool(head.at), at if at in meters else None
-    if step and head.at and at[0] == "tab":
-        head.at = "tab", head.tab       # from a line above or below: the open one
     if head.at:                   # the page's own row stays, and no key of a row is its
         return None if was_over and step or act in ("left", "right", "space") else act, here, None, top
     return act, at, column, top
@@ -5970,7 +5972,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             if (note := _pressed(cfg, keyboard, opening)) is None:
                 return _held[0]
             if opening[0] == "tab":
-                here, top, opened, dropped = None, 0, None, None
+                here, column, top, opened, dropped = None, 0, 0, None, None
             opening = None
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
             clock.forget()
@@ -6121,7 +6123,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             cell = (("model", opened[0]), *boxes[opened[0], opened[1] % 3]) if opened else (
                 ("harness", dropped), 0, 1, min(drawn_room, max(boxes[dropped][2], 5 + max(
                     terminal.cells(text) for _, _, text, _ in listed))))    # no name cut
-            body, places = drop_list.laid(body, places, cell, listed, here)
+            body, places = drop_list.laid(body, places, cell, listed, None if terminal.away() else here)
             # what moves on a line it covers would be drawn over it
             moves = [move for move in moves if body[move[0]] == before[move[0]]]
         keyed, on_page, room_keys = _model_keyed(places, here, column), True, None

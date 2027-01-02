@@ -155,11 +155,6 @@ class UsageOverEveryPage(unittest.TestCase):
         return self.wait(lambda shown: name.lower() in shown[0] and shown[-1].endswith("esc back")
                          and "a apply" not in shown[-1] and " reading " not in shown[-3])
 
-    def on(self, tab, *own):
-        """The screen once `tab` is the open one, each of `own` starting a line of its page."""
-        return self.wait(lambda shown: f"[{tab}]" in shown[4] and shown[-1].endswith("esc back")
-                         and all(any(line.startswith(one) for line in shown[6:]) for one in own))
-
     def test_every_page_opens_under_them_and_the_light_goes_up_to_one_and_back(self):
         for name in "Settings", "Notifications", "Your runs", "Machines":
             with self.subTest(page=name):
@@ -212,15 +207,16 @@ class UsageOverEveryPage(unittest.TestCase):
 class ThreeTabs(unittest.TestCase):
     """Models, Machines and Settings under the meters, on the fifth line whichever is open."""
     setUpClass, setUp = classmethod(ConfigScreen.setUpClass.__func__), UsageOverEveryPage.setUp
-    wait, open, on = UsageOverEveryPage.wait, UsageOverEveryPage.open, UsageOverEveryPage.on
+    wait = UsageOverEveryPage.wait
 
-    def models(self):
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        return self.on("Models", "› Fable", "  Your runs", "  Subscriptions  ")
+    def on(self, tab, *own):
+        """The screen once `tab` is the open one, each of `own` starting a line of its page."""
+        return self.wait(lambda shown: f"[{tab}]" in shown[4] and shown[-1].endswith("esc back")
+                         and all(any(line.startswith(one) for line in shown[6:]) for one in own))
 
     def test_tab_opens_the_next_under_meters_that_stay_and_esc_leaves_config(self):
-        models = self.models()
+        self.term.open("Models")
+        models = self.on("Models", "› Fable", "  Your runs", "  Subscriptions  ")
         self.assertEqual(models[4], "  [Models]  Machines   Settings")
         for tab, *own in (("Machines", "› this one", "  + add a machine"), ("Settings", "  A builder"),
                           ("Models", "› Fable"), ("Machines", "› this one")):
@@ -232,13 +228,13 @@ class ThreeTabs(unittest.TestCase):
         self.term.wait("esc leave")
 
     def test_the_arrows_reach_them_and_enter_space_or_a_click_opens_one(self):
-        self.models()
-        for before, keys, tab in (("Models", "Up Up Right Enter", "Machines"),
-                                  ("Machines", "Up Right Enter", "Settings"),
-                                  ("Settings", "Up Left Left Space", "Models")):
-            self.on(before)
+        self.term.open("Models")
+        for keys, tab in (("Up Up Right Enter", "Machines"), ("Up Right Enter", "Settings"),
+                          ("Up Left Left Space", "Models")):
             self.term.keys(*keys.split())
             self.on(tab)
+        self.term.keys("Right", "Enter")
+        self.term.wait("⏎ close the list")
         self.term.type("\x1b[<35;15;5M")         # pointed at: lit alone, and nothing opens
         self.wait(lambda shown: shown[4] == "  [Models]› Machines   Settings" and not lit(shown))
         self.term.type("\x1b[<0;15;5M\x1b[<0;15;5m")
@@ -252,16 +248,16 @@ class ThreeTabs(unittest.TestCase):
             self.term.keys("Tab")
             self.on("Machines")
             self.term.keys("Tab", "Tab")
-            self.on("Models", "› Fable")
-        self.open("Your runs")
-        leaves(over=" · your runs, ")
+            self.on("Models", "› Fable 5.1           [■]")
+        self.term.open("Your runs")
+        leaves(over="Your team")
         self.term.keys("Right", "Right", "Space")
         self.wait(lambda shown: any("[□]" in line for line in shown))
         leaves("Left", "Enter", over="│[■]xhigh")
         leaves("a", over="■ builds   □ reviews")
 
     def test_a_screen_too_short_for_them_names_tab_in_its_keys(self):
-        self.models()
+        self.term.open("Models")
         self.term.keys("Right", "Right")
         for height, drawn in (18, 0), (19, 1), (18, 0):     # on two lines only where they are not
             self.term.resize(100, height)
