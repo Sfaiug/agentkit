@@ -274,9 +274,10 @@ class EachPartner(unittest.TestCase):
         self.term.open("Your runs")
 
     def part(self, title, *keys):
-        """The lines from the rule over `title` to the key line, once `keys` show it there."""
+        """The lines from the rule over `title` to the key line, once `keys` show both there."""
         self.term.keys(*keys)
-        shown = lines(self.term.wait(lambda s: f"\n  {title}\n" in re.sub(" +\n", "\n", s)))
+        shown = lines(self.term.wait(lambda s: f"\n  {title}\n" in re.sub(" +\n", "\n", s)
+                                     and "esc back" in s))
         return shown, next(n for n, line in enumerate(shown) if line.strip() == title) - 1
 
     def test_the_lit_row_stands_with_each_partner_and_nothing_moves(self):
