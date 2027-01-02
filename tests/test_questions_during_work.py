@@ -164,11 +164,14 @@ class QuestionsDuringWork(Sandbox):
         self.assertEqual(len(self.carded()), 5)     # one minute from the answer, even without a tick
 
     def test_one_asked_from_outside_waits_its_minute_too(self):
-        for harness, alerts in ("codex", [0, 1, 1]), (None, [1, 1, 1]):     # no seat: no later look would send it
-            with self.subTest(harness=harness):
+        legacy = [{"name": SEAT, "legacy": True}]
+        for harness, seats, alerts in (("codex", [], [0, 1, 1]),
+                                       (None, [], [1, 1, 1]), ("codex", legacy, [1, 1, 1])):    # no later look would send it
+            with self.subTest(harness=harness, seats=seats):
                 self.setUp()
                 self.harness = harness
-                with self.clock(1), patch.dict(os.environ, {"AGENTKIT_SESSION": "inbox"}):
+                with self.clock(1), patch.dict(os.environ, {"AGENTKIT_SESSION": "inbox"}), \
+                        patch.object(orch, "sessions", return_value=seats):
                     self.assertEqual(notify.main(["needs", "--session", SEAT, FIRST]), 0)
                 self.assertEqual([len(self.posts), *(len(self.carded()) for _ in "ab")], alerts)
 

@@ -904,6 +904,8 @@ class SessionState(unittest.TestCase):
         self.assertEqual(menu.state({"name": "renamed"}), "needs you")
 
     def test_discord_ping_once_never_edited_and_late_receipt_cannot_reopen(self):
+        self.now += notify.CARD_WAIT
+        self.tick()
         event = json.loads(next(notify.outbox().glob("*.json")).read_text())
         self.notice("needs", "May I merge?")
         self.assertEqual(len(list(notify.outbox().glob("*.json"))), 1)
