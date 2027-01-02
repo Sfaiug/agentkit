@@ -1017,13 +1017,15 @@ def dispute_section(disputes, handed):
 def earlier_proofs(lp, disputes):
     """What each earlier review of this run proved with the command of a finding now disputed: the finding
     keeps only the newest run (`weigh_review`).  Each stands with its own site and words, as one command
-    can prove several findings."""
+    can prove several findings.  Only a weighed proof names its `commit`: a reviewer that stopped without
+    a verdict leaves what its own editable checkout printed, which proves nothing."""
     now = [row["finding"]["evidence"] for row in disputes.disputes]
     commands = {evidence["run"] for evidence in now if "run" in evidence}
     rows = [row for file in sorted(lp.run_dir.glob(f"round-*/*/{hand_in.FINDINGS_FILE}"),
                                    key=lambda file: file.stat().st_mtime_ns)
             for row in json.loads(file.read_text())
-            if row["evidence"].get("run") in commands and row["evidence"] not in now and not row.get("replayed")]
+            if row["evidence"].get("run") in commands and "commit" in row["evidence"]
+            and row["evidence"] not in now and not row.get("replayed")]
     return "".join(["\n\n## What earlier reviews proved with a disputed finding's command" if rows else "",
                     *("\n- " + hand_in.item_text(row).replace("\n", "\n  ") for row in rows)])
 
