@@ -819,13 +819,18 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         both = f"{suite_entry.ROOT_UNITTEST} && {suite_entry.UNITTEST}"
         for extra, expected in (
                 ({"charge_test.py": CASE}, None), ({"tests/test_tax.py": CASE}, both),
-                ({"tests/test_tax.py": CASE, "tests/__init__.py": ""}, None),
-                ({"tests/test_charge.py": CASE}, None), ({"tests/test_tax.py": plain}, None),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": ""}, suite_entry.ROOT_TESTS_UNITTEST),
+                ({"tests/test_charge.py": CASE}, None),
+                ({"tests/test_charge.py": CASE, "tests/__init__.py": ""}, suite_entry.ROOT_TESTS_UNITTEST),
+                ({"tests/test_tax.py": plain}, None), ({"tests/test_tax.py": plain, "tests/__init__.py": ""}, None),
                 ({"test_tax.py": plain}, None), ({"tests/__init__.py": "load_tests = None\n"}, None),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": "load_tests = None\n"}, None),
                 ({"AGENTS.md": "---\ntests: none\n---\n"}, None),
                 ({"AGENTS.md": "---\ntests: custom\n---\n"}, "custom"),
                 ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: none\n---\n"}, None),
-                ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: custom\n---\n"}, "custom")):
+                ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: custom\n---\n"}, "custom"),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": "", "AGENTS.md": "---\ntests: none\n---\n"}, None),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": "", "AGENTS.md": "---\ntests: custom\n---\n"}, "custom")):
             self.git("reset", "-q", "--hard", heads[0])
             for name, body in extra.items():
                 (self.repo / name).parent.mkdir(exist_ok=True)
@@ -962,6 +967,91 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                                                        capture_output=True).returncode, 0)
             module.write_text(original)
         self.assertEqual(subprocess.run(["bash", "-c", both], cwd=self.repo, capture_output=True).returncode, 0)
+
+    def test_root_and_tests_package_unittest_verify_in_one_pass(self):
+        charge = ("import unittest\nfrom prices import price\nclass Charge(unittest.TestCase):\n"
+                  "    def test_price(self): self.assertGreaterEqual(price(100), 100)\n")
+        smoke = "from unittest import TestCase\nclass Smoke(TestCase):\n    def test_one(self): self.assertLess(1, 2)\n"
+        cmd = suite_entry.ROOT_TESTS_UNITTEST
+        self.assertEqual(cmd.count("python3 -B -E -c"), 1)
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/__init__.py").write_text('"""package"""\npass\n')
+        (self.repo / "test_smoke.py").write_text(smoke)
+        (self.repo / "tests/test_charge.py").write_text(charge)
+        heads = []
+        for amount in (100, 99):
+            (self.repo / "prices.py").write_text(f"def price(n): return {amount}\n")
+            self.git("add", ".")
+            self.git("commit", "-qm", f"price {amount}")
+            heads.append(self.git("rev-parse", "HEAD"))
+        (self.repo / "untracked.py").write_text("raise Exception()\n")
+        (self.repo / "tests/test_charge.py").write_text("ignored")
+        for head, outcome in zip(heads, ("pass", "fail")):
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=head), cmd)
+            self.assertEqual(subject and subject[2], cmd)
+            answer = verification_worker.check(self.repo, head, "origin/main",
+                                               {**check_gate.suite_env(), "AK_HEAVY_TURN": "1"})
+            self.assertEqual((answer["outcome"], answer["command_sha256"]),
+                             (outcome, verification_service._digest(cmd)))
+        self.assertEqual((self.repo / "tests/test_charge.py").read_text(), "ignored")
+        self.git("update-ref", "refs/remotes/origin/main", heads[0])
+        self.git("update-ref", config.RULES_REF, heads[0])
+        run.require_project_contract(self.repo)
+        self.launch("root-tests-package", ["true"])
+        self.assertEqual(self.finals(), [["true"], [cmd]])
+
+        # Both directions and matching basenames run each test once and require a pass from each directory.
+        skipped = smoke.replace("class", "@unittest.skip('later')\nclass").replace(
+            "from unittest import TestCase", "import unittest\nfrom unittest import TestCase")
+        for files in ({"test_charge.py": charge, "tests/test_quick.py": smoke},
+                      {"test_charge.py": charge, "tests/test_charge.py": smoke},
+                      {"test_charge.py": smoke, "tests/test_charge.py": charge}):
+            self.git("reset", "-q", "--hard", heads[1])
+            self.git("rm", "-q", "test_smoke.py", "tests/test_charge.py")
+            (self.repo / "tests").mkdir(exist_ok=True)
+            for name, body in files.items():
+                (self.repo / name).write_text(body)
+            self.git("add", ".")
+            self.git("commit", "-qm", "layout")
+            tip = self.git("rev-parse", "HEAD")
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=tip), cmd)
+            self.assertEqual(verification_history.subject(self.repo, tip)[2], cmd)
+            failed = subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(b"test_price", failed.stdout + failed.stderr)
+            (self.repo / "prices.py").write_text("def price(n): return n\n")
+            passed = subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True)
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            self.assertEqual((passed.stdout + passed.stderr).count(b" ... ok"), 2)
+            self.assertFalse((self.repo / "__pycache__").exists())
+            self.assertFalse((self.repo / "tests/__pycache__").exists())
+        (self.repo / "tests/helper.py").write_text(CASE)
+        for path, extra_bad in (
+                ("test_charge.py", ("from tests.test_charge import Charge\n",)),
+                ("tests/test_charge.py", ("from test_charge import Smoke\n", "from .helper import Charge\n"))):
+            module = self.repo / path
+            original = module.read_text()
+            for bad in ("x = 1\n", EARLY_EXIT, INTERRUPTED, skipped, *extra_bad):
+                with self.subTest(path=path, bad=bad.splitlines()[0]):
+                    module.write_text(bad)
+                    self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo,
+                                                       capture_output=True).returncode, 0)
+            module.write_text(original)
+        init = self.repo / "tests/__init__.py"
+        init.write_text(CASE)
+        (self.repo / "tests/test_charge.py").write_text("x = 1\n")
+        self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True).returncode, 0)
+        init.unlink()
+        (self.repo / "tests/test_charge.py").write_text(charge)
+        self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True).returncode, 0)
+        init.symlink_to("../prices.py")
+        self.git("add", "tests/__init__.py")
+        self.git("commit", "-qm", "linked init")
+        linked = self.git("rev-parse", "HEAD")
+        self.assertIsNone(gitcall.declared_suite(self.repo, ref=linked))
+        self.assertIsNone(verification_history.subject(self.repo, linked))
+        self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True).returncode, 0)
 
     def test_only_plain_asserting_functions_imply_pytest(self):
         plain = b"def test_fee() -> None:\n    fee = 4\n    assert fee > 0\n"

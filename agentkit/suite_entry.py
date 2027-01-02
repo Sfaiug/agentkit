@@ -494,7 +494,7 @@ class MixedLoader(unittest.TestLoader):
 
 # A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
 # Only a test function defined in the discovered test root counts as its pass, not one imported or inherited
-# from elsewhere (for root discovery, a root test_*.py module, not an imported root helper like prices.py).
+# from elsewhere (for root discovery, a test_*.py module in each required directory, not an imported helper).
 # A coroutine or generator that a test returns never ran, which unittest itself counts as a success. It fails
 # the run by itself too, because @expectedFailure would swallow the error.
 # Require a completion token from the child so os._exit(0) or exec cannot certify an unfinished run.
@@ -502,23 +502,36 @@ class MixedLoader(unittest.TestLoader):
 # so check that path as well as every file opened under the discovered root.
 # An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
 # __init__.py the checkout has gained.
-def _unittest(start, pytests=()):
+def _unittest(start, pytests=(), also=()):
     root = start == "."
     target = "os.getcwd()" if root else f'os.path.join(os.getcwd(), "{start}")'
-    passed = (
-        'file = os.path.normpath(getattr(module, "__file__", None) or "")\n'
-        '        self.passed |= (os.path.dirname(file) == tests\n'
-        '                        and os.path.basename(file).startswith("test_") and file.endswith(".py"))'
-        if root else
-        'self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)'
-    )
+    if also:
+        groups = ", ".join(["tests", *(f"os.path.join(tests, {json.dumps(path)})" for path in also)])
+        passed_attr = "passed = frozenset()"
+        passed = (
+            'file = os.path.normpath(getattr(module, "__file__", None) or "")\n'
+            '        if os.path.basename(file).startswith("test_") and file.endswith(".py"):\n'
+            '            self.passed |= {os.path.dirname(file)}'
+        )
+        require_pass = "" if pytests else f'''if not {{{groups}}} <= result.passed:
+    sys.exit("unittest reported no passing test calls")
+'''
+    else:
+        passed_attr = "passed = False"
+        passed = (
+            'file = os.path.normpath(getattr(module, "__file__", None) or "")\n'
+            '        self.passed |= (os.path.dirname(file) == tests\n'
+            '                        and os.path.basename(file).startswith("test_") and file.endswith(".py"))'
+            if root else
+            'self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)'
+        )
+        require_pass = "" if pytests else '''if not result.passed:
+    sys.exit("unittest reported no passing test calls")
+'''
     skip_git = '\n    if path == tests and ".git" in dirs:\n        dirs.remove(".git")' if root else ""
     top = "None" if root else '"." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None'
     mixed = f"pytests = {json.dumps(pytests)}\nobserver = {json.dumps(_COLLECT)}\n{_MIXED_LOADER}" if pytests else ""
     discover = "MixedLoader().suite" if pytests else "unittest.defaultTestLoader.discover"
-    require_pass = "" if pytests else '''if not result.passed:
-    sys.exit("unittest reported no passing test calls")
-'''
     script = f"""import sys
 del sys.path[0]
 import functools, inspect, os, unittest, warnings
@@ -567,7 +580,7 @@ unittest.TestCase._callTestMethod = lambda self, method: check_return(method, me
 unittest.FunctionTestCase.runTest = lambda self: reject_unrun(self._testFunc())
 
 class Results(unittest.TextTestResult):
-    passed = False
+    {passed_attr}
 
     stopped = False
 
@@ -634,6 +647,7 @@ sys.exit(0)
 
 UNITTEST = _unittest("tests")
 ROOT_UNITTEST = _unittest(".")
+ROOT_TESTS_UNITTEST = _unittest(".", also=("tests",))
 
 # Go can exit 0 without running tests or when TestMain drops a failure. Require a passing
 # leaf in a passing package. Internal and external tests can run under the same name at once.
@@ -1010,7 +1024,10 @@ def flat_suite(sources):
                 return None
     except (SyntaxError, ValueError, RecursionError):
         return None
-    if commands == {ROOT_UNITTEST, UNITTEST} and "tests/__init__.py" not in sources:
+    if commands == {ROOT_UNITTEST, UNITTEST}:
+        if "tests/__init__.py" in sources:
+            # Root discovery enters a tests/ package directly, so verify both groups in one pass.
+            return ROOT_TESTS_UNITTEST
         # Root discovery walks past a non-package tests/, so verify both roots separately.
         return f"{ROOT_UNITTEST} && {UNITTEST}"
     return commands.pop() if len(commands) == 1 else None
