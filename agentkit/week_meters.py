@@ -234,9 +234,9 @@ def _valued(logins, fitted, rows):
     """{key: rates.Usage} of `(key, provider, account, model, at,
     tokens)` rows: each row's plan is the one its login's reading (`logins`) last at or before
     `at` names, else its first reading after; where that names a plan with a rate in `fitted`
-    for its model, its tokens take `rates.points` under `(provider, plan, model)`, summed
-    exactly (a plan taking none not named), else, as for a row of provider None, its tokens are
-    `unrated`."""
+    for its model, its tokens are `valued` and take `rates.points` under `(provider, plan,
+    model)`, summed exactly (a plan taking none not named), else, as for a row of provider None,
+    they are `unrated`."""
     times = {login: [at for at, *_ in readings] for login, readings in logins.items()}
     used = defaultdict(rates.Usage)
     for key, provider, account, model, at, tokens in rows:
@@ -246,9 +246,8 @@ def _valued(logins, fitted, rows):
         model = usage._text(model)
         rate = fitted.get((provider, plan), {}).get(model)
         entry = used[key]
-        if rate is None:
-            entry.unrated[model] += sum(tokens.values())
-        elif points := rates.points(tokens, rate):
+        (entry.unrated if rate is None else entry.valued)[model] += sum(tokens.values())
+        if points := rate and rates.points(tokens, rate):
             entry.points[provider, plan, model] += points
     return used
 
