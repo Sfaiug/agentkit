@@ -251,32 +251,46 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.review(["follow-up", "api.py:3", "extra is odd", "callers read it", "--run", odd]), "PASS")
 
     def test_a_replay_refreshes_an_earlier_commits_pass_against_revised_tests(self):
-        check, cmd = self.wt / "test_extra.py", "python3 -S test_extra.py"
-        check.write_text("import api\nassert api.extra == 2\n")
-        self.write('mode = "draft"\nflag = "branch"\nextra = 2\n', "Set extra")
-        reviewed = self.head
-        self.assertEqual(self.review(finding("api.py:1", "mode wrong", self.mode_fixed)), "FAIL")
-        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix mode, revert extra")
-        self.assertEqual(self.review(finding("api.py:3", "extra reverted", cmd)), "FAIL")
-        self.assertIn(f"Blocking: its proof passes on {reviewed}, reviewed before, so it broke since", self.lp.findings)
-        self.assertNotIn("## For the fixer", self.lp.findings)
-        # while the test still passes on the earlier commit, the replay keeps that attribution
-        self.write('mode = "fixed"\nflag = "other"\nextra = 1\n', "Touch flag, leave extra reverted")
-        self.assertEqual(self.review(), "FAIL")
-        self.assertIn(f"Blocking: its proof passes on {reviewed}, reviewed before, so it broke since", self.lp.findings)
-        self.assertNotIn("## For the fixer", self.lp.findings)
-        # saved before tests were stamped on base: a replayed row's older `since` is not presented as current
-        legacy = json.loads(json.dumps(self.lp.state["review_records"][0]))
-        del legacy["evidence"]["base"]["tests"]
-        self.assertNotIn(f"its proof passes on {reviewed}", hand_in.item_text(legacy))
-        # once the test expects 3, the earlier commit fails too: no false regression, and the fixer is warned
-        check.write_text("import api\nassert api.extra == 3\n")
-        self.write('mode = "fixed"\nflag = "branch"\nextra = 2\n', "Restore extra and update expected value")
-        self.assertEqual(self.review(), "FAIL")
-        self.assertNotIn(f"its proof passes on {reviewed}", self.lp.findings)
-        self.assertNotIn("since", self.lp.state["review_records"][0]["evidence"])
-        self.assertIn("## For the fixer", self.lp.findings)
-        self.assertIn("api.py:3", self.lp.findings.split("## For the fixer", 1)[1])
+        for rel, named in (("test_extra.py", False), ("scripts/verify.py", True)):
+            with self.subTest(check=rel):
+                self.setUp()
+                check, cmd = self.wt / rel, f"python3 -S {rel}"
+                check.parent.mkdir(parents=True, exist_ok=True)
+                if named:
+                    self.lp.cmds = [cmd]
+                check.write_text("import sys; sys.path.insert(0, '.')\nimport api\nassert api.extra == 2\n")
+                self.write('mode = "draft"\nflag = "branch"\nextra = 2\n', "Set extra")
+                reviewed = self.head
+                self.assertEqual(self.review(finding("api.py:1", "mode wrong", self.mode_fixed)), "FAIL")
+                self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix mode, revert extra")
+                self.assertEqual(self.review(finding("api.py:3", "extra reverted", cmd)), "FAIL")
+                self.assertIn(f"Blocking: its proof passes on {reviewed}, reviewed before, so it broke since", self.lp.findings)
+                self.assertNotIn("## For the fixer", self.lp.findings)
+                # while the check still passes on the earlier commit, even after taking in unrelated main, the replay keeps it
+                if not named:
+                    run.git(self.wt, "checkout", "-q", "main")
+                    (self.wt / "other.txt").write_text("x\n")
+                    self.commit("Unrelated main")
+                    run.git(self.wt, "update-ref", "refs/remotes/origin/main", "HEAD")
+                    run.git(self.wt, "checkout", "-q", "ak/fix-api")
+                    run.git(self.wt, "rebase", "-q", "origin/main")
+                    roundloop.follow_target(self.lp)
+                self.write('mode = "fixed"\nflag = "other"\nextra = 1\n', "Touch flag, leave extra reverted")
+                self.assertEqual(self.review(), "FAIL")
+                self.assertIn(f"Blocking: its proof passes on {reviewed}, reviewed before, so it broke since", self.lp.findings)
+                self.assertNotIn("## For the fixer", self.lp.findings)
+                # saved before tests were stamped on base: a replayed row's older `since` is not presented as current
+                legacy = json.loads(json.dumps(self.lp.state["review_records"][0]))
+                del legacy["evidence"]["base"]["tests"]
+                self.assertNotIn(f"its proof passes on {reviewed}", hand_in.item_text(legacy))
+                # once the check expects 3, the earlier commit fails too: no false regression, and the fixer is warned
+                check.write_text("import sys; sys.path.insert(0, '.')\nimport api\nassert api.extra == 3\n")
+                self.write('mode = "fixed"\nflag = "branch"\nextra = 2\n', "Restore extra and update expected value")
+                self.assertEqual(self.review(), "FAIL")
+                self.assertNotIn(f"its proof passes on {reviewed}", self.lp.findings)
+                self.assertNotIn("since", self.lp.state["review_records"][0]["evidence"])
+                self.assertIn("## For the fixer", self.lp.findings)
+                self.assertIn("api.py:3", self.lp.findings.split("## For the fixer", 1)[1])
 
     def test_an_old_fault_a_restored_test_shows_again_is_no_fix_of_the_change(self):
         test, unit = self.wt / "test_api.py", "python3 -S -m unittest test_api || exit 7"
