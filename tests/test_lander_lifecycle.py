@@ -10,27 +10,33 @@ import functools
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
+SANDBOX_DIR = REPO
 sys.path.insert(0, str(REPO))
-from agentkit import config, deliver, gitcall, host, land, orch, record, run, watch, worker
-from fixtures.sandbox import SHM
+from agentkit import box, config, deliver, gitcall, host, land, orch, record, run, watch, worker
+from fixtures.akbin import rerun_on_tmpfs
 import test_lander_wakes as wakes
 
 
-@functools.lru_cache(maxsize=1)
-def _delivery_template():
-    """Build the bare remote and prepared clones once per process on tmpfs."""
-    tpl = tempfile.TemporaryDirectory(prefix=".ak-test-lander-tpl-", dir=SHM)
-    atexit.register(tpl.cleanup)
-    root = Path(tpl.name)
+def _clean_git_env():
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-    with patch.dict(os.environ, env, clear=True):
+    return env
+
+
+@functools.lru_cache(maxsize=1)
+def _delivery_template(base):
+    """Build the bare remote and prepared clones once per process."""
+    tpl = tempfile.TemporaryDirectory(prefix=".ak-test-lander-tpl-", dir=base)
+    atexit.register(tpl.cleanup)
+    root = Path(tpl.name)
+    with patch.dict(os.environ, _clean_git_env(), clear=True):
         remote, owner, wt = wakes.make_repos(root)
         (owner / "AGENTS.md").write_text(f"---\ntests: {wakes.SUITE}\nhealth: none\n---\n")
         run.git(owner, "add", "-A")
@@ -42,20 +48,21 @@ def _delivery_template():
 
 
 def _copy_repos(root):
-    tpl_remote, tpl_owner, tpl_wt = _delivery_template()
+    tpl_remote, tpl_owner, tpl_wt = _delivery_template(SANDBOX_DIR)
     remote, owner, wt = root / "origin.git", root / "owner", root / "wt"
     shutil.copytree(tpl_remote, remote)
+    env = _clean_git_env()
     for src, dst in ((tpl_owner, owner), (tpl_wt, wt)):
         shutil.copytree(src, dst, dirs_exist_ok=True)
-        cfg = dst / ".git/config"
-        cfg.write_text(cfg.read_text().replace(str(tpl_remote), str(remote)))
+        # Let Git escape special characters (quotes, backslashes) in the copied remote URL.
+        subprocess.run(["git", "-C", str(dst), "remote", "set-url", "origin", str(remote)],
+                       check=True, capture_output=True, env=env)
     return remote, owner, wt
 
 
 class LanderLifecycle(unittest.TestCase):
     def setUp(self):
-        # Keep throwaway records off the shared checkout disk.
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-lander-lifecycle-", dir=SHM)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-lander-lifecycle-", dir=SANDBOX_DIR)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
@@ -356,13 +363,11 @@ class LanderDelivery(unittest.TestCase):
         # Static for the git binary: probe once instead of on every gitcall.project_env call.
         cls._local_vars = gitcall.tool_run(["git", "rev-parse", "--local-env-vars"])
         cls._tool_run = staticmethod(gitcall.tool_run)
-        cls._boxed = staticmethod(worker.boxed)
 
     def _new_case(self):
         case = wakes.LanderWakes()
         try:
-            # Keep throwaway Git repos, SQLite history and records off the shared checkout disk.
-            case.setUp(directory=SHM, repos=_copy_repos)
+            case.setUp(directory=SANDBOX_DIR, repos=_copy_repos)
             case.stack.enter_context(patch.object(
                 record, "process_active", side_effect=lambda state: bool(state.get("pid"))))
             case.stack.enter_context(patch.object(host, "host_readings", return_value={
@@ -378,20 +383,14 @@ class LanderDelivery(unittest.TestCase):
         self._start_line, self._launch_resume = land.start_line, watch.launch_resume
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        # Neither host /run services nor Go builds exist in these fixtures.
+        self.stack.enter_context(patch.object(box, "_copy_run", lambda *_args, **_kw: None))
+        self.stack.enter_context(patch.object(box, "_go_cache", lambda *_args, **_kw: None))
         self.stack.enter_context(patch.object(
             gitcall, "tool_run",
             side_effect=lambda cmd, *args, **kw: self._local_vars
             if cmd == ["git", "rev-parse", "--local-env-vars"] and not args and not kw
             else self._tool_run(cmd, *args, **kw)))
-
-        def suite_check(cmd, limit, *, cwd=None, first=None, **kw):
-            # The fixture suite only checks broken.txt; building a bwrap box and copying /run
-            # on every delivery setup stalls under heavy parallel shard load.
-            if cmd == ["bash", "-c", wakes.SUITE] and not first:
-                return int((Path(cwd) / "broken.txt").exists()), "", False
-            return self._boxed(cmd, limit, cwd=cwd, first=first, **kw)
-
-        self.stack.enter_context(patch.object(worker, "boxed", side_effect=suite_check))
         self.case = self._new_case()
         self.addCleanup(self.case.doCleanups)
         self.starts = []
@@ -592,4 +591,6 @@ class LanderDelivery(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # Keep throwaway repositories, run records and boxes off the shared checkout disk.
+    SANDBOX_DIR = rerun_on_tmpfs(SANDBOX_DIR)
     unittest.main(verbosity=2)
