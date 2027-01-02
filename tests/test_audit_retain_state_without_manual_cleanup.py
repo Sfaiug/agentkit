@@ -650,8 +650,11 @@ if not review:
                     self.assertEqual(gzip.decompress(dest.read_bytes()), data)
                 else:
                     self.assertEqual(dest.read_bytes(), published)
-                if stage != "unchanged":
-                    # A quiet retry finishes unless another archive holds the name.
+                if kept == replacement:
+                    self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                    self.assertEqual((log.read_bytes(), part.read_bytes()), (source, replacement))
+                    self.assertFalse(dest.exists())
+                elif stage != "unchanged":
                     done = published != replacement
                     self.assertEqual(retention.compress(log, retention.fingerprint(log)), done)
                     self.assertEqual(log.exists(), not done)
@@ -691,6 +694,38 @@ if not review:
                 self.assertEqual(list(moved.iterdir()), [other] if stage == "leased" else [])
                 if stage == "leased":
                     self.assertEqual(fcntl.fcntl(writer.fileno(), fcntl.F_GETLEASE), fcntl.F_WRLCK)
+
+    def test_named_archive_rechecks_ownership_after_reading_the_partial(self):
+        data = b"diagnostics\n" * 10000
+        packed = gzip.compress(data)
+        read = closed_stream._GzipStream.readinto
+        for stage in ("link", "writer", "source", "error"):
+            with self.subTest(stage=stage):
+                log, part, other = (self.root / (stage + suffix) for suffix in ("", ".gz.part", ".other"))
+                log.write_bytes(data)
+                part.write_bytes(packed)
+
+                def change(stream, buf):
+                    count = read(stream, buf)
+                    if not count:
+                        if stage == "link":
+                            os.link(part, other)
+                        elif stage == "writer":
+                            with self.assertRaises(BlockingIOError):
+                                os.close(os.open(part, os.O_RDWR | os.O_NONBLOCK))
+                        elif stage == "source":
+                            other.write_bytes(b"later")
+                            other.replace(log)
+                        else:
+                            raise OSError(errno.EIO, "read failed")
+                    return count
+
+                with patch.object(closed_stream._GzipStream, "readinto", change), \
+                        self.assertRaises(OSError) if stage == "error" else nullcontext():
+                    self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                self.assertEqual(log.read_bytes(), b"later" if stage == "source" else data)
+                self.assertEqual(part.read_bytes(), packed)
+                self.assertFalse((self.root / (stage + ".gz")).exists())
 
     def test_named_archive_keeps_source_on_verification_error(self):
         log, dest = self.root / "log.txt", self.root / "log.txt.gz"
