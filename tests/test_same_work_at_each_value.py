@@ -186,7 +186,8 @@ class TablesAtEveryWidth(Sandbox):
         text = ('{"at_once":2,"teams":[{"orchestrator":null,"executor":null,"reviewer":null,"at":[['
                 '"lines",300,[["merged",30],[["a","b"],9]]]]}],"version":%d}') % kept_count.VERSION
         for old, new in (("", ""), ("300", '"300"'), ("300", "null"), ("30]", "NaN]"), ("null", "3"),
-                         ("9]", "1e999999999]"), ("2,", "0,"), ('"at_once":2,', ""),
+                         ("9]", "1e999999999]"), ("9]", "1e%d]" % 10 ** 18), ("2,", "0,"),
+                         ("2,", "1e-999999999,"), ('"at_once":2,', ""),
                          ('"version":', '"version":1'), ("}]", "")):
             (self.root / "kept.json").write_text(text.replace(old, new, 1))
             self.assertEqual(kept_count._same_work(self.root / "kept.json") is None, bool(old), new)

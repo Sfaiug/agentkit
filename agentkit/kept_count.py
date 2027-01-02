@@ -124,9 +124,9 @@ def _same_work(path):
     def amount(n):
         if type(n) not in (int, Decimal) or not -MOST < n < MOST:
             raise ValueError
-        return n
+        return round(n, 9)      # as `_num` wrote it: a Fraction of 1e-999999999 would never end
 
-    with suppress(KeyError, TypeError, ValueError, AttributeError, RecursionError):
+    with suppress(KeyError, TypeError, ValueError, AttributeError, ArithmeticError, RecursionError):
         raw = json.loads(path.read_bytes(), parse_float=Decimal)
         at_once = Fraction(amount(raw["at_once"]))
         teams = [{**{role: team[role] and dict(team[role]) for role in ledger.ROLES}, "at": {
