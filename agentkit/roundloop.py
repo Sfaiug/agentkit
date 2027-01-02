@@ -1863,6 +1863,9 @@ def execute(lp, role, text, name):
         findings = Path(lp.state["findings_file"]).with_name(hand_in.FINDINGS_FILE)
         if findings.is_file():
             resume["findings"] = findings
+    elif role == "executor" and lp.state.get("inherited"):      # an earlier attempt's, its to mend or dispute
+        resume["findings"] = lp.run_dir / "inherited.json"
+        resume["findings"].write_text(json.dumps(lp.state["inherited"]))
     while True:
         # read once the attempt ends, however it ends -- a refused, parked or killed turn spent
         # tokens too -- off its own model and directory, which a handover below moves on from
@@ -2176,8 +2179,14 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         # the reviewer says of each that still fails whether it holds or the task dropped it
         inherited = prompts.inherited_findings(lp)
         tried = prompts.replay_findings(lp, inherited, at)
-    # asked as each fails on this very commit: an answer a review gave before its change moved on is none to these
-    questions = disputes.disputes + [{**row, "evidence": now} for row, now, failing in tried if failing]
+    questions = disputes.disputes
+    for row, now, failing in tried:
+        # asked as each fails on this very commit, its builder's dispute too: an answer a review gave before its
+        # change moved on is none to these
+        contesting, asked = [each for each in disputes.disputes if each["finding"] == row], {**row, "evidence": now}
+        for dispute in contesting:
+            dispute["finding"] = asked
+        questions += [asked] if failing and not contesting else []
     disputed, handed_disputes = [], []
     for row in questions:
         finding = row.get("finding", row)
@@ -2194,7 +2203,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         shown = [(standing[id(row)], now, failing) for row, now, failing in replayed]
         work += "\n\n" + prompts.replay_section(shown, delta)
     if handed_disputes:
-        work += "\n\n" + prompts.dispute_section(disputes, handed_disputes) + prompts.earlier_proofs(lp, disputes)
+        work += ("\n\n" + prompts.dispute_section(disputes, handed_disputes, "builder" if inherited else "fixer")
+                 + prompts.earlier_proofs(lp, disputes))
     if listed_rows or handed_disputes or inherited:     # none left is said too: a resumed call keeps its own
         listed = lp.round_dir / "earlier.json"
         listed.parent.mkdir(parents=True, exist_ok=True)

@@ -192,6 +192,28 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         for refused in calls[4][0], calls[4][1], calls[4][3]:
             self.assertIn("turned that very evidence down", refused["error"])
 
+    def test_a_later_attempts_builder_disputes_what_an_earlier_review_proved(self):
+        earlier = config.RUNS / "20270101-0900-earlier"
+        earlier.mkdir()
+        (earlier / "run.json").write_text(json.dumps({"run_id": earlier.name, "change": earlier.name, "verdict": "FAIL", "review_records": [
+            {"kind": "finding", "path": "api.py", "line": 1, "what": what, "why": "task requires it",
+             "evidence": {"run": f"grep -qx '{line}' api.py", "commit": "c0", "returncode": 1, "output": ""}}
+            for what, line in (("feature disabled", "enabled = True"), ("wrong answer", "answer = 2"))]}))
+        self.lp.state.update(rounds=1, change=earlier.name)
+        self.plan.write_text(json.dumps([
+            {"edits": {"api.py": "enabled = False\nanswer = 2\nuntouched = True\n"}, "commands": [
+                (["dispute", "api.py:2", WHY, "--run", "true"], 2), (["dispute", "api.py:1@1", WHY, "--run", "false"], 2),
+                (["dispute", "api.py:1@1", WHY, "--run", "grep -q untouched api.py"], 0)]},
+            {"commands": [(["concede", "api.py:1", "The task dropped it."], 0)]}]))
+        run.rounds(self.lp)
+        builder, reviewer = map(json.loads, self.calls.read_text().splitlines())
+        self.assertEqual([row["code"] for row in builder["results"] + reviewer["results"]], [2, 2, 0, 0, 0, 0])
+        self.assertIn('ak hand-in dispute PATH:LINE "WHY IT IS WRONG"', builder["prompt"])
+        # asked once, with the builder's reason and ak's own run of its command
+        self.assertEqual(reviewer["prompt"].count("- api.py:1 - feature disabled - disputed by the builder"), 1)
+        self.assertIn(f"Dispute: {WHY}", reviewer["prompt"])
+        self.assertEqual(self.lp.state["verdict"], "PASS")
+
     def test_conceding_a_dispute_survives_a_blocking_finding_on_a_replaced_line(self):
         fix_edit = "enabled = True  # kept\nanswer = 1\nbroken = True\nuntouched = True\n"
         concede = ["concede", "api.py:1", WHY]
@@ -322,8 +344,8 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         self.assertEqual(len(submitted.disputes), 2)
         self.assertEqual(submitted.handed_findings, hand_in.read(file).handed_findings)
 
-    def test_review_and_first_executor_turns_refuse_disputes_before_running_the_proof(self):
-        for role in ("reviewer", "reviewer-pr", "reviewer-scratch", "executor", "executor-scratch"):
+    def test_review_and_scratch_executor_turns_refuse_disputes_before_running_the_proof(self):
+        for role in ("reviewer", "reviewer-pr", "reviewer-scratch", "executor-scratch"):
             with self.subTest(role=role):
                 file = self.turn(role)
                 before = file.read_bytes()

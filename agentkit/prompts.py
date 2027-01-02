@@ -728,12 +728,13 @@ def inherited_section(rows, tried=(), handed=()):
         lines.append(f"- {site} - {row['what']} - {row['why']}\n  proof: {now['run']} - {result}")
     lines.append("Each that still fails is left to you below: uphold it unless this task dropped it "
                  "or it is no defect. Of the others hand in what still holds, where it stands now."
-                 if tried else "Mend each that still holds, unless this task drops it.")
+                 if tried else "Mend each that still holds, unless this task drops it. One that is wrong you "
+                 f"dispute: `{command_help.HAND_IN_DISPUTE}`, its command exiting 0.")
     return "\n".join(lines)
 
 
 def dispute_rows(lp):
-    """The disputes the round's fixer handed in, each once."""
+    """The disputes the round's builder or fixer handed in, each once."""
     rows = []
     for file in lp.state.get("dispute_files", []):
         submitted = hand_in.read(file)
@@ -1014,12 +1015,12 @@ def review_disputes(lp, head):
     return hand_in.Review(disputes)
 
 
-def dispute_section(disputes, handed):
+def dispute_section(disputes, handed, by):
     """Every proof names the same answer site as its finding, wherever the fix moved it."""
     lines = ["## Earlier findings left to you"]
     for site, target in hand_in.numbered(handed):
         answered = [row for row in disputes.disputes if row["finding"] == target["finding"]]
-        lines.append(f"- {site} - {target['what']} - " + ("disputed by the fixer" if answered else
+        lines.append(f"- {site} - {target['what']} - " + (f"disputed by the {by}" if answered else
                      "an earlier attempt at this change was sent back for it, and its proof still fails"))
         for row in answered:
             row["answer_site"] = site

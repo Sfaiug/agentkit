@@ -288,6 +288,16 @@ class DisputedProof(unittest.TestCase):
         prompt = (self.directory / "round-1/reviewer-attempt3/prompt.md").read_text()
         self.assertEqual(prompt.count(" - flag is wrong - Breaks callers\n"), 3)
 
+    def test_a_builders_dispute_is_answered_again_once_its_change_moved_on(self):
+        self.attempts()
+        prompts.inherited_findings(self.lp)
+        self.dispute("api.py", 2, "flag is wrong", "grep -q 'extra = 1' api.py")
+        again = self.interrupt_review(*(["concede", site, "It is never read."] for site in ("api.py:2", "api.py:3")))
+        self.assertIn("left to you\n- api.py:2 - flag is wrong - disputed by the builder\n- api.py:3 - flag is wrong - an earlier", self.prompt())
+        self.write('mode = "branch"\nflag = "branch"\nextra = 2\n', "Merge newer main")
+        with self.assertRaisesRegex(config.Error, "unanswered disputes:\napi.py:2 .*\napi.py:3 "):
+            again()
+
     def test_scratch_replays_only_the_finding_still_upheld(self):
         self.lp.scratch = True
         self.lp.validation = {}
