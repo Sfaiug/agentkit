@@ -171,6 +171,7 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
 # The first whole run may have neither report path. A caller owns its reports,
 # so refuse old ones before the runner can overwrite them or claim them as fresh.
 DRIVER = "tests/run.py"
+CONFTEST = "tests/conftest.py"
 PYTEST_DRIVER = "python3 -I -c 'exec(" + json.dumps("""import os, stat, subprocess, sys, tempfile
 
 def reported(path):
@@ -885,9 +886,11 @@ def _python_suite(files, fallback=None):
         tool = data.get("tool", {})
         if not isinstance(tool, dict):
             return None
-        pytest = tool.get("pytest")
-        if isinstance(pytest, dict) and isinstance(pytest.get("ini_options", {}), dict):
-            return CONFIGURED_PYTEST
+        if "pytest" in tool:
+            pytest = tool["pytest"]
+            if isinstance(pytest, dict) and isinstance(pytest.get("ini_options", {}), dict):
+                return CONFIGURED_PYTEST
+            return None
         project = data.get("project", {})
         if not fallback or not isinstance(project, dict) or _task_settings(tool):
             return None
@@ -897,9 +900,13 @@ def _python_suite(files, fallback=None):
         entries = project.get(group, {})
         if not isinstance(entries, dict) or any(map(_OTHER_SUITE.search, entries)):
             return None
-    for line in _commands(files.get("setup.cfg", b"").decode(errors="replace")):
+    setup = files.get("setup.cfg", b"")
+    if b"\0" in setup:
+        return None
+    for line in _commands(setup.decode(errors="replace")):
         parts = line.split("=")
-        if _TASK_SETTING.search(parts[0]) or any(_OTHER_SUITE.search(name.strip()) for name in parts[:-1]):
+        if (_TASK_SETTING.search(parts[0]) or re.match(r"\[(?:tool:)?pytest\b", line, re.I)
+                or any(_OTHER_SUITE.search(name.strip()) for name in parts[:-1])):
             return None
     return fallback()
 
@@ -918,6 +925,9 @@ _PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
 _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
                      ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
 _DRIVER_ASSETS = (".service", ".timer", ".sh", ".version", ".toml", ".json")
+_COMPETING_MANIFESTS = ("package.json", "package-lock.json", "Cargo.toml", "tox.toml", "deno.json")
+_DEPLOY_FILES = ("Dockerfile", ".dockerignore", "docker-compose.yml", "docker-compose.yaml",
+                 "compose.yml", "compose.yaml")
 # `./...` passes over testdata, vendor and names that start with a dot or an underscore.
 _GO_SOURCE = re.compile(r"(?!(?:testdata|vendor)/)(?:[^\W_][\w.-]*/)?[^\W_][\w.-]*\.go", re.ASCII)
 # Go's internal/syslist includes retired targets. A final GOARCH also covers GOOS_GOARCH.
@@ -947,29 +957,36 @@ def is_native_node(path):
     return path in ("package.json", "package-lock.json") or path.endswith(_JS_SUFFIXES)
 
 
-def unittest_paths(paths, *, driver=None):
+def unittest_paths(paths, *, driver=None, conftest=None):
     """The files `flat_suite` reads to name the suite, none where another could hide."""
     if "go.mod" in paths:
         return _go_paths(paths)
-    if any(path.endswith(_JS_SUFFIXES) for path in paths):
-        return _js_paths(paths)
     if driver is None:
         driver = DRIVER in paths
+    if conftest is None:
+        conftest = not driver and CONFTEST in paths
+    if not conftest and any(path.endswith(_JS_SUFFIXES) for path in paths):
+        return _js_paths(paths)
     modules = []
     for path in paths:
         name = posixpath.basename(path)
         if name in (*_KEPT, "py.typed"):
             continue
-        if driver and name in ("pyproject.toml", "setup.cfg", "package.json", "package-lock.json",
-                               "Cargo.toml", "tox.toml", "deno.json"):
+        if driver and name in ("pyproject.toml", "setup.cfg", *_COMPETING_MANIFESTS):
             return None
-        if is_python_test(path) or driver and path in (DRIVER, "tests/conftest.py"):
-            if driver and not path.startswith("tests/"):
+        if conftest and (name in _COMPETING_MANIFESTS or name == "pyproject.toml" and path != "pyproject.toml"):
+            return None
+        if is_python_test(path) or driver and path in (DRIVER, CONFTEST) or conftest and path == CONFTEST:
+            if (driver or conftest) and not path.startswith("tests/"):
                 return None
             modules.append(path)
             continue
-        if driver and path.endswith(_DRIVER_ASSETS):
+        if (driver or conftest) and path.endswith(_DRIVER_ASSETS):
             path = path.removeprefix("tests/")
+        elif conftest and not path.startswith("tests/") and (
+                name in _DEPLOY_FILES
+                or path.endswith(_JS_SUFFIXES) and not re.search(rf"\b{_JS_RUNNER}|\.cy\.", path, re.I)):
+            pass
         elif path.startswith("tests/"):
             path = path.removeprefix("tests/")
             if path == "__main__.py" or not re.fullmatch(r"\w+\.py", path, re.ASCII):
@@ -1121,6 +1138,65 @@ def _pytest_driver(tree):
                     previous = statement
 
 
+def _fixture_decorator(node):
+    if isinstance(node, ast.Call):
+        node = node.func
+    match node:
+        case ast.Attribute(ast.Name("pytest"), "fixture"):
+            return True
+    return False
+
+
+def _binds_pytest(node):
+    pending = [node]
+    while pending:
+        cur = pending.pop()
+        if isinstance(cur, ast.Name) and cur.id == "pytest" and not isinstance(cur.ctx, ast.Load):
+            return True
+        if (isinstance(cur, ast.Attribute) and isinstance(cur.value, ast.Name)
+                and cur.value.id == "pytest" and not isinstance(cur.ctx, ast.Load)):
+            return True
+        if isinstance(cur, ast.Import):
+            if any((a.asname or a.name.split(".")[0]) == "pytest" and not (a.name == "pytest" and a.asname is None)
+                   for a in cur.names):
+                return True
+        if isinstance(cur, ast.ImportFrom):
+            if any(a.name == "*" or (a.asname or a.name) == "pytest" for a in cur.names):
+                return True
+        if isinstance(cur, ast.Global) and "pytest" in cur.names:
+            return True
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if cur.name == "pytest":
+                return True
+            if any(isinstance(n, ast.Global) and "pytest" in n.names for n in ast.walk(cur)):
+                return True
+            pending.extend(child for child in ast.iter_child_nodes(cur) if not isinstance(child, ast.stmt))
+            continue
+        if isinstance(cur, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar, ast.MatchMapping)):
+            if getattr(cur, "name", None) == "pytest" or getattr(cur, "rest", None) == "pytest":
+                return True
+        pending.extend(ast.iter_child_nodes(cur))
+    return False
+
+
+def _pytest_conftest(tree):
+    imported = False
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.name == "pytest" and alias.asname is None:
+                    imported = True
+                elif (alias.asname or alias.name.split(".")[0]) == "pytest":
+                    imported = False
+            continue
+        if imported and isinstance(stmt, ast.FunctionDef) and not _binds_pytest(stmt):
+            if any(_fixture_decorator(dec) for dec in stmt.decorator_list):
+                return True
+        if _binds_pytest(stmt):
+            imported = False
+    return False
+
+
 def flat_suite(sources):
     if "go.mod" in sources:
         if re.search(rb"^[ \t]*ignore\b", sources["go.mod"], re.M) or any(map(_GO_BUILD_TAG.search, sources.values())):
@@ -1133,6 +1209,10 @@ def flat_suite(sources):
         if DRIVER in sources:
             if any(map(is_python_test, sources)) and compiles(sources):
                 return _pytest_driver(ast.parse(sources[DRIVER]))
+            return None
+        if CONFTEST in sources:
+            if any(map(is_python_test, sources)) and compiles(sources):
+                return PYTEST if _pytest_conftest(ast.parse(sources[CONFTEST])) else None
             return None
         if any(path.endswith(_JS_SUFFIXES) for path in sources):
             return _js_suite(sources)
