@@ -496,32 +496,35 @@ def _at(project, commit):
     return f"{run_field(project)} at {commit}"
 
 
-def finished_code(merged, checkouts, turns):
-    """Each project the runs `merged` name with its commit, and for each of so many `turns` the
-    prompt's lines on them and a checkout of its own of each, all at that commit, until `checkouts` closes
-    (`plan.default_branch`): no turn's trial moves another's, and records cannot show that the
-    parts work together.  With the code there 6 checks of 6 ran the product, without it none of 4
-    (23 Dec 2026).  A project that gives none is said to, as one long gone must not keep a seat
-    from being done.  Its settings (`config.repo_env`) stay out, as they can hold live keys."""
-    commits, given = {}, [([], []) for _ in range(turns)]
+def finished_code(merged, branches):
+    """Pin each project's default branch on the main thread (it handles SIGTERM), then
+    give each attempted turn its own clean checkouts.  A project long gone must not keep
+    a seat from being done.  Keep settings and Git diagnostics out of the prompt."""
+    commits, checkouts, missing = {}, {}, []
     for project in filter(None, dict.fromkeys(record.text(run, "project", "repo") for run in merged)):
         try:
-            commit, _, checkout = checkouts.enter_context(plan.default_branch(Path(project)))
-            own = [checkouts.enter_context(checkout()) for _ in given]
-        except (config.Error, OSError, ValueError) as exc:
-            for shown, _ in given:
-                shown.append(f"  - {run_field(f'{project}: {exc}')}")
-            continue
-        commits[project] = commit
-        for (shown, trees), tree in zip(given, own):
-            shown.append(f"  - {tree}: {_at(project, commit)}")
-            trees.append(tree)
-    return commits, [("\n".join(shown) or "  none merged", trees) for shown, trees in given]
+            branch = plan.default_branch(Path(project))
+            commits[project], _, checkouts[project] = branches.enter_context(branch)
+        except (config.Error, OSError, ValueError):
+            missing.append(f"  - {run_field(project)}: default branch unavailable")
+
+    def for_turn(stack):
+        shown, trees = missing.copy(), {}
+        for project, checkout in checkouts.items():
+            try:
+                trees[project] = stack.enter_context(checkout())
+            except (config.Error, OSError, ValueError):
+                shown.append(f"  - {run_field(project)}: checkout failed")
+            else:
+                shown.append(f"  - {trees[project]}: {_at(project, commits[project])}")
+        return "\n".join(shown) or "  none merged", trees
+
+    return commits, for_turn
 
 
 def at_once(turns, stop):
     """Each of `turns` run, at most TURNS going: their futures, all ended.  A check told to end
-    meanwhile ends them first (`stop`), as they work in checkouts its end removes."""
+    meanwhile stops them and waits for each to release its checkouts."""
     with ThreadPoolExecutor(TURNS) as pool:
         going = [pool.submit(turn) for turn in turns]
         try:
@@ -621,7 +624,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
               file=sys.stderr)
         config.ensure_dirs()
         with (tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp,
-              ExitStack() as checkouts):
+              ExitStack() as branches):
             workspace = Path(tmp, "workspace")
             files, said, sent = owner_files(workspace, owner)
             if asks_only and (kept := asks.since(name, owner, pictures, sent)) and not any(kept[1:]):
@@ -709,15 +712,17 @@ def gaps(cfg, name, launch, *, asks_only=False):
                         seat_tokens.checked(cfg, launch, model, out)
                 return hand_in.read(out / hand_in.FILE)
 
-            def check_lines(ask, lines, places, look, model, kind=""):
-                """The gaps of a turn that ended in its `done`, each with the lines it says go with
-                it, and what it says of the lines."""
+            def check_lines(ask, lines, look, model, kind=""):
+                """The model, gaps, answers and projects available to a turn that handed in its done."""
                 # hidden: what each other look, and a model this one stands in for, wrote
                 peers = [path for path in (*look.parent.iterdir(), *look.iterdir()) if path != look]
                 out = look / (next(names) + kind)
                 asked = {**lines, "holds": str(out / "holds.md"), "words": said}
-                review = run_turn(model, out, ask(holds=asked["holds"]), asked, places, peers,
-                                  shared_quote_dir=hand_in.OWNER_DIR)
+                with ExitStack() as attempt:
+                    code, trees = for_turn(attempt)
+                    prompt = ask(**shown, code=code, holds=asked["holds"])
+                    review = run_turn(model, out, prompt, asked, list(trees.values()), peers,
+                                      shared_quote_dir=hand_in.OWNER_DIR)
                 if not review or not review.done:
                     raise config.Error(f"could not check {name}: its turn did not end in "
                                        "`ak hand-in done`")
@@ -730,37 +735,39 @@ def gaps(cfg, name, launch, *, asks_only=False):
                 for row in rows:
                     if row["path"] == asks.FILE:    # settled here, as another turn has gaps on that line too
                         row["also"] = [n for n, at in asks.goes_with(replies).items() if at == row["line"]]
-                return rows, replies
+                return model, rows, replies, set(trees)
 
-            def weighed(team, others, look, ask, weigh):
+            def weighed(team, others, look, ask, lines):
                 """The gaps a turn of `team` found, less each that a second turn, shown it, calls none:
                 a line with none left has that for an answer.  The second is the first that comes to
                 something: of another lab than the model that found them, another model of its lab, that
                 model itself.  Whatever fails there, each gap stands."""
-                finder, rows, replies = first_of(team, lambda model: (model, *check_lines(*ask, look, model)))
+                finder, rows, replies, projects = first_of(team, partial(check_lines, ask, lines, look))
                 if not rows:
-                    return rows, replies
+                    return rows, replies, projects
                 on = [ask_lines[row["line"] - 1] if row["path"] == asks.FILE else
                       f'{row["path"]} | {row["evidence"]["quote"]} | that' for row in rows]
                 told = "\n".join(json.dumps([n, line, row["what"], row["why"]], ensure_ascii=False)
                                  for n, (line, row) in enumerate(zip(on, rows), 1))
-                (question, places), stand, none = weigh, [], {}
+                stand, none = [], {}
                 try:
                     order = sorted([*others, *team], key=lambda model: (
                         staffing.same_model(cfg, finder, model), staffing.pair_tier(cfg, finder, model)))
                     # it answers for gaps, not lines of the list; its folder says so, which names its usage
-                    _, words = first_of(order, partial(check_lines, partial(question, gaps=told), {
-                        "lines": [], "mine": [*range(1, len(on) + 1)]}, places, look, kind="-second"))
+                    gaps = {"lines": [], "mine": [*range(1, len(on) + 1)]}
+                    _, _, words, second = first_of(order, partial(
+                        check_lines, partial(WEIGH.format, gaps=told), gaps, look, kind="-second"))
                 except Exception as exc:
                     print(f"ak orch check: {exc}", file=sys.stderr)
-                    return rows, replies
+                    return rows, replies, projects
                 for n, row in enumerate(rows, 1):
                     if not words.get(n, "").lower().startswith(NONE):
                         stand.append(row)
                     elif row["path"] == asks.FILE:
                         for line in {row["line"], *row["also"]}:
                             none.setdefault(line, []).append(words[n])
-                return stand, replies | {line: "\n".join(why) for line, why in none.items()}
+                replies.update({line: "\n".join(why) for line, why in none.items()})
+                return stand, replies, projects & second
 
             ask_lines = first_of(itertools.chain(*teams), lambda model: asks.listed(
                 name, launch, owner, pictures, sent, workspace, pictures_text,
@@ -779,9 +786,9 @@ def gaps(cfg, name, launch, *, asks_only=False):
             folders = [Path(tmp, "looks", str(look)) for look in range(len(looks))]
             for folder in folders:      # all before the first turn, whose box hides only what is there
                 folder.mkdir(parents=True)
-            fetched, given = finished_code([runs[run] for run in merged], checkouts, 2 * len(looks))
-            for (team, others, n), look, (code, trees), (fresh, places) in zip(
-                    looks, folders, given[::2], given[1::2]):
+            pinned, for_turn = finished_code([runs[run] for run in merged], branches)
+            shown = {"name": name, "workspace": workspace, "pictures": pictures_text}
+            for (team, others, n), look in zip(looks, folders):
                 mine, checked = (numbers[len(numbers) * n // count:len(numbers) * (n + 1) // count]
                                  for numbers in (todo, held))
                 opening, beyond = AGAIN if before else FIRST
@@ -796,17 +803,13 @@ def gaps(cfg, name, launch, *, asks_only=False):
                             missing.append(gap)
                     # a project first merged into since, or whose fetch failed each time
                     unseen = [f"- {run_field(project)}: no check had its code yet, so try each held line "
-                              "on it as if it were open" for project in fetched if project not in before["code"]]
+                              "on it as if it were open" for project in pinned if project not in before["code"]]
                     opening = opening.format(gaps="\n".join(missing) or "- none", code="\n".join(
                         [f"- {_at(*pair)}" for pair in before["code"].items()] + unseen) or "- none merged")
                     beyond = beyond.format(held=asks.spans(checked) or "none")
-                shown = {"name": name, "workspace": workspace, "pictures": pictures_text}
-                turns.append(partial(
-                    weighed, team, others, look,
-                    (partial(ASK.format, **shown, code=code, mine=asks.spans(mine) or "none open",
-                             opening=opening, beyond=beyond, others=OTHERS if count > 1 else ""),
-                     {"lines": quotes, "mine": mine}, trees),
-                    (partial(WEIGH.format, **shown, code=fresh), places)))
+                ask = partial(ASK.format, mine=asks.spans(mine) or "none open", opening=opening,
+                              beyond=beyond, others=OTHERS if count > 1 else "")
+                turns.append(partial(weighed, team, others, look, ask, {"lines": quotes, "mine": mine}))
             ended = at_once(turns, lambda: worker.kill_marked(marker))
             ran = {model: config.model(cfg, model) for model in dict(sorted(outs))}
             models = [config.model_id(entry) for entry in ran.values()]
@@ -818,7 +821,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
         completed = [turn.result() for turn in ended if not turn.exception()]
         failed = [exc for turn in ended if (exc := turn.exception())]
         found, seen = [], set()
-        for row in (row for rows, _ in completed for row in rows):
+        for row in (row for rows, _, _ in completed for row in rows):
             key = row["path"] in said and (row["path"], row["evidence"]["quote"], row["what"], row["why"])
             if not key or key not in seen:
                 found.append(row)
@@ -829,8 +832,10 @@ def gaps(cfg, name, launch, *, asks_only=False):
         # the older commits to look at, even where other turns found gaps at the newer ones, and
         # a project no check had code of as unseen as it was.
         previous = before["code"] if before else {}
+        # "Seen in" applies to every answer, so only name projects all those turns could see.
+        fetched = {p: commit for p, commit in pinned.items() if all(p in projects for _, _, projects in completed)}
         commits = previous | fetched
-        replies = [reply for _, given in completed for reply in given.items()]
+        replies = [reply for _, given, _ in completed for reply in given.items()]
         answers = asks.answered(ask_lines, replies, found, said, before, commits, fetched)
         # where one lab's turn came to nothing the other's word stands, as where only one can run
         incomplete = not found and (answers["gaps"] or not completed or {*todo} - {n for n, _ in replies})
