@@ -194,7 +194,8 @@ class QuestionsDuringWork(Sandbox):
                 (1, "cb", "+a +c -a =b 60"), (1, "cb", "stop 60"), (1, "b", "-c 60"), (1, "ba", "+a"), (2, "a", "+d -b -d 60"),
                 (4, "b", "- +a =b 60 -a stop 60"), (4, "", "-"),
                 (4, "c", "+a 50 -a +c 50"), (5, "bc", "- +b +c 60"), (5, "c", "+c -b 60 60"), (7, "d", "- +a 60 60 +d -a 60"), (7, "a", "+a -d"),
-                (8, "e", "- +c +e 60 +e -c 60 60"), (8, "b", "- +a ? +b -a"), (9, "b", "60"), (9, "bd", "=a ~a"), (9, "", "- =b ! -b")):
+                (8, "e", "- +c +e 60 +e -c 60 60"), (8, "b", "- +a ? +b -a"), (9, "b", "60"), (9, "bd", "=a ~a"),
+                (9, "c", "- +a 30 +c 12 -a 20"), (10, "c", "+c 27"), (10, "", "- =b ! -b")):
             for step in steps.split():
                 with self.clock(int(step) if step.isdigit() else 1), self.sees("working", self.fact("working")), patch.object(orch, "find", return_value={"name": SEAT}):
                     does.get(step[0], lambda _q: notify.transition(SEAT))(says.get(step[-1]))
@@ -235,6 +236,23 @@ class QuestionsDuringWork(Sandbox):
                     self.assertEqual(self.looked("prompt", self.fact("at_prompt")), ("needs you", FIRST))
                     self.asks(FIRST)
                 self.assertEqual(sent + [len(self.carded()) for _ in range(2)], alerts)
+
+    def test_a_dialog_after_an_answered_one_has_its_own_minute(self):
+        for harness, _manifest in config.manifests():
+            self.setUp()
+            self.harness = harness
+            if not self.fact("asking"):
+                continue
+            for dialog in "first", "second":
+                with self.subTest(harness=harness, dialog=dialog):
+                    self.assertEqual(self.looked("dialog", self.fact("asking"))[0], "needs you")
+                    with self.clock(1):
+                        notify.transition(SEAT)
+                    self.assertEqual(self.posts, [])
+                if dialog == "first":       # answered within the minute, and the turn goes on
+                    self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                    self.now += 30
+            self.assertEqual(self.carded(), [CARD])
 
     def test_a_turn_a_runs_result_opens_keeps_needs_you(self):
         for harness, _manifest in config.manifests():

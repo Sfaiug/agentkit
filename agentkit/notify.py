@@ -319,7 +319,7 @@ def _legacy_wait_alert(data):
 
 def _normalize_notice(data):
     """Normalize legacy case-folded notice maps to the questions' exact whitespace-normalized keys."""
-    maps = ({f: data[f] for f in ("asked_at", "question_times", "question_ids", "card_times")
+    maps = ({f: data[f] for f in ("asked_at", "question_times", "first_times", "question_ids", "card_times")
              if isinstance(data.get(f), dict)}
             if isinstance(data, dict) and isinstance(data.get("text"), str) else {})
     if not maps:
@@ -546,7 +546,7 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
                     waited(session, {"asked_at": {k: v for k, v in (previous.get("asked_at") or {}).items()
                                                  if k in matched_keys}}, at)
                 previous.update(text=ALSO.join(remaining), questions=remaining)
-                for field in ("asked_at", "question_times", "question_ids", "card_times"):
+                for field in ("asked_at", "question_times", "first_times", "question_ids", "card_times"):
                     if field in previous:
                         previous[field] = {k: v for k, v in (previous.get(field) or {}).items()
                                            if k not in matched_keys}
@@ -939,7 +939,7 @@ def clear(session, *, notice=None, prefix=None, wait=True):
             if remaining:
                 keys = {question_key(q) for q in remaining}
                 previous.update(text=ALSO.join(remaining), questions=remaining)
-                for field in ("asked_at", "question_times", "question_ids", "card_times"):
+                for field in ("asked_at", "question_times", "first_times", "question_ids", "card_times"):
                     if field in previous:
                         previous[field] = {k: v for k, v in previous[field].items() if k in keys}
                 record(session, previous["kind"], previous["text"],
@@ -1900,6 +1900,24 @@ def observe_displayed(session, ids):
         return
 
 
+def _open_since(session, notice, answer, now):
+    """When the oldest question still open there was first asked, 0 where nothing dates one: the minute
+    of a card not out yet is that one's, whichever were answered, skipped or taken back since.  A dialog
+    is dated by the look that saw it ask, or as its list was last found open (`form_since`)."""
+    from . import watch
+    if not answer.get("question"):
+        return 0
+    first, unasked, skipped = notice.get("first_times") or {}, watch.seat_read(session).get("unasked"), ()
+    dates = [first.get(question_key(q), said(notice, q)) for q in questions(notice)
+             ] if watch.owner_question(notice) and not resolved(notice) else []
+    with suppress(OSError, ValueError, RecursionError, config.Error):       # one being recorded counts next time
+        skipped = _skipped(config.session_record(session), unasked)
+    dates += [q["at"] for q in watch.questions_kept(unasked) if q["id"] and "at" in q and q["id"] not in skipped]
+    if answer.get("question_source") not in ("chat", "clipped") and answer.get("question_rule") != QUEUED_RULE:
+        dates.append(max(t for t in (0, answer.get("since") or 0, answer.get("form_since") or 0) if t <= now))
+    return min((t for t in dates if t <= now), default=0)
+
+
 def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, poll=True):
     """One amber card once needs you has stood `wait`, the owner has typed nothing into the seat
     for as long and, for a question, been out of it a minute or `READING` without a key, which
@@ -1929,6 +1947,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     elif card.get("sent"):
         return 0
     card = _update_displayed(card, answer, now)
+    if (since := _open_since(session, declared, answer, now)) > card["since"]:
+        card = {**card, "since": since}
     if card is not previous:
         _card_write(session, card)
     if answered_here and not chat:
@@ -2044,9 +2064,6 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             if opened:
                 card = {"word": word, "since": since, "episode": secrets.token_hex(16),
                         "sent": False, **_carry_card(name, card)}
-            if answer.get("form_since") and not card.get("sent"):
-                # its list was unread meanwhile, whether or not a look saw it: its minute starts again
-                card["since"] = max([card["since"], *(t for t in (answer.get("since") or 0, answer["form_since"]) if t <= at)])
             # An unsent card holding `began` was opened by a version that did not judge it.
             if opened or "began" in card and not card.get("sent"):
                 card.pop("began", None)
@@ -2243,6 +2260,7 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
         asked, seen = list(standing), {question_key(q) for q in standing}
         dated = dict(previous.get("asked_at") or {}) if standing else {}
         said_dates = dict(previous.get("question_times") or dated) if standing else {}
+        firsts = dict(previous.get("first_times") or said_dates) if standing else {}
         ids = dict(previous.get("question_ids") or {}) if standing else {}
         card_dates = (dict(previous.get("card_times")
                            or {k: v for k, v in said_dates.items() if ids.get(k)}) if standing else {})
@@ -2250,7 +2268,8 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
         gone = {words for words in seen if said_dates.get(words, undated) < replaces}
         first = min((dated.get(words, undated) for words in gone), default=since)
         for words in gone:
-            dated.pop(words, None), said_dates.pop(words, None), ids.pop(words, None), card_dates.pop(words, None)
+            for dates in (dated, said_dates, firsts, ids, card_dates):
+                dates.pop(words, None)
         standing = [q for q in standing if question_key(q) not in gone]
         asked, seen = list(standing), seen - gone
         incoming_ids = {k for k, v in (question_ids or {}).items() if v}
@@ -2270,6 +2289,7 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
             dated[target] = took.get(target, took.get(words, now))
             original = (question_times or {}).get(words, now)
             cur_id = ids.get(target)
+            firsts.setdefault(target, took.get(target, took.get(words, original)))
             if question_times is None or original > said_dates.get(target, -math.inf):
                 said_dates[target] = original
             # Keep the native card's own ask time apart from plain repeats so late replies and
@@ -2290,6 +2310,7 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
                      if not (gone and question_key(q) in took)]
             extra["asked_at"] = dated
             extra["question_times"] = said_dates
+            extra["first_times"] = firsts
             extra["question_ids"] = ids
             if card_dates:
                 extra["card_times"] = card_dates

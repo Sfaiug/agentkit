@@ -331,12 +331,13 @@ class CodexLiveQuestions(Sandbox):
         self.status = "delivered"
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
-        a, b, c, d = (codex.question_id(f"call_{n}", 0) for n in range(4))
+        (a, b, c, d), asked = (codex.question_id(f"call_{n}", 0) for n in range(4)), {}
 
         def show(*ids, advance=1):
             watch.seat_write(SEAT, unasked=None)    # history left no answered_at
             for qid in ids:
-                watch.keep(SEAT, "Which shape?", question_id=qid)
+                with patch.object(notify.time, "time", return_value=asked.setdefault(qid, self.now)):
+                    watch.keep(SEAT, "Which shape?", question_id=qid)
             self.assertEqual(self.looked("counting" if len(ids) == 1 else "queued", advance=advance)[0],
                              "needs you")
 
