@@ -93,6 +93,11 @@ class SubscriptionLogoutRender(SubscriptionProbe):
             self.assertEqual(still["fetched_at"], NOW)
             self.assertEqual(self.shown(confirmed + 1), [])
 
+        # A later failure that asks no auth brings nothing from before the logout back.
+        at = started + usage.PROBE_EVERY
+        later = usage._kept(still, self.ask([], at, error="unknown: HTTP 429"), at)
+        self.assertEqual(usage.display_reading(later, at)["meters"], [])
+
         # Fresh session at 10073 recovers [25] and clears no-login while keeping cutoff and week age.
         self.assertTrue(self.turn(self.meter("session", 25, SESSION), confirmed + 1))
         recovered = usage._cached_provider("acme")

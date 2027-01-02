@@ -92,9 +92,9 @@ class UnreadableSubscriptionGrid(Sandbox):
 
     def test_a_cell_outlasts_failed_refreshes_for_half_an_hour_but_never_its_plan(self):
         for over in False, True:
-            failed = lambda had, now: usage._kept(had, {
-                "meters": [], "error": "unknown: timed out", "expired": over}, now)
-            self.cache({"openai": failed(failed(week(20), NOW), NOW + 600)})
+            failed = lambda had, now, **said: usage._kept(had, {
+                "meters": [], "error": "unknown: timed out", **said}, now)
+            self.cache({"openai": failed(failed(week(20), NOW, expired=over), NOW + 600)})
             for at, shown in (1800, not over), (1801, False):
                 with self.subTest(over=over, at=at), patch.object(
                         menu.time, "time", return_value=NOW + at):

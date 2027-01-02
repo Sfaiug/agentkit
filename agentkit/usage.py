@@ -438,18 +438,20 @@ def _kept(cached, fresh, now):
     kept["fetched_at"] = _taken(cached)
     out = {**fresh, **kept, "probe_error": fresh.get("error"), "probe_failed_at": now,
            "stale_since": now if since is None else since}
-    # Kept through every failure after it: a balance last shown hides the windows too.
-    balance = (credits_left(_display_balance(cached))
-               or _refresh_failed(cached) and "probed_credits" in cached)
-    out.pop("probed_credits", None)
-    if "credits_at" in fresh and "credits" in fresh:
+    alone = "credits_at" in fresh and "credits" in fresh
+    # A failure measures nothing, so what one before it hid stays hidden, whatever this one says.
+    if (alone or credits_left(fresh) or credits_left(_display_balance(cached))
+            or cached.get("expired") or _windows_hidden(cached, now)):
+        out["windows_hidden"] = True
+    if alone:
         out.pop("credits_at", None)
         out["probed_credits"] = {
             "credits": fresh["credits"],
             **({"currency": fresh["currency"]} if "currency" in fresh else {}),
             "at": fresh["credits_at"],
         }
-    elif balance:
+    elif "credits" in out:
+        out.pop("credits_at", None)
         out["probed_credits"] = None
     fresh_at = _number(fresh.get("logged_out_at"))
     if fresh.get("logged_in") is False:
@@ -1373,7 +1375,8 @@ def replenish(cfg, provider, account=None, kind=None):
     kept = {key: value for key, value in prov.items()
             if key not in ("accounts", "account", "resets", "reset_kinds", "resets_stale_since")
             and (not back or key not in ("fetched_at", "measured_at", "probed_meters",
-                                         "probe_error", "probe_failed_at", "stale_since"))}
+                                         "probe_error", "probe_failed_at", "stale_since",
+                                         "windows_hidden"))}
     fresh = _without_past({**kept, "meters": back}, now, "the adapter")
     # The resets left are the ones the spend came back with, by kind where it names them, and
     # where it names none the kind spent holds one less.
@@ -1759,7 +1762,7 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
                 probed_meters=probed, error=None,
                 pace=max((m["pace"] for m in merged if m.get("pace") is not None), default=None))
     for key in ("fetched_at", "measured_at", "probe_error", "probe_failed_at", "stale_since",
-                "logged_in"):
+                "windows_hidden", "logged_in"):
         prov.pop(key, None)
     _patch(provider, prov, account, keep_balance=True)
     return True
@@ -2052,13 +2055,12 @@ def _refresh_failed(row):
 def _windows_hidden(row, now):
     """Whether what was read before a failed refresh is shown no more: at once where the login is
     signed out, its plan over, or it has a balance, which only a refresh can confirm, or this one
-    answered with a balance alone (`probed_credits`, of `_kept`), else when they have failed for
+    read a balance alone (`windows_hidden`, of `_kept`), else when they have failed for
     AS_OF_AFTER.  One that timed out then moves no row of any page."""
     since = _number(row.get("stale_since"))
     return _refresh_failed(row) and bool(
         not row.get("probe_error") or row.get("logged_in") is False or row.get("expired")
-        or credits_left(row) or "probed_credits" in row
-        or since is None or not 0 <= now - since <= AS_OF_AFTER)
+        or row.get("windows_hidden") or since is None or not 0 <= now - since <= AS_OF_AFTER)
 
 
 def read_since(prov, at):

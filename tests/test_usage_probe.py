@@ -298,12 +298,13 @@ meter = "weekly_three"
         self.assertIsNone(prov["error"])         # the refusal is not the reading's own error
         # The menu soon hides the retained bar and wears neither the refusal nor an age.
         self.assertRegex(self.row(), r"60% left · resets \w+ \d\d:\d\d$")
+        # `ak usage` says nothing about the refusal under its table either, before or after.
+        said = lambda: usage.render(self.cfg, usage.collect(self.cfg), ["one", "two"])
+        self.assertNotIn("rate limited", said())
         self.now[0] += usage.AS_OF_AFTER + 1
         self.assertEqual(self.row().split(), ["—", "no", "reading", "yet"])
         self.assertEqual(self.detail(), "Alpha no reading yet")
-        # `ak usage` says nothing about the refusal under its table either.
-        rendered = usage.render(self.cfg, usage.collect(self.cfg), ["one", "two"])
-        self.assertNotIn("rate limited", rendered)
+        self.assertNotIn("rate limited", said())
         # A 5xx and a timeout are the other way a probe is refused, and say nothing either.
         for error in ("unknown: HTTP 503 from api.example/usage",
                       "unknown: fake.sh usage timed out after 30s"):

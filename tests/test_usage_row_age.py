@@ -94,7 +94,9 @@ class UsageRowAge(Sandbox):
                 self.assertEqual(self.row().split(), ["Acme", "—", "no", "reading", "yet"])
                 self.assertEqual(terminal.plain(menu.usage_detail(
                     self.cfg, number(self.cfg, "Acme"))), "Acme no reading yet")
-                self.assertNotRegex(self.rendered(prov), "rate limited|unavailable")
+                for since in taken, NOW - 60:
+                    self.assertNotRegex(self.rendered({**prov, "stale_since": since}),
+                                        "rate limited|unavailable")
         # A fault keeps its note beside the age: the adapter's own line, and when taken.
         prov = {"meters": [self.meter()], "fetched_at": OLD, "error": "unknown: offline"}
         self.cache(prov)

@@ -217,15 +217,16 @@ class SubscriptionMenuWindows(SubscriptionProbe):
             fresh, self.ask([], NOW + 60, error="unknown: HTTP 401", auth_ok=(False, "expired")),
             NOW + 60)
         spent_week = usage._kept(fresh, self.ask([dict(week, used=100)], NOW + 60), NOW + 60)
-        for case, row, want_cell in (("429", failed, "—  no reading yet"),
-                                     ("logout", logged_out, "—  no login"),
-                                     ("spent week only", spent_week, "empty until ")):
+        for case, row, at, want_cell in (
+                ("429", failed, NOW + 1900, "—  no reading yet"),
+                ("logout", logged_out, NOW + 95, "—  no login"),
+                ("spent week only", spent_week, NOW + 95, "empty until ")):
             with self.subTest(case=case):
                 saved = self.roundtrip(row)
                 snap = copy.deepcopy(saved)
-                self.assertIsNone(menu.session_window(saved, NOW + 1900))
+                self.assertIsNone(menu.session_window(saved, at))
                 self.assertEqual(saved, snap)
-                cell, _, detail = self.view(NOW + 1900)
+                cell, _, detail = self.view(at)
                 self.assertTrue(cell.startswith(want_cell), (case, cell))
                 self.assertNotIn("5h ", detail)
 
@@ -310,7 +311,7 @@ class SubscriptionMenuWindows(SubscriptionProbe):
             self.assertNotIn("credits", self.rendered(usage._cached_provider("acme"), NOW + 181))
 
     def test_a_balance_read_alone_hides_the_week_before_it_and_so_does_its_failed_refresh(self):
-        for before in ({}, {"credits": 0}):
+        for before in {}, {"credits": 0}, {"credits": 17, "currency": "USD"}:
             for alone, said in ((42, "$42 credits left"), (0, "—  no reading yet")):
                 with self.subTest(before=before, alone=alone):
                     row = self.ask([self.meter("weekly_all", 100)], NOW, **before)
