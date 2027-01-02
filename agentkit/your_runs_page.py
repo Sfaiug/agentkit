@@ -1,11 +1,20 @@
 """`config · your runs`, each row lit and pressed whole, and what `ak models` prints: the team's
-lines over a table a role (`own.lines`)."""
+lines over a table a role (`own.lines`), on a page too narrow for those a row's columns leaving in
+turn."""
 
 import copy
 
-from . import kept_count, ledger, menu, money, own, terminal
+from . import kept_count, ledger, menu, money, own, terminal, usage
 
 TITLE = f"config · your runs, last {ledger.WINDOW // 86400} days"
+WORDS = {"orchestrator": "orchestrates", "executor": "builds", "reviewer": "reviews"}
+# A narrower page's layouts, the first that fits: the cells of `tasks`, of `merged` and its bar, of
+# the last of a role's own columns, and the least of `time` and the money.  The own column goes
+# first, then the bars, the tasks, the time and the money.
+LAYOUTS = ((6, 15, 10, 11, 6, 6), (6, 15, 10, 0, 6, 6), (6, 6, 0, 0, 6, 6), (0, 6, 0, 0, 6, 6),
+           (0, 6, 0, 0, 0, 5), (0, 6, 0, 0, 0, 0))
+_right = lambda text, room: " " * (room - terminal.cells(text)) + text
+_left = lambda text, room: text + " " * (room - terminal.cells(text))
 
 
 def _team(team, amounts, width, together):
@@ -41,11 +50,76 @@ def laid(mine, cfg, paid, width, lit=None, together=False, every=None):
     team = _team(mine["team"], amounts, width, together)
     if every is not None:
         team += [""] * (len(_team(every, own.UsageAmounts(paid), width, True)) - len(team))
-    lines, places = own.lines(mine, cfg, width, amounts, lit)
+    drawn = mine, cfg, width, amounts, lit
+    lines, places = own.lines(*drawn) or _tables(*drawn)
     for said in filter(None, (amounts.note(), own.unpriced(mine, cfg, paid))):
         lines += ["", *(f"  {terminal.styled(line, 'muted')}"
                         for line in terminal.wrap(said, width - 2))]
     return team + lines, {len(team) + line: row for line, row in places.items()}
+
+
+def _tables(mine, cfg, width, amounts, at):
+    """`mine`'s three tables in a `width` too narrow for `own.lines`, row `at` lit, and what row
+    each of their lines is, {line: (role, its number in `mine[role]`)}: its mark as `c` draws it,
+    its model and effort, and of its `own.figures` those the first of LAYOUTS that fits has."""
+    said = {role: [(*_named(cfg, row), *own.figures(role, row, amounts)) for row in mine[role]]
+            for role in own.ROLES}
+    currency = amounts.paid["currency"]
+    sign = usage.SIGNS[currency] if terminal.utf8() else currency
+    sizes, name_w, bar = _sizes(sum(said.values(), []), sign, width)
+    dim, muted = (lambda text, kind=kind: terminal.styled(text, kind) for kind in ("dim", "muted"))
+    lines, places = [], {}
+
+    def line(label, *cells):
+        """A line of a table: each column still there, but the name's, flush right."""
+        cells = _left(label, sizes[0]), *cells
+        return "  " + "  ".join(_right(text, size) for text, size in zip(cells, sizes) if size)
+
+    for role in own.ROLES:
+        lines += ["", line(terminal.styled(WORDS[role], "bold"), dim("tasks"),
+                           dim("merged".ljust(bar and bar + 5)), dim([*own.COLUMNS[role]][-1]),
+                           dim("time"), dim(sign))]
+        for n, (row, (name, effort, tasks, *rest)) in enumerate(zip(mine[role], said[role])):
+            kind, text = ("accent", str) if row["in_use"] else ("dim", muted)
+            mark = menu.ROLE_MARKS[not terminal.utf8()][
+                2 * (role != "orchestrator") + (not row["in_use"])]
+            merged, *_, last, took, price = rest or [""] * 4
+            name = terminal.pad(name, name_w)
+            drawn = line(f"{terminal.styled(mark, kind)} {text(name)} {muted(effort)}",
+                         muted(tasks), merged and terminal.share_line(
+                             row["live"] / row["tasks"], bar, kind) + text(merged.rjust(5)),
+                         text(last), text(took), text(price)).rstrip()
+            places[len(lines)] = role, n
+            lines.append(terminal.highlight(drawn) if at == (role, n) else drawn)
+    return lines, places
+
+
+def _named(cfg, row):
+    """`row`'s model and its effort, as `own.named` says the two."""
+    model = own.named(cfg, {**row, "effort": None})
+    return model, own.named(cfg, row)[len(model):].strip()
+
+
+def _sizes(rows, sign, width):
+    """The first of LAYOUTS that holds `rows`, (model, effort, *figures) each, in `width`: the
+    cells of each column, of a model's name in the first, and of the bar in `merged`.  The time
+    and the money share what is left, so every table ends where the page does; on a phone a
+    model's name is cut, never its effort."""
+    model_w, effort_w = (max((terminal.cells(row[n]) for row in rows), default=0) for n in (0, 1))
+    times, prices = (max(terminal.cells(text) for text in (
+        head, *(row[n] for row in rows if row[3:]))) for head, n in (("time", -2), (sign, -1)))
+    least = max(4 + effort_w, *map(len, WORDS.values()))    # a name cut as far as it goes
+    for tasks, merged, bar, last, time, price in LAYOUTS:
+        sizes = [max(least, 3 + model_w + effort_w), tasks, merged, last,
+                 time and max(time, times), price and max(price, prices)]
+        spare = width - 2 - sum(size + 2 for size in sizes if size)
+        if spare >= (0 if time else min(0, least - sizes[0])):
+            break
+    sizes[0] = max(least, sizes[0] + min(spare, 0))
+    half = max(spare, 0) // 2 if time else 0
+    sizes[4] += half
+    sizes[5 if price else 2] += max(spare, 0) - half
+    return sizes, sizes[0] - 3 - effort_w, bar
 
 
 @terminal.clicks_its_own
@@ -116,7 +190,7 @@ def _show(cfg, hub):
         act, here, _, top = menu.matrix_key(
             title, lines, places, rows, here, top, "", full if here and here not in inert else bare,
             room_keys=sized, timeout=menu.STIR if hub.fd is None else None, wake=hub.fd,
-            clock=clock, keyed=0)
+            clock=clock)
         if act == "back":
             return
         step = terminal.step(terminal.Key(act, act))

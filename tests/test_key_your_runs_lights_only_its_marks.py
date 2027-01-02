@@ -1,7 +1,7 @@
 """On `config · your runs` a row lights whole under the pointer, as it is pressed: the pointer on its
-mark, its name, its numbers, past them or on any folded line of it highlights that row alone, every
-line of it, as the keys light it, and a click there flips the page's own mark, config.toml as it
-was; the pointer off the rows puts the highlight out, the keys going on from there.
+mark, its name, its numbers or past them highlights that row alone, as the keys light it, and a
+click there flips the page's own mark, config.toml as it was; the pointer off the rows puts the
+highlight out, the keys going on from there.
 Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_screen.py's
 history, with a dead proxy, pointer moves and clicks typed as tests/test_key_one_highlight.py
 types them; fails against /bin/false."""
@@ -85,44 +85,48 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         self.settled(term, AT_100[8:9], "Up")
         # a click on a name flips the mark, one past the numbers restores it
         term.type(click(4, crux))
-        flipped = ["□" + AT_100[11][1:]]
+        flipped = [AT_100[11].replace("■", "□")]
         term.wait(lambda _: read(term.screen(colours=True))[1] == flipped)
         self.assertIn("Marked together", term.screen())
         term.type(click(100, crux))
         self.settled(term, AT_100[11:12])
 
-    def test_a_folded_row_lights_and_flips_from_any_line_of_it(self):
+    def test_a_row_on_a_phone_lights_and_flips_from_any_cell_of_it(self):
         term = self.open(FULL_40)
         shown, _ = self.settled(term, NOVA_40, body=AT_40, width=40, tail=ORCH_KEYS)
         bolt = shown.index(BOLT_40[0]) + 1
-        # on its name, on a folded line's first column and past its last line's text: every line of
-        # it, ↓ between two proving each move read
-        for col, line in ((4, 0), (1, 1), (40, 3)):
-            term.type(point(col, bolt + line))
+        # on its name, its first column and past its text, ↓ between two proving each move read
+        for col in (4, 1, 40):
+            term.type(point(col, bolt))
             self.settled(term, BOLT_40, body=AT_40, width=40, tail=KEYS_40)
-            self.settled(term, AT_40[17:21], "Down", body=AT_40, width=40, tail=KEYS_40)
-        term.type(click(1, bolt + 1))
-        term.wait(lambda _: read(term.screen(colours=True))[1] == ["□ Bolt 3 max", *BOLT_40[1:]])
+            self.settled(term, AT_40[10:11], "Down", body=AT_40, width=40, tail=KEYS_40)
+        term.type(click(40, bolt))
+        term.wait(lambda _: read(term.screen(colours=True))[1] == ["  □" + BOLT_40[0][3:]])
         term.type(click(4, bolt))
         self.settled(term, BOLT_40, body=AT_40, width=40, tail=KEYS_40)
 
-    def test_a_key_turning_a_folded_page_lights_its_row_anew_where_another_model_was_lit(self):
+    def test_a_key_that_turns_the_page_never_fades_onto_another_line(self):
         clock, next_clock = self.home.root / "clock", self.home.root / "clock.next"
         clock.write_text("1000")
-        term = self.open((40, FULL_40[1] - 3), env={"AK_MOTION_CLOCK": str(clock)})
-
-        def lit(rows, ground):        # on the lines both models of ORCHESTRATOR stand on in turn
-            frame = looks(term.screen(colours=True, blank=True))[nova:nova + 3]
-            return [plain(line).rstrip() for line in frame] == rows and grounds(frame) == {ground}
-        opening = term.wait(lambda screen: AT_40[0] in screen and "esc back" in screen)
-        nova = opening.splitlines().index(NOVA_40[0])
-        term.keys(*["Down"] * 5, *["Up"] * 4)
-        term.wait(lambda _: lit(AT_40[8:11], COMES))
+        term = self.open((40, 9), env={"AK_MOTION_CLOCK": str(clock)})      # three body lines
+        term.wait(lambda screen: NOVA_40[0][3:] in screen)
+        term.keys("Down", "Down")
+        term.wait(lambda screen: BOLT_40[0][3:] in screen)
         next_clock.write_text("1010")
         next_clock.replace(clock)
-        term.wait(lambda _: lit(AT_40[8:11], SELECTION))
+        frames = []
+
+        def drawn(rows, ground):
+            """`rows` the body, the one of them that is lit on `ground`."""
+            frames.append(looks(term.screen(colours=True, blank=True))[2:5])
+            shown = [plain(line).rstrip() for line in frames[-1]]
+            lit = [n for n, line in enumerate(shown) if line.startswith("›")]
+            return (shown == rows and [grounds(frames[-1][n:n + 1]) for n in lit] == [{ground}])
+        term.wait(lambda _: drawn([*AT_40[7:9], "›" + BOLT_40[0][1:]], SELECTION))
+        # ↑ turns to nova at low, `builds` standing where Bolt was lit
         term.keys("Up")
-        term.wait(lambda _: lit(NOVA_40, COMES))
+        term.wait(lambda _: drawn(["›" + AT_40[6][1:], *AT_40[7:9]], COMES))
+        self.assertEqual(grounds(frames[-1][1:]), {BLACK})
 
 
 if __name__ == "__main__":

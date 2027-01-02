@@ -1,8 +1,8 @@
 """On `config · your runs` each row says the share of its tasks that merged, in whole percents,
 and where the page has room draws it as a bar of ten cells, half a cell a half one, aligned across
 the three tables: its part in the colour of the row's mark, so a model in use stands out, the rest
-in the frame's (`border`); a row that says no share draws none.  On a narrower terminal too short
-for every column and the bar, the bar drops first and every row keeps its numbers.
+in the frame's (`border`); a row that says no share draws none.  On a narrower terminal a role's
+own columns go first, then the bars, and every row keeps its tasks and its share.
 Black-box: `AK_BIN` in a terminal in every colour over TEAMS, with a dead proxy; fails against
 /bin/false."""
 
@@ -35,7 +35,7 @@ def fg(shown):
 def row(shown, name):
     """`name`'s row of `shown` (`looks`), and the words after its name but its bar."""
     for line in shown:
-        words = plain(line).split()
+        words = plain(line).replace("›", " ", 1).split()
         if " ".join(words[1:]).startswith(f"{name} "):
             return line, [word for word in words[1 + len(name.split()):]
                           if not set(word) <= BAR_GLYPHS]
@@ -84,8 +84,8 @@ class YourRunsMergedBar(unittest.TestCase):
         line, said = row(wide, "echo medium")
         self.assertEqual((said, bar_of(line)), (["0"], None))
 
-        # Narrower than every column plus the bar: the bar drops first, keeping every number
-        term.resize(90, 40)
+        # Narrower than the bars beside what every row has: they go, the numbers stay
+        term.resize(64, 40)
         narrow = settled(term, lambda s: "esc back" in s and "━" not in s)
         for name, (numbers, _) in expected.items():
             line, said = row(narrow, name)

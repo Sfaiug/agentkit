@@ -63,7 +63,7 @@ class YourRunsIsOnePage(unittest.TestCase):
         # Enter on the orchestrator in use turns nothing, ↓ moving on from its row
         settled(term, AT_100[4:5], "Enter", "Down")
         for row, at, col in ((bolt, 7, 4), (crux, 11, 1), (gale, 8, 100)):
-            turned = ("□" if AT_100[at][0] == "■" else "■") + AT_100[at][1:]
+            turned = AT_100[at].translate({ord("■"): "□", ord("□"): "■"})
             for press in (lambda: term.type(click(col, row)), lambda: term.keys("Enter")):
                 press()
                 term.wait(lambda _: (lambda shown, lit: titled(shown) and lit == [turned]
@@ -74,19 +74,12 @@ class YourRunsIsOnePage(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), written)
 
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
-        term, title = self.open((40, FULL_40[1] - 14)), HEAD_40
-        settled(term, NOVA_40, body=AT_40[:17], title=title, tail=ORCH_KEYS)
-        shown = settled(term, CRUX_40, *["Down"] * 4, body=AT_40[9:27], title=title, tail=KEYS_40)
-        # the pointer turns no page, here to nova at low, its first line over the page
-        term.type(point(1, shown.index(AT_40[9]) + 1))
-        settled(term, AT_40[9:11], body=AT_40[9:27], title=title, tail=KEYS_40)
-        keys = ["Down"] * 4 + ["Up"] * 4
-        shown = settled(term, AT_40[8:11], *keys, body=AT_40[8:26], title=title, tail=KEYS_40)
-        term.type(point(1, shown.index(CRUX_40[0]) + 1))        # and here its last under it
-        settled(term, CRUX_40[:-1], body=AT_40[8:26], title=title, tail=KEYS_40)
-        # ↓ brings the rest of crux, then moves; where Bolt was is the blank line over REVIEWER
-        term.type("jj" + click(1, shown.index(AT_40[16]) + 1))
-        settled(term, ECHO_40, body=AT_40[13:], title=title, tail=KEYS_40)
+        term, title = self.open((40, FULL_40[1] - 3)), HEAD_40
+        settled(term, NOVA_40, body=AT_40[:-3], title=title, tail=ORCH_KEYS)
+        shown = settled(term, CRUX_40, *["Down"] * 4, body=AT_40[1:-1], title=title, tail=KEYS_40)
+        # where nova at low was, the page ↓ turned has the blank line over `builds`
+        term.type("j" + click(1, shown.index(AT_40[6]) + 1))
+        settled(term, ECHO_40, body=AT_40[3:], title=title, tail=KEYS_40)
 
     def test_enter_and_a_click_off_a_rows_mark_then_the_pointer_on_esc_back_light_it_alone(self):
         term = self.open()
