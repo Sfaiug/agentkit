@@ -423,8 +423,6 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
         way = _way_on(state, run_dir, gone)
         if gone and relaunch:
             parts += [f"relaunch: {relaunch}", ""]
-        elif way and not _at_budget(state):
-            parts += [way, ""]
         save_result(run_dir, result_opening(run_dir, state, cfg, way) + "\n" + "\n".join(parts))
 
 
