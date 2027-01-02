@@ -440,9 +440,9 @@ def _kept(cached, fresh, now):
            "stale_since": now if since is None else since}
     alone = "credits_at" in fresh and "credits" in fresh
     # A failure measures nothing, so what one before it hid stays hidden, whatever this one says.
-    if (alone or credits_left(fresh) or credits_left(_display_balance(cached))
-            or cached.get("expired") or _windows_hidden(cached, now)):
-        out["windows_hidden"] = True
+    out["windows_hidden"] = bool(
+        alone or credits_left(fresh) or credits_left(_display_balance(cached))
+        or cached.get("expired") or _windows_hidden(cached, now))
     if alone:
         out.pop("credits_at", None)
         out["probed_credits"] = {
@@ -2056,11 +2056,12 @@ def _windows_hidden(row, now):
     """Whether what was read before a failed refresh is shown no more: at once where the login is
     signed out, its plan over, or it has a balance, which only a refresh can confirm, or this one
     read a balance alone (`windows_hidden`, of `_kept`), else when they have failed for
-    AS_OF_AFTER.  One that timed out then moves no row of any page."""
+    AS_OF_AFTER.  One that timed out then moves no row of any page.  A failed row without
+    `windows_hidden` is of an ak that hid each at once, and does not say why it would have."""
     since = _number(row.get("stale_since"))
     return _refresh_failed(row) and bool(
         not row.get("probe_error") or row.get("logged_in") is False or row.get("expired")
-        or row.get("windows_hidden") or since is None or not 0 <= now - since <= AS_OF_AFTER)
+        or row.get("windows_hidden", True) or since is None or not 0 <= now - since <= AS_OF_AFTER)
 
 
 def read_since(prov, at):

@@ -320,6 +320,10 @@ class SubscriptionMenuWindows(SubscriptionProbe):
                     view = usage.display_reading(row, NOW + 60)
                     self.assertEqual((view["meters"], usage._taken(view), self.view(NOW + 60)[0]),
                                      ([], NOW + 60, said))
+                    # So does such a row of an ak that kept no `windows_hidden`.
+                    del row["windows_hidden"]
+                    self.assertEqual(usage.display_reading(row, NOW + 60), {
+                        k: v for k, v in view.items() if k != "windows_hidden"})
                     # A turn's week beside it shows, and goes with a balance nothing confirms.
                     usage.record_turn_meters(
                         self.cfg, "acme", [self.meter("weekly_all", 100)], now=NOW + 120)
