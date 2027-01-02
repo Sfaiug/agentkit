@@ -197,6 +197,11 @@ class UsageOverEveryPage(unittest.TestCase):
         at = "display-message", "-p", "-t", self.term.pane, "#{cursor_y}"
         self.wait(lambda shown: shown[2] == usage and "  + add a machine\n    acme" in "\n".join(
             shown) and shown.index("    acme") == int(self.term._ask(*at)))
+        for size, meters in ((40, 21), True), ((80, 16), False):    # cut through join, or scrolled for it
+            self.term.resize(*size)
+            self.wait(lambda shown: shown[0].startswith("agentkit") and "    acme" in shown
+                      and shown.index("    acme") == int(self.term._ask(*at))
+                      and (not meters or "Claude" in shown[2] and "ChatGPT" in shown[3]))
 
 
 if __name__ == "__main__":
