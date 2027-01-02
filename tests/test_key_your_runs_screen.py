@@ -1,6 +1,5 @@
 """`Your runs` on `c` opens `config · your runs`: `ak models`'s
-lines for new seats' team now, as many columns as the screen's width holds, asking
-no board, the highlighted first row kept on a page too short for them.
+tables for new seats' team now, asking no board.
 Black-box: `AK_BIN` in a terminal over TEAMS, with a dead proxy; fails against /bin/false."""
 
 from contextlib import closing
@@ -18,7 +17,7 @@ import test_key_a_seats_own_changes_take_their_share_of_its_usage as owned
 from test_key_models_json_week_meters import DAY, HOUR, THEN
 from test_key_models_json_counts_tasks_by_team import history, run
 import test_key_models_own_tables as tables
-from test_key_models_own_tables import AT_40 as OWN_40, NOVA, OWN, home_of, used_home
+from test_key_models_own_tables import AT_40 as OWN_40, home_of, used_home
 from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ in the team or not   esc back"
@@ -29,12 +28,23 @@ HEAD_40 = HEAD.replace("config · ", "")     # what gives way to the rest of it
 # gale building 20 tasks, 10 live: each enough for a row here
 TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}),
          ("gale", 20, 10, OWN_TEAMS[2][3]), OWN_TEAMS[3]]
-# `ak models` on 100 cells and on 40 over TEAMS, as the screen draws it but for the lit row's `›`
-AT_100 = [*OWN[:4],
-          f"○ {NOVA} low      20     25%            –     –  –",
-          *OWN[4:7],
-          f"□ gale high{' ' * 17}20     50%                35%      2.1  2.0 h  –",
-          *OWN[7:]]
+# `ak models` on 100 cells over TEAMS, as the screen draws it but for the lit row's `›`
+AT_100 = """\
+  Your team   44 tasks    52% merged    2.9 h of work a merged task
+
+  orchestrates                tasks  merged           missed asks           time                 $
+  ● Acme Nova 7 Plus high        24  ━━━━━━━╸──  75%            –              –                 –
+  ○ Acme Nova 7 Plus low         20  ━━╸───────  25%            –              –                 –
+
+  builds                      tasks  merged               reviews           time                 $
+  ■ Bolt 3           max         44  ━━━━━─────  52%          2.1          1.9 h                 –
+  □ gale             high        20  ━━━━━─────  50%          2.1          2.0 h                 –
+
+  reviews                     tasks  merged           broke later           time                 $
+  ■ Crux 2[          medium      44  ━━━━━─────  52%           0%          1.0 h                 –
+  □ echo             medium      30  ──────────   0%            –         15.0 h          – in all
+""".splitlines()
+# and on 40, where a role's own columns, the bars, the tasks and the time went
 AT_40 = [*OWN_40[:2], "", *OWN_40[2:5], "  ○ Acme…     low        25%         –",
          *OWN_40[5:8], "  □ gale      high       50%         –", *OWN_40[8:]]
 NOVA_40, BOLT_40, CRUX_40, ECHO_40 = (AT_40[n:n + 1] for n in (5, 9, 13, 14))
@@ -55,8 +65,8 @@ def counted(term, team, rows, *keys):
     first = f"  {lead}   {tasks} tasks    {round(100 * int(live) / int(tasks))}% merged" if live \
         else f"  {lead}   no tasks yet"
     term.keys(*keys)
-    return term.wait(lambda screen: "".join(lines(screen)[3:4]).startswith(first) and rows == " ".join(
-        map("".join, re.findall(r"(?m)^([●○■□]) .*?  +(\d+)(?:  .*)?$", screen))))
+    return term.wait(lambda screen: f"\n{first}" in screen and rows == " ".join(
+        map("".join, re.findall(r"(?m)^[ ›] ([●○■□]) .*?  +(\d+)(?:  .*)?$", screen))))
 
 
 last_line = lambda shown: next((l for l in reversed(shown) if l), "")
@@ -64,7 +74,7 @@ last_line = lambda shown: next((l for l in reversed(shown) if l), "")
 
 def your_runs_drawn(screen, keys=ORCH_KEYS):
     """True once `config · your runs` has drawn its tables and cleared any taller page below."""
-    return re.search(r"\n(REVIEWER|  reviews) ", screen) and last_line(lines(screen)) == keys
+    return "\n  reviews " in screen and last_line(lines(screen)) == keys
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -90,7 +100,7 @@ class YourRunsScreen(unittest.TestCase):
         state = self.home.path / ".agentkit/state"
         self.assertEqual([n for n in ("boards.json", "matrix.json") if (state / n).exists()], [])
         # from its top, and on a page of one line the first orchestrator's, the highlighted row
-        for rows, want, body in ((12, lambda s: "Your team" in s and "esc back" in s and "REVIEWER" not in s, AT_100[:5]),
+        for rows, want, body in ((12, lambda s: "Your team" in s and "esc back" in s and "reviews " not in s, AT_100[:5]),
                                  (6, lambda s: s.startswith(HEAD) and "esc back" in s and "Your team" not in s, AT_100[3:4])):
             term.resize(100, rows)
             part = lines(term.wait(want))
@@ -146,6 +156,14 @@ class ARowStaysOneLine(unittest.TestCase):
         self.laid(40, "merged", "$")
 
 
+class TablesUnderEachOther(unittest.TestCase):
+    setUp, laid = YourRunsScreen.setUp, ARowStaysOneLine.laid
+
+    def test_wide_the_three_are_laid_as_one_too(self):
+        self.laid(120, "tasks", "merged", "passed 1st review", "reviews", "time", "$", bars=True)
+        self.laid(100, "tasks", "merged", "reviews", "time", "$", bars=True)
+
+
 class EndsWithItsTables(owned.WeekMeters):
     seat, turn = owned.run_usage.ModelsJsonRunUsage.seat, owned.run_usage.ModelsJsonRunUsage.turn
     def test_an_amount_is_what_a_rows_tasks_took_and_nothing_else(self):
@@ -169,8 +187,8 @@ class OwnTimeAndPrice(unittest.TestCase):
                 db.executescript(sql)
             shown = tables.ModelsOwnTables().priced(home=home)
         self.assertEqual(shown[0], f"  Your team   20 tasks    85% merged    {team}")
-        self.assertEqual([line.split("  ", 1)[1].split("  ")[-2:] for line in shown
-                          if line.startswith(("●", "■"))], cells)
+        self.assertEqual([re.split("   *", line)[-2:] for line in shown
+                          if line.startswith(("  ●", "  ■"))], cells)
 
     def test_the_roles_week_shares_add_up_to_the_team(self):
         self.check("2.3 h of work and 1.3% a merged task",
@@ -210,7 +228,7 @@ class FalseAlarmsAndMissedAsks(unittest.TestCase):
                 db.executemany("INSERT INTO done_checks VALUES (?, 'nova', 'high', ?, ?, "
                                "'claude', 'nova')", checks)
             shown = home.ak("models", env={**ENV, "COLUMNS": "120"}).out.splitlines()
-        nova, crux = (next(line.split() for line in shown if line.startswith(mark))
+        nova, crux = (next(line.split() for line in shown if line.startswith(f"  {mark}"))
                       for mark in ("● Acme", "■ Crux"))
         # 42 gaps over 10 jobs, 2 false of 21 findings
         self.assertEqual((nova[-3], crux[-5]), ("4.2", "10%"))

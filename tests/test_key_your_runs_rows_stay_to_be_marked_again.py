@@ -39,7 +39,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
         counted(self.term, "Marked together: 23 of 74", "●54 ○20 ■74 □20 ■44 ■30", "Space")
         echo = counted(self.term, "Marked together: 0 of 30", "●30 ○0 ■30 □0 □44 ■30", "Up", "Space")
         # No merge and no usage should not add a line of three missing amounts.
-        self.assertEqual(echo.splitlines().index("■" + AT_100[12][1:]), self.shown.index(AT_100[12]))
+        self.assertEqual(echo.splitlines().index(AT_100[12].replace("□", "■")), self.shown.index(AT_100[12]))
         # mark gale's 0-task row in place, then unmark bolt so only the 0-task pair is marked
         counted(self.term, "Marked together: 0 of 30", "●30 ○0 ■30 ■0 □64 ■30", "Up", "Space")
         counted(self.term, "Marked together: 0", "●0 ○0 □30 ■0 □20 ■0", "Up", "Space")

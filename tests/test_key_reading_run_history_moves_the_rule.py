@@ -157,7 +157,8 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         seconds = itertools.count(1011)
         shown = lines(term.wait(lambda s: self.at(term.home.root / "clock", next(seconds))
                                 or any("□" in line for line in lines(s))))
-        self.assertEqual([line for line in shown if "□" in line], ["□ Opus 5.5 xhigh      0"])
+        self.assertEqual([line for line in shown if "□" in line],
+                         ["› □ Opus 5.5 xhigh       0"])
 
     def test_settings_opens_while_nothing_can_read_the_history(self):
         term = self.config(self.home(held=True)[0])

@@ -1,6 +1,6 @@
 """Each role's models by the tasks they did with the builders and reviewers now, off the ledger's
 own teams by the model each role ran (`model_of`) and its effort: `ak models --json`'s `own`, and
-the lines `ak models` draws of it (`lines`).
+what `config · your runs` and `ak models` say of each (`your_runs_page`).
 It hides which teams a row sums, and when a row says nothing yet.  A builder or reviewer
 matches a mark for its model at the same effort.  An unrecorded effort (none or blank) matches
 only a mark with no effort.  A task that never reached a review matches the reviewer it was
@@ -35,7 +35,6 @@ from .ledger import HOURS, OWN_COUNTS, ROLES, own_work, recorded, same_release, 
 from .rates import Usage
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
-WORDS = {"orchestrator": "ORCHESTRATOR", "executor": "BUILDER", "reviewer": "REVIEWER"}
 DOING = {"orchestrator": "orchestrating", "executor": "building", "reviewer": "reviewing"}
 # The roles whose marks constrain what is counted: builders under marked reviewers, reviewers
 # under marked builders, orchestrators and `team` under both, whoever orchestrated.
@@ -45,9 +44,6 @@ PAIR = ("executor", "reviewer")
 def share(part, whole, least=1):
     """A row's `part` of its `whole` as a whole percent, `–` where it counts fewer than `least`."""
     return lambda row: f"{round(100 * row[part] / row[whole])}%" if row[whole] >= least else dash()
-
-
-TENTHS = 10     # cells of a row's `merged` bar
 
 
 def per_task(part):
@@ -289,85 +285,6 @@ def same_orchestrator(role, row):
     return role == "orchestrator" and row.get("sole", False)
 
 
-def sizes(heading, heads, rows):
-    """The cells each column of a table headed `heading` takes, its names' first, its `rows`
-    (name, its texts under `heads`) each."""
-    return [max(map(terminal.cells, column))
-            for column in zip((heading, *heads), *((name, *texts) for name, texts in rows))]
-
-
-def aligned(texts, widths):
-    """`texts` each flush right in its column of `widths` cells, two cells apart: ANSI styles
-    inside a cell such as `bar` kept, as `widths` already fits every cell."""
-    return "  ".join(" " * max(0, column - terminal.cells(text)) + text
-                     for text, column in zip(texts, widths)).rstrip()
-
-
-def table(heading, heads, rows, widths):
-    """A table headed `heading` of `rows`, (name, its texts under `heads`) each, at `widths`: its
-    head, then each row's line."""
-    word, (name, *sized) = terminal.styled(heading, "bold"), widths
-    return [word + " " * (name + 2 - terminal.cells(heading))
-            + terminal.styled(aligned(heads, sized), "muted"),
-            *(f"{terminal.pad(label, name)}  {aligned(texts, sized)}".rstrip()
-              for label, texts in rows)]
-
-
-def lines(own, cfg, room, amounts, at=None):
-    """`own` (`by_role`) as `ak models` draws it on `room` cells, its plans costing what `amounts`
-    (UsageAmounts) says: a table a role
-    of its rows in `own`'s order, each its `figures`, each in use marked as
-    docs/cli-design.md marks one (menu.config_audit's `●` for the one orchestrator, `■` for any of
-    several), named as every screen names it (`named`).  The name, `tasks` and `merged`
-    are sized once for the
-    three tables, to stand under each other, with the share as a bar after
-    `merged` where any row says one and every table fits with it (dropped first when the
-    width is short), each other column for its own.  The lines, and the row each line of a
-    row is of, {line: (role, its number in `own[role]`)}; row `at` is highlighted
-    (`highlighted`).  None where a table passes the edge even without its bars."""
-    shown = []
-    marks = ("●○", "■□") if terminal.utf8() else ("*.", "#-")
-    places = {}
-    currency = amounts.paid["currency"]
-    sign = usage.SIGNS[currency] if terminal.utf8() else currency
-    headed = {role: ["tasks", MERGED, *COLUMNS[role], "time", sign] for role in ROLES}
-    # each row its mark, one character, filled where in use, then its model's name
-    tables = {role: [(f"{marks[role != 'orchestrator'][not row['in_use']]} {named(cfg, row)}",
-                      (figures(role, row, amounts) + [""] * len(headed[role]))[:len(headed[role])])
-                     for row in own[role]] for role in ROLES}
-    # each table's widths, its names' first; the names', `tasks`' and `merged`'s then the widest
-    # of the three
-    widths = {role: sizes(WORDS[role], headed[role], rows) for role, rows in tables.items()}
-    lead = [max(column) for column in zip(*widths.values())][:3]
-    widths = {role: [*lead, *sized[len(lead):]] for role, sized in widths.items()}
-    # where a table has a row saying its share, give it a bar cell after `merged` if every
-    # table still fits (a table with none reserves none); drop all bars first when width is short
-    spare = {role: room - sum(sized) - 2 * (len(sized) - 1) for role, sized in widths.items()}
-    if min(spare.values()) < 0:
-        return None
-    barred = {role for role, rows in tables.items() if any(texts[1] for _, texts in rows)}
-    if any(spare[role] < TENTHS + 2 for role in barred):
-        barred.clear()
-    for role, rows in tables.items():
-        heads, sized = headed[role], widths[role]
-        if role in barred:
-            heads = (*heads[:2], "", *heads[2:])
-            sized = (*sized[:3], TENTHS, *sized[3:])
-            rows = [(label, (*texts[:2], "" if not texts[1] else terminal.share_line(
-                                 row["live"] / row["tasks"], TENTHS,
-                                 "accent" if row["in_use"] else "dim"),
-                             *texts[2:]))
-                    for (label, texts), row in zip(rows, own[role])]
-        head, *drawn = table(WORDS[role], heads, rows, sized)
-        shown += ["", head]
-        for number, line in enumerate(drawn):
-            kind = "accent" if own[role][number]["in_use"] else "dim"
-            line = terminal.styled(line[0], kind) + line[1:]
-            places[len(shown)] = role, number
-            shown.append(highlighted(line) if at == (role, number) else line)
-    return shown, places
-
-
 def plan_name(cfg, provider, plan):
     """A plan by its company and name (`menu.company_name`, then `menu.plan_name`),
     ` · ` between (` - ` without UTF-8), each side plain with its spacing kept and escaped
@@ -412,13 +329,6 @@ def unpriced(own, cfg, paid):
         if paid["month"].get(provider, {}).get(plan) is None)
     return (f"no amount: no price in {menu.CURRENCY_NAMES[paid['currency']]} for "
             f"{', '.join(plans)} (c, Subscriptions)") if plans else ""
-
-
-def highlighted(line):
-    """A line of the highlighted row as every screen draws one (terminal.highlight), its mark kept
-    in the column another screen's `›` takes, so bold where no colour is drawn (NO_COLOR), as
-    there that `›` alone shows one elsewhere."""
-    return terminal.highlight(line, False) if terminal.colour_depth() else f"\033[1m{line}\033[0m"
 
 
 IN_ALL = "in all"

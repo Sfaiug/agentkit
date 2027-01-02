@@ -41,7 +41,7 @@ class UnrecordedRelease(unittest.TestCase):
         # the cells from the right edge, under the headings that stand over them
         heads, row = ([cell for cell in re.split(r"\s{2,}", line) if cell][::-1]
                       for line in shown.out.splitlines()
-                      if line.startswith(("ORCHESTRATOR", "○ Nova 7 high")))
+                      if line.startswith(("  orchestrates", "  ○ Nova 7 ")))
         cells = dict(zip(heads, row))
         self.assertEqual(cells["missed asks"], "0.0")
         # no other row counts any; the seat's own row still counts every one, as it did

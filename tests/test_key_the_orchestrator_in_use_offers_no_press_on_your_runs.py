@@ -70,16 +70,11 @@ class TheOrchestratorInUseOffersNoPressOnYourRuns(unittest.TestCase):
         written = self.config.read_bytes()
         # Opens on Nova high (●, the orchestrator in use): key line names no `␣`.
         first = self.calm(term, lambda s: self.tail(s) == ORCH_KEYS
-                          and any("REVIEWER" in plain(line) for line in s))
+                          and any("broke later" in plain(line) for line in s))
         high_row = self.row_of(first, f"● {NOVA} high")[1]
         low_row = self.row_of(first, f"○ {NOVA} low")[1]
-        other_rows = [
-            low_row,
-            self.row_of(first, "■ Bolt 3 max")[1],
-            self.row_of(first, "□ gale high")[1],
-            self.row_of(first, "■ Crux 2[ medium")[1],
-            self.row_of(first, "□ echo medium")[1],
-        ]
+        other_rows = [low_row, *(self.row_of(first, row)[1] for row in (
+            "■ Bolt 3 ", "□ gale ", "■ Crux 2[ ", "□ echo "))]
         keys_row = self.row_of(first, "esc back")[1]
         blank_row = keys_row - 1
         self.assertEqual(plain(first[blank_row - 1]).strip(), "")

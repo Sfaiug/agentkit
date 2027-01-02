@@ -37,8 +37,7 @@ def ran(home, *runs):
     connection.close()
 
 
-# each table's heading line, at its words
-HEAD = {word: [word, *heads.split()] for word, heads in HEADS.items()}
+HEAD = [line.split() for line in HEADS]     # each table's heading line, at its words
 
 
 class OwnRunsNamed(unittest.TestCase):
@@ -58,10 +57,10 @@ class OwnRunsNamed(unittest.TestCase):
             done = home.ak("models", env={**ENV, "COLUMNS": "120"})
         self.assertEqual(done.code, 0, done.err)
         shown = [line.split() for line in done.out.splitlines()]
-        self.assertEqual(shown[shown.index(HEAD["ORCHESTRATOR"]):], [
-            HEAD["ORCHESTRATOR"], ["●", "Haiku", "4.5", "1"], [],
-            HEAD["BUILDER"], ["■", "Haiku", "4.5", "max", "1"], [],
-            HEAD["REVIEWER"], ["■", "Haiku", "4.5", "max", "1"]])
+        self.assertEqual(shown[shown.index(HEAD[0]):], [
+            HEAD[0], ["●", "Haiku", "4.5", "1"], [],
+            HEAD[1], ["■", "Haiku", "4.5", "max", "1"], [],
+            HEAD[2], ["■", "Haiku", "4.5", "max", "1"]])
 
     def test_a_run_at_an_effort_stays_apart_from_a_name_holding_it(self):
         with Home() as home:

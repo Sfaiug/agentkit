@@ -61,9 +61,10 @@ class YourRunsLiveSync(Sandbox):
         return step
 
     def table(self, frame, heading):
-        """The rows under `heading` on `frame` on one line, the highlighted one as `> row`."""
-        at = next(n for n, line in enumerate(frame) if line.startswith(heading))
-        return ", ".join("> " * row.startswith("\x1b[1m") + terminal.plain(row)
+        """The rows under `heading` on `frame` on one line, their columns one space apart, the
+        highlighted one as `> row`."""
+        at = next(n for n, line in enumerate(frame) if terminal.plain(line).startswith(heading))
+        return ", ".join(" ".join(terminal.plain(row).replace("›", ">").split())
                          for row in [*frame, ""][at + 1:[*frame, ""].index("", at)])
 
     def test_a_selection_changed_elsewhere_redraws_at_once_over_the_marks_pressed_here(self):
@@ -76,7 +77,7 @@ class YourRunsLiveSync(Sandbox):
         self.opened(lambda: DOWN, lambda: DOWN, lambda: SPACE,
                     self.woken(lambda: path.write_text("[")),
                     self.woken(lambda: path.write_text(marked)))
-        self.assertEqual([(self.table(frame, "BUILDER"), self.table(frame, "REVIEWER"))
+        self.assertEqual([(self.table(frame, "builds"), self.table(frame, "reviews"))
                           for frame in self.frames[-2:]], [
             ("■ Opus 5.5 xhigh 0, > □ 6 Astra xhigh 0", "■ Opus 5.5 xhigh 0, ■ 6 Astra xhigh 0"),
             ("■ Fable 5.1 xhigh 0, ■ Opus 5.5 xhigh 0, > □ 6 Astra xhigh 0",
@@ -93,7 +94,7 @@ class YourRunsLiveSync(Sandbox):
             path.write_text(f"{text}\n[defaults.role_choices]\norchestrator = {{ {', '.join(pool)} }}\n")
         held(pool)
         self.opened(self.woken(lambda: held(pool[::-1])))
-        self.assertEqual([self.table(frame, "ORCHESTRATOR") for frame in self.frames], [
+        self.assertEqual([self.table(frame, "orchestrates") for frame in self.frames], [
             "> ● Opus 5.5 xhigh 0, ● 6 Astra xhigh 0", "● 6 Astra xhigh 0, > ● Opus 5.5 xhigh 0"])
 
     def test_unmarking_the_builder_hides_the_usage_note_without_moving_the_tables(self):
@@ -102,7 +103,7 @@ class YourRunsLiveSync(Sandbox):
         self.assertEqual([any("* Usage" in line for line in frame)
                           for frame in self.frames], [True, True, False])
         self.assertEqual(len({n for frame in self.frames for n, line in enumerate(frame)
-                              if line.startswith("ORCHESTRATOR")}), 1)
+                              if "orchestrates " in line}), 1)
 
     def test_new_kept_count_and_typed_price_redraw_without_recounting_on_moves(self):
         provider, plans, teams, worked = sample_count(self.cfg, 20, 100)
@@ -115,9 +116,9 @@ class YourRunsLiveSync(Sandbox):
                     self.woken(lambda: kept_count.write(*sample_count(self.cfg, 25, 100)[1:])),
                     self.woken(lambda: kept_count.path().write_text("{bad")))
         self.assertEqual((len(self.counts), hasattr(menu, "runs_mark")), (0, False))
-        self.assertIn("$3.00", self.table(self.frames[5], "BUILDER"))
+        self.assertIn("$3.00", self.table(self.frames[5], "builds"))
         for frame in self.frames[-2:]:
-            self.assertTrue(all(w in self.table(frame, "BUILDER") for w in ("25", "$2.40", "> □ 6 Astra xhigh")))
+            self.assertTrue(all(w in self.table(frame, "builds") for w in ("25", "$2.40", "> □ 6 Astra xhigh")))
 
 
 if __name__ == "__main__":

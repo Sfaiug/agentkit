@@ -16,17 +16,23 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import HEADS, MODELS, NOVA, home_of
+from test_key_models_own_tables import MODELS, home_of
 from test_key_one_highlight import point
 from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import AT_100, HEAD, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
 
-WHOLE = [
-    "  Your team   no tasks yet", "",
-    f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
-    f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}0", "",
-    f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0",
-]
+WHOLE = """\
+  Your team   no tasks yet
+
+  orchestrates                tasks  merged           missed asks            time                $
+  ● Acme Nova 7 Plus high         0
+
+  builds                      tasks  merged               reviews            time                $
+  ■ Bolt 3           max          0
+
+  reviews                     tasks  merged           broke later            time                $
+  ■ Crux 2[          medium       0
+""".splitlines()
 
 
 def settled(term, rows, body, tail, *keys, head=""):
@@ -63,9 +69,18 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         with patch.dict(MODELS, bolt={**MODELS["bolt"], "exec_effort": ""},
                         crux={**MODELS["crux"], "review_effort": ""}):
             self.open((100, 12))
-        over, under = WHOLE[:5], [*WHOLE[2:6], *WHOLE[7:9]]
-        for body, *keys in ((over,), (under, "Down"), (over, "Up")):
-            settled(self.term, WHOLE[3:4], body, ORCH_KEYS, *keys, head=HEAD)
+        sole = """\
+  Your team   no tasks yet
+
+  orchestrates              tasks  merged                 missed asks                 time       $
+  ● Acme Nova 7 Plus high       0
+
+  builds                    tasks  merged           passed 1st review      reviews    time       $
+
+  reviews                   tasks  merged                false alarms  broke later    time       $
+""".splitlines()
+        for body, *keys in ((sole[:5],), (sole[2:], "Down"), (sole[:5], "Up")):
+            settled(self.term, sole[3:4], body, ORCH_KEYS, *keys, head=HEAD)
 
     def test_on_a_pane_holding_the_page_up_on_the_first_and_down_on_the_last_change_nothing(self):
         # the frame after ↑ or ↓ there is the one before it: the key after it says where it
@@ -75,7 +90,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, WHOLE[3:4], WHOLE, ORCH_KEYS, head=HEAD)
         settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Up", "Down", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE, KEYS, "Down", head=HEAD)
-        crux = "□" + WHOLE[9][1:]
+        crux = "  □" + WHOLE[9][3:]
         unmarked = ["  Marked together   no tasks yet", *WHOLE[1:9], crux]
         settled(self.term, [crux], unmarked, KEYS, "Down", "Space", head=HEAD)
         settled(self.term, WHOLE[6:7], unmarked, KEYS, "Up", head=HEAD)
@@ -84,7 +99,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.open((100, 16), TEAMS)
         settled(self.term, AT_100[3:4], AT_100[:9], ORCH_KEYS, head=HEAD)
         # another orchestrator marked, so the first row is one the pointer lights
-        page = [*AT_100[:3], "○" + AT_100[3][1:], "●" + AT_100[4][1:], *AT_100[5:]]
+        page = [*AT_100[:3], "  ○" + AT_100[3][3:], "  ●" + AT_100[4][3:], *AT_100[5:]]
         settled(self.term, page[4:5], page[:9], ORCH_KEYS, "Down", "Space", head=HEAD)
         shown = settled(self.term, page[12:], page[3:], KEYS, *["Down"] * 4, head=HEAD)
         self.term.type(point(5, shown.index(page[3]) + 1))

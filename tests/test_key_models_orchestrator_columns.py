@@ -65,13 +65,10 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             wide = shown(home)
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(as_json.code, 0, as_json.err)
-        at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
-        row = "20    100%  ━━━━━━━━━━"
-        self.assertEqual(wide[at:at + 5], [
-            f"ORCHESTRATOR{' ' * 13}tasks  merged{' ' * 14}missed asks  time  $",
-            f"● {NOVA} high     {row}          3.3     –  –",
-            f"○ Alto high{' ' * 17}{row}          0.4     –  –",
-            f"○ Sage high{' ' * 17}{row}            –     –  –", ""])
+        at = next(i for i, line in enumerate(wide) if line.startswith("  orchestrates"))
+        self.assertEqual([" ".join(line.split()) for line in wide[at + 1:at + 4]], [
+            f"{name} high 20 ━━━━━━━━━━ 100% {missed} – –"
+            for name, missed in ((f"● {NOVA}", 3.3), ("○ Alto", 0.4), ("○ Sage", "–"))])
         self.assertEqual({row["model"]: (row["checks"], row["gaps"])
                           for row in json.loads(as_json.out)["own"]["orchestrator"]},
                          {"nova": (20, 66), "alto": (20, 7), "sage": (9, 0), "pine": (20, 60)})

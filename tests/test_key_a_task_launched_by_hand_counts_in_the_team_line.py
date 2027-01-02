@@ -23,9 +23,9 @@ class TaskLaunchedByHand(unittest.TestCase):
 
         self.assertEqual(shown.code, 0, shown.err)
         self.assertIn("Your team   25 tasks    100% merged", shown.out)
-        self.assertRegex(shown.out, rf"(?m)^● {NOVA} high +20 ")
-        self.assertRegex(shown.out, r"(?m)^■ Bolt 3 max +25 ")
-        self.assertRegex(shown.out, r"(?m)^■ Crux 2\[ medium +25 ")
+        self.assertRegex(shown.out, rf"(?m)^  ● {NOVA} high +20 ")
+        self.assertRegex(shown.out, r"(?m)^  ■ Bolt 3 +max +25 ")
+        self.assertRegex(shown.out, r"(?m)^  ■ Crux 2\[ +medium +25 ")
 
         self.assertEqual(data.code, 0, data.err)
         own = json.loads(data.out)["own"]

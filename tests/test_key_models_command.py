@@ -17,14 +17,9 @@ from fixtures.akbin import Home
 from fixtures.akscreen import ENV
 from test_key_models_own_tables import HEADS
 
-# On 100 cells the three tables fit as columns
-OWN = ["  Your team   no tasks yet", "",
-       f"ORCHESTRATOR      {HEADS['ORCHESTRATOR']}",
-       "● Acme Mid 5 low      0", "",
-       f"BUILDER           {HEADS['BUILDER']}",
-       "■ Acme Mid 5 low      0", "■ Bolt 3 low          0", "",
-       f"REVIEWER          {HEADS['REVIEWER']}",
-       "■ Acme Mid 5 low      0", "■ Bolt 3 low          0"]
+MID, BOLT = "■ Acme Mid 5 low 0", "■ Bolt 3 low 0"
+OWN = ["Your team no tasks yet", *(" ".join(line.split()) for line in (
+    HEADS[0], MID.replace("■", "●"), HEADS[1], MID, BOLT, HEADS[2], MID, BOLT))]
 
 
 class ModelsCommand(unittest.TestCase):
@@ -39,12 +34,13 @@ class ModelsCommand(unittest.TestCase):
                               "bolt": {"harness": "codex", "model": "bolt-3", "effort": "low"}})
 
     def models(self, *args):
-        done = self.home.ak("models", *args, env={**ENV, "COLUMNS": "100"})
+        done = self.home.ak("models", *args, env={**ENV, "COLUMNS": "120"})
         self.assertEqual(done.code, 0, done.err)
         return done.out
 
     def test_each_role_s_models_by_their_tasks_alone(self):
-        self.assertEqual(self.models().splitlines(), OWN)
+        self.assertEqual([" ".join(line.split()) for line in self.models().splitlines() if line],
+                         OWN)
 
     def test_json_gives_ak_s_own_numbers_and_ranks_no_model(self):
         found = json.loads(self.models("--json"))

@@ -79,8 +79,8 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
             _, shown = self.open_your_runs(home)
             body = body_lines(shown)
             self.assertEqual(body[0], "  Your team   3 tasks")
-            rows = {line.rsplit(None, 1)[0].strip(): int(line.rsplit(None, 1)[1])
-                    for line in body if line.startswith(("●", "○", "■", "□"))}
+            rows = {" ".join(line.split()[:-1]): int(line.split()[-1])
+                    for line in body if line[2:3] in [*"●○■□"]}
             self.assertEqual(rows, {
                 f"● {NOVA} high": 1,
                 "■ Bolt 3 max": 3,

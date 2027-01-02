@@ -200,7 +200,7 @@ class FirstYourRunsRead(Sandbox):
     def test_a_completed_read_opens_the_tables(self):
         with patch.object(terminal, "read_key", return_value=Key("esc")):
             menu.your_runs_page.show(self.cfg)
-        self.assertTrue(any(line.startswith("BUILDER") for line in terminal.on_screen()))
+        self.assertTrue(any(line.startswith("  builds") for line in terminal.on_screen()))
 
 
 if __name__ == "__main__":
