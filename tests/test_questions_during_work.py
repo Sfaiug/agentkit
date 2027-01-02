@@ -31,11 +31,11 @@ class QuestionsDuringWork(Sandbox):
     def setUp(self):
         super().setUp(directory=SHM)
         config.save_session(self.cfg, SEAT, "opus", ["astra"], {"cwd": str(self.root)})
-        self.posts, self.harness, self.now, self.options = [], None, 10000, {}
+        self.posts, self.harness, self.now, self.options, self.status = [], None, 10000, {}, "disabled"
 
         def post(payload, files, message, receipt):
             self.posts.append(payload["content"])
-            receipt.update(status="disabled", message_id=str(len(self.posts)), webhook="sink")
+            receipt.update(status=self.status, message_id=str(len(self.posts)), webhook="sink")
             return 0
 
         def tmux(*args, **_kw):
@@ -163,6 +163,75 @@ class QuestionsDuringWork(Sandbox):
         self.asks(SECOND)
         self.assertTrue(notify.answered(SEAT, self.now, replies=[[FIRST]]))
         self.assertEqual(len(self.carded()), 5)     # one minute from the answer, even without a tick
+
+    def test_one_told_of_is_no_news_asked_again_after_a_message_that_left_it_open(self):
+        self.harness, self.status = "codex", "delivered"
+
+        def typed(*again, after=5, tick=False):
+            """The alerts by then: their owner's message put away all that was asked, and `again` was asked after it."""
+            with self.clock(1):
+                self.assertTrue(notify.answered(SEAT, self.now))
+            at = self.now
+            if tick:
+                self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                with self.clock(0):
+                    notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": False})
+            self.now = at + after
+            for question in again:
+                self.asks(question)
+            with self.clock(1):     # its prompt hook is heard late
+                notify.answered(SEAT, at)
+            self.assertEqual(self.looked("working", self.fact("working")), ("needs you", notify.ALSO.join(again)))
+            return [len(self.carded()) for _ in "abc"][-1]
+        self.asks(FIRST)
+        self.asks(SECOND)
+        self.assertEqual(len(self.carded()), 1)
+        self.assertEqual([typed(SECOND), typed(SECOND), typed(SECOND, tick=True)], [1] * 3)
+        self.asks(SECOND)           # said again at its turn's end, minutes later
+        self.assertEqual(len(self.carded()), 1)
+        self.assertEqual(typed(SECOND, FIRST), 2)               # beside one that is news, the alert goes out for both
+        self.assertTrue(notify.answered(SEAT, self.now, replies=[[SECOND]]))
+        self.assertEqual(len(self.carded()), 2)
+        self.asks(SECOND)
+        self.assertEqual((len(self.carded()), typed(SECOND)), (2, 3))       # open at the message, but no alert told of it
+        with self.clock(1):
+            notify.answered(SEAT, self.now)
+        self.asks(SECOND)           # told of, answered by itself and asked once more, all within the minute
+        with self.clock(1):
+            self.assertTrue(notify.answered(SEAT, self.now, replies=[[SECOND]]))
+        self.asks(SECOND)
+        self.assertEqual(len(self.carded()), 4)
+        self.assertEqual(typed(SECOND, after=70), 5)            # not at once: a question of its own
+        self.assertEqual(typed(FIRST, SECOND), 6)               # one beside it that no alert told of
+        self.assertEqual(typed("Which schema for acme?"), 7)    # nor in the same words
+        self.asks()                 # taken back and asked again
+        self.asks("Which schema for acme?")
+        self.assertEqual((len(self.carded()), typed("Which schema for acme?")), (8, 8))
+        config._write_json(watch.state_path(), {"gh_out": {"at": self.now}})
+        self.assertEqual(len(self.carded()), 8)                 # as beside any question they were told of
+        with self.clock(1):
+            notify.answered(SEAT, self.now)
+        self.asks("Which schema for acme?")
+        self.assertEqual(len(self.carded()), 9)                 # a login to renew is no question
+        config._write_json(watch.state_path(), {})
+        self.assertEqual(typed(FIRST, SECOND), 10)
+        with self.clock(1), self.sees("working", self.fact("working")):
+            self.assertEqual(notify.main(["settled", FIRST]), 0)
+        self.asks(FIRST)            # taken back, and asked anew beside the other, whose alert stands
+        self.assertEqual((len(self.carded()), typed(FIRST, SECOND)), (10, 11))
+        self.assertEqual(typed(FIRST, SECOND), 11)
+        self.asks(SECOND)           # the one that joined stands as told of too, said again minutes later
+        self.assertEqual(typed(SECOND), 11)
+        message = self.now + 0.5
+        self.asks("Which port?")    # asked before that message is read, which leaves it alone
+        with self.clock(1), self.sees("working", self.fact("working")):
+            self.assertTrue(notify.answered(SEAT, self.now, typed=message))
+            self.assertEqual(notify.main(["settled", "Which port?"]), 0)
+        self.asks(SECOND)
+        self.assertEqual(len(self.carded()), 11)
+        self.status = "disabled"
+        self.assertEqual([typed("Which schema for acme?") for _ in "ab"], [12, 13])      # nobody was told
+        self.assertEqual(notify.terminal_notice.call_count, 13)
 
     def test_one_asked_from_outside_waits_its_minute_too(self):
         for harness, legacy, alerts in (("codex", False, [0, 1, 1]), ("codex", True, [0, 1, 1]),
