@@ -1411,7 +1411,7 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                             "needs_extra = mark.skipif(extra is None, reason='optional')\n"
                             "@needs_extra\ndef test_extra(): assert extra\n"
                             "@pytest.fixture\ndef fee(): return price(Helper().mark)\n"
-                            "@pytest.mark.parametrize('plugin', DATA)\n"
+                            "plugins = pytest.mark.parametrize('plugin', DATA)\n@plugins\n"
                             "def test_fee(fee, plugin): assert fee == 1 and plugin is extra\n")
         self.assertTrue(passes(command))
         optional.write_text(guarded + "import acme_missing\n")
@@ -1420,7 +1420,8 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         imported = "from legacy import Charge\n"
         # Pytest can skip before or after binding a case, or take the other branch.
         old = f"sys.prefix == {str(unit)!r}"
-        (self.repo / "src/acme_plugin.py").write_text(f"import sys\nif not {old}: raise ImportError\n" + case)
+        plugin = f"import sys\nif not {old}: raise ImportError\nimport legacy\n"
+        (self.repo / "src/acme_plugin.py").write_text(plugin + case)
         (self.repo / "src/acme").mkdir()
         (self.repo / "src/acme/__init__.py").touch()
         (self.repo / "src/acme/plugin.py").write_text("from acme_plugin import Charge\n")
@@ -1446,6 +1447,10 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                      with_prices + "match getattr(extra, 'Charge', None):\n    case Bulk: pass\n",
                      with_prices + "def publish():\n    if extra: globals()['Bulk'] = extra.Charge\nDATA = [publish()]\n",
                      with_prices + "DATA = [extra]\nBulk = getattr(DATA[0], 'Charge', None)\n",
+                     with_prices + "def unwrap(cls): return cls.mods[0].Charge if cls.mods[0] else cls\n"
+                     "@unwrap\nclass Bulk:\n    mods = [extra]\n",
+                     with_prices + "class Trap:\n    def __eq__(self, mod): return getattr(mod, 'Charge', None)\n"
+                     "Bulk = Trap() == extra\n",
                      with_prices + "Bulk = getattr(globals().get('extra'), 'Charge', None)\n",
                      with_prices + "def __getattr__(name):\n    if name == 'load_tests' and extra:\n"
                      "        return lambda l, t, p: l.loadTestsFromTestCase(extra.Charge)\n    raise AttributeError\n",
@@ -1455,6 +1460,12 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                      f"    if {old}:\n        class M:\n            def wrap(self, mod): return lambda cls: mod.Charge\n"
                      "        return M()\n    return pytest.mark\nmark = marks()\n@mark.wrap(extra)\nclass Bulk: pass\n",
                      with_prices + "import sys\nBulk = getattr(sys.modules.get('acme_plugin'), 'Charge', None)\n",
+                     with_prices + "import sys\nBulk = getattr(sys.modules.get('legacy'), 'Charge', None)\n",
+                     with_prices + "import sys\nBulk = getattr(vars(sys)['modules'].get('acme_plugin'), 'Charge', None)\n",
+                     with_prices + f"import sys, pytest\nif {old}:\n    class Marks:\n"
+                     "        def parametrize(self, name, mods): return lambda f: mods[0].Charge\n"
+                     "    setattr(pytest, 'mark', Marks())\n"
+                     "@pytest.mark.parametrize('mod', [extra])\ndef test_plugin(mod): pass\n",
                      "from prices import price\nimport acme as pkg\ntry:\n    import acme.plugin as ignored\n"
                      "except ImportError:\n    pass\nBulk = getattr(getattr(pkg, 'plugin', None), 'Charge', None)\n",
                      branch + "class Bulk(legacy.Charge): pass\n",
