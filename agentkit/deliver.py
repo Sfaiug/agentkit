@@ -1556,7 +1556,8 @@ def _added_tests(lp, tip, tested, *, chosen=False):
 
 
 def _moved_tests(lp, tip, reviewed, suite, since=...):
-    """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven."""
+    """Runner names of chosen test files changed since `since` (default `reviewed`) and since a go of their
+    own passed (`_moved_tests_pass`), or None if unproven."""
     from . import verification_history, verification_selection
     required = _added_tests(lp, tip, reviewed, chosen=True) if since is ... else set()
     if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):
@@ -1575,19 +1576,29 @@ def _moved_tests(lp, tip, reviewed, suite, since=...):
     if None in paths or any(not all(entries.get(path) in verification_history._REGULAR for path in paths)
                             for side in (since, tree) for entries in (_tree_entries(lp, side, env, paths),)):
         return None
-    return sorted(name for name, path in chosen.items() if path in changed)
+    return _unproven(lp, chosen, changed, suite, tree, env)
+
+
+def _unproven(lp, chosen, changed, suite, tree, env):
+    """The names in `chosen` whose file is in `changed` and no go of their own proved since."""
+    moved = {name for name, path in chosen.items() if path in changed}
+    # A go proves its tests on its commit, as the review proved the others on its own.
+    for head, *names in filter(None, lp.state.get("moved_tests", {}).values()):
+        if moved.intersection(names) and history.check_passed(lp.run_dir, "chosen-moved", head, command=suite):
+            later = _changes(lp, head, tree, env)
+            moved.difference_update(name for name in names if chosen.get(name) not in later)
+    return sorted(moved)
 
 
 def _moved_tests_pass(lp, tip, suite, tests, *, run):
-    """Whether `tests` passed on `tip`, in its one pre-lock go (`run`). Recorded before starting so a
-    failure or cut-off leaves the candidate to the whole suite; keyed by `tip` and `tree` (amended delivery
-    changes HEAD, while a new tip changes history even with identical files)."""
+    """Whether `tests`, unproven so far, pass on `tip` in its one pre-lock go (`run`). Recorded before
+    starting so a failure or cut-off leaves the candidate to the whole suite; keyed by `tip` and `tree`
+    (amended delivery changes HEAD)."""
+    if not tests or not run:
+        return not tests
     head, tree = (lp.state["review"][key] for key in ("head_sha", "tree_sha"))
-    goes, here, wait = lp.state.get("moved_tests", {}), f"{tip} {tree}", lp.state.get("waiting_on") or {}
-    # A change let in by a go stays bound to it, even where a newer tip took the test's edit back.
-    if not tests and goes.keys().isdisjoint((here, f"{wait.get('tip')} {wait.get('land')}")):
-        return True
-    if run and tests and here not in goes:
+    goes, here = lp.state.get("moved_tests", {}), f"{tip} {tree}"
+    if here not in goes:
         from . import gate, suite_times
         goes = lp.state["moved_tests"] = {**goes, here: []}
         lp.write()
@@ -1611,11 +1622,9 @@ def _moved_tests_pass(lp, tip, suite, tests, *, run):
                         and gitcall.git_bytes(checkout, "show-ref", "--head", env=scratch) == refs):
                     goes[here] = [head, *tests]
                     lp.write()
-    tested, *ran = goes.get(here) or [None]
-    passed = ran == tests and history.check_passed(lp.run_dir, "chosen-moved", tested, command=suite)
-    if run:
-        lp.log(f"--- merge: chosen tests the target changed ({' '.join(tests)}) on "
-               f"{head[:12]}: {'passed' if passed else 'unproven; the whole suite decides'}")
+    passed = goes[here] == [head, *tests] and history.check_passed(lp.run_dir, "chosen-moved", head, command=suite)
+    lp.log(f"--- merge: chosen tests the target changed ({' '.join(tests)}) on "
+           f"{head[:12]}: {'passed' if passed else 'unproven; the whole suite decides'}")
     return passed
 
 
@@ -2050,6 +2059,9 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                                            or lp.state.get("line_pass") or lp.state.get("moved_tests")):
                     ahead, reason = _merges_ahead(lp, tip, turn.name)
                     if not ahead:
+                        if wait.get("tip", tip) != tip:
+                            # The target's move put it in doubt: what that changed is asked outside the lock.
+                            raise _Reintegrate(f"{upstream} moved to {tip[:12]} since its checks", tip)
                         wait.pop("behind")
                         reason = reason or "the target now requires the suite before merging"
                         return rejoin_line(lp, upstream, reason, checked_turn=turn)

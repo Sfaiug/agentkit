@@ -506,7 +506,7 @@ class Join(JoinBench):
             self.parked(lp)         # nor where its go was cut off
             go.assert_not_called()
 
-    def test_a_target_moving_again_before_the_lock_leaves_a_changed_chosen_test_unproven(self):
+    def test_a_target_moving_again_before_the_lock_repeats_only_a_chosen_test_it_changed_again(self):
         lp = self.chose_limit("101")
         self.limit(100, push=True)
         with self.goes(lp) as go:
@@ -516,27 +516,24 @@ class Join(JoinBench):
             with self.assertRaises(KeyboardInterrupt):      # resumed, it delivers on the pass it has
                 deliver.join_line(lp, lp.upstream, Mock(side_effect=KeyboardInterrupt))
             joined, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
-            # The same files, as a test can still count commits; then the test as the review ran it.
-            for least in (100, 98):
+            go.assert_called_once()
+            # The test as its go ran it, as the review ran it, and changed again, last so that it fails.
+            for least, again, lands in ((100, 0, True), (98, 0, True), (101, 1, True), (102, 1, False)):
                 self.limit(least)
                 run.git(self.owner, "commit", "--allow-empty", "-am", "release")
                 run.git(self.owner, "push", "origin", "main")
                 lp.state = json.loads(joined)
                 run.git(lp.wt, "reset", "--hard", head)
-                self.parked(lp)
-            go.assert_called_once()
+                go.reset_mock()
+                self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
+                self.assertEqual(go.call_count, again, least)
         lp.state, lock = json.loads(joined), deliver.merge_lock
         run.git(lp.wt, "reset", "--hard", head)
-        lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED], line_tree=lp.state["review"]["tree_sha"])
-        for least, act in ((97, lambda: (self.limit(100), (self.owner / "other").write_text("restored\n"), self.advance())),
-                           (96, self.drop_checks),
-                           (95, lambda: (self.limit(102), (self.owner / "AGENTS.md").write_text(contract("none", users="none")), self.advance()))):
-            lp.state.pop("waiting_on", None)
-            self.limit(least, push=True)
-            with self.goes(lp) as go, patch.object(deliver, "merge_lock", lambda *a, f=act: (f(), lock(*a))[1]):
-                self.parked(lp)
-            go.assert_called_once()
-            lp.state.pop("line_pass", None)
+        lp.state.pop("waiting_on")
+        self.limit(96, push=True)
+        with self.goes(lp) as go, patch.object(deliver, "merge_lock", lambda *a: (self.drop_checks(), lock(*a))[1]):
+            self.parked(lp)         # a go no longer on record proves nothing
+        go.assert_called_once()
 
     def test_a_saved_full_pass_covers_a_selected_test_only_until_it_changes(self):
         lp = self.chose_limit("99", users="real", billing="99")
