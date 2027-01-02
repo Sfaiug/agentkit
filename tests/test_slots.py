@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, gate, gc, handback, history, host, machine_setup, retry_slot, run  # noqa: E402
-from agentkit import gitcall, menu, pair_clock, record, status, statusbar, watch
+from agentkit import gitcall, menu, pair_clock, record, status, watch
 
 
 HEALTHY = {"free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
@@ -785,7 +785,6 @@ class Slots(unittest.TestCase):
             self._refused(state, since=10000)
             task = menu.task_projection(state)
             self.assertEqual((task.reason, task.age), ("waiting for disk", "2m"))
-            self.assertIn("waiting for disk 2m", statusbar.whys({"tasks": [task]})[0])
             self.assertEqual(status._activity("acme", state)[1], state["slot_wait_reason"] + " · 2m")
             clock.return_value = 10205
             self._refused(state, since=10205, readings={**HEALTHY, "free_mb": 1024})
@@ -881,8 +880,7 @@ class Slots(unittest.TestCase):
         self.assertEqual(gate.slot_queue()[3], 9400)
         self.assertIs(gate._queue_snapshot()[2], False)
         task = menu.task_projection(record.read_state(directory))
-        self.assertEqual((task.reason, task.since), ("waiting for disk", 9200))
-        self.assertIn("waiting for disk 3m", statusbar.whys({"tasks": [task]})[0])
+        self.assertEqual((task.reason, task.since, task.age), ("waiting for disk", 9200, "3m"))
         clock.return_value = 9600
         with patch.object(gc, "disk_short", return_value=(2048, 5120)):
             state = record.read_state(directory)

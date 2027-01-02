@@ -113,9 +113,9 @@ class NamesWhatItTold(Sandbox):
             self.assertNotEqual(after, first)
             self.assertEqual((untouched(), after.split(":", 1)[1]),
                              (before, first.split(":", 1)[1]))
-            self.assertIn(orch.tmux_text(text * 400), self.option("acme", statusbar.DETAILS[0]))
             self.assertEqual([self.option("acme", k) for k in statusbar.WHYS],
-                             statusbar.whys(dict(word="needs you", sentence=text, tasks=tasks)))
+                             [said.strip() for said in statusbar.whys(
+                                 dict(name="acme", word="needs you", sentence=text, tasks=tasks))])
             self.calls.clear()
             self.assertEqual((rec(wanted, self.fail), [c[0] for c in self.calls]),
                              (True, ["list-sessions"]))
@@ -127,6 +127,16 @@ class NamesWhatItTold(Sandbox):
             self.assertIn("#abcdef", self.option("acme", statusbar.WHY))
         self.assertEqual((rec({}, lambda _: []), self.option("acme", statusbar.WHY),
                           rec({}, self.fail)), (False, orch.tmux_text(text), True))
+
+    def test_a_look_alone_draws_an_older_bar_in_this_layout(self):
+        statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
+        task = [(0, "moving")]
+        drawn = {statusbar.LEFT: dict(statusbar.layout())[statusbar.LEFT],
+                 **dict.fromkeys(statusbar.WHYS, statusbar._task_text(task))}
+        for option in drawn:
+            self.tmux("set-option", "-t", "=acme:", option, "  ■□□")
+        self.assertFalse(statusbar.reconcile_tasks({"acme": task}, lambda _: task))
+        self.assertEqual({option: self.option("acme", option) for option in drawn}, drawn)
 
     def test_a_failed_read_leaves_its_bar_unconfirmed_and_the_next_one_can_draw(self):
         rec = statusbar.reconcile_tasks
@@ -185,7 +195,7 @@ class NamesWhatItTold(Sandbox):
         self.assertTrue(len(seen) == 1 and question in seen[0])
         interrupted("acme")
         self.assertEqual((rec({}, interrupted), self.told()), (False, ""))
-        self.assertIn("checking deployment", self.option("acme", statusbar.DETAILS[0]))
+        self.assertIn(" 1 ", self.option("acme", statusbar.UNDER))
         self.marker.unlink()
         with patch.object(watch, "seat_read", side_effect=OSError):
             self.assertFalse(rec({}, lambda _: []))
@@ -195,7 +205,7 @@ class NamesWhatItTold(Sandbox):
                                             statusbar._write("beta", "working"), [])[2]))
         self.assertIn("working", self.option("beta", statusbar.TOP))
         self.assertEqual((statusbar.told_tasks(self.told(), []),
-                          self.option("acme", statusbar.DETAILS[0])), (True, question))
+                          self.option("acme", statusbar.WHY)), (True, question))
         # An interrupted long sentence write cannot replace the whole question.
         long_answer = dict(word="needs you", reason="Review this. " * 1500 + "Merge now?")
         self.refused = None
@@ -276,20 +286,21 @@ class NamesWhatItTold(Sandbox):
             self.set_home(name, foreign)
         self.assertEqual((statusbar.sessions(), rec(wanted, self.fail)), (None, True))
 
-    def test_tasks_match_the_drawn_squares_and_labels_in_order(self):
+    def test_tasks_match_the_drawn_ones_by_how_many_are_where_alone(self):
         task = menu.Task(2, "moving", "fix-api", "checking health", 50, 130)
         pair = (2, "moving")
         with patch.object(menu, "seat_tasks", return_value=[task, pair]) as project:
             statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
         project.assert_called_once_with("acme", [])
         self.assertGreater(self.marker.stat().st_mtime, 300)
-        self.assertIn("1 checking health 1m", self.option("acme", statusbar.DETAILS[0]))
+        self.assertIn(" 2 ", self.option("acme", statusbar.WHY))
         told = self.told()
-        same = menu.Task(2, "moving", "another", "checking  health", 60, 145)
-        self.assertTrue(statusbar.told_tasks(told, [same, pair]))
-        for changed in ([pair, task], [task], [task, (1, "moving")], [task, (2, "waiting")],
-                        [menu.Task(2, "moving", "fix-api", "running tests", 50, 130), pair],
-                        [menu.Task(2, "moving", "fix-api", "checking health", 50, 175), pair]):
+        same = menu.Task(2, "moving", "another", "running tests", 60, 1450)
+        for unchanged in [same, pair], [pair, task]:
+            self.assertTrue(statusbar.told_tasks(told, unchanged))
+        stuck = menu.Task(2, "waiting", "fix-api", "waiting for login")
+        stuck.stuck = True
+        for changed in [task], [task, (1, "moving")], [task, (2, "waiting")], [task, stuck]:
             self.assertFalse(statusbar.told_tasks(told, changed))
         with patch.object(menu, "own_tasks", return_value=[same, pair]) as project:
             statusbar.redress({"name": "acme"}, {"word": "needs you", "reason": "Pick"}, mine=[])
@@ -318,10 +329,10 @@ class NamesWhatItTold(Sandbox):
     def test_a_display_error_proves_nothing_and_a_stop_propagates(self):
         statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
         told = self.told()
-        with patch.object(menu, "squares", side_effect=OSError):
+        with patch.object(statusbar, "_task_text", side_effect=OSError):
             self.assertFalse(statusbar.told_tasks(told, []))
         for stop in (record.StopRequested, gitcall.Stopped):
-            with patch.object(menu, "squares", side_effect=stop), self.assertRaises(stop):
+            with patch.object(statusbar, "_task_text", side_effect=stop), self.assertRaises(stop):
                 statusbar.told_tasks(told, [])
 
     def test_each_seat_advances_the_stamp_even_in_one_clock_tick(self):
@@ -347,7 +358,7 @@ class NamesWhatItTold(Sandbox):
             with patch.object(menu, "seat_tasks", return_value=tasks):
                 statusbar.redress({"name": name}, {"word": "working"}, records=[])
             self.assertLessEqual(len(self.calls), calls, name)
-            self.assertIn(reason, self.option(name, statusbar.DETAILS[0]))
+            self.assertIn(" 1 ", self.option(name, statusbar.WHY))
             self.assertTrue(statusbar.told_tasks(self.option(name, statusbar.TOLD), tasks))
 
     def test_a_pass_over_bars_that_stayed_lists_once_and_writes_nothing(self):
@@ -469,7 +480,7 @@ class NamesWhatItTold(Sandbox):
         tasks = [(1, "moving")]
         with patch.object(menu, "seat_tasks", return_value=tasks):
             statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
-        self.assertIn(menu.squares(tasks, tmux=True), self.option("acme", statusbar.WHY))
+        self.assertIn(statusbar._task_text(tasks), self.option("acme", statusbar.WHY))
         self.assertEqual(self.told(), "")
         self.assertGreater(self.marker.stat().st_mtime_ns, before)
 
@@ -556,7 +567,7 @@ class NamesWhatItTold(Sandbox):
         self.assertEqual(self.told(), "")
         self.assertNotEqual(partial, first)
         self.assertEqual(parse(partial)[1], escaped)
-        self.assertIn("checking health", self.option("acme", statusbar.DETAILS[0]))
+        self.assertIn(" 1 ", self.option("acme", statusbar.WHY))
 
         draw(answer, [])
         again = self.option("acme", statusbar.SENTENCE)
@@ -568,7 +579,7 @@ class NamesWhatItTold(Sandbox):
         draw({"word": "needs you", "reason": "Other"}, [task])
         self.assertEqual(self.told(), "")
         self.assertEqual(self.option("acme", statusbar.SENTENCE), again)
-        self.assertNotIn("checking health", self.option("acme", statusbar.DETAILS[0]))
+        self.assertNotIn(" 1 ", self.option("acme", statusbar.WHY))
 
         self.refused = None
         draw(answer, [])
@@ -602,7 +613,7 @@ class NamesWhatItTold(Sandbox):
         self.assertEqual(int(size), len(saved))
 
         fresh = [menu.Task(2, "moving", "fix-api", "checking health", 50, 130), (1, "waiting")]
-        versions, drawn, _ = statusbar._whys({"tasks": fresh}, saved)
+        versions, drawn, _ = statusbar._whys({"name": "acme", "tasks": fresh}, saved)
         rendered = {key: statusbar._indent(version) for key, version in zip(statusbar.WHYS, versions)}
         refreshed = statusbar._with_tasks(seat_digest, drawn)
         self.assertTrue(statusbar.told_tasks(refreshed, fresh))
@@ -660,13 +671,13 @@ class NamesWhatItTold(Sandbox):
             with patch("os.stat", failing):
                 draw()
             draw()
-            for width, most in ((40, 6), (30, 1)):
+            for width in (140, 40):
                 left = (self.option("acme", statusbar.LEFT)
                         .replace("#{client_width}", str(width))
                         .replace(statusbar._TELLS, "#{==:a,a}"))
                 rc, actual = self.tmux("display-message", "-p", "-t", "=acme:", left)
                 self.assertEqual(rc, 0)
-                self.assertEqual(actual, menu.squares(tasks, tmux=True, most=most), (miss, width))
+                self.assertEqual(actual, statusbar._task_text(tasks), (miss, width))
 
 
 if __name__ == "__main__":

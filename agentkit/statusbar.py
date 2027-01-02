@@ -1,17 +1,16 @@
 """A seat's status bar: what each of its two lines says, and how tmux draws them.
 
-The bar is the seat's row on the `ak` screen, and under it its tasks'
-squares, which the `ak` screen leaves to it (`menu.detail`).  Line one is
+The bar is the seat's row on the `ak` screen, and under it where its tasks
+stand, which the `ak` screen leaves to it (`menu.detail`).  Line one is
 its state as a chip -- its glyph and word on its colour in the text that reads on it, bold for
 `! needs you` (`chip`) -- then the seat's name in bold, no model's (the owner,
 25 Dec 2026: "that's a pop-up"), then its progress line, as its menu row draws it, as wide as `BARS`
 lets it be.  Its right end, while another seat on ak's own server needs you, says so in its yellow,
 `! 2 others need you`, a click away from the first of them; where it does not fit beside
 the left part the line narrows, then it folds to `! 2 need you`, and only then is the left part
-cut.  Line two is each task in flight as its squares, then what
-the seat needs you for where its chat cannot say it: an expired login, a parked run,
-a failed move (`whys`); its question is the chat's last message or card.  Spare cells explain
-what each task is doing or waiting for and for how long.  At its right end stand
+cut.  Line two is how many of its tasks are at each stage, on a line under that one (`_task_text`),
+then what the seat needs you for where its chat cannot say it: an expired login, a parked run,
+a failed move (`whys`); its question is the chat's last message or card.  At its right end stand
 its buttons, a click away (`seat_options.on_bar`): the options the main screen has at this seat's
 name, `↑`, `↓` and `menu`, all of them on a client as wide as that screen gets, else as many whole
 ones from the right as fit; the owner, 25 Dec 2026: "we replace the control B menu, etc, with
@@ -22,14 +21,15 @@ reads and types, so the bar moves at one moment alone, and only line one's right
 seat's word turns `needs you`, every other bar's on ak's server is lit twice, as that word's cell
 pulses on the `ak` screen (`retell`; the owner, 24 Nov 2026).
 
-The bar sets a background on its state's chip alone, never tmux's green: the rest of it stands on
+The bar sets a background on its state's chip and its tasks' numbers alone,
+never tmux's green: the rest of it stands on
 the terminal's own, as the pane where the harness draws does, and its plain text is in the
 terminal's own colour (the owner, 24 Nov 2026).  What says something by its colour is in the
 theme a menu kept last as it is drawn (`layout`, terminal.kept), so each write after a menu kept
 another draws it in that one.
 
 The text is data: each write puts it in the session's own options (`@ak_top` at each bar
-width, `@ak_need` and `@ak_fold` and each lit, `@ak_why` and its folded versions, the buttons,
+width, `@ak_need` and `@ak_fold` and each lit, line two at both its places, the buttons,
 the question), and
 fixed formats draw them, so nothing a reason says is ever read as a format and each client
 picks what fits its own width.  Only ak's own tmux server is written to.
@@ -46,10 +46,10 @@ button is a `range=user` of its word, and a click there does what it says
 which is nothing.
 """
 
+from collections import Counter
 from contextlib import contextmanager, suppress
 import fcntl
 import hashlib
-import itertools
 import os
 import re
 import time
@@ -81,32 +81,33 @@ CLICK = ("bind-key", "-n", "MouseDown1StatusRight", "if-shell", "-F", "#{E:" + H
          # a target is not a format, and the command run-shell -C runs is
          "run-shell -C \"switch-client -t '#{E:" + HIT + "}'\"")
 _ON = "#{mouse_status_range}"      # the word of the bar a click is on
-CELLS = 36                         # a working seat's progress line and its count
-BARS = (CELLS, 2 * CELLS // 3, CELLS // 3)   # ... and narrower, where line one is short of room
+LINE = 25                          # the cells of the progress line, and of the tasks' line under it
+# Line one's last column: that line with all that stands after it, and narrower where room is short.
+BARS = (None, 24, 12)
 TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left part at each
 CUT = f"{TOP}_cut"                 # ... and the last again, its state as its word is, to save the name
 WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state in `TOPS`, so that none moves
                                             # what is beside it
-# Line two: all explanations, then two or one favouring waits, then the shortest wait or label.
-# Without explanations, every task's squares
-# with the seat's reason and alone, again cut to six, then to one (`whys`).
-DETAILS = ("@ak_why_all", "@ak_why_two", "@ak_why_one", "@ak_why_short_wait", "@ak_why_short")
-# Keep the names an older session already has when the new layout arrives before its text.
-COMPACT = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
-WHYS = (*DETAILS, *COMPACT)
+PLACE = WORD + 9            # the cells before the progress line, its name's apart (`lines`, `chip`)
+# Line two right under the progress line, and from the left edge (`_left`).  An older session has
+# both names, so its own text stands until its first write in this layout.
+UNDER = f"{WHY}_all"
+WHYS = (UNDER, WHY)
+# A stage's tasks, each kind counted on its colour: grey waits, red can't run, and blue is worked
+# on, nearest the next stage.
+TILES = {"waiting": "dim", "spent": "out of usage", "moving": "working"}
 SENTENCE = "@ak_sentence"   # +write_id:length:text identifies a write and rejects truncation
 _SENTENCE = re.compile(r"\+([0-9a-f]{16}):(\d+):(.*)", re.DOTALL)
 
 
-def _cut(option, room, prefix="0", otherwise=""):
-    """`option` cut to `room` cells plus the `…` tmux adds past them, or `otherwise` if no cell
-    fits beyond the first `prefix` cells.  tmux reads a limit of 0 as no limit and a negative one
+def _cut(option, room):
+    """`option` cut to `room` cells plus the `…` tmux adds past them, or nothing where no cell
+    fits.  tmux reads a limit of 0 as no limit and a negative one
     as the line's tail, and one forced would push into what is beside it.  Only a
     text that does not fit goes through it: tmux marks one that fills its room to the cell cut
     too, as it drops the styles after its last cell -- the chip's end among them, so the cut
     ends them itself, or the chip's colour would stand under what follows it."""
-    return ("#{?#{e|>:" + room + "," + prefix + "},#{=/" + room + "/…:" + option
-            + "}#[default]," + otherwise + "}")
+    return "#{?#{e|>:" + room + ",0},#{=/" + room + "/…:" + option + "}#[default],}"
 
 
 def _end(option):
@@ -197,11 +198,10 @@ def _line_one():
 
 
 def _left():
-    """Line two's left part, up to the buttons where the client is `_WIDE`, so nothing it says moves
-    one, else up to `menu`, or the key in its place, so that stays whole on every client, a
-    phone's included: the most squares that fit, then the reason -- whole where it fits,
-    else cut where the three cells after the squares and one of its own fit, so its `…` never
-    reads as a cut square, else not drawn; the fewest squares cut where not even they fit."""
+    """Line two's left part: its tasks right under the progress line, and what the seat needs you
+    for after them, where all of it stands whole beside every button; else from the left edge, up
+    to the buttons where the client is `_WIDE`, so nothing it says moves one, else up to `menu`, or
+    the key in its place, so that stays whole on every client, a phone's included."""
     def beside(buttons, cut=0):
         # Count the ellipsis here, saving another subtraction at each width in the tmux message.
         every, stand, key = (str(cells + cut) for cells in (_LONGER[-1], buttons, _KEY_CELLS + 1))
@@ -209,22 +209,11 @@ def _left():
             stand = "#{?" + _WIDE + "," + every + "," + stand + "}"
         return "#{e|-:#{client_width},#{?" + _TELLS + "," + stand + "," + key + "}}"
 
-    room = beside(_MENU)
-    short = beside(_MENU, cut=1)
+    def whole(option, buttons, otherwise):
+        return ("#{?#{e|<=:#{w:" + option + "}," + beside(buttons) + "},#{" + option + "},"
+                + otherwise + "}")
 
-    def whole(option, otherwise, space=room):
-        return "#{?#{e|<=:#{w:" + option + "}," + space + "},#{" + option + "}," + otherwise + "}"
-
-    found = _cut(COMPACT[-1], short)
-    for reasoned, alone in reversed(list(zip(COMPACT[::2], COMPACT[1::2]))):
-        prefix = "#{e|+:#{w:" + alone + "},3}"
-        found = whole(reasoned, _cut(reasoned, short, prefix, whole(alone, found)))
-    # Reserve every button (or the key). Until the write finishes (`_own`), a long
-    # explanation may still be arriving in pieces, so none fits.
-    spare = "#{?" + TOLD + "," + beside(_LONGER[-1], cut=2) + ",-1}"
-    for option in reversed(DETAILS):
-        found = whole(option, found, spare)
-    return found
+    return whole(UNDER, _LONGER[-1], whole(WHY, _MENU, _cut(WHY, beside(_MENU, cut=1))))
 
 
 def _line_two():
@@ -270,18 +259,25 @@ def layout():
             (LEFT, _left()), ("status-format[0]", FORMATS[0]), ("status-format[1]", FORMATS[1]))
 
 
+def _plate(said, word, emphasis=""):
+    """` said `, tmux text, on the colour of `word`, in the text that reads on it."""
+    ink, rgb = (terminal.colour(kind, tmux=True) for kind in ("on-accent", word))
+    return f"#[fg=#{ink},bg=#{rgb}{emphasis}] {said} #[default]"
+
+
 def chip(word, room=WORD):
     """The state as its bar opens with it, on `room` cells: its glyph and word on its colour in the
     text that reads on it, bold where the word is -- `! needs you`, the one loud thing on the bar --
     and the blanks that fill its cells after it, on no colour."""
-    ink, rgb = terminal.colour("on-accent", tmux=True), terminal.colour(word, tmux=True)
-    bold = ",bold" * (terminal.STATE_STYLES[word][4] == "1")
     said = terminal.state_text(word, beside=True)
-    return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(said)} #[default]" + " " * (room - len(said))
+    bold = ",bold" * (terminal.STATE_STYLES[word][4] == "1")
+    return _plate(orch.tmux_text(said), word, bold) + " " * (room - len(said))
 
 
 def _indent(why):
-    return f"  {why}" if why else ""
+    """Line two from the left edge: words start under the chip's own, tasks under its edge, told
+    by the style they open with, as a `#` in a text is doubled."""
+    return f"{'' if why.startswith('#[') else ' '} {why}" if why else ""
 
 
 def lines(name, word=None, last="", why="", room=WORD):
@@ -326,29 +322,30 @@ def _hint(text):
     return f"#[fg=#{dim}]{key}#[fg=#{muted}]  {verb} #[default]"
 
 
-def _details(tasks, sizes=None):
-    """Number square groups from the left. Only neighbours saying the same thing for the
-    same time share a label. Plain (stage, state) pairs still occupy their positions."""
-    def label(task):
-        reason = getattr(task, "reason", None)
-        if reason:
-            return orch.tmux_text(terminal.plain(" ".join(filter(None, (reason, task.age)))))
-
-    start = 1
-    for text, group in itertools.groupby(tasks, label):
-        end = start + sum(1 for _ in group) - 1
-        if text:
-            if sizes is not None:
-                sizes.append(end - start + 1)
-            number = str(start) if start == end else f"{start}-{end}"
-            yield tasks[start - 1][1], f"{number} {text}" if len(tasks) > 1 else text
-        start = end + 1
+def counts(tasks):
+    """How many of `tasks` are at each stage (`menu.STEPS`), of each of `TILES`: all a bar shows."""
+    found = Counter((task[0], "spent" if getattr(task, "stuck", False) else task[1])
+                    for task in tasks)
+    return tuple(tuple(found[stage, kind] for kind in TILES) for stage in range(3))
 
 
-def _task_text(tasks, sizes=None):
-    from . import menu
+def _task_text(tasks):
+    """Those counts as tmux text, each on its colour, on a line as long as the progress line over
+    it: what is being built at its start, in review in its middle, landing at its end.  Nothing
+    where no task is in flight.  The owner picked it, 2 Jan 2027, over a bar for each task and the
+    words beside them: "we kind of stack them, so it doesnt fill the whole footer"."""
+    stages, cells = [], []
     with look.one_look():
-        return menu.squares(tasks, tmux=True), list(_details(tasks, sizes))
+        for stage in counts(tasks):
+            tiles = [(many, colour) for many, colour in zip(stage, TILES.values()) if many]
+            stages.append("".join(_plate(*tile) for tile in tiles))
+            cells.append(sum(2 + len(str(many)) for many, _ in tiles))
+        if not any(cells):
+            return ""
+        room = max(2, LINE - sum(cells))    # a cell of it between two stages, however many tasks
+        first = min(room - 1, max(1, (LINE - cells[1]) // 2 - cells[0]))
+        before, after = (terminal.share_line(0, size, tmux=True) for size in (first, room - first))
+    return stages[0] + before + stages[1] + after + stages[2]
 
 
 def whys(info):
@@ -357,44 +354,18 @@ def whys(info):
 
 def _whys(info, reason=""):
     """Line two, one version for each of `WHYS`, the task text they share for `TOLD`,
-    and the escaped seat sentence.  Each as tmux text: every task's squares
-    (`menu.squares`) -- then, where it needs you, the reason no chat shows, or what an idle seat
-    has yet to be told, alone where no task is in flight -- with task explanations after that,
-    then without them, then those squares alone; the last two again with the squares
-    cut to six, then to one and the count of the rest, so a narrow client still
-    sees its tasks (`_left`).  The owner picked the squares first, 17 Nov 2026.  A question
+    and the escaped seat sentence.  Each as tmux text: its tasks (`_task_text`), then, where it
+    needs you, the reason no chat shows, or what an idle seat has yet to be told.  A question
     is not repeated when it is the agent's last message or its card is up (owner, 23 Oct 2026:
     "if we dont need it, lets remove it"); once a turn runs past it (`in_turn`), the bar says it."""
-    from . import menu
-    tasks = info.get("tasks") or []
-    # Read the kept theme once across every width so compact squares always match `drawn`.
-    with look.one_look():
-        sizes = []
-        drawn = _task_text(tasks, sizes)
-        if (info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn"))
-                or info.get("word") == "idle" and info.get("sentence")):
-            reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
-        if not tasks:   # no squares to keep over it: cut, never dropped, on the narrowest client
-            return [reason] * len(WHYS), drawn, reason
-        every, details = drawn
-        few, least = (menu.squares(tasks, tmux=True, most=most) for most in (6, 1))
-    # Each choice carries its own squares: even a redraw between two set-options on a
-    # long write cannot put an old explanation beside new squares.
-    compact = [version for squares in (every, few, least)
-               for version in ("   ".join(filter(None, (squares, reason))), squares)]
-
-    # A grey square alone cannot tell a queue from a stall. When space runs out,
-    # keep the waits first, still printing the selected labels in square order.
-    def waits_first(indices):
-        return sorted(indices, key=lambda i: details[i][0] == "moving")
-
-    order = range(len(details))
-    # Keep waits in order, then explain as many active squares as the next label can.
-    priority = sorted(order, key=lambda i: (1, -sizes[i]) if details[i][0] == "moving" else (0, 0))
-    shortest = sorted(order, key=lambda i: terminal.cells(details[i][1]))
-    choices = (order, sorted(priority[:2]), priority[:1], waits_first(shortest)[:1], shortest[:1])
-    versions = ["   ".join([compact[0], *(details[i][1] for i in pick)]) for pick in choices]
-    return versions + compact, drawn, reason
+    drawn = _task_text(info.get("tasks") or [])
+    if (info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn"))
+            or info.get("word") == "idle" and info.get("sentence")):
+        reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
+    said = "   ".join(filter(None, (drawn, reason)))
+    # With no task the reason starts at the left edge.  2: the blanks `_indent` adds.
+    under = " " * (PLACE + terminal.cells(info.get("name", "")) - 2) if drawn else ""
+    return [under + said, said], drawn, reason
 
 
 def _listing(fields, socket):
@@ -519,7 +490,7 @@ def _stamped_sentence(reason):
 
 
 def told_tasks(told, tasks=(), *, drawn=None):
-    """Whether a completed write showed these squares and explanations, even if none."""
+    """Whether a completed write showed these tasks, even if none."""
     match = isinstance(told, str) and _TASK_STAMP.fullmatch(told)
     if not match:
         return False
@@ -578,13 +549,13 @@ def _reconcile_bar(socket, row, home, tasks, read):
     if (fresh := read(name)) is None:
         return False
     reason = parsed[3]
-    versions, drawn, _ = _whys({"tasks": fresh}, reason)
+    versions, drawn, _ = _whys({"name": name, "tasks": fresh}, reason)
     # A missing stamp may be a partial full redress. Certify the tasks alone in that case.
     previous = _TASK_STAMP.fullmatch(told)
     stamp = _with_tasks(previous[1] if previous else _digest(None), drawn)
     # Give even an interrupted refresh a fresh hidden write id before touching any visible width.
     options = [(TOLD, ""), (SENTENCE, _stamped_sentence(reason)),
-               *zip(WHYS, map(_indent, versions)), (TOLD, stamp)]
+               (LEFT, _left()), *zip(WHYS, map(_indent, versions)), (TOLD, stamp)]
     # Compare the whole row inside tmux. Only the comparison is a format, values are plain words.
     literal = orch.tmux_format_literal(row).replace(",", "#,").replace("}", "#}")
     guard, target = _tmux_word("#{==:" + _BAR + "," + literal + "}"), _tmux_word(sid)
@@ -745,7 +716,7 @@ def redress(session, answer, records=None, mine=None):
     The one writer: the watch tick, every menu draw and a seat's own hook come through here --
     all call `watch.announce_state` -- so the bar says what the row says: the state function's
     word, `menu.last_column` over `menu.seat_progress`, what it needs you for (`whys`),
-    and its tasks' squares (`menu.own_tasks`) from the caller's run `records`, or
+    and where its tasks stand (`menu.own_tasks`) from the caller's run `records`, or
     the seat's own among them, `mine`, where it has them.  A legacy seat lives on the
     user's own server, where nothing is written.
     """
@@ -765,7 +736,7 @@ def redress(session, answer, records=None, mine=None):
         lasts = [menu.last_column(word, *progress, cells, narrow=True, tmux=True,
                                   unsent=answer.get("unsent"), back=answer.get("resumes_at"))
                  for cells in BARS]
-        info = {"word": word, "sentence": answer.get("bar") or answer.get("reason"),
+        info = {"name": name, "word": word, "sentence": answer.get("bar") or answer.get("reason"),
                 "question": answer.get("question"),
                 "in_turn": answer.get("in_turn") or answer.get("aside"),
                 "tasks": (menu.seat_tasks(name, records) if mine is None
