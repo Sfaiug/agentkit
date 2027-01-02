@@ -5585,8 +5585,8 @@ LISTS = ("effort", "listed", "login")    # what a row of an open list is
 def page_least(body, places):
     """The lines a page of `body` needs to show any row of it whole between page_said's two, a
     list's under what it hangs from; 0 where no models table is on it.  On fewer the page is a
-    short one: its last line is the counts' alone, and a row taller than the rest of it keeps its
-    first line at the top (page_shown)."""
+    short one: its last line is the counts' alone outside a box, and a row taller than the rest
+    of it keeps its first line at the top (page_shown)."""
     lines = Counter(row for line in places for row in rows_on(places, line))
     listed = any(row[0] in ("model", *LISTS) for row in lines)     # a list may cover every model
     hung = drop_list.hung(body)      # while a list is open, only its one-line rows move under `hung`
@@ -5606,7 +5606,7 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
     rows, never turns it."""
     room = page_room(under, keys, lead)
     short = room < page_least(body, places)
-    room = max(2, room - 1) if short and room > 1 else max(1, room)
+    room = max(2, room - 1) if short and room > 1 and not terminal.BOX else max(1, room)
     # A page too short for every row follows `here` rather than keep its top, which a review of
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
@@ -5668,6 +5668,8 @@ def page_said(body, places, top, room, here=None):
         return {row for line in range(first, end) if line not in but for row in rows_on(places, line)}
     # the keys move in an open list alone, so its rows are all that is counted
     counted = {row for row in rows(0, end) if row[0] in LISTS} or rows(0, end)
+    if terminal.BOX:     # keep the model's name over its marks, without counts
+        counted = set()
     hung = drop_list.hung(body)
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
@@ -5687,7 +5689,7 @@ def page_said(body, places, top, room, here=None):
     nameless = above - {places[line][0] for line in hung}
     said = {line - top: "" for line in range(top, last + short)
             if places.get(line, (None,))[0] in nameless}
-    if short:
+    if short and counted:
         said[room] = up + down
     else:
         said.update({0: up + names[len(up):]} if lead else {})
@@ -5804,8 +5806,6 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     below = [*under, *said]
     top, room = matrix_page(body, places, here, top, below, sized, lead, keyed)
     shown, visible = page_shown(body, places, here, top, room)
-    if terminal.BOX:        # no line to spare for a short page's counts
-        shown = shown[:max(1, page_room(below, sized))]
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
     first, head, (_, heads, led) = terminal.top(), terminal.OVER, terminal.OVER.drawn()
