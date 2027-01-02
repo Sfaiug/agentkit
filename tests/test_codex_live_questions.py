@@ -207,6 +207,10 @@ class CodexLiveQuestions(Sandbox):
         notify.clear(SEAT), watch.keep(SEAT, "Which ink?"), watch.keep(SEAT, "Which font?"), self.looked("worked-on"), self.looked("worked-on")
         notify.main(["settled", "Which ink?"])      # both kept back for its turn's end: it works on
         self.assertEqual(notify._card_read(SEAT)["word"], "working")
+        stale = {**notify._card_read(SEAT), "word": "needs you", "since": self.now - 50, "sent": False}
+        notify._card_write(SEAT, stale), watch.keep(SEAT, "Which ink?")
+        notify.main(["settled", "Which ink?"])      # stale unsent card while working: left alone
+        self.assertEqual(notify._card_read(SEAT), stale)
 
     def test_only_the_controls_codex_draws_ask(self):
         for name, rows in NOT_ASKING.items():

@@ -247,7 +247,7 @@ class QuestionsDuringWork(Sandbox):
                 self.assertEqual(self.carded(), [CARD])
 
     def test_a_dialog_s_minute_is_its_own_whatever_saw_it_first_or_was_cut_short(self):
-        for case in ("same", "next", "cut short", "cut short, then answered"):
+        for case in ("same", "next", "paused", "card only", "cut short", "cut short, then answered"):
             with self.subTest(case=case):
                 self.setUp()
                 self.harness, seat = "claude", {"name": SEAT, "attached": False}
@@ -259,19 +259,30 @@ class QuestionsDuringWork(Sandbox):
                         notify.transition(SEAT, now=self.now, seat=seat)
                     return self.now
 
-                config.set_seat_paused(SEAT, True)
-                self.assertEqual(self.looked("working", works)[0], "paused")
-                config.set_seat_paused(SEAT, False)
+                if case == "card only":
+                    self.assertEqual(self.looked("working", works)[0], "working")
+                else:
+                    config.set_seat_paused(SEAT, True)
+                    self.assertEqual(self.looked("working", works)[0], "paused")
+                    config.set_seat_paused(SEAT, False)
                 began = passes()
-                self.assertEqual(self.looked("dialog", asks)[0], "needs you")
+                if case != "card only":
+                    self.assertEqual(self.looked("dialog", asks)[0], "needs you")
                 if case != "same":
                     self.now = began + 49
-                    if case != "next":  # its alert is queued, and the pass ends before its card says so
+                    if case.startswith("cut short"):  # its alert is queued, and the pass ends before its card says so
                         with patch.object(notify, "_card_write", side_effect=OSError("cut short")):
                             self.carded()
                     if case == "cut short, then answered":
                         notify.answered(SEAT, self.now)
-                    self.assertEqual(self.looked("working", works)[0], "working")
+                    if case == "paused":
+                        config.set_seat_paused(SEAT, True)
+                        self.assertEqual(self.looked("working", works)[0], "paused")
+                        config.set_seat_paused(SEAT, False)
+                    else:
+                        self.assertEqual(self.looked("working", works)[0], "working")
+                        if case == "card only":
+                            self.assertEqual(self.looked("working", works)[0], "working")
                     began = passes()
                     notify.retry_pending()
                 self.assertEqual(self.posts, [])
@@ -290,6 +301,9 @@ class QuestionsDuringWork(Sandbox):
             self.assertEqual(self.looked("working", self.fact("working"))[0], "needs you" if wait else "working")
             if wait:
                 notify.transition(SEAT, now=self.now)
+        watch.keep(SEAT, FIRST), watch.keep(SEAT, SECOND)
+        with self.clock(40), patch.object(notify.time, "time", return_value=self.now):
+            notify.main(["settled", FIRST])
         self.now = began
         self.assertEqual(self.carded(), [CARD])
 

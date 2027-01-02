@@ -564,7 +564,9 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
         # the needs you he answered has its card retired now, before a retry can take this lock
         card = _card_read(session)
         if not previous:
-            if card.get("word") == "needs you" and not _queue_card_open(session, card):
+            if (card.get("word") == "needs you" and not _queue_card_open(session, card)
+                    and (not withdrawn or watch.session_state(
+                        session, now=at, session={"name": session}, for_bar={}).get("question"))):
                 if at > card["since"]:
                     _retire(card)
                 _card_write(session, {**card, "answered_at": at})
@@ -996,10 +998,12 @@ def settled(words=""):
             except (OSError, ValueError, RecursionError, KeyError) as exc:
                 raise config.Error(f"cannot read the alert for {name}: {exc}") from exc
         if one:
-            answered(name, time.time(), replies=one, withdrawn=True)
+            now = time.time()
+            answered(name, now, replies=one, withdrawn=True)
             card = _card_read(name)
-            if not card.get("sent") if card.get("word") == "needs you" else watch.seat_read(name).get("word") == "needs you":
-                _card_write(name, _episode(name, card, "needs you", time.time()))       # what is left has a minute from here
+            if (not (card.get("word") == "needs you" and card.get("sent"))
+                    and watch.session_state(name, now=now, session={"name": name}, for_bar={}).get("question")):
+                _card_write(name, _episode(name, card, "needs you", now))       # what is left has a minute from here
         elif clear(name) != unasked:      # one not drawn yet has joined them
             unasked = None
         with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
@@ -2013,7 +2017,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             declared = last(name, include_seen=True)
             previous = watch.seat_read(name)
             # A screen may have observed an intervening episode since our last tick.
-            if card and (previous.get("word_since") or 0) <= card.get("since", 0):
+            if card and max(previous.get("word_since") or 0, previous.get("went_on") or 0) <= card.get("since", 0):
                 previous = {"word": card["word"], "word_since": card["since"]}
             current = watch.session_state(name, now=time.time() if answer is not None else at,
                                           session=seat, records=records,
