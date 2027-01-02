@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import test_proof_weighed as proof
+from fixtures.akbin import SYSTEM
 from agentkit import config, gate, gitcall, hand_in, run
 
 
@@ -82,7 +83,8 @@ class ProofMustRun(unittest.TestCase):
         bindir = self.root / "proof-bin"
         bindir.mkdir()
         for name in ("git", "bwrap"):
-            (bindir / name).symlink_to(shutil.which(name))
+            # not ak's own shim of either, first on a worker's PATH, which needs a shell itself
+            (bindir / name).symlink_to(shutil.which(name, path=":".join(SYSTEM)))
         # Only replay lacks a shell; the reviewer still submits its real proof.
         env = {**gate.suite_env(), "PATH": str(bindir)}
         for code in (127, 126):
