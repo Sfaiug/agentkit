@@ -1879,7 +1879,7 @@ def _fetch_target_tip(lp, upstream, turn, *, fetch=True):
 
 
 def _line_target_ready(lp, upstream, *, fetch):
-    """Verify a queued PR still integrates `origin`'s advertised target; False stops or rejoins."""
+    """Verify `origin` still advertises the target a queued PR was verified on; False stops or rejoins."""
     saved = (lp.state.get("waiting_on") or {}).get("line")
     turn = saved_turn_path(saved)
     if turn is None:
@@ -1888,7 +1888,8 @@ def _line_target_ready(lp, upstream, *, fetch):
     tip = _fetch_target_tip(lp, upstream, turn, fetch=fetch)
     if tip is None:
         return False
-    if not roundloop.integrated(lp.wt, tip):
+    # HEAD still holds a target rolled back to an ancestor, which can ask for other checks.
+    if tip != lp.base_sha:
         return rejoin_line(lp, upstream, "the PR's target moved", checked_turn=turn)
     require_health(lp, tip)
     return True
@@ -1970,6 +1971,14 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 if "rewrite" in wait:
                     _finish_rewrite(lp, interrupted=True)
                     lp.write()
+                if (not wait.get("behind") and tip != lp.base_sha
+                        and gitcall.git_out(lp.wt, "merge-base", "--is-ancestor", tip, lp.base_sha)[0] == 0):
+                    # A rollback leaves the tree the lander checked, not the checks it owes. That pass
+                    # goes as the new base is saved, so a restart between the two cannot deliver on it.
+                    del wait["land"]
+                    roundloop.set_base(lp, tip)
+                    return rejoin_line(lp, upstream, f"{upstream} was rolled back to {tip[:12]}",
+                                       checked_turn=turn)
                 if (not wait.get("behind")
                         and _merges_ahead(lp, tip, turn.name,
                                           checked=(kept := _line_checks(lp, turn, wait, tip)) is not None)[0]

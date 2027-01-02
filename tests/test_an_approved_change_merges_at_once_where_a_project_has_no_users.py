@@ -1001,6 +1001,82 @@ class Join(JoinBench):
         owed, = behind.owed(deliver.turn_path(lp, lp.upstream))
         self.assertEqual(owed["commit"], run.git(self.owner, "rev-parse", "HEAD"))
 
+    def rolls_back(self, before="test ! -f work.txt", **how):
+        """A change on a target asking for `true`, and what takes that target back to asking for `before`."""
+        lp = self.passed(suite=before, once="", **how)
+        old = run.git(self.owner, "rev-parse", "HEAD")
+        (self.owner / "AGENTS.md").write_text(contract(users="none"))
+        (self.owner / "other").write_text("rolled back")
+        self.advance()
+        return lp, old, lambda: run.git(self.owner, "push", "--force", "origin", f"{old}:main")
+
+    def owes_the_old_suite(self, *, raced):
+        """The target rolls back before the merge request or, `raced`, as GitHub refuses the first."""
+        lp, old, roll_back = self.rolls_back()
+        merges = []
+
+        def gh(cwd, *args, **_kw):
+            if args[:2] == ("pr", "merge"):
+                merges.append(args)
+                roll_back()
+                return 1, step.BASE_RACE
+            return 0, json.dumps("Work") if "graphql" in args else step.on_github(lp.wt)
+
+        def send():
+            self.assertTrue(deliver.push(lp))
+            if not raced:
+                roll_back()
+            return deliver.do_merge(lp, step.URL, lp.upstream)
+
+        with patch.object(gitcall, "gh", side_effect=gh), patch.object(deliver.time, "sleep"):
+            self.assertFalse(deliver.join_line(lp, lp.upstream, send))
+        self.assertEqual(len(merges), raced)
+        self.assertTrue(land.unchecked(lp.state["waiting_on"]))
+        self.assertEqual(lp.base_sha, old)
+        self.assertIn("test ! -f work.txt", land._landing_checks(lp.run_dir, lp.state, lp.wt, old))
+
+    def test_a_target_rolled_back_before_the_merge_request_owes_its_own_suite(self):
+        self.owes_the_old_suite(raced=False)
+
+    def test_a_target_rolled_back_before_a_retry_owes_its_own_suite(self):
+        self.owes_the_old_suite(raced=True)
+
+    def test_a_target_rolled_back_to_the_same_suite_still_merges_ahead(self):
+        lp, old, roll_back = self.rolls_back("true")
+        sent = []
+
+        def send():
+            sent.append(lp.base_sha)
+            if len(sent) == 1:
+                roll_back()
+            return deliver._line_target_ready(lp, lp.upstream, fetch=True)
+
+        self.assertTrue(deliver.join_line(lp, lp.upstream, send))
+        self.assertEqual(sent[1:], [old])
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_pass_of_the_line_does_not_cover_the_target_rolled_back_under_it(self):
+        lp, old, roll_back = self.rolls_back(chosen=None)
+        self.parked(lp)
+        joined, tree = lp.state["waiting_on"]["joined"], lp.state["review"]["tree_sha"]
+
+        def checked():
+            checks = land._landing_checks(lp.run_dir, lp.state, lp.wt, lp.base_sha)
+            lp.state["waiting_on"].update(land=tree, after={})
+            land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=checks)
+            return checks
+
+        self.assertEqual(checked(), ("true",))
+        roll_back()
+        with patch.object(deliver, "rejoin_line", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        lp.state = record.read_state(lp.run_dir)    # a restart cannot deliver on that pass either
+        self.parked(lp)
+        self.assertEqual((lp.base_sha, lp.state["waiting_on"]["joined"]), (old, joined))
+        self.assertIn("test ! -f work.txt", checked())
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"]["suite"], "test ! -f work.txt")
+
     def test_an_origin_replaced_while_github_refuses_is_not_read(self):
         lp = self.passed()
         lp.state.update(review_pr=step.URL, head_sha=lp.state["delivery_sha"])
