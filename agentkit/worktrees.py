@@ -876,7 +876,8 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
             _check_preservation(state, current, wt, need_branch=keep_branch)
         if (keep_cleanup_work and not keep_branch
                 and (merged_delivery(current) or current.get("state") == "not_needed")):
-            before = _cleanup_snapshot(current, wt)
+            with suppress(OSError, ValueError, config.Error):
+                before = _cleanup_snapshot(current, wt)
 
     if keep_branch:
         with ExitStack() as held:
@@ -1029,25 +1030,21 @@ class _BranchMoved(ValueError):
 
 
 def _junk_path(path):
-    if path.endswith("/"):
-        return False
-    parts = path.split("/")
-    return any(
-        any(fnmatch.fnmatch(part + "/", pattern) for part in parts[:-1])
-        if pattern.endswith("/") else fnmatch.fnmatch(parts[-1], pattern)
-        for pattern in gitcall.JUNK)
+    parts = () if path.endswith("/") else path.split("/")
+    return bool(parts) and any(any(fnmatch.fnmatch(p + "/", pat) for p in parts[:-1])
+                               if pat.endswith("/") else fnmatch.fnmatch(parts[-1], pat)
+                               for pat in gitcall.JUNK)
 
 
 def _expected_commit(state, repo, env):
-    expected = retention.delivered_commit(state)
-    if not expected and state.get("state") == "not_needed":
-        expected = run_record.text(state, "base_sha")
+    expected = retention.delivered_commit(state) or (
+        run_record.text(state, "base_sha") if state.get("state") == "not_needed" else None)
     if expected:
         return expected
     target = run_record.text(state, "target") or run_record.text(state, "base") or "main"
-    target_ref = target if target.startswith("refs/") else (
+    ref = target if target.startswith("refs/") else (
         f"refs/remotes/{target}" if target.startswith("origin/") else f"refs/heads/{target}")
-    return gitcall.git(repo, "rev-parse", "--verify", f"{target_ref}^{{commit}}", env=env)
+    return gitcall.git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}", env=env)
 
 
 def _file_digest(path):
@@ -1073,20 +1070,19 @@ def _snapshot_files(root, *, skip_top=(), skip_leaf=(), recent_after=None):
                     continue
                 extra = (os.readlink(entry.path) if stat.S_ISLNK(info.st_mode) else
                          _file_digest(entry.path) if (stat.S_ISREG(info.st_mode)
-                         and recent_after is not None
-                         and max(info.st_mtime_ns, info.st_ctime_ns) >= recent_after) else None)
-                entries[path] = (retention._stat_fingerprint(info), extra)
+                         and recent_after is not None and info.st_mtime_ns >= recent_after) else None)
+                fp = (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode), info.st_size, info.st_mtime_ns)
+                entries[path] = (fp, extra)
     return entries
 
 
-def _diff_snapshots(root, before, after, *, allow_junk=False):
+def _diff_snapshots(root, before, after, *, allow_junk=False, skip=()):
     for path, (fp, extra) in after.items():
+        if path in skip or (allow_junk and not stat.S_ISLNK(fp[2]) and _junk_path(path)):
+            continue
         old = before.get(path)
-        if old is None:
-            if not (allow_junk and not stat.S_ISLNK(fp[2]) and _junk_path(path)):
-                return path
-        elif (fp != old[0] or (isinstance(old[1], str) and extra != old[1])
-              or (isinstance(old[1], bytes) and _file_digest(root / path) != old[1])):
+        if (old is None or fp != old[0] or (isinstance(old[1], str) and extra != old[1])
+                or (isinstance(old[1], bytes) and _file_digest(root / path) != old[1])):
             return path
     return None
 
@@ -1109,7 +1105,7 @@ def _cleanup_snapshot(state, wt):
     mods = gitcall.git_dir(wt, wt_env) / "modules"
     recent = time.time_ns() - 1_000_000_000
     return (_snapshot_files(wt, skip_top=(".git",), recent_after=recent),
-            {} if tree_missing(mods) else _snapshot_files(mods, skip_leaf=("index",), recent_after=recent),
+            {} if tree_missing(mods) else _snapshot_files(mods, skip_leaf=("index", "config"), recent_after=recent),
             gitcall.git(wt, "rev-parse", "--verify", "HEAD", env=wt_env))
 
 
@@ -1138,17 +1134,17 @@ def _clean_after_cleanup(state, wt, locked, before=None):
             or gitcall.hidden_edits(wt, wt_env, lambda path: os.path.lexists(Path(wt, path)))):
         raise ValueError("cleanup left changes in the checkout")
     after_wt, mods = _snapshot_files(wt, skip_top=(".git",)), own / "modules"
+    tracked = set(filter(None, gitcall._listing(wt, "ls-files", "-z", check=True, env=wt_env).split("\0")))
     if before is not None:
-        if changed := _diff_snapshots(wt, before[0], after_wt, allow_junk=True):
+        if changed := _diff_snapshots(wt, before[0], after_wt, allow_junk=True, skip=tracked):
             raise ValueError(f"cleanup left {gitcall.shown(changed)} in the checkout")
-        after_mods = {} if tree_missing(mods) else _snapshot_files(mods, skip_leaf=("index",))
+        after_mods = {} if tree_missing(mods) else _snapshot_files(mods, skip_leaf=("index", "config"))
         if _diff_snapshots(mods, before[1], after_mods):
             raise ValueError("cleanup left submodule changes in the checkout")
         return head
     # Without a pre-cleanup snapshot, keep any non-tracked entry or submodule on uncertainty.
     if not tree_missing(mods):
         raise ValueError("cannot confirm submodule state after earlier cleanup")
-    tracked = set(filter(None, gitcall._listing(wt, "ls-files", "-z", check=True, env=wt_env).split("\0")))
     for path, (fp, _) in after_wt.items():
         if path not in tracked and not (not stat.S_ISLNK(fp[2]) and _junk_path(path)):
             raise ValueError(f"cleanup left {gitcall.shown(path)} in the checkout")
@@ -1195,11 +1191,9 @@ def _take_checkout(state, wt, log, keep_branch, *,
         if not tip:
             raise ValueError("could not confirm the run branch")
     elif keep_cleanup_work and not locked and not keep_branch:
-        repo_env = {**gitcall.project_env(repo),
-                    "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
-        current_tip = run.git(repo, "rev-parse", "--verify", "--quiet",
-                              f"refs/heads/{branch}", check=False, env=repo_env)
-        if current_tip and current_tip != _expected_commit(state, repo, repo_env):
+        repo_env = {**gitcall.project_env(repo), "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
+        tip_now = run.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False, env=repo_env)
+        if tip_now and tip_now != _expected_commit(state, repo, repo_env):
             raise ValueError("cleanup left commits on the branch")
 
     def verify_repo(*, commit=None):
