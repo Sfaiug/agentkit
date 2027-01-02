@@ -29,6 +29,16 @@ FINDINGS_FILE = "findings.json"
 OUTPUT_CAP = 8 * 1024
 ANSWERS = ("uphold", "concede")
 CLOSING = ("done", "blocked", "not-needed")
+RISK_KINDS = ("database", "payments", "access", "none")
+RISK_QUESTION = (
+    "done refused: this repository has real users. Say what a mistake in this change could do to them:\n"
+    '  ak hand-in done database "WHAT"   stored data, or its shape, lost or changed for good\n'
+    '  ak hand-in done payments "WHAT"   money charged, spent or paid out wrongly\n'
+    '  ak hand-in done access "WHAT"     someone let in, shut out, or shown what is not theirs\n'
+    '  ak hand-in done none "WHY"        none of these: what it breaks ends with the release before it\n'
+    "The whole suite passes before anything but none goes live. Judge what the changed lines decide, "
+    "not the words in them; in doubt, name the kind; where two fit, either."
+)
 
 
 def output_excerpt(output, start=0):
@@ -189,6 +199,11 @@ class Review:
         return bool(self.records) and self.records[-1]["kind"] == "done"
 
     @property
+    def risk(self):
+        done = self.closing if self.done else None
+        return {"kind": done["risk"], "why": done["why"]} if done and "risk" in done else None
+
+    @property
     def findings(self):
         return [row for row in self.records if row["kind"] == "finding"]
 
@@ -282,6 +297,10 @@ def read(path, *, strict=False):
         for row in records:
             if row["kind"] in ("blocked", "not-needed", *ANSWERS):
                 if not isinstance(row.get("why"), str) or not row["why"].strip():
+                    return bad
+            if row["kind"] == "done" and "risk" in row:
+                if (row["risk"] not in RISK_KINDS
+                        or not isinstance(row.get("why"), str) or not row["why"].strip()):
                     return bad
             if row["kind"] not in CLOSING:
                 item_text(row)
@@ -414,7 +433,7 @@ def owner_check(role, shared_quote_dir):
 
 
 def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=(), *,
-            shared_quote_dir=None, lines=(), words=None, masked=(), commit=None):
+            shared_quote_dir=None, lines=(), words=None, masked=(), commit=None, real_users=False):
     # bytes a shell passed that are not UTF-8 reach Python as lone surrogates, which the
     # channel keeps but no report can write
     if not all(word.encode(errors="replace").decode() == word for word in argv):
@@ -439,6 +458,10 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error("finding and follow-up are only for review turns")
     if argv and argv[0] == "dispute" and not role.startswith("fixer"):
         raise config.Error("dispute is only for fixer turns")
+    if argv and argv[0] == "done" and real_users and role in ("reviewer", "reviewer-pr"):
+        if len(argv) == 3 and argv[1] in RISK_KINDS and argv[2].strip():
+            return {"kind": "done", "risk": argv[1], "why": argv[2].strip()}
+        raise config.Error(RISK_QUESTION)
     if argv == ["done"]:
         return {"kind": "done"}
     if argv and argv[0] == "dispute":
@@ -710,19 +733,21 @@ def main(argv):
             asked = checks.get("asks", {})
             if "said" in asked and argv != ["done"]:
                 raise config.Error("write asks.md and finish with `ak hand-in done`")
-            row = checked(argv, rows[0]["workspace"], rows[0].get("role", "reviewer"),
+            role = rows[0].get("role", "reviewer")
+            if argv and argv[0] == "done" and role.startswith("reviewer"):
+                check_disputes(rows[0], rows[1:])
+            row = checked(argv, rows[0]["workspace"], role,
                           rows[0].get("findings", []), rows[0].get("disputes", []), rows[1:],
                           shared_quote_dir=checks.get("shared_quote_dir"),
                           lines=asked.get("lines", ()), words=asked.get("words"),
-                          masked=checks.get("masked", ()), commit=checks.get("commit"))
+                          masked=checks.get("masked", ()), commit=checks.get("commit"),
+                          real_users=bool(checks.get("real_users")))
             if row["kind"] == "done" and asked:
                 from . import asks
                 if why := (asks.refusal(rows[0]["workspace"], asked["said"], asked["keep"]) if "said" in asked
                            else asks.unanswered(asked, rows[1:])):
                     raise config.Error("done refused: " + why)
-            if row["kind"] == "done" and rows[0].get("role", "reviewer").startswith("reviewer"):
-                check_disputes(rows[0], rows[1:])
-            if row["kind"] == "done" and not rows[0].get("role", "reviewer").startswith("reviewer"):
+            if row["kind"] == "done" and not role.startswith("reviewer"):
                 check_workspace(channel, rows)
                 failed = failed_checks(rows[0], [(f"$ {cmd}", cmd)
                                                for cmd in checks.get("commands", [])])
