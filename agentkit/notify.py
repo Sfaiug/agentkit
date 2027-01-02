@@ -1718,12 +1718,10 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
 def _asked_when(kept=(), notice=None):
     """{words: when first asked} of those kept questions and of each that notice asks, 0 where any of them has no date."""
     from . import watch
-    asked = [(question_key(q["text"]), q.get("at")) for q in kept]
-    for q in map(question_key, questions(notice) if notice else ()):
-        asked.append((q, min((dates[q] for field in ("first_asked", "asked_at", "card_times")
-                              if q in (dates := notice.get(field) or {})), default=None)))
+    dates = {**(notice.get("asked_at") or {}), **(notice.get("first_asked") or {})} if notice else {}
     first = {}
-    for q, when in asked:
+    for q, when in [*((question_key(q["text"]), q.get("at")) for q in kept),
+                    *((q, dates.get(q)) for q in map(question_key, questions(notice) if notice else ()))]:
         first[q] = min(watch._stamp(when) or 0, first.get(q, math.inf))
     return first
 
@@ -1739,9 +1737,9 @@ def _asked_now(session):
 def _knows(card, question, when, again=False):
     """Was its owner told of that question, first asked at `when`?  The seat's card says so in `told`, from one episode
     to the next: {words: [since, until]} holds for one asked until then, so no later one is ever taken for it, whatever
-    became of the card meanwhile.  `again`: and was it asked again since a message of theirs put it away, at `since`?"""
+    became of the card meanwhile.  `again`: and was it asked again, after the message of theirs at `since`?"""
     since, until = card.get("told", {}).get(question, (0, 0))
-    return 0 < when <= until and (not again or 0 < since <= when)
+    return (since if again else 0) < when <= until
 
 
 def _tell(session, asked, at):
@@ -1749,7 +1747,7 @@ def _tell(session, asked, at):
     with suppress(OSError, ValueError, RecursionError):     # it is out, whatever becomes of this
         card = _card_read(session)
         told = {q: span for q, span in card.get("told", {}).items() if span[1] > at or _knows(card, q, asked.get(q, 0))}
-        _card_write(session, {**card, "told": {**{q: [0, at] for q in asked}, **told}})
+        _card_write(session, {**card, "told": {**{q: [at, at] for q in asked}, **told}})
 
 
 def _over(session, words, asked=None, at=None):
@@ -2359,7 +2357,7 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
                      if not (gone and question_key(q) in took)]
             extra["asked_at"] = dated
             # One that stood already, on a card or here, is dated anew above, and as the newest card of its words.
-            if stood := {q: when for q, when in _asked_now(name).items() if q in seen - gone}:
+            if stood := {q: when for q, when in _asked_now(name).items() if q in seen}:
                 extra["first_asked"] = stood
             extra["question_times"] = said_dates
             extra["question_ids"] = ids

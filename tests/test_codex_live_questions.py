@@ -890,6 +890,20 @@ class CodexLiveQuestions(Sandbox):
             self.assertFalse(watch.seat_read(SEAT).get("unasked"))
             self.now += 90
             port(f"6{len(self.posts)}"), look(len(self.posts)), look(len(self.posts) + 1)
+        self.looked("worked-on")
+        self.now += 300
+        chat(), look(25, "worked-on"), look(26, "worked-on")        # no message put it away: it alerts as ever
+        types(), pair("7"), look(26, "queued"), look(27, "queued"), types(replies=[codex.question_id("7", 1)])
+        notify.answer_typed(log=str), self.looked("worked-on")
+        self.now += 300
+        chat(), look(27, "worked-on"), look(27, "worked-on")     # one did, and the alert beside it changes nothing
+        types(), notify.answer_typed(log=str)
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Which host?")
+        notify.transition(SEAT, wait=0)     # asked from outside, it goes out at once, within that minute
+        self.assertEqual(len(self.posts), 28)
+        port("8"), types(), port("9"), look(28), look(28)
+        self.assertLessEqual(set(notify._card_read(SEAT)["told"]), {"Which port?", "Which host?"})     # none of long ago
         watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
         types(), notify.answer_typed(log=str)
 
