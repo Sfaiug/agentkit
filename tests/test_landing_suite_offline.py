@@ -66,14 +66,14 @@ class LandingSuiteOffline(unittest.TestCase):
     def test_live_sh_starts_the_live_mode_and_keeps_its_verdict(self):
         live = self.root / "tests/live.sh"
         live.write_text((REPO / "tests/live.sh").read_text())
-        # the real accounting, as smoke.sh's own last line `finish` gives it
-        self.assertTrue(SMOKE.rstrip().endswith("\nfinish"))
+        last_line = SMOKE.splitlines()[-1]
+        self.assertEqual(last_line, "finish && SMOKE_PASSED=1")
         (self.root / "tests/smoke.sh").write_text(
             'echo "live=${AGENTKIT_SMOKE_LIVE:-}" >>"$ACME_LOG"\n'
             f'WORK="$ACME_WORK"; . "{REPO}/tests/acceptance.sh"\n'
             'ok "1 acme"\n'
             'case $ACME_VERDICT in fail) no "4 acme" ;; skip) skip "3a acme: spent" ;; esac\n'
-            'finish\n')
+            f'{last_line}\n')
         for verdict, required, code in (("pass", "1", 0), ("fail", "1", 1), ("skip", "1", 2),
                                         ("skip", "0", 0)):
             with self.subTest(verdict=verdict, required=required):
