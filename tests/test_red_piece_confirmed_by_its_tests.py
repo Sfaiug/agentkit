@@ -533,7 +533,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 kept, late = [], [0]
                 real = gate.time.monotonic
 
-                def read():
+                def read(*_):
                     late[0] = 100
                     if stopped:
                         raise record.StopRequested("stopped")

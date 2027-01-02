@@ -605,7 +605,7 @@ class SuitePieces(unittest.TestCase):
                 return [], 2
             return [free.pop()] if free else [], 2
 
-        def guard():
+        def guard(*_):
             guards.append(release.is_set())
             if mode == "stop":
                 release.set()

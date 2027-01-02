@@ -9,12 +9,13 @@ import sys
 import time
 import unittest
 from contextlib import closing
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
-from agentkit import config, gate, gitcall, history, host, land, look, record, verification_result
-from fixtures.akline import READINGS, SUITE, Line, rules
+from agentkit import config, gate, gitcall, history, host, land, look, record, verification_result, worker
+from fixtures.akline import READINGS, RUNNER, SUITE, Line, rules, started
 from fixtures.landing import proven
 from fixtures.sandbox import Sandbox
 
@@ -171,6 +172,56 @@ class RepairArrivalLine(unittest.TestCase):
                                 and all("land" in line.verdict(n) for n in range(1, 8)) and "fix" in line.verdict(8)
                                 and set(line.verdict(8)["after"]) == {f"fix-{n}" for n in range(1, 8)})
 
+    def test_upstream_edit_to_repeated_flaky_test_moves_batch_to_new_target(self):
+        script = ('s=$(git rev-parse --git-common-dir)\ntest -f branch8 || exit 0\n'
+                  'if [ -n "${AK_ONLY:-}" ]; then\n  echo alone >>"$s/replays"\n'
+                  '  if [ ! -e "$s/run1" ]; then : >"$s/run1"; exit 1; fi\n'
+                  '  if [ ! -e "$s/run2" ]; then : >"$s/run2"; exit 0; fi\n'
+                  '  : >"$s/alone"; until [ -e "$s/go" ]; do sleep 0.05; done; exit 1\n'
+                  'fi\necho whole >>"$s/replays"\nexit 1\n')
+        runner = RUNNER.replace("ls t", "ls t/*.sh").replace('"t/$t"', '"$t"')
+        agents = rules(SUITE).replace("\nhealth:", "\nusers: real\nhealth:")
+        for mode, updates in (("newer", {"t/target.sh": "true\n"}), ("changed", {"t/target.sh": "test ! -f branch8\n"}),
+                              ("sibling", {"t/other.sh": "true\n"}), ("unrelated", {"readme": "text\n"})):
+            with self.subTest(mode=mode):
+                other = ('s=$(git rev-parse --git-common-dir); if test -f branch8 && ! test -f "$s/other"; '
+                         'then touch "$s/other"; exit 1; fi\n' if mode != "changed" else "true\n")
+                line = self.batch({"t/target.sh": script, "t/other.sh": other, "suite.sh": runner, "AGENTS.md": agents})
+                started(line.home, *(m.name for m in line.members))
+                self.run_arrival(line, lambda u=updates: line.rig.commit(u))
+                hist, storage = line.home.path / ".agentkit" / "history.db", line.rig.path / ".git"
+
+                def state():
+                    with closing(sqlite3.connect(hist)) as db:
+                        checks = db.execute("SELECT decision, batch_size, outcome FROM landing_decisions "
+                                            "WHERE run_id LIKE 'fix-%' AND decision IN ('check','narrow','probe') ORDER BY rowid").fetchall()
+                        failed = db.execute("SELECT exit FROM checks WHERE run_id=? AND exit!=0", (line.members[-1].name,)).fetchall()
+                        alerts = db.execute("SELECT test, flaky FROM test_reds WHERE run_id=?", (line.members[-1].name,)).fetchall()
+                    answers = ["fix" if line.verdict(n).get("fix") else "land" if "land" in line.verdict(n) else "waiting" for n in range(1, 9)]
+                    return checks, (storage / "replays").read_text().splitlines(), answers, failed, alerts
+
+                checks, attempts, answers, failed, alerts = state()
+                if mode in ("sibling", "unrelated"):
+                    self.assertEqual((attempts.count("whole"), answers[-1], set(answers[:-1])), (4, "fix", {"land"}))
+                else:
+                    runs_dir = line.home.path / ".agentkit" / "runs"
+                    green = (runs_dir / line.line).with_suffix(".green")
+                    self.assertEqual((attempts.count("whole"), checks, set(answers)), (2, [("check", 8, "fail")], {"waiting"}))
+                    self.assertTrue(len(failed) >= 4 and any("target.sh" in n and q == 1 for n, q in alerts))
+                    self.assertFalse((runs_dir / line.line).with_suffix(".checked").exists())
+                    self.assertFalse(green.exists() and (json.loads(green.read_text()).get("trees") or json.loads(green.read_text()).get("red_stacks")))
+                    self.assertEqual(line.land().code, 0)
+                    checks, attempts, answers, _, _ = state()
+                    last = "fail" if mode == "changed" else "pass"
+                    if checks[1][1] == 4:    # the red pass outlasted `land.CHECKED`: the next takes half
+                        self.assertEqual((checks[1:], answers), ([("check", 4, "pass")], ["land"] * 4 + ["waiting"] * 4))
+                        self.assertEqual(line.land().code, 0)
+                        checks, attempts, answers, _, _ = state()
+                        self.assertEqual(checks[2], ("check", 4, last))
+                    else:
+                        self.assertEqual(checks[1], ("check", 8, last))
+                    self.assertEqual((attempts.count("whole"), answers), (2, ["land"] * 7 + ["fix" if mode == "changed" else "land"]))
+
 
 class RepairArrivalRules(Sandbox):
     def hint(self, **kw):
@@ -268,6 +319,133 @@ class RepairArrivalRules(Sandbox):
         with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace := self.root / "trace.jsonl")}):
             self.assertIsNone(find(r=self.root / "p1"))
         self.assertFalse([e for e in map(json.loads, trace.read_text().splitlines()) if e["event"] == "child_start" and "fetch" in e.get("argv", [])])
+
+    def test_upstream_changed_test_requires_positive_inherited_file_witness(self):
+        repo = self.root / "acme"
+        repo.mkdir()
+        git = lambda *a: gitcall.git(repo, *a)
+        git("init", "-b", "main")
+        git("config", "user.name", "t")
+        git("config", "user.email", "t@t")
+        def commit(files, *, rm=(), link=None):
+            for p, text in files.items():
+                (f := repo / p).parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text)
+                git("add", p)
+            for p in rm:
+                git("rm", "-q", p)
+            if link:
+                (repo / link[0]).symlink_to(link[1])
+                git("add", link[0])
+            git("commit", "-q", "-m", "c")
+            return git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+
+        base_tip, base_tree = commit({"t/target.sh": "exit 1\n", "t/other.sh": "true\n"})
+        _, stack_same = commit({"m1.txt": "1\n"})
+        _, stack_edited = commit({"t/target.sh": "exit 2\n"})
+        git("checkout", "-q", base_tip)
+        new_tip, new_tree = commit({"t/target.sh": "true\n"})
+        git("checkout", "-q", base_tip)
+        other_tip, other_tree = commit({"t/other.sh": "false\n"})
+        git("checkout", "-q", base_tip)
+        del_tip, del_tree = commit({}, rm=("t/target.sh",))
+        link_tip, link_tree = commit({}, link=("t/target.sh", "other.sh"))
+        state, base = {"repo": str(repo), "target": "main"}, (repo, "origin/main", base_tip)
+        def check(tree, tests, fetched=(repo, "origin/main", new_tip, new_tree)):
+            side = fetched if isinstance(fetched, Exception) else None
+            with patch.object(land, "_fetch_target", side_effect=side, return_value=None if side else fetched):
+                return land._upstream_changed_test(state, repo, tree, base_tree, base, tests)
+        for label in ("t/target.sh", "./t/target.sh", "t/target.sh::case_1", "t/target.sh#blk"):
+            self.assertEqual(check(stack_same, (label,)), ("t/target.sh", new_tip))
+        for label, args in (("stack_edited", (stack_edited, ("t/target.sh",))),
+                            ("other_file", (stack_same, ("t/target.sh",), (repo, "origin/main", other_tip, other_tree))),
+                            ("deleted", (stack_same, ("t/target.sh",), (repo, "origin/main", del_tip, del_tree))),
+                            ("symlink", (stack_same, ("t/target.sh",), (repo, "origin/main", link_tip, link_tree))),
+                            ("same_tip", (stack_same, ("t/target.sh",), (repo, "origin/main", base_tip, new_tree))),
+                            ("wrong_branch", (stack_same, ("t/target.sh",), (repo, "origin/dev", new_tip, new_tree))),
+                            ("bare_name", (stack_same, ("target.sh",))), ("traversal", (stack_same, ("../t/target.sh",))),
+                            ("fetch_error", (stack_same, ("t/target.sh",), config.Error("offline")))):
+            with self.subTest(label):
+                self.assertIsNone(check(*args))
+        with patch.object(land, "_fetch_target", side_effect=AssertionError("fetched")):
+            self.assertIsNone(land._upstream_changed_test(state, repo, stack_edited, base_tree, base, ("t/target.sh",)))
+        for exc in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            with self.assertRaises(type(exc)):
+                check(stack_same, ("t/target.sh",), exc)
+
+    def test_check_tree_and_gate_guard_upstream_test_recheck(self):
+        proven(self.root, ".merge-acme.lock", SUITE)
+        history._write(lambda db: db.execute("INSERT INTO runs (run_id) VALUES ('b')"))
+        for name in ("a", "b"):
+            (config.RUNS / name).mkdir()
+            (config.RUNS / name / "run.json").write_text(json.dumps({"run_id": name, "state": "waiting"}))
+        own, state = config.RUNS / "b", {"repo": str(self.root), "target": "main", "waiting_on": {"line": ".merge-acme.lock", "joined": 1}}
+        tree, tip, base_tree = "b" * 40, "a" * 40, "c" * 40
+        def last_outcome():
+            with closing(sqlite3.connect(config.HOME / "history.db")) as db:
+                return db.execute("SELECT outcome FROM landing_decisions WHERE run_id='b' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+        def run_check(stopped_during=False, **kw):
+            calls = []
+            def fake_dw(*_a, before_replay, marks, **_kw):
+                calls.append(before_replay(("t/target.sh",)))
+                marks.append(1)
+                return False, "FAIL t/target.sh"
+            def changed(*_a):
+                if stopped_during:
+                    (config.RUNS / "a" / "run.json").write_text(json.dumps({"run_id": "a", "state": "stopped"}))
+                return "t/target.sh", "d" * 40
+            opts = {"checks": [SUITE], "suite": SUITE, "over": (), "batch": (["a", "b"], 2), "target_tree": base_tree,
+                    "checked_target": (self.root, "origin/main", tip), "isolating": False, "cold": set(), "finish_all": "real", **kw}
+            with (patch.object(gitcall, "commit_identity", return_value={"head_sha": tip, "tree_sha": tree}),
+                  patch.object(land, "_flaked"), patch.object(gate, "gate_turn"), patch.object(gate, "run_done_when", side_effect=fake_dw),
+                  patch.object(land, "_absent_sparse", return_value=()), patch.object(land, "_clean_checkout", return_value=True),
+                  patch.object(land, "_upstream_changed_test", side_effect=changed) as witness):
+                return land._check_tree(own, state, self.root, tree, opts.pop("checks"), lambda _: None, opts.pop("suite"), **opts), witness.call_count, calls
+
+        self.assertEqual((run_check(), last_outcome()), (({}, 1, [True]), "fail"))
+        for label, kw in (("ordinary", {"finish_all": False}), ("single", {"batch": (["b"], 1)}), ("narrowing", {"isolating": True}),
+                          ("known_red", {"over": ("t/x.sh",)}), ("unproven", {"cold": {SUITE}}), ("extra_cmd", {"checks": ["true", SUITE]}),
+                          ("unsharded", {"checks": ["sh s.sh"], "suite": "sh s.sh"})):
+            with self.subTest(label):
+                ans, count, calls = run_check(**kw)
+                self.assertEqual((bool(ans and "fix" in ans), count, calls), (True, 0, [False]))
+        self.assertEqual((run_check(stopped_during=True)[:2], last_outcome()), ((None, 1), None))
+        (config.RUNS / "a" / "run.json").write_text(json.dumps({"run_id": "a", "state": "waiting"}))
+
+        for mode in ("qualifies", "two_red", "confirmed", "interrupted", "not_finish_all", "known"):
+            with self.subTest(gate_mode=mode):
+                counts, seen_args, pieces, flaky = {}, [], {}, []
+                def boxed(_cmd, _lim, *, env, only, ran, failed, output, on_timeout, **_kw):
+                    shard = env["AK_SHARD"]
+                    key = ("only", tuple(only)) if only else ("whole", shard)
+                    counts[key] = counts.get(key, 0) + 1
+                    if only:
+                        ran.extend(only)
+                        if mode == "confirmed" and only == ["t/other.sh"]:
+                            failed.extend(only)
+                            return 1, "", False
+                        if mode == "interrupted" and counts[key] == 2:
+                            on_timeout("silence", 0)
+                            return worker.TIMEOUT, "", True
+                        return 0, "", False
+                    if shard == "1/2" or mode in ("two_red", "confirmed") and shard == "2/2":
+                        failed.append("t/target.sh" if shard == "1/2" else "t/other.sh")
+                        output.write(b"failed\n")
+                        return 1, "", False
+                    return 0, "", False
+                with (patch.dict(os.environ, {"AK_HOST_READINGS": READINGS}),
+                      patch.object(gate, "derived_heavy_limit", return_value=2),
+                      patch.object(worker, "boxed", boxed), patch.object(gate, "_piece_fits", return_value=True)):
+                    code, text, killed = gate.run_suite(
+                        SUITE, 60, cwd=self.root, activity=self.root / "g.log", output=BytesIO(),
+                        pieces=pieces, flaky=flaky, blamed=True, before_replay=lambda t=(): (seen_args.append(t), bool(t))[1],
+                        finish_all=mode != "not_finish_all", known=("t/x.sh",) if mode == "known" else (),
+                        checked=(own, None, "landing", tip))
+                if mode == "qualifies":
+                    self.assertEqual((code, killed, pieces, counts[("whole", "1/2")], seen_args), (1, False, {"1/2": 1, "2/2": 0}, 2, [(), ("t/target.sh",)]))
+                    self.assertTrue(gate.NEEDS_BEFORE in text and "t/target.sh" in flaky)
+                else:
+                    self.assertTrue(not any(seen_args) and counts[("whole", "1/2")] == (2 if mode == "confirmed" else 4), (mode, seen_args, counts))
 
 
 if __name__ == "__main__":
