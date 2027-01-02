@@ -46,7 +46,7 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from functools import cache, partial
 from pathlib import Path
@@ -508,16 +508,25 @@ def finished_code(merged, branches):
         except (config.Error, OSError, ValueError):
             missing.append(f"  - {run_field(project)}: default branch unavailable")
 
-    def for_turn(stack):
-        shown, trees = missing.copy(), {}
-        for project, checkout in checkouts.items():
-            try:
-                trees[project] = stack.enter_context(checkout())
-            except (config.Error, OSError, ValueError):
-                shown.append(f"  - {run_field(project)}: checkout failed")
-            else:
-                shown.append(f"  - {trees[project]}: {_at(project, commits[project])}")
-        return "\n".join(shown) or "  none merged", trees
+    # Git reads sibling worktree registrations even while another add or remove is changing them.
+    worktrees = threading.Lock()
+
+    @contextmanager
+    def for_turn():
+        shown, trees, stack = missing.copy(), {}, ExitStack()
+        try:
+            for project, checkout in checkouts.items():
+                try:
+                    with worktrees:
+                        trees[project] = stack.enter_context(checkout())
+                except (config.Error, OSError, ValueError):
+                    shown.append(f"  - {run_field(project)}: checkout failed")
+                else:
+                    shown.append(f"  - {trees[project]}: {_at(project, commits[project])}")
+            yield "\n".join(shown) or "  none merged", trees
+        finally:
+            with worktrees:
+                stack.close()
 
     return commits, for_turn
 
@@ -718,8 +727,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
                 peers = [path for path in (*look.parent.iterdir(), *look.iterdir()) if path != look]
                 out = look / (next(names) + kind)
                 asked = {**lines, "holds": str(out / "holds.md"), "words": said}
-                with ExitStack() as attempt:
-                    code, trees = for_turn(attempt)
+                with for_turn() as (code, trees):
                     prompt = ask(**shown, code=code, holds=asked["holds"])
                     review = run_turn(model, out, prompt, asked, list(trees.values()), peers,
                                       shared_quote_dir=hand_in.OWNER_DIR)

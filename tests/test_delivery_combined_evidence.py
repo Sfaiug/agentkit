@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import threading
 import unittest
 from unittest.mock import patch
@@ -51,6 +52,16 @@ class CombinedEvidence(unittest.TestCase):
         commit = rig.head()[:12] + " init"
         (config.ENV / "widgets.env").write_text("REPORT_SETTING=private-value\n")
         together, turns = threading.Barrier(2, timeout=10), []
+        changes, run = [], subprocess.run
+
+        def git(args, **kw):
+            if "worktree" not in args:
+                return run(args, **kw)
+            changes.append("start")
+            try:
+                return run(args, **kw)
+            finally:
+                changes.append("end")
 
         def turn(_cfg, model, ask, _workspace, out, *, env, places, **_kw):
             tree, = places
@@ -65,9 +76,11 @@ class CombinedEvidence(unittest.TestCase):
             together.wait()
 
         with patch.object(done_check, "TURNS", 2), patch.object(worker, "turn", turn), \
+                patch.object(subprocess, "run", git), \
                 patch.object(done_check.plan, "default_branch", wraps=done_check.plan.default_branch) as pin:
             self.assertFalse(done_check.gaps(self.cfg, "lagoon", self.record())[0])
         pin.assert_called_once_with(rig.path)
+        self.assertEqual(changes, ["start", "end"] * 8)     # four adds and four removes, never overlapping
         self.assertCountEqual([(n, model) for n, model, *_ in turns],
                               [(n, model) for n in (1, 2) for model in ("astra", "opus")])
         trees = {tree for _, _, tree, *_ in turns}
