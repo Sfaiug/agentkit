@@ -25,7 +25,7 @@ class Usage:
         self.unrated = Counter()
         self.seconds = Counter()
 
-    def add(self, used, share=1):
+    def add(self, used, share=None):
         """Add a run's usage, or the exact share of a seat's usage its tasks account for."""
         # A share is an exact fraction, so the same tasks grouped two ways add up to one total,
         # and tokens whose plan has no rate yet are kept beside the points, never dropped, so an
@@ -33,10 +33,11 @@ class Usage:
         # in the calcualtion and correctly split across the three roles. No token not taken into
         # account."  Asked on 13 Dec 2026 whether to estimate tokens with no rate instead of
         # marking the amount that lacks them: "Keep the mark".
-        if share:
-            for kind, counts in vars(self).items():
-                for key, value in getattr(used, kind).items():
-                    counts[key] += value * share
+        # A share of 1 is multiplied by too, as `matrix.dumped` rounds only fractions: a total left
+        # whole could say less than the rounded part of it that went live.
+        for kind, counts in vars(self).items():
+            for key, value in getattr(used, kind).items():
+                counts[key] += value if share is None else value * share
 
     def by_model(self):
         """What each model took of these points and tokens, empty for one that took none."""

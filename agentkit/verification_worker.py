@@ -70,10 +70,17 @@ HISTORY = ["git", "rev-list", "--objects", "--quiet", "HEAD", "--"]
 
 
 class _Spent(config.Error):
-    """A comparison whose time is spent or whose environment changed: nothing more is worth starting."""
+    """The budget is spent or a comparison's environment changed: start nothing more."""
 
 
-def check(repo, commit, target, env, *, unsharded=False):
+def _remaining(deadline, _inside=None):
+    """Seconds left, also asked by `worker.boxed` after setup, just before launch."""
+    if (seconds := deadline - time.monotonic()) <= 0:
+        raise _Spent("the verification budget is spent")
+    return seconds
+
+
+def check(repo, commit, target, env, *, unsharded=False, limit=None):
     """{kind, rules, commit, tree, command_sha256, seconds, box_cpu_seconds, peak_mb, outcome} of
     one whole run of `commit`'s suite, on that commit as `target`, or None
     where it cannot run there.  `env` is `gate.suite_env()` of a caller holding a heavy turn.
@@ -85,9 +92,20 @@ def check(repo, commit, target, env, *, unsharded=False):
     checkout changed, Git in the box not reading the revision's root and rule (`SUITE`), a trace
     that is no answer (`_cut`), a pass or a failure naming no test after a reader stopped a Git
     process short, or a failure naming no test after which Git there no longer reads the whole
-    history (`HISTORY`).  A background sample, it never runs past the slowest delivery target.
+    history (`HISTORY`).  An explicit `limit` in seconds, at most the slowest delivery target,
+    covers everything from lookup through checkout and both boxes.
     """
-    return _run(repo, commit, target, env, share=None if unsharded else "1/1")
+    share = None if unsharded else "1/1"
+    if limit is None:
+        return _run(repo, commit, target, env, share=share)
+    started = time.monotonic()
+    if not (record.finite_number(limit) and 0 < limit <= max(delivery_latency.TARGETS)):
+        return None
+    left = partial(_remaining, started + limit)
+    try:
+        return _run(repo, commit, target, env, share=share, left=left, ready=left)
+    except _Spent:
+        return None
 
 
 def selected(repo, commit, target, env, only):
@@ -218,11 +236,7 @@ def compare_partition(repo, commit, target, env, total, times, limit):
     if digest is None or limit > max(delivery_latency.TARGETS):
         return None
     env, same = dict(env), {}
-
-    def left():
-        if (seconds := started + limit - time.monotonic()) <= 0:
-            raise _Spent("the comparison's time is spent")
-        return seconds
+    left = partial(_remaining, started + limit)
 
     def ready(inside):
         # Only the box knows it: it names Go's build cache once the host has one, say.
@@ -298,13 +312,13 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, left=la
         with record.scratch(config.TMP) as folder, open(log := Path(folder, "log"), "wb") as output:
             boxed = partial(worker.boxed, silence=60 * record.SILENCE_MINUTES, env=env, cwd=str(wd),
                             activity=log, output=output, stdin=subprocess.DEVNULL,
-                            stderr=subprocess.STDOUT, offline=True, worktree_view=True)
+                            stderr=subprocess.STDOUT, offline=True, worktree_view=True, **given)
             ceiling = min(left(), limit or min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS)))
             try:
                 began = time.monotonic()
                 code, _, killed = boxed(
                     ["bash", "-c", SUITE, "bash", suite, str(wd / TRACE), commit, tree, rules], ceiling, used=used,
-                    **(given if judge else dict(failed=failed, flaky=flaky, absent=absent)))
+                    **({} if judge else dict(failed=failed, flaky=flaky, absent=absent)))
                 seconds = time.monotonic() - began
                 if judge:
                     git_fd = os.open(wd / ".git", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -322,11 +336,13 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, left=la
                 # The trace is read only once the checkout shows its original entries. What a
                 # Git process stopped short never delivered could have been tests, so then only a
                 # failure the suite names stands.
+                # A named whole-suite failure needs no more commands, but still needs both guards.
+                named = not judge and code and failed
                 ended = (gate.ran_to_end(code) and not killed and not flaky and not absent
-                         and left() and guard() and left() and (cut := _cut(wd / TRACE)) is not None
-                         and (not cut or code and failed))
+                         and (named or left()) and guard() and (named or left())
+                         and (cut := _cut(wd / TRACE)) is not None and (not cut or code and failed))
                 if not judge and ended and code and not failed:
-                    rest = began + ceiling - time.monotonic()
+                    rest = min(began + ceiling - time.monotonic(), left())
                     ended = rest > 0 and not boxed(HISTORY, rest)[0]
             except gitcall.Stopped:
                 raise
@@ -337,7 +353,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, left=la
     meta = _measured(commit, pinned, seconds, used.get("box_cpu_seconds"), used.get("peak_mb"))
     if not judge:
         return {"kind": "whole", **meta,
-                "outcome": "fail" if ended and code else "pass" if ended and not failed else "unknown"}
+                "outcome": "fail" if ended and code else "pass" if ended and not failed and left() else "unknown"}
     left()
     result = judge(ran, failed, flaky, absent, code, bool(killed or not ended))
     return None if result is None else {**meta, **result}

@@ -52,6 +52,7 @@ class YourRunsLiveSync(Sandbox):
                 patch.object(terminal, "read_key", read_key), \
                 patch.object(terminal, "frame", frame), \
                 patch.object(terminal, "on_screen", return_value=[]), \
+                patch.object(terminal, "height", return_value=40), \
                 patch.object(menu, "blink"), \
                 patch.dict(os.environ, {"COLUMNS": "100", "LINES": "24", "LANG": "C.UTF-8",
                                         "LC_ALL": "C.UTF-8"}):
