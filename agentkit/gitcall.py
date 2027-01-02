@@ -1121,7 +1121,8 @@ def _review_git_inputs(wt, env):
         exclude=common / "info" / "exclude",
         alternates=common / "objects" / "info" / "alternates",
         dirty=_snapshot_paths(wt, read_env),
-        staged=read("diff-index", "--cached", "--name-only", "-z", "--ignore-submodules=dirty", "HEAD"),
+        staged=read("diff-index", "--cached", "--name-only", "-z", "--ignore-submodules=dirty", "HEAD",
+                    "--"),
     )
 
 

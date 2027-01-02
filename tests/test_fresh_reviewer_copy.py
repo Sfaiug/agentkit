@@ -275,6 +275,13 @@ class FreshReviewerCopy(unittest.TestCase):
         for number in range(600):
             (folder / f"d{number}/file").write_text(f"edited {number}\n")
         price()
+        # None is staged once committed, also where a file has the name of the commit compared with.
+        git(repo, "commit", "-qam", "folders")
+        committed = price()
+        (repo / "HEAD").write_text("head\n")
+        git(repo, "add", "HEAD")
+        git(repo, "commit", "-q", "-m", "HEAD")
+        self.assertLess(price(), committed + mib)
         shutil.rmtree(folder)
         price()
 
