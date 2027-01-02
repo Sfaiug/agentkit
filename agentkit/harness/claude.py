@@ -771,9 +771,7 @@ def follow_live(name, clients):
 def is_process(words):
     """Both the native executable and npm's Node entry point run the seat's client."""
     from .. import orch
-    program = orch.program(words, full=True)
-    return (Path(program).name == "claude"
-            or program.endswith("/@anthropic-ai/claude-code/cli.js"))
+    return orch.agent_program(words) == "claude"
 
 
 def numbered(session):

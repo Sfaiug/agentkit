@@ -265,7 +265,7 @@ class FiniteCpuCounter(unittest.TestCase):
         with patch.dict(os.environ, {"AK_CORES_CLOCK": str(clock)}), \
                 patch.object(front, "scopes", return_value=scopes), \
                 patch.object(front, "seat_now", side_effect=lambda name: name), \
-                patch.object(host, "cpu_ticks", return_value={"42 1": 100}), \
+                patch.object(host, "cpu_ticks", return_value={"42 1": (100, 0)}), \
                 patch.object(host, "command", return_value="acme-spin"), \
                 patch.object(watch, "seat_read", return_value={}), \
                 patch.object(watch, "owe_line",
@@ -304,6 +304,69 @@ class FiniteCpuCounter(unittest.TestCase):
                 (busy_ok / "cpu.pressure").unlink(missing_ok=True)
                 cores.tell(span_state, lambda _line: None)
         self.assertIn("acme-busy", span_owed)
+
+    def test_only_a_job_is_told_by_what_it_spent_since_the_last_reading(self):
+        proc, scope = self.root / "proc", self.root / "seats/agentkit-seat-acme-0000cccc.scope"
+        clock = self.root / "cores-clock"
+        wrapper, claude = ["python3", "tools/idle-compact.py", "--", "claude"], ["claude"]
+        npm = ["node", "--no-warnings", "--", "/opt/node_modules/@anthropic-ai/claude-code/cli.js"]
+        poll, build = ["python3", "/opt/claude tools/acme-poll.py"], ["python3", "acme-build.py"]
+        codex, spin = ["node", "/opt/bin/codex"], 18_000
+        # each process: its parent, its words, and by each tick what it and its ended children spent
+        cases = {
+            "npm": ([(1, npm, [0, 540, 1080], [0] * 3)], None),
+            "spaces": ([(1, ["/opt/Acme Tools/bin/claude"], [0, 540, 1080], [0] * 3)], None),
+            "wrapper": ([(1, wrapper, [0, 10, 20], [0, 600, 1200]),
+                         (101, claude, [0, 540, 1080], [0] * 3)], None),
+            "shim": ([(1, ["python3", "tools/idle-compact.py", "--", "codex"], [0] * 3, [0] * 3),
+                      (101, ["python3", "tools/codex-seat.py", "--", "codex"], [0] * 3, [0] * 3),
+                      (102, codex, [0] * 3, [0] * 3),
+                      (103, ["/opt/vendor/codex"], [0, 540, 1080], [0] * 3)], None),
+            "poller": ([(1, claude, [0] * 3, [0] * 3), (101, poll, [0, spin, 2 * spin], [0] * 3)], poll),
+            "harness job": ([(1, wrapper, [0] * 3, [0] * 3), (101, claude, [0, 100, 200], [0] * 3),
+                             (102, ["bash", "run-check.sh"], [0] * 3, [0] * 3),
+                             (103, ["codex", "exec", "check"], [0, spin, 2 * spin], [0] * 3)],
+                            ["codex", "exec", "check"]),
+            # a build over by the last tick reaches the shell that waited for it whole
+            "reaped": ([(1, claude, [0, 100, 200], [0] * 3),
+                        (101, ["bash", "run-build.sh"], [0] * 3, [0, 0, 24_000]),
+                        (101, poll, [0, spin, 2 * spin], [0] * 3),
+                        (102, build, [24_000, 24_000, None], [0] * 3)], poll),
+            "upgrade": ([(1, claude, [0, 100, 200], [0] * 3),
+                         (101, ["bash", "run-build.sh"], [0] * 3, [90_000] * 3),
+                         (101, poll, [0, spin, 2 * spin], [0] * 3)], poll),
+            "loop": ([(1, claude, [0, 540, 1080], [0] * 3),
+                      (101, ["bash", "acme-loop.sh"], [0] * 3, [0, spin, 2 * spin])],
+                     ["bash", "acme-loop.sh"]),
+        }
+        for case, (processes, told) in cases.items():
+            state, owed = {}, []
+            with self.subTest(case), patch.object(host, "PROC", proc), \
+                    patch.dict(os.environ, {"AK_CORES_CLOCK": str(clock), "AK_CGROUP_ROOT": str(self.root)}), \
+                    patch.object(front, "scopes", return_value={scope: "acme"}), \
+                    patch.object(front, "seat_now", side_effect=lambda name: name), \
+                    patch.object(watch, "seat_read", return_value={}), \
+                    patch.object(watch, "owe_line",
+                                 side_effect=lambda _name, _run, payload: owed.append(payload["line"])):
+                for tick in range(3):
+                    clock.write_text(f"{10_000 + 180 * tick}\n")
+                    write_stat(scope, tick * 180_000_000)
+                    alive = []
+                    for pid, (parent, words, own, theirs) in enumerate(processes, 101):
+                        if own[tick] is None:
+                            continue
+                        alive.append(pid)
+                        (proc / str(pid)).mkdir(parents=True, exist_ok=True)
+                        (proc / str(pid) / "cmdline").write_text("\0".join(words) + "\0")
+                        (proc / str(pid) / "stat").write_text(" ".join(map(str, (
+                            pid, "(acme)", "S", parent, *[0] * 9, own[tick], 0, theirs[tick], 0,
+                            20, 0, 1, 0, pid, *[0] * 30))))
+                    (scope / "cgroup.procs").write_text("\n".join(map(str, alive)))
+                    cores.tell(state, lambda _line: None)
+                    if case == "upgrade":       # as an older watcher saved it
+                        state["seat_cores"][scope.name].pop("theirs", None)
+                self.assertEqual([f"`{' '.join(told)}`" in line for line in owed],
+                                 [True] if told else [], owed)
 
     def test_a_nonfinite_reading_an_older_watcher_saved_starts_a_fresh_measurement(self):
         seats, clock = self.root / "seats", self.root / "cores-clock"

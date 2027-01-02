@@ -1293,26 +1293,32 @@ def cpu_held_usec(cgroup):
 
 
 def cpu_ticks(cgroup):
-    """{"pid start": clock ticks it has spent on a CPU, the children it waited for included} of
-    each process in the cgroup at that directory, or under it, that can be read: a loop is as busy
-    as the commands it runs, and its start tells a pid used again from the one read before."""
+    """{"pid start": (clock ticks it has spent on a CPU, those of the children it waited for)} of
+    each process in the cgroup at that directory, or under it, that can be read: its start tells
+    a pid used again from the one read before."""
     ticks = {}
     for pid in cgroup_pids(cgroup.relative_to(cgroup_path()).as_posix()):
         try:
-            fields = _stat_fields(PROC / str(pid))     # utime, stime, theirs and start in clock ticks
-            ticks[f"{pid} {fields[19]}"] = sum(map(int, fields[11:15]))
+            fields = _stat_fields(PROC / str(pid))
+            own, own_kernel, theirs, theirs_kernel = map(int, fields[11:15])
+            ticks[f"{pid} {fields[19]}"] = own + own_kernel, theirs + theirs_kernel
         except (OSError, ValueError, IndexError):
             continue
     return ticks
 
 
+def words(pid):
+    """The words that process was started with; [] where it is gone or a zombie."""
+    try:
+        line = (PROC / str(pid) / "cmdline").read_bytes().decode(errors="replace")
+    except OSError:
+        return []
+    return line.removesuffix("\0").split("\0") if line else []
+
+
 def command(pid):
     """That process's command as one line; "" where it is gone or a zombie."""
-    try:
-        words = (PROC / str(pid) / "cmdline").read_bytes().decode(errors="replace").split("\0")
-    except OSError:
-        return ""
-    return " ".join(" ".join(words).split())
+    return " ".join(" ".join(words(pid)).split())
 
 
 CPU_WEIGHT_MAX = 10    # the top cpu.weight in the runs' slice, a line's check's: `run.yield_cpu`

@@ -9,8 +9,9 @@ rest, so its use alone misses it exactly when the core it takes is most missed. 
 inside one tick (`host._cpu_rates`) cannot tell a wait that spins from a moment's work.  Only a
 difference over a known interval counts, so a scope new since the last tick is no offence, and
 a late tick's is spread over the time it took.  The model's own program waits like that on any
-busy host while it uses hundredths of a core: where it is the busiest, its seat has nothing to
-end and hears nothing (it was in 1,054 of the 1,231 lines of 9 Dec 2026 to 2 Jan 2027).
+busy host while it uses hundredths of a core: where it or what ak runs it in (`_own`) is the
+busiest, its seat has nothing to end and hears nothing (the model's program was in 1,054 of the
+1,231 lines of 9 Dec 2026 to 2 Jan 2027).
 """
 
 import math
@@ -28,6 +29,7 @@ FLOOR = 0.5
 AGAIN = 3600    # seconds before a seat still holding FLOOR is told again
 LINE = ("This seat has held {cores:.1f} CPU cores for {held}{busiest}. A wait belongs in `sleep` "
         "inside a script, or in `ak wait`.")
+WRAPPER = "idle-compact.py"     # what each seat's launch runs its model's program in
 
 
 def _now():
@@ -46,7 +48,9 @@ def tell(state, log):
     (`since_held`: the line says what it held over that time) and each process's CPU time:
     its busiest is the one that spent most of the next interval, as a shell days old that has
     just begun to spin has spent little of its life.  One not read then counts from nothing only
-    if it began since: one moved into the scope brings the time it spent before."""
+    if it began since: one moved into the scope brings the time it spent before.  A loop is as busy
+    as the commands it ran, each ended by the time a tick looks, so a job's ended children count
+    too (`theirs`); the seat's own processes' do not, as what they ran is over."""
     now, before, state["seat_cores"] = _now(), state.get("seat_cores") or {}, {}
     for scope, launched in front.scopes().items():
         held = host.cpu_held_usec(scope)
@@ -67,19 +71,50 @@ def tell(state, log):
         going = "since_held" in last
         seen.update(since=last["since"] if going else last["at"],
                     since_held=last["since_held"] if going else last["held"],
-                    told=last.get("told"), ticks=host.cpu_ticks(scope))
+                    told=last.get("told"), ticks={}, theirs={})
+        for process, (ticks, theirs) in host.cpu_ticks(scope).items():
+            seen["ticks"][process], seen["theirs"][process] = ticks, theirs
         if going and (seen["told"] is None or now - seen["told"] >= AGAIN):
             # a start is read in whole ticks, rounded down: one born in the reading's own tick
             # but after it reads as that tick
             spent = {process: ticks - last["ticks"].get(process, 0)
                      for process, ticks in seen["ticks"].items() if process in last["ticks"]
                      or int(process.split(" ")[1]) >= int(last["at"] * os.sysconf("SC_CLK_TCK"))}
-            busiest = max(spent, key=spent.get, default="").split(" ")[0]
-            command = busiest and host.command(busiest)
-            if orch.agent_program(command.split()):
+            # A child's whole life reaches its parent as it ends: what those gone since had spent by
+            # the last reading is no part of this interval.  A reading saved before 2 Jan 2027 has
+            # no `theirs`, and says nothing of them.
+            counted, own = last.get("theirs"), _own(seen["ticks"])
+            gone = sum(ticks + (counted or {}).get(process, 0)
+                       for process, ticks in last["ticks"].items() if process not in seen["ticks"])
+            for process in spent.keys() - own if counted is not None else ():
+                spent[process] += max(0, seen["theirs"][process] - counted.get(process, 0) - gone)
+            # level with a job, the seat's own: no job is the busiest
+            busiest = max(spent, key=lambda process: (spent[process], process in own), default="")
+            if busiest in own:
                 continue
             seen["told"] = now
+            command = busiest and host.command(busiest.split(" ")[0])
             _tell(front.seat_now(launched), command, held - seen["since_held"], now - seen["since"], log)
+
+
+def _own(processes):
+    """Of a scope's processes ("pid start"), those that are the seat itself: the oldest that is
+    ak's wrapper or a harness's program, what that wrapper started, and the program a harness's
+    script (npm's) starts as itself.  A harness that a job runs is a job."""
+    own = {}        # {pid: the words of its command}, a parent before its children
+    for _, pid in sorted(tuple(map(int, reversed(process.split(" ")))) for process in processes):
+        words, stat = host.words(pid), host.proc_stat(pid, host.PROC)
+        if not own:
+            mine = orch.program(words) == WRAPPER or orch.agent_program(words)
+        elif parent := stat and own.get(stat.ppid):
+            running = orch.program(parent)
+            mine = running == WRAPPER or (running != Path(parent[0]).name
+                                           and orch.agent_program(words) == orch.agent_program(parent))
+        else:
+            mine = False
+        if mine:
+            own[pid] = words
+    return {process for process in processes if int(process.split(" ")[0]) in own}
 
 
 def _counted(saved):

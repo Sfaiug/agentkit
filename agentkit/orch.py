@@ -1562,10 +1562,11 @@ def _invalidate(table, pids):
 
 def agent_program(words, programs=None):
     """The harness that a process started with those words runs, by the names its program goes by
-    (`agent_programs`), or None."""
-    running = program(words)
+    (`agent_programs`), each matched against as much of the program's path as it has, or None."""
+    running = program(words, full=True).split("/")
     return next((harness for harness, names in (programs or agent_programs()).items()
-                 if any(fnmatch.fnmatchcase(running, name) for name in names)), None)
+                 if any(fnmatch.fnmatchcase("/".join(running[-name.count("/") - 1:]), name)
+                        for name in names)), None)
 
 
 def agent_in(pids, table):

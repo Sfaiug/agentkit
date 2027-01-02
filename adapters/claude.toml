@@ -13,6 +13,8 @@ effort = "none"
 [launch]
 # `interactive` hands $AGENTKIT_FIRST_PROMPT to the TUI as its first prompt, fresh or resumed
 first_prompt = true
+# what npm's Claude runs as, under node (`orch.agent_programs`)
+programs = ["@anthropic-ai/claude-code/cli.js"]
 # Seat environment switches adapters/claude.sh sets on a launch; `watch._tick_env` drops each
 # `NAME=value` variable from `env` and `off` when starting a detached tick from inside a seat.
 # CLAUDE_CODE_DISABLE_AGENT_VIEW keeps a seat's conversation in the seat: `/background` moved it
