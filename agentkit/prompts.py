@@ -637,19 +637,12 @@ def _proof_before(lp, command, log_path, revision, head, cited=None, proof=None,
                        revision, head, cited=cited, laid=laid)
         proofs.append((ran, laid))
         if ran["returncode"] == 0 and not ran["killed"]:
-            return ran, laid
+            return ran, proofs
         if here and len(proofs) == 1 and told_apart(here, [ran]) == []:
-            return ran, laid
+            return ran, proofs
         if ran["returncode"] not in (126, 127):
-            started.append((ran, laid))
-    failed = [(ran, laid) for ran, laid in started if hand_in.proof_failed(ran)]
-    if here and len(failed) > 1:
-        # base's own files beat laying a new non-test file over when that breaks base or differs more
-        matched = [(len(apart), index, pair) for index, pair in enumerate(failed)
-                   if (apart := told_apart(here, [pair[0]])) is not None]
-        if matched:
-            return min(matched)[2]
-    return failed[-1] if failed else (started or proofs)[0]
+            started.append(ran)
+    return next(filter(hand_in.proof_failed, reversed(started)), started[0] if started else proofs[0][0]), proofs
 
 
 def proof_before(lp, command, log_path, revision, head, cited=None, proof=None, again=None):
@@ -657,8 +650,7 @@ def proof_before(lp, command, log_path, revision, head, cited=None, proof=None, 
     older fault.  It keeps its own files, as one named like a test or by a check may be the very product
     that broke, and the tests it has not are laid over: failing as `proof` and `again` do it has that
     fault.  Else the other new files a check names are laid over too, and a pass decides (15 findings in
-    8 of 445 runs were weighed wrongly, Dec 2026), else the one whose words differ least from `proof` and
-    `again`, else the last that failed, else the first that started.
+    8 of 445 runs were weighed wrongly, Dec 2026), else the last that failed, else the first that started.
     Only where none could start are files of its own replaced or removed as well, first tests, then all a
     check names: a mix of both versions says nothing of `revision`."""
     return _proof_before(lp, command, log_path, revision, head, cited=cited, proof=proof, again=again)[0]
@@ -677,20 +669,35 @@ def told_apart(here, there):
             if len({*now}) == len({*then}) == 1 and now[0] != then[0]]
 
 
-def old_fault(lp, row, evidence, log_path, head, laid=None):
+def old_fault(lp, row, evidence, log_path, head, tried=None):
     """Whether base shows the fault `evidence` shows at `head`.  Of 139 findings off the change's lines whose
     command failed on base too from 15 Dec 2026 to 2 Jan 2027, 83 are older faults by this.
     The time a quick test took often comes out the same in both runs here and not in the one there, 1 in 4
-    at worst.  So words that tell the versions apart are asked for again: after five times it is 1 in 4,096."""
-    here, there = [evidence, row["evidence"]], [evidence["base"]]
-    while (apart := told_apart(here, there)) and len(there) < 6:
-        log = log_path.with_stem(f"{log_path.stem}-again{len(there)}")
+    at worst.  So words that tell the versions apart are asked for again: after five times it is 1 in 4,096.
+    Each layout `_proof_before` ran on base whose failure only words tell apart is asked again on its own."""
+    here = [evidence, row["evidence"]]
+    bases = [(index, [ran], laid) for index, (ran, laid) in enumerate(tried or [(evidence["base"], None)])]
+    for step in range(6):
+        still = []
+        for index, there, laid in bases:
+            apart = told_apart(here, there)
+            if apart == []:
+                evidence["base"] = {"sha": lp.base_sha, **there[0]}
+                return True
+            if apart:
+                still.append((index, there, laid))
+        if not still or step == 5:
+            return False
+        log = log_path.with_stem(f"{log_path.stem}-again{step + 1}")
         here.append(proof_on(lp, evidence["run"], log.with_stem(f"{log.stem}-commit"), head))
-        there.append(proof_on(lp, evidence["run"], log.with_stem(f"{log.stem}-base"), lp.base_sha, head, laid=laid)
-                     if laid is not None else
-                     proof_before(lp, evidence["run"], log.with_stem(f"{log.stem}-base"), lp.base_sha, head,
-                                  proof=evidence, again=row["evidence"]))
-    return apart == []
+        for index, there, laid in still:
+            base_log = log.with_stem(f"{log.stem}-base{index or ''}")
+            there.append(proof_on(lp, evidence["run"], base_log, lp.base_sha, head, laid=laid)
+                         if laid is not None else
+                         proof_before(lp, evidence["run"], base_log, lp.base_sha, head,
+                                      proof=evidence, again=row["evidence"]))
+        bases = still
+    return False
 
 
 def before_at_base(lp, row):
@@ -953,9 +960,9 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             command = evidence["run"]
             evidence = {"run": command, "commit": head or "workspace",
                         **proof_on(lp, command, lp.round_dir / f"proof-{index}-commit.log", head)}
-            laid = None
+            tried = None
             if not lp.scratch:
-                base, laid = _proof_before(
+                base, tried = _proof_before(
                     lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
                     cited=row["path"], proof=evidence, again=row["evidence"])
                 evidence["base"] = {"sha": lp.base_sha, **base}
@@ -964,7 +971,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 kind = "note"
             elif not lp.scratch and not asked and not changed_line(lp, row, head):
                 base = evidence["base"]
-                if old_fault(lp, row, evidence, lp.round_dir / f"proof-{index}.log", head, laid=laid):
+                if old_fault(lp, row, evidence, lp.round_dir / f"proof-{index}.log", head, tried=tried):
                     kind = "follow-up"
                 elif not hand_in.proof_failed(base) and (base["returncode"] != 0 or base["killed"]):
                     kind = "note"

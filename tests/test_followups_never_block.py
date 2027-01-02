@@ -225,25 +225,34 @@ class Weighed(unittest.TestCase):
             with self.subTest(name), patch.object(prompts, "proof_on", proof_on):
                 self.assertEqual(self.weigh(row)[0].verdict, verdict)
                 self.assertEqual(len(logs), asked)      # a log of its own for each run
-        # a new non-test file a check names breaks base when laid over; base's own run still reaches old_fault
+        # a new non-test file a check names: each base run only words tell apart is asked again in its own layout
         (self.wt / "table.py").write_text("import rows\n")
-        self.commit("Add a plugin file named by a check")
+        self.commit("Add a file named by a check")
         self.head, self.lp.cmds = run.git(self.wt, "rev-parse", "HEAD"), ["python3 table.py"]
-        for name, base in ("same time next", ["22", "21"]), ("two times on base", ["22", "23"]):
-            runs = {self.head: repeat("21"), self.base: chain(base, repeat(base[-1]))}
+        two = "AssertionError: {} != 1\n0.00{}s 0.00{}s"
+        for name, own, with_new, asked in (
+                ("crash with the new file", ["222", "211"], ["ModuleNotFoundError"], 5),
+                ("pass with the new file", ["222", "211"], ["fixed"], 5),
+                ("two times on base's own files", ["222", "211"], ["511"], 6),
+                ("old fault only with the new file", ["511"], ["222", "211"], 6)):
+            runs = {(self.head, False): repeat("211"),
+                    (self.base, False): chain(own, repeat(own[-1])),
+                    (self.base, True): chain(with_new, repeat(with_new[-1]))}
             logs = set()
 
             def proof_on(lp, command, log_path, revision=None, *_, laid=None, **_kw):
                 logs.add(log_path)
-                if laid:
-                    return {"returncode": 7, "killed": False, "output": "ModuleNotFoundError: No module named 'rows'"}
-                return {"returncode": 7, "killed": False, "output": said.format(*next(runs[revision]))}
+                each = next(runs[revision, bool(laid)])
+                return {"returncode": 0 if each == "fixed" else 7, "killed": False,
+                        "output": two.format(*each) if each.isdecimal() else each}
 
             row = {**followup(".gitignore:1", "the amount is off", "python3 check.py"), "kind": "finding"}
-            row["evidence"]["output"] = said.format(*"21")
+            row["evidence"]["output"] = two.format(*"211")
             with self.subTest(name), patch.object(prompts, "proof_on", proof_on):
-                self.assertEqual(self.weigh(row)[0].verdict, "PASS")
-                self.assertEqual(len(logs), 5)          # laid over once, never on the retry
+                submitted, weighed = self.weigh(row)
+                self.assertEqual((submitted.verdict, weighed["kind"]), ("PASS", "follow-up"))
+                self.assertEqual(weighed["evidence"]["base"]["returncode"], 7)
+                self.assertEqual(len(logs), asked)
 
     def test_a_mix_of_both_versions_never_speaks_for_the_old_one(self):
         # each version fails: the old one for its mode or by a crash, the change for its rows.  Its api, which a
