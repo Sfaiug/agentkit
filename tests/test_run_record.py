@@ -321,6 +321,38 @@ class Contract(Fixture):
             self.assertTrue(path.is_symlink() if kind == "link" else path.is_fifo())
             self.assertEqual(stored.read_bytes(), before)
 
+        # Writers refuse a linked receipt before callbacks or publish can overwrite it.
+        path.unlink(missing_ok=True)
+        now = {"state": "running", "pid": 200, "run_id": self.run_dir.name}
+        stored.write_text(json.dumps(now))
+        path.symlink_to(stored)
+        old = {"state": "error", "pid": 100, "finished_at": 123, "run_id": self.run_dir.name}
+        with self.assertRaises(record.Unreadable):
+            handback.mark_delivery(self.run_dir, old, handed_back=234, reported=True)
+        self.assertTrue(path.is_symlink() and path.samefile(stored))
+        self.assertEqual(record.read_state(self.run_dir), now)
+        stale = {**now, "decision_typed": {"line": "Please revise.", "seat": 1}}
+        with self.assertRaises(record.Unreadable):
+            record.save_state(self.run_dir, stale)
+        self.assertTrue(path.is_symlink() and path.samefile(stored))
+        self.assertNotIn("decision_typed", record.read_state(self.run_dir))
+
+        # A link installed while run.tmp is written is not replaced at publish.
+        path.unlink()
+        path.write_text(json.dumps(now))
+        real_write = Path.write_text
+        def swap_during_tmp(target, text, *args, **kwargs):
+            result = real_write(target, text, *args, **kwargs)
+            if target == self.run_dir / record._RUN_TEMP:
+                path.unlink()
+                path.symlink_to(stored)
+            return result
+        with patch.object(Path, "write_text", swap_during_tmp), self.assertRaises(record.Unreadable):
+            with record.record(self.run_dir) as state:
+                state["thawed_at"] = 7000
+        self.assertTrue(path.is_symlink() and path.samefile(stored))
+        self.assertFalse((self.run_dir / record._RUN_TEMP).exists())
+
     def test_a_malformed_policy_does_not_block_healthy_runs(self):
         wt = self.root / "worktree"
         wt.mkdir()

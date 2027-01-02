@@ -19,7 +19,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from . import config, host, look, parsed
@@ -184,13 +184,17 @@ def _regular(path):
         return parsed.measure(file.fileno, lambda: _parsed(file.read()))
 
 
-def read_state(run_dir, shared=False, strict=False, *, nonblocking=False, reuse=False):
+def read_state(run_dir, shared=False, strict=False, *, nonblocking=False, reuse=False, nofollow=False):
     """The run's record, None for none or an unreadable one; `shared` is what it held when last
     parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it.
     With `reuse`, borrow a current parse for reading only. A miss keeps no new parse.
     With `nonblocking`, share only regular files so a pipe cannot stall the census.
+    With `nofollow`, read only a regular file without following links or blocking on a pipe.
     With `strict`, one that a retry may read raises."""
     try:
+        if nofollow:
+            with config.open_regular(Path(run_dir) / "run.json", nofollow=True) as file:
+                return _parsed(file.read().decode())
         if nonblocking:
             return parsed.read(os.path.join(run_dir, "run.json"), _state, from_open=_regular)
         if shared:
@@ -1033,7 +1037,11 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
     """
     from . import delivery_intervals, history, land
     with _write_lock(run_dir):
-        previous = None if _nonregular_receipt(run_dir) else read_state(run_dir)
+        if _nonregular_receipt(run_dir):
+            raise Unreadable("run.json cannot be read")
+        previous = read_state(run_dir, nofollow=True)
+        if previous is None and _nonregular_receipt(run_dir):
+            raise Unreadable("run.json cannot be read")
         # A copy: `previous` stays the before against which the line starts below are decided.
         if onto is not None and (state := onto(copy.deepcopy(previous))) is None:
             return False
@@ -1062,6 +1070,10 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
         tmp = run_dir / temp
         text = json.dumps(state, indent=2)
         tmp.write_text(text)
+        if _nonregular_receipt(run_dir):
+            with suppress(OSError):
+                tmp.unlink()
+            raise Unreadable("run.json cannot be read")
         tmp.replace(run_dir / "run.json")
         # what `saved` answers in this pass, as a read would parse it, never opened again
         current = _parsed(text)
@@ -1143,8 +1155,9 @@ def save_state(run_dir, state):
     with recovery_lock(run_dir):
         if state.get("state") != "stopped":
             try:
-                existing = json.loads((run_dir / "run.json").read_text())
-            except (OSError, ValueError):
+                with config.open_regular(run_dir / "run.json") as file:
+                    existing = json.loads(file.read())
+            except (OSError, ValueError, RecursionError):
                 existing = None
             if isinstance(existing, dict) and existing.get("state") == "stopped":
                 raise StopRequested(f"{run_dir.name} was stopped")
@@ -1175,8 +1188,6 @@ class Record(dict):
         removed = self.written.keys() - self.keys()
 
         def onto(current):
-            if _nonregular_receipt(self.run_dir):
-                raise Unreadable("run.json cannot be read")
             current = copy.deepcopy(self.written) if current is None else current
             for key in removed:
                 current.pop(key, None)
@@ -1210,9 +1221,7 @@ def record(run_dir):
         except FileNotFoundError:   # its directory is gone, run.json with it
             raise Unreadable("run.json cannot be read") from None
         # Only a regular receipt is safe to read and replace: a link would be split, a pipe can block.
-        if _nonregular_receipt(run_dir):
-            raise Unreadable("run.json cannot be read")
-        loaded = read_state(run_dir)
+        loaded = read_state(run_dir, nofollow=True)
         if loaded is None:
             raise Unreadable("run.json cannot be read")
         current = Record(run_dir, loaded)
@@ -1233,12 +1242,12 @@ def stop_check(run_dir):
         return
     receipt = Path(run_dir) / "run.json"
     try:
-        # A stop refuses a run with no regular receipt, so there is no stop to race.
-        if not stat.S_ISREG(os.lstat(receipt).st_mode):
+        # Follow links to regular receipts as `stop.cmd_stop` does, without blocking on a pipe.
+        if not stat.S_ISREG(os.stat(receipt).st_mode):
             return
         with recovery_lock(run_dir):
             try:
-                with config.open_regular(receipt, nofollow=True) as file:
+                with config.open_regular(receipt) as file:
                     loaded = json.loads(file.read())
                 stopped = isinstance(loaded, dict) and loaded.get("state") == "stopped"
             except (OSError, ValueError, RecursionError):

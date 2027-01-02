@@ -475,6 +475,16 @@ class FreshReviewerCopy(unittest.TestCase):
                         os.close(fd)
         self.assertEqual(len(waits), 3)
 
+        # A restored symlink to a stopped receipt stops the wait and stays a link.
+        receipt.unlink()
+        stored.write_text(json.dumps(dict(state="stopped", run_id=self.root.name, verdict="STOPPED")))
+        receipt.symlink_to(stored)
+        self.room(4)
+        with self.assertRaises(record.StopRequested):
+            with self.copy(6, free):
+                self.fail("stopped copy started")
+        self.assertTrue(receipt.is_symlink() and receipt.samefile(stored))
+
     def test_a_copy_that_ends_during_a_decision_is_still_counted(self):
         self.room(10)
         first, disk_use = self.copy(6), host.disk_use
