@@ -6,6 +6,7 @@ import copy
 import fcntl
 import fnmatch
 from functools import partial
+import hashlib
 import os
 import shutil
 import signal
@@ -276,8 +277,7 @@ def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None, 
             return True
         return False
     return stop_checkout(state, log, keep_branch=keep_branch, told=told, run_dir=run_dir,
-                         only_if=only_if, automatic=automatic, on_deleted=on_deleted,
-                         keep_cleanup_work=keep_cleanup_work)
+                         only_if=only_if, automatic=automatic, on_deleted=on_deleted, keep_cleanup_work=keep_cleanup_work)
 
 
 def settle_run(state, run_dir, log=None):
@@ -757,8 +757,7 @@ def tree_missing(tree):
 
 
 def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
-                  missing_only=False, only_if=None, automatic=False, on_deleted=None,
-                  keep_cleanup_work=False):
+                  missing_only=False, only_if=None, automatic=False, on_deleted=None, keep_cleanup_work=False):
     """Remove a run's worktree, and its local branch unless kept: the one way a checkout goes.
 
     A kept branch takes the checkout's committable work first, without repository hooks;
@@ -787,8 +786,7 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
     """
     return _stop_checkout(state, log, keep_branch=keep_branch, told=told, run_dir=run_dir,
                           missing_only=missing_only, only_if=only_if, recorded=True,
-                          automatic=automatic, on_deleted=on_deleted,
-                          keep_cleanup_work=keep_cleanup_work)
+                          automatic=automatic, on_deleted=on_deleted, keep_cleanup_work=keep_cleanup_work)
 
 
 def _stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
@@ -841,8 +839,7 @@ def _stop_checkout(state, log, keep_branch=False, told=None, run_dir=None, *,
                 return _refuse(state, wt, log, "its run cannot be verified")
             return _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                                     locked=locked, only_if=only_if,
-                                    automatic=automatic, on_deleted=on_deleted,
-                                    keep_cleanup_work=keep_cleanup_work)
+                                    automatic=automatic, on_deleted=on_deleted, keep_cleanup_work=keep_cleanup_work)
         except (OSError, RuntimeError, ValueError, config.Error) as exc:
             return _refuse(state, wt, log, exc, run_dir)
 
@@ -864,10 +861,12 @@ def _refuse(state, wt, log, why, run_dir=None):
 
 
 def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
-                     *, locked, only_if=None, automatic=False, on_deleted=None,
-                     keep_cleanup_work=False):
+                     *, locked, only_if=None, automatic=False, on_deleted=None, keep_cleanup_work=False):
     """Hold the checkout throughout, but let the project's command ask for its run's status."""
+    before = None
+
     def verify(current):
+        nonlocal before
         if told or not _same_ending(state, current):
             if (_branch_stays(told or state, current, run_dir) is None
                     or not run_record.text(current, "worktree")
@@ -875,6 +874,9 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                 raise ValueError("its run changed or cannot be verified")
         else:
             _check_preservation(state, current, wt, need_branch=keep_branch)
+        if (keep_cleanup_work and not keep_branch
+                and (merged_delivery(current) or current.get("state") == "not_needed")):
+            before = _cleanup_snapshot(current, wt)
 
     if keep_branch:
         with ExitStack() as held:
@@ -912,10 +914,10 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
             if not keep_branch:
                 if not cleaned and (run_dir / "cleanup.log").exists():
                     worker.kill_marked(_line_mark(wt))
-                removed = _take_checkout(current, wt, log, keep_branch,
-                                         locked=locked, only_if=only_if, receipt=current,
-                                         automatic=automatic, on_deleted=on_deleted,
-                                         keep_cleanup_work=check_cleanup(current))
+                removed = _take_checkout(current, wt, log, keep_branch, locked=locked,
+                                         only_if=only_if, receipt=current, automatic=automatic,
+                                         on_deleted=on_deleted, keep_cleanup_work=check_cleanup(current),
+                                         cleanup_before=before)
                 if "branch_removed" in current:
                     state["branch_removed"] = current["branch_removed"]
                 return removed
@@ -924,10 +926,9 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
             worker.kill_marked(_line_mark(wt))
         if keep_branch and cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
             return False
-        return _take_checkout(state, wt, log, keep_branch,
-                              locked=locked, only_if=only_if, receipt=current,
-                              automatic=automatic, on_deleted=on_deleted,
-                              keep_cleanup_work=check_cleanup(current))
+        return _take_checkout(state, wt, log, keep_branch, locked=locked, only_if=only_if,
+                              receipt=current, automatic=automatic, on_deleted=on_deleted,
+                              keep_cleanup_work=check_cleanup(current), cleanup_before=before)
 
 
 def _git_path(path):
@@ -1049,32 +1050,84 @@ def _expected_commit(state, repo, env):
     return gitcall.git(repo, "rev-parse", "--verify", f"{target_ref}^{{commit}}", env=env)
 
 
-def _clean_after_cleanup(state, wt, locked):
-    """Prove `wt` still matches its settled commit with no new local output after `cleanup:`."""
-    if not os.path.samestat(locked, wt.lstat()):
-        raise ValueError("it was replaced during cleanup")
+def _file_digest(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise ValueError(f"{gitcall.shown(str(path))} changed while reading")
+        return hashlib.file_digest(fh, "sha256").digest()
+
+
+def _snapshot_files(root, *, skip_top=(), skip_leaf=(), recent_after=None):
+    """Map relative paths of non-directory entries under `root` to (fingerprint, extra)."""
+    entries, stack = {}, [""]
+    while stack:
+        rel = stack.pop()
+        with os.scandir(root / rel if rel else root) as found:
+            for entry in found:
+                if (not rel and entry.name in skip_top) or entry.name in skip_leaf:
+                    continue
+                path = f"{rel}/{entry.name}" if rel else entry.name
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    stack.append(path)
+                    continue
+                extra = (os.readlink(entry.path) if stat.S_ISLNK(info.st_mode) else
+                         _file_digest(entry.path) if (stat.S_ISREG(info.st_mode)
+                         and recent_after is not None
+                         and max(info.st_mtime_ns, info.st_ctime_ns) >= recent_after) else None)
+                entries[path] = (retention._stat_fingerprint(info), extra)
+    return entries
+
+
+def _diff_snapshots(root, before, after, *, allow_junk=False):
+    for path, (fp, extra) in after.items():
+        old = before.get(path)
+        if old is None:
+            if not (allow_junk and not stat.S_ISLNK(fp[2]) and _junk_path(path)):
+                return path
+        elif (fp != old[0] or (isinstance(old[1], str) and extra != old[1])
+              or (isinstance(old[1], bytes) and _file_digest(root / path) != old[1])):
+            return path
+    return None
+
+
+def _cleanup_env(state, wt):
     repo, branch = state.get("repo"), run_record.text(state, "branch")
     if not isinstance(repo, str) or not repo or not branch:
         raise ValueError("cannot verify checkout after cleanup")
-    ref = f"refs/heads/{branch}"
     params = (f"'core.hooksPath={os.devnull}' 'core.splitIndex=false' "
               "'core.fsmonitor=false' 'advice.sparseIndexExpanded=false'")
     if inherited := os.environ.get("GIT_CONFIG_PARAMETERS"):
         params = f"{inherited} {params}"
-    extra = {"GIT_CONFIG_PARAMETERS": params,
-             "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
-    repo_env = {**gitcall.project_env(repo), **extra}
-    wt_env = {**gitcall.base_env(wt), **extra, "GIT_WORK_TREE": str(wt.absolute())}
-    if gitcall.in_progress(wt, *gitcall.STOPS):
-        raise ValueError("a git operation is unfinished after cleanup")
-    if gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD", env=wt_env) != ref:
-        raise ValueError(f"the checkout is off {ref} after cleanup")
-    if not gitcall.common_dir(wt, wt_env).samefile(gitcall.common_dir(repo, repo_env)):
-        raise ValueError(f"the branch in {repo} does not match the checkout")
+    extra = {"GIT_CONFIG_PARAMETERS": params, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
+    return (repo, branch, {**gitcall.project_env(repo), **extra},
+            {**gitcall.base_env(wt), **extra, "GIT_WORK_TREE": str(wt.absolute())})
+
+
+def _cleanup_snapshot(state, wt):
+    _, _, _, wt_env = _cleanup_env(state, wt)
+    mods = gitcall.git_dir(wt, wt_env) / "modules"
+    recent = time.time_ns() - 1_000_000_000
+    return (_snapshot_files(wt, skip_top=(".git",), recent_after=recent),
+            {} if tree_missing(mods) else _snapshot_files(mods, skip_leaf=("index",), recent_after=recent),
+            gitcall.git(wt, "rev-parse", "--verify", "HEAD", env=wt_env))
+
+
+def _clean_after_cleanup(state, wt, locked, before=None):
+    """Prove `wt` still matches its settled commit with no new local output after `cleanup:`."""
+    if not os.path.samestat(locked, wt.lstat()):
+        raise ValueError("it was replaced during cleanup")
+    repo, branch, repo_env, wt_env = _cleanup_env(state, wt)
+    ref = f"refs/heads/{branch}"
+    if (gitcall.in_progress(wt, *gitcall.STOPS)
+            or gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD", env=wt_env) != ref
+            or not gitcall.common_dir(wt, wt_env).samefile(gitcall.common_dir(repo, repo_env))):
+        raise ValueError(f"cannot confirm {ref} in {repo} after cleanup")
+    own = gitcall.git_dir(wt, wt_env)
     head = gitcall.git(wt, "rev-parse", "--verify", "HEAD", env=wt_env)
-    if gitcall.git(repo, "rev-parse", "--verify", ref, env=repo_env) != head:
-        raise ValueError(f"the branch in {repo} does not hold the checkout's commit")
-    if head != _expected_commit(state, repo, repo_env):
+    if (gitcall.git(repo, "rev-parse", "--verify", ref, env=repo_env) != head
+            or (before is not None and head != before[2])
+            or head != _expected_commit(state, repo, repo_env)):
         raise ValueError("cleanup left commits on the branch")
     artifacts = state.get("artifacts", ())
     gitcall.refuse_undone_deletions(wt, artifacts, wt_env, rev=head)
@@ -1084,20 +1137,27 @@ def _clean_after_cleanup(state, wt, locked):
             or gitcall._diff_paths(wt, "--diff-filter=d", env=wt_env, check=True)
             or gitcall.hidden_edits(wt, wt_env, lambda path: os.path.lexists(Path(wt, path)))):
         raise ValueError("cleanup left changes in the checkout")
-    others = list(filter(None, gitcall._listing(
-        wt, "ls-files", "--others", "--exclude-standard", "-z", check=True, env=wt_env).split("\0")))
-    excluded = gitcall.artifact_paths(artifacts, others)
-    for path in others:
-        if path in excluded or (not path.endswith("/")
-                                and (_junk_path(path) or gitcall.leftover_junk(wt, path))):
-            continue
-        raise ValueError(f"cleanup left {gitcall.shown(path)} in the checkout")
+    after_wt, mods = _snapshot_files(wt, skip_top=(".git",)), own / "modules"
+    if before is not None:
+        if changed := _diff_snapshots(wt, before[0], after_wt, allow_junk=True):
+            raise ValueError(f"cleanup left {gitcall.shown(changed)} in the checkout")
+        after_mods = {} if tree_missing(mods) else _snapshot_files(mods, skip_leaf=("index",))
+        if _diff_snapshots(mods, before[1], after_mods):
+            raise ValueError("cleanup left submodule changes in the checkout")
+        return head
+    # Without a pre-cleanup snapshot, keep any non-tracked entry or submodule on uncertainty.
+    if not tree_missing(mods):
+        raise ValueError("cannot confirm submodule state after earlier cleanup")
+    tracked = set(filter(None, gitcall._listing(wt, "ls-files", "-z", check=True, env=wt_env).split("\0")))
+    for path, (fp, _) in after_wt.items():
+        if path not in tracked and not (not stat.S_ISLNK(fp[2]) and _junk_path(path)):
+            raise ValueError(f"cleanup left {gitcall.shown(path)} in the checkout")
     return head
 
 
 def _take_checkout(state, wt, log, keep_branch, *,
                    locked, only_if=None, receipt=None, automatic=False, on_deleted=None,
-                   keep_cleanup_work=False):
+                   keep_cleanup_work=False, cleanup_before=None):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
     from . import gc, run
     repo, branch = state.get("repo"), state.get("branch")
@@ -1115,7 +1175,7 @@ def _take_checkout(state, wt, log, keep_branch, *,
         if automatic and not keep_branch and not gc._expired_checkout_eligible(run_dir, state, tip=tip):
             raise ValueError("it no longer matches its delivery")
         if keep_cleanup_work and not removed_tree and not keep_branch:
-            head = _clean_after_cleanup(state, wt, locked)
+            head = _clean_after_cleanup(state, wt, locked, cleanup_before)
             if tip and head != tip:
                 raise _BranchMoved("the run branch moved during removal")
             tip = head
