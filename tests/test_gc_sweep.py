@@ -3201,6 +3201,12 @@ class GcSweep(Sandbox):
     def rmdir_path(self, path, *, dir_fd=None):
         return Path(path) if dir_fd is None else Path(os.readlink(f"/proc/self/fd/{dir_fd}")) / path
 
+    def disposable_build(self, wt, automatic):
+        # Reach partial removal in both modes. Only manual GC accepts ignored output.
+        if automatic:
+            self.git(wt, "add", "-f", "build")
+            self.git(wt, "commit", "-qm", "build")
+
     def test_partial_orphan_removal_reports_once_and_keeps_new_saves(self):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
@@ -3221,6 +3227,7 @@ class GcSweep(Sandbox):
                     wt.chmod(0o555)
                     self.addCleanup(wt.chmod, 0o755)
                 self.locked_tree(cut)
+                self.disposable_build(cut, automatic)
                 self.aged(cut, 2 * DAY)
                 remove = gc._remove_observed
                 saves = {saved: saved / "src" / "note", cut: cut / "tracked"}
@@ -3255,11 +3262,13 @@ class GcSweep(Sandbox):
             with self.subTest(automatic=automatic):
                 resave = self.seat(self.repo, f"{tag}-resave")
                 self.locked_tree(resave)
+                self.disposable_build(resave, automatic)
                 self.aged(resave, 2 * DAY)
                 # Still has .git after partial removal: busy refusal defers leftover recording
                 # so an idle locked checkout retries on the next pass.
                 locked = self.seat(self.repo, f"{tag}-locked")
                 self.locked_tree(locked)
+                self.disposable_build(locked, automatic)
                 self.aged(locked, 2 * DAY)
                 locked.chmod(0o555)
                 self.addCleanup(locked.chmod, 0o755)
@@ -3436,6 +3445,7 @@ class GcSweep(Sandbox):
                 output = wt / "build" / "out"
                 output.parent.mkdir()
                 output.touch()
+                self.disposable_build(wt, automatic)
                 self.aged(wt, 2 * DAY)
 
                 def finish_build(path, *args, **kw):
@@ -3464,6 +3474,7 @@ class GcSweep(Sandbox):
                 for wt in (open_wt, closed_wt):
                     (wt / "build").mkdir()
                     (wt / "build" / "out").touch()
+                    self.disposable_build(wt, automatic)
                 for wt in (open_wt, closed_wt, intact_wt):
                     self.aged(wt, 2 * DAY)
 
@@ -3534,6 +3545,7 @@ class GcSweep(Sandbox):
                     tag = f"{automatic}-{capacity}"
                     wt = self.seat(self.repo, f"{tag}-draft")
                     self.locked_tree(wt)
+                    self.disposable_build(wt, automatic)
                     self.aged(wt, 2 * DAY)
                     idle = self.aged(self.seat(self.repo, f"{tag}-idle"), 2 * DAY)
                     draft = wt / "tracked"
@@ -3801,6 +3813,26 @@ class GcSweep(Sandbox):
                 self.assertEqual(gc.gc(lambda _: None), [str(idle)])
             self.assertEqual(missed, [ledger])
             self.assertEqual(ledger.read_bytes(), before)
+
+    def test_automatic_orphan_cleanup_keeps_ignored_work_without_a_run_record(self):
+        (self.repo / ".git" / "info" / "exclude").write_text("private/\n")
+        idle = self.aged(self.seat(self.repo, "clean"), 2 * DAY)
+        saved = self.seat(self.repo, "saved")
+        draft = saved / "private" / "records.csv"
+        draft.parent.mkdir()
+        draft.write_text("draft")
+        self.aged(saved, 2 * DAY)
+
+        removal = f"gc: would remove orphan-worktree {saved}"
+        self.assertIn(removal, self.gc("--dry-run"))
+        preview = self.gc("--dry-run", "--automatic")
+        self.assertNotIn(removal, preview)
+        self.assertIn(f"gc: would remove orphan-worktree {idle}", preview)
+        for _ in range(2):
+            gc.gc(lambda _: None, automatic=True)
+            self.assertEqual(draft.read_text(), "draft")
+            self.assertTrue((saved / ".git").is_file())
+            self.assertFalse(idle.exists())
 
     def test_orphan_removes_ignored_links_and_empty_folders_but_keeps_an_edit_to_a_link(self):
         (self.repo / ".git" / "info" / "exclude").write_text("build/\n")
