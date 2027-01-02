@@ -1,8 +1,7 @@
 """Only the heavy suite takes a host-wide turn, counted from live headroom.  Offline.
 
-A temporary HOME, fake run records and short shell commands; readings are injected
-through AK_HOST_READINGS, never read off the real machine.  Nothing here touches
-the real ~/.agentkit or any real process.
+A temporary HOME, fake run records and commands, and host readings injected
+through AK_HOST_READINGS. Nothing here touches the real ~/.agentkit or any real process.
 """
 
 from collections import Counter
@@ -14,7 +13,6 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-import shlex
 import sys
 import tempfile
 import threading
@@ -26,8 +24,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
-from fixtures.sandbox import account_home
-from agentkit import gate, gitcall, host, config, worker
+from agentkit import gate, gitcall, host, config, suite_times, worker
 from agentkit import record as run_record
 
 ACME = "/home/fixture/code/acme"
@@ -72,7 +69,6 @@ class HeavySuiteTurns(unittest.TestCase):
         self.root = Path(tmp.name)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(account_home(self.root))
         for name in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
             self.stack.enter_context(patch.object(config, name, self.root / name.lower()))
         # a worker running this file carries its run's marker, which a killed command
@@ -90,16 +86,17 @@ class HeavySuiteTurns(unittest.TestCase):
         # nor its cgroup: a landing check runs this file at the top CPU weight
         self.stack.enter_context(patch.object(host, "process_cgroup", return_value=None))
         self.stack.enter_context(patch.object(gitcall, "dirty_paths", return_value=[]))
+        self.stack.enter_context(patch.object(gitcall, "registered_checkout",
+                                              lambda repo: repo == self.root))
+        self.stack.enter_context(patch.object(suite_times, "snapshot", return_value=("acme", "")))
         self.stack.enter_context(patch.object(gate, "GATE_POLL", 0.05))
-        # what gate ages by this clock never ages by how long its Git took on a loaded host
+        # Only the test can age a sample, even on a loaded host.
         self.clock = self.stack.enter_context(patch.object(gate, "time", Clock(time.sleep)))
         self.clock.monotonic = lambda: 0
-        self.stack.enter_context(patch.object(worker, "ACTIVITY_POLL", 0.05))
+        self.stack.enter_context(patch.object(worker, "boxed", self.boxed))
         config.RUNS.mkdir(parents=True)
         config.HOME.mkdir()
-        gitcall.git(self.root, "init", "-q")
-        self.marks = self.root / "marks"
-        self.marks.touch()
+        self.marks = []
 
     def gates(self, count):
         (config.HOME / config.CONFIG_NAME).write_text(f"max_gates = {count}\n")
@@ -113,14 +110,38 @@ class HeavySuiteTurns(unittest.TestCase):
                                    "started_at": time.time(), "round_summaries": []})
         return directory
 
-    def mark(self, word, seconds=0):
-        return f"echo {word} >> {shlex.quote(str(self.marks))}; sleep {seconds}"
+    def boxed(self, cmd, limit, **_kw):
+        self.marks.append(cmd[-1])
+        return 0, "", False
 
-    def until(self, check, what, seconds=20):
-        deadline = time.monotonic() + seconds
-        while not check():
-            self.assertLess(time.monotonic(), deadline, f"timed out waiting for {what}")
-            time.sleep(0.02)
+    @contextmanager
+    def paused(self, suite, *, waiting=False):
+        """Stop at the first command or the waiter's first poll, with its log and record written."""
+        ready, resume = threading.Event(), threading.Event()
+
+        def pause(*args, **kw):
+            result = None if waiting else self.boxed(*args, **kw)
+            ready.set()
+            self.assertTrue(resume.wait(20), "suite never released")
+            return result
+
+        target = (self.clock, "sleep") if waiting else (worker, "boxed")
+        try:
+            with patch.object(*target, pause):
+                suite.start()
+                self.assertTrue(ready.wait(20), "suite never reached its pause")
+            if waiting:
+                self.assertEqual(gate.gate_turn_note(run_record.read_state(suite.run_dir)),
+                                 "waiting for a heavy suite turn")
+            yield
+        finally:
+            resume.set()
+
+    def finished(self, suite):
+        suite.join(300)
+        self.assertFalse(suite.is_alive(), suite.logs)
+        self.assertIsNone(suite.error, suite.error)
+        self.assertTrue(suite.result[0], suite.result[1])
 
     def spare(self, command=None):
         return gate.spare_turn(self.root, self.root / "spare.log", command)
@@ -280,14 +301,12 @@ class HeavySuiteTurns(unittest.TestCase):
         self.gates(1)
         with gate.gate_lock(ACME, 0).open("a") as holder:
             fcntl.flock(holder, fcntl.LOCK_EX)
-            light = Gate(self, "light", ACME, [self.mark("light")], heavy=False)
+            light = Gate(self, "light", ACME, ["light"], heavy=False)
             light.start()
-            light.join(300)
-            self.assertIsNone(light.error, light.error)
-            self.assertTrue(light.result[0], light.result[1])
+            self.finished(light)
             self.assertFalse(light.waited(), light.logs)
             self.assertEqual(gate.gate_turn_note(run_record.read_state(light.run_dir)), "")
-        self.assertEqual(self.marks.read_text(), "light\n")
+        self.assertEqual(self.marks, ["light"])
 
     def test_more_headroom_allows_more_suites(self):
         small = gate.derived_heavy_limit(dict(SMALL))
@@ -541,25 +560,16 @@ class HeavySuiteTurns(unittest.TestCase):
     def test_a_saturated_slice_waits_yet_one_turn_is_always_free(self):
         self.assertEqual(gate.derived_heavy_limit(dict(SATURATED)), 1)
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(SATURATED)}):
-            first = Gate(self, "one", ACME, [self.mark("start", 1), self.mark("end")])
-            second = Gate(self, "two", WIDGET, [self.mark("queued")])
-            first.start()
-            self.until(lambda: "start" in self.marks.read_text(),
-                       "the first suite to take the one turn")
-            second.start()
-            gate_log = second.run_dir / "donewhen.log"
-            self.until(lambda: gate_log.is_file() and gate_log.read_text() ==
-                       "waiting for a heavy suite turn · 1 running · 0 more fit\n",
-                       "the second suite to wait")
-            self.assertEqual(gate.gate_turn_note(run_record.read_state(second.run_dir)),
-                             "waiting for a heavy suite turn")
-            first.join(300)
-            second.join(300)
-            self.assertIsNone(first.error, first.error)
-            self.assertIsNone(second.error, second.error)
+            first = Gate(self, "one", ACME, ["start", "end"])
+            second = Gate(self, "two", WIDGET, ["queued"])
+            with self.paused(first), self.paused(second, waiting=True):
+                self.assertEqual((second.run_dir / "donewhen.log").read_text(),
+                                 "waiting for a heavy suite turn · 1 running · 0 more fit\n")
+            self.finished(first)
+            self.finished(second)
             self.assertFalse(first.waited(), first.logs)
             self.assertTrue(second.waited(), second.logs)
-            self.assertEqual(self.marks.read_text(), "start\nend\nqueued\n")
+            self.assertEqual(self.marks, ["start", "end", "queued"])
 
     def test_a_waiter_picks_up_a_changed_limit_on_its_next_poll(self):
         self.gates(1)
@@ -567,16 +577,12 @@ class HeavySuiteTurns(unittest.TestCase):
                 patch.object(host, "host_readings", side_effect=
                     AssertionError("a pinned limit needs no host reading")):
             fcntl.flock(holder, fcntl.LOCK_EX)
-            waiter = Gate(self, "waiter", ACME, [self.mark("waiter")])
-            waiter.start()
-            self.until(lambda: gate.gate_turn_note(run_record.read_state(waiter.run_dir) or {}),
-                       "the waiter to mark its wait")
-            self.gates(2)
-            waiter.join(300)
-            self.assertIsNone(waiter.error, waiter.error)
-            self.assertTrue(waiter.result[0], waiter.result[1])
+            waiter = Gate(self, "waiter", ACME, ["waiter"])
+            with self.paused(waiter, waiting=True):
+                self.gates(2)
+            self.finished(waiter)
             self.assertTrue(waiter.waited(), waiter.logs)
-        self.assertEqual(self.marks.read_text(), "waiter\n")
+        self.assertEqual(self.marks, ["waiter"])
 
     def test_a_shrinking_limit_counts_holders_beyond_its_prefix(self):
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(SATURATED)}):
@@ -585,36 +591,28 @@ class HeavySuiteTurns(unittest.TestCase):
             # other still holds slot 1 -- a saturated limit of 1 admits none more
             with gate.gate_lock(ACME, 0).open("a"):
                 pass
+            third = Gate(self, "three", ACME, ["third"])
             with gate.gate_lock(ACME, 1).open("a") as holder:
                 fcntl.flock(holder, fcntl.LOCK_EX)
-                third = Gate(self, "three", ACME, [self.mark("third")])
-                third.start()
-                self.until(lambda: gate.gate_turn_note(
-                    run_record.read_state(third.run_dir) or {}),
-                    "the third suite to wait on the saturated turn")
-                self.assertNotIn("third", self.marks.read_text())
-            third.join(300)
-            self.assertIsNone(third.error, third.error)
+                with self.paused(third, waiting=True):
+                    self.assertNotIn("third", self.marks)
+            self.finished(third)
             self.assertTrue(third.waited(), third.logs)
-            self.assertEqual(self.marks.read_text(), "third\n")
+            self.assertEqual(self.marks, ["third"])
 
     def test_a_pinned_max_gates_holds(self):
         self.gates(2)
         with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps(SATURATED)}):
             self.assertIn("heavy suites: 2 at once (pinned)", gate.host_status_line())
-            first = Gate(self, "one", ACME, [self.mark("one", 1)])
-            second = Gate(self, "two", WIDGET, [self.mark("two")])
-            first.start()
-            self.until(lambda: "one" in self.marks.read_text(),
-                       "the first suite to start")
-            second.start()
-            second.join(300)
-            first.join(300)
-            self.assertIsNone(first.error, first.error)
-            self.assertIsNone(second.error, second.error)
+            first = Gate(self, "one", ACME, ["one"])
+            second = Gate(self, "two", WIDGET, ["two"])
+            with self.paused(first):
+                second.start()
+                self.finished(second)
+            self.finished(first)
             self.assertFalse(first.waited(), first.logs)
             self.assertFalse(second.waited(), second.logs)
-            self.assertEqual(self.marks.read_text(), "one\ntwo\n")
+            self.assertEqual(self.marks, ["one", "two"])
 
 
 if __name__ == "__main__":
