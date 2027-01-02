@@ -113,7 +113,7 @@ class SilentReviewer(Silence, unittest.TestCase):
         rows = [json.loads(line) for line in
                 (self.run_dir / "round-1/reviewer-attempt2/hand-in.jsonl").read_text()
                 .splitlines()]
-        self.assertEqual(rows[-1], {"kind": "done"})
+        self.assertEqual(rows[-1], {"kind": "done", "risk": "none", "why": "fixture"})
 
 
 class ReviewerSilentTwice(Silence, unittest.TestCase):
