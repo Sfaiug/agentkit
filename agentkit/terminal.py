@@ -333,6 +333,8 @@ def plain(text, spaced=False):
     """`text` with no escape or other control character, on one line: one space between its
     words, or, `spaced`, its own spacing kept, each space character one space."""
     text = ANSI.sub("", str(text))
+    if text.isprintable():    # the only printable whitespace is an ordinary space
+        return text if spaced else " ".join(text.split())
     kept = "".join(c for c in text if c.isspace() or not unicodedata.category(c).startswith("C"))
     return "".join(" " if c.isspace() else c for c in kept) if spaced else " ".join(kept.split())
 
