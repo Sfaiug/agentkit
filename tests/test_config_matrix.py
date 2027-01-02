@@ -594,16 +594,16 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, cols=74, rows=18, session=None)
         screen.frame()
         lines = screen.through(UP)
-        number = next(n for n, line in enumerate(lines, 1) if line.startswith("  Haiku 4.5"))
+        number = next(n for n, line in enumerate(lines, 1) if line.startswith("  Spark 1.3 Contributor"))
         self.assertRegex(lines[number], "^  ↓ [0-9]+ more$")
         column = lines[number - 1].index("□", 30) + 1       # its builder mark
         below = lines[number].strip()
         lines = screen.press(f"\x1b[<35;{column};{number}M".encode(),
-                             lambda lines: lines[number - 1].startswith("› Haiku 4.5"))
+                             lambda lines: lines[number - 1].startswith("› Spark 1.3 Contributor"))
         self.assertEqual(lines[1], f"── {below} ".ljust(74, "─"))      # its line the row's now
         screen.click(column, number, lambda lines: lines[number - 1][column - 1] == "■")
         screen.leave()
-        self.assertIn("haiku", screen.saved()["defaults"]["workers"])
+        self.assertIn("spark", screen.saved()["defaults"]["workers"])
 
     def test_a_click_on_a_folded_role_acts_on_that_role(self):
         screen = Screen(self, rows=100, cols=32)      # every row
@@ -701,15 +701,16 @@ class Matrix(unittest.TestCase):
         self.assertLessEqual(len(lines), 23)
         screen.leave()
 
-    def test_a_short_screen_leads_its_page_with_the_meters(self):
-        # over the page, six meters on 40 by 16 would leave it fewer lines than a model has
-        for rows in (12, 16):
+    def test_a_short_screen_has_no_meters_over_its_page(self):
+        # six of them on 40 by 20 would leave it no lines for a question (over.KEEPS): in words
+        for rows, usage in (20, 2), (12, 0), (16, 0):
             screen = Screen(self, workers=["opus"], rows=rows, cols=40)
             lines = screen.frame()
             self.assertLessEqual(len(lines), rows, lines)
             self.assertTrue(highlighted(lines).startswith("› Fable"), lines)
             self.assertIn("reviews", lines[row(lines, "fable")[0] + 2], lines)
             self.assertTrue(lines[-1].endswith("esc back"), lines)
+            self.assertEqual(sum("60% · " in line for line in lines), usage, lines)
             screen.leave()
         self.assertIn("Claude Code", lines)               # the harness over the highlight
 
@@ -725,7 +726,7 @@ now = time.time()
 os.utime(path, (now, 2 * now - watch.token_ends(now) + 8.5 * 86400))
 with closing(""", 1)
         for rows, cols, session, child, presses, lit in (
-                (14, 40, "fix-api", CHILD, 0, "› Fable"),       # its meters over the page
+                (14, 40, "fix-api", CHILD, 0, "› Fable"),
                 (16, 40, "fix-api", CHILD, 0, "› Fable"),
                 (12, 40, "fix-api", noted, 3, "› Opus"),
                 (15, 40, None, noted, 3, "› Opus"),
@@ -738,14 +739,14 @@ with closing(""", 1)
                 lines = screen.through(DOWN * presses) if presses else lines
                 self.assertLess(len(lines), rows, lines)      # each ends in a newline
                 self.assertTrue(highlighted(lines).startswith(lit), lines)
-                self.assertRegex("\n".join(lines), "↑ [0-9]+ more")
+                self.assertRegex("\n".join(lines), "[↑↓] [0-9]+ more")
                 self.assertEqual("worker token expires" in "\n".join(lines), child is noted)
                 screen.leave()
 
     def test_a_page_of_one_line_has_its_mark_and_the_rule_its_name_and_the_counts(self):
-        for rows, cols, said in ((8, 40, "── Fable 5.1  ↑ 7 more  ↓ 8 more ─"),
-                                 (7, 40, "── Fable 5.1  ↑ 7 more  ↓ 8 more ─"),
-                                 (6, 80, "── ↑ 6 more  ↓ 7 more ─")):
+        for rows, cols, said in ((8, 40, "── Fable 5.1  ↑ 1 more  ↓ 8 more ─"),
+                                 (7, 40, "── Fable 5.1  ↑ 1 more  ↓ 8 more ─"),
+                                 (6, 80, "── ↓ 7 more ─")):
             with self.subTest(rows=rows, cols=cols):
                 screen = Screen(self, workers=["opus"], rows=rows, cols=cols)
                 screen.frame()
@@ -773,8 +774,8 @@ with closing(""", 1)
                 screen.until(lambda text: "<restart True>" in text, "the restart clicked")
                 screen.leave()
 
-    def test_a_short_screen_s_page_holds_the_meter_the_highlight_is_on(self):
-        # folded into the page, a meter is one cell of several on its line (terminal.under)
+    def test_a_short_screen_s_page_holds_the_cell_the_highlight_is_on(self):
+        # as a role on Apply's panel, one cell of several on its line (terminal.under)
         places = {5: (None, [(3, 35, ("usage", 6), ("usage", 6))]), 9: (("model", "fable"), [])}
         with mock.patch.object(terminal, "height", return_value=8):
             top, room = menu.matrix_page([""] * 10, places, ("usage", 6), 9, [], "")

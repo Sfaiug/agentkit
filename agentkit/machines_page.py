@@ -269,7 +269,7 @@ def show(read, add):
                 first, room = menu.matrix_page(shown, {len(shown) - len(under): ("lines", [])},
                                                "lines", top, note, keys)
                 terminal.frame(TITLE, [*shown[first:first + room], *note], keys)
-                return 3 + len(shown) - len(under) - first
+                return terminal.top() + len(shown) - len(under) - first
             clock.forget()          # drawn off the clock: the page back is drawn as it is
             said = add(draw) or ""
         elif what == "rename":

@@ -110,13 +110,13 @@ class SessionRostersTest(unittest.TestCase):
         labels = session_rosters.model_labels(cfg)
         lines, places, targets = session_rosters.render(
             cfg, {long_name: {"orchestrator": "fable", "workers": ["fable"]}}, {long_name}, labels=labels, width=40)
-        only, seat, over = targets[-2], targets[-1], ["  config"] * 5
-        with patch.object(terminal, "width", return_value=40), patch.object(terminal, "height", return_value=12), \
+        only, seat = targets[-2:]
+        with patch.object(terminal, "width", return_value=40), patch.object(terminal, "height", return_value=7), \
                 patch.object(terminal, "read_key", return_value=terminal.Key("down")), redirect_stdout(io.StringIO()):
-            _, here, _, top = menu.matrix_key("config", lines, places, targets, only, 0, "", "esc back", over=over)
-            first = menu.matrix_page(lines, places, here, top, [], "esc back", over)[0]
-            _, here, _, top = menu.matrix_key("config", lines, places, targets, here, first, "", "esc back", over=over)
-            self.assertTrue(here == seat and menu.matrix_page(lines, places, here, top, [], "esc back", over)[0] > first)
+            _, here, _, top = menu.matrix_key("config", lines, places, targets, only, 0, "", "esc back")
+            first = menu.matrix_page(lines, places, here, top, [], "esc back")[0]
+            _, here, _, top = menu.matrix_key("config", lines, places, targets, here, first, "", "esc back")
+            self.assertTrue(here == seat and menu.matrix_page(lines, places, here, top, [], "esc back")[0] > first)
         for alone, over, below in (("fix-mobile-notification-badges", "dashboard", "web-client"),
                                    ("fix-mobile-notification-badges-and-tone", "dashboard", "jobs-feed")):
             names = ("api", "dashboard", alone, "jobs-feed", "web-client")     # one alone on its line or two
