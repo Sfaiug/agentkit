@@ -41,7 +41,7 @@ from . import config, history
 
 HOUR = 3600
 _DAY, _EPOCH, _SUM = 86400, datetime.date(1970, 1, 1), ".sum"
-_MAGIC, _HEAD, _REC = b"AKRD0003", struct.Struct("<8sI"), struct.Struct("<dqqdddd")
+_MAGIC, _HEAD, _REC = b"AKRD0004", struct.Struct("<8sI"), struct.Struct("<dqqddddd")
 _I64_MAX, _F64_INT = 1 << 63, 1 << 53
 _NONBLOCK = lambda path, flags: os.open(path, flags | os.O_NONBLOCK)  # noqa: E731
 _STAMP = lambda st: [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]  # noqa: E731
@@ -97,7 +97,7 @@ def hours(name, until, count, *, home, include_host=True, length=HOUR):
     for rows, packed in _days(name, home, edges[0], edges[-1], pack=True):
         if packed:
             packed_bufs.append(packed)
-        for at, proc, mem, stor, dfree, host_free in rows:
+        for at, proc, mem, stor, _, dfree, host_free in rows:
             # against the very edges the hours start at, so no rounding moves a line
             index = bisect.bisect_right(edges, at) - 1
             if not 0 <= index < count:
@@ -124,9 +124,14 @@ def hours(name, until, count, *, home, include_host=True, length=HOUR):
 def disk_hour(until):
     """MiB of disk a bad day's worst hour takes here: of the week's seven days, each by the largest
     fall from one hour's last free space to the next's, the second worst, so no odd day counts."""
-    # Compare like with like. The first reading of a tighter backing disk is not a burst of writes.
-    free = [hour.storage_free_mb for hour in hours(socket.gethostname(), until, 169, home=True, include_host=False)]
-    falls = [0 if None in (was, now) else was - now for was, now in zip(free, free[1:])]
+    # Compare like with like. Neither a tighter backing disk nor a different guest disk is a burst of writes.
+    edges = [until - (169 - i) * HOUR for i in range(170)]
+    free = [None] * 169
+    for at, series, guest, _ in _disk_series(edges[0], until, pack=True):
+        if guest is not None:
+            free[bisect.bisect_right(edges, at) - 1] = (_plain_mb(guest), series)
+    falls = [0 if None in (was, now) or was[1] != now[1] else was[0] - now[0]
+             for was, now in pairwise(free)]
     return sorted(max(falls[day:day + 24]) for day in range(0, 168, 24))[-2]
 
 
@@ -135,17 +140,15 @@ def simulated_reserve(until, floor_mb):
     edges = [until - days * _DAY for days in range(7, 0, -1)]
     start = edges[0] - HOUR
     samples = {}
-    for rows, _ in _days(socket.gethostname(), True, start, until, pack=False):
-        for at, *_, guest, host in rows:
-            if start <= at < until:
-                # Even a check without disk data tells us the cadence. Last valid value per disk wins.
-                g, h = samples.get(at, (None, None))
-                samples[at] = (g if guest is None else guest, h if host is None else host)
+    for at, series, guest, host in _disk_series(start, until, pack=False):
+        # Even a check without disk data tells us the cadence. Last valid value per disk wins.
+        g, h = samples.get(at, (None, None))
+        samples[at] = (g if guest is None else (guest, series), h if host is None else (host, 0))
     if len(samples) < 2:
         return None
     times = sorted(samples)
     gap = 3 * median(b - a for a, b in pairwise(times))
-    windows = deque(), deque()
+    windows, series_of = (deque(), deque()), [None, None]
     days, recent = set(), deque()
     earlier = peak = None
     for at in times:
@@ -154,12 +157,14 @@ def simulated_reserve(until, floor_mb):
         # with the largest one that ended at least a full day earlier.
         while recent and recent[0][0] <= at - _DAY:
             earlier = max(earlier or 0, recent.popleft()[1])
-        for window, free in zip(windows, samples[at]):
-            if free is None:
+        for i, (window, sample) in enumerate(zip(windows, samples[at])):
+            if sample is None:
                 continue
+            free, series = sample
             # The newest sample is last, the largest still in reach first.
-            if window and at - window[-1][0] > gap:
+            if window and (at - window[-1][0] > gap or series != series_of[i]):
                 window.clear()
+            series_of[i] = series
             while window and at - window[0][0] > HOUR:
                 window.popleft()
             if window and day >= 0:
@@ -177,11 +182,30 @@ def simulated_reserve(until, floor_mb):
     return max(floor_mb, math.ceil(2 * Fraction(peak))), len(days)
 
 
+def _disk_series(start, until, *, pack):
+    """Home disk readings in `[start, until)`, ordered by time with a monotonic guest series id that
+    advances whenever valid `disk_mb` changes."""
+    rows = [(at, disk_mb, guest, host)
+            for day_rows, _ in _days(socket.gethostname(), True, start, until, pack=pack)
+            for at, *_, disk_mb, guest, host in day_rows if start <= at < until]
+    rows.sort(key=lambda row: row[0])
+    series, last_disk = 0, None
+    for at, disk_mb, guest, host in rows:
+        if disk_mb is not None:
+            if last_disk is not None and disk_mb != last_disk:
+                series += 1
+            last_disk = disk_mb
+        yield at, series, guest, host
+
+
+def _plain_mb(value):
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
 def _hour(start, count, proc_sum, mem_sum, storage, free_mb):
     if not count:
         return Hour(start, None, None, None, None)
-    free_mb = int(free_mb) if isinstance(free_mb, float) and free_mb.is_integer() else free_mb
-    return Hour(start, float(proc_sum / count), float(mem_sum / count), storage, free_mb)
+    return Hour(start, float(proc_sum / count), float(mem_sum / count), storage, _plain_mb(free_mb))
 
 
 def _days(name, home, start, until, *, pack):
@@ -293,9 +317,10 @@ def _usable(raw, slot=None):
         return None
     dfree, disk_mb = _finite(line.get("disk_free_mb")), _finite(line.get("disk_mb"))
     dfree = None if dfree is None or dfree < 0 else dfree
-    storage = (disk_mb - dfree) / disk_mb if disk_mb is not None and dfree is not None and disk_mb >= 1 and dfree <= disk_mb else None
+    disk_mb = None if disk_mb is None or disk_mb < 1 else disk_mb
+    storage = (disk_mb - dfree) / disk_mb if disk_mb is not None and dfree is not None and dfree <= disk_mb else None
     proc = Fraction(load, cores) if type(load) is int and type(cores) is int else Fraction(load) / Fraction(cores)
-    return tag, (at, proc, (memory_mb - free_mb) / memory_mb, storage, dfree, recorded_host_free(line))
+    return tag, (at, proc, (memory_mb - free_mb) / memory_mb, storage, disk_mb, dfree, recorded_host_free(line))
 
 
 def recorded_host_free(line):
