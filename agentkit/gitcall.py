@@ -1297,6 +1297,8 @@ def reviewer_changes(wt, out_dir, log):
     with _review_index(out_dir) as path:
         index = {**env, "GIT_INDEX_FILE": str(path)}
         git(wt, "read-tree", head, env=index)
+        # Refresh stat info so clean tracked files reuse borrowed objects even on a read-only source.
+        git(wt, "update-index", "-q", "--refresh", check=False, env=index)
         skipped = []
 
         def snapshot():

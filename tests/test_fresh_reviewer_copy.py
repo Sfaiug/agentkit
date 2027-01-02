@@ -16,7 +16,11 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agentkit import config, gitcall, host, record, review_space, turns
+from fixtures.akbin import boxable
+
+RO_BOX = ("bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc")
 
 SANDBOX = f"{gitcall.SANDBOX_PREFIX}fixture"
 COPY = """import os, sys
@@ -971,6 +975,116 @@ class FreshReviewerCopy(unittest.TestCase):
                                                    self.logs.append, self.fail) as got:
                         self.assertEqual(got, ws.resolve())
                     self.assertFalse((self.round / "plain-out" / "review-checkout").exists())
+
+    @unittest.skipUnless(boxable(RO_BOX), "no bwrap for read-only source mount")
+    def test_readonly_source_borrows_clean_blobs_and_captures_edits(self):
+        src = self.make_repo()
+        for n in range(12):
+            (src / f"tracked-{n}").write_bytes(os.urandom(4096))
+        (src / "dirty.txt").write_text("base\n")
+        (src / "masked.md").write_text("branch rules\n")
+        (src / "secret.txt").write_text("secret\n")
+        for args in (("add", "."), ("commit", "-qm", "files"), ("repack", "-qad")):
+            gitcall.git(src, *args)
+        for path in src.rglob("*"):
+            if ".git" not in path.parts and not path.is_symlink() and path.is_file():
+                os.utime(path, (1_700_000_000, 1_700_000_000))
+
+        child = """import os, sys
+from pathlib import Path
+from agentkit import gitcall
+src, root, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+out, logs = root / "round-1" / "reviewer", []
+def blobs(ready):
+    return [gitcall.git(ready, "cat-file", "blob", x.parent.name + x.name)
+            for x in (ready / ".git/objects").glob("??/*")
+            if gitcall.git(ready, "cat-file", "-t", x.parent.name + x.name) == "blob"]
+def prepare(copy):
+    if mode == "dirty":
+        (copy / "masked.md").write_text("base rules\\n")
+        if os.geteuid() != 0:
+            (copy / "secret.txt").chmod(0)
+with gitcall.reviewer_checkout(src, out, logs.append, prepare) as ready:
+    found = sorted(blobs(ready))
+    assert gitcall.git(ready, "diff", "--cached") == ""
+    assert (ready / "tracked-0").read_bytes() == (src / "tracked-0").read_bytes()
+    if mode == "clean":
+        assert not found, found
+        (ready / "work.txt").write_text("private change\\n")
+    else:
+        assert found == ["already dirty", "base rules", "untracked"], found
+        if os.geteuid() != 0:
+            assert any("WARN" in line and "secret.txt" in line for line in logs), logs
+            (ready / "secret.txt").chmod(0o644)
+        (ready / "work.txt").write_text("private change\\n")
+        (ready / "dirty.txt").write_text("reviewer dirty\\n")
+        (ready / "masked.md").write_text("reviewer rules\\n")
+        (ready / "untracked.txt").write_text("reviewer untracked\\n")
+        (ready / "staged.txt").write_text("reviewer staged\\n")
+        gitcall.git(ready, "add", "staged.txt")
+saved = (out.parent / "reviewer-changes.patch").read_text()
+expected = ["+private change"] if mode == "clean" else [
+    "+private change", "-already dirty", "+reviewer dirty", "-base rules",
+    "+reviewer rules", "-untracked", "+reviewer untracked", "+reviewer staged",
+    *(["secret.txt"] if os.geteuid() != 0 else []),
+]
+for text in expected:
+    assert text in saved, (text, saved)
+"""
+
+        def run_ro(mode):
+            root = self.root / f"writable-{mode}"
+            root.mkdir()
+            done = subprocess.run([
+                *RO_BOX, "--bind", str(root), str(root), "--setenv", "HOME", str(root),
+                "--setenv", "TMPDIR", str(root), "--setenv", "PYTHONPATH", str(REPO),
+                "--setenv", "GIT_CONFIG_GLOBAL", os.devnull, "--setenv", "GIT_CONFIG_NOSYSTEM", "1",
+                sys.executable, "-B", "-c", child, str(src), str(root), mode,
+            ], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+        run_ro("clean")
+        self.assertEqual((src / "work.txt").read_text(), "ordinary work\n")
+        (src / "dirty.txt").write_text("already dirty\n")
+        (src / "untracked.txt").write_text("untracked\n")
+        run_ro("dirty")
+        self.assertEqual((src / "dirty.txt").read_text(), "already dirty\n")
+
+    def test_refresh_honors_cancellation_and_keeps_staged_changes(self):
+        repo = self.make_repo()
+        (repo / "work.txt").write_text("staged v1\n")
+        gitcall.git(repo, "add", "work.txt")
+        (repo / "work.txt").write_text("ordinary work\n")
+        (repo / "staged.txt").write_text("staged new\n")
+        gitcall.git(repo, "add", "staged.txt")
+        (repo / "staged.txt").write_text("worktree new\n")
+        before_index = (repo / ".git/index").read_bytes()
+        expected_cached = gitcall.git(repo, "diff", "--cached", "--raw", "--full-index", "-z",
+                                      decode=bytes)
+
+        real_tool = gitcall.tool_run
+
+        def stop_refresh(cmd, *args, **kwargs):
+            if "update-index" in cmd and "--refresh" in cmd:
+                return None, "", "killed"
+            return real_tool(cmd, *args, **kwargs)
+
+        with patch.object(gitcall, "tool_run", stop_refresh), \
+                self.assertRaises(gitcall.Stopped):
+            with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append):
+                self.fail("cancelled review started")
+        self.assertEqual((repo / ".git/index").read_bytes(), before_index)
+        self.assertEqual(os.listdir(self.round), [])
+
+        with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            self.assertEqual(gitcall.git(copy, "diff", "--cached", "--raw", "--full-index", "-z",
+                                         decode=bytes), expected_cached)
+            (copy / "work.txt").write_text("reviewer edit\n")
+            gitcall.git(copy, "reset", "-q", "HEAD", "--", "work.txt")
+        saved = (self.round / "reviewer-changes.patch").read_text()
+        self.assertIn("+reviewer edit", saved)
+        self.assertIn("-staged v1", saved)
+        self.assertEqual((repo / ".git/index").read_bytes(), before_index)
 
 
 if __name__ == "__main__":
