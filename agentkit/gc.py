@@ -1855,7 +1855,9 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
         snapshot = retention.tree(directory)
         for value, fingerprint in (snapshot or {}).items():
             path = Path(value)
-            relative = path.relative_to(directory).as_posix()
+            source = retention.claim_source(path)
+            target = source or path
+            relative = target.relative_to(directory).as_posix()
             generated = re.fullmatch(r"log\.txt|round-[0-9]+/donewhen\.log|"
                                      r"round-[0-9]+/(?:executor|reviewer)(?:-[A-Za-z0-9_-]+)?/"
                                      r"(?:events\.jsonl|stderr\.log|stdout\.log)", relative)
@@ -1867,7 +1869,13 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
                 continue
             if not stat.S_ISREG(info.st_mode):
                 continue
-            if retention.present(path.with_name(path.name + ".gz")):
+            dest = target.with_name(target.name + ".gz")
+            if source is not None:
+                if not retention.present(dest):
+                    continue
+                if not (retention.same_archive(path, dest) or not retention.present(source)):
+                    continue
+            elif retention.present(dest):
                 if not retention.same_archive(path):
                     continue
             elif automatic and value + ".gz.part" not in snapshot and _small_log(path, info, fragments):

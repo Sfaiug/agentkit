@@ -491,7 +491,7 @@ def hunks(lp, path, since, head, was=None):
     copied `path` was on `since`: the diff is then of those two files."""
     sides = (f"{since}:{was}", f"{head}:{path}") if was else (since, head, "--", f":(literal){path}")
     diff = gitcall.git(lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-               "--unified=0", *sides)
+               "--unified=0", *sides, env=gitcall.EXACT_PATHS)
     return [(int(hunk[1]), int(hunk[2] or 1), int(hunk[3]), int(hunk[4] or 1))
             for hunk in re.finditer(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", diff, re.M)]
 

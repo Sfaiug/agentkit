@@ -1436,6 +1436,20 @@ def _line_checks(lp, turn, verdict, tip):
     return {"line_checks": []} if not suite else None
 
 
+def _pass_covers(lp, turn, verdict, tip):
+    """Whether the lander's pass of `verdict`'s tree, the one on `tip` now, covers `tip`.
+
+    A target rolled back or rewritten can leave that tree as it was, yet ask for another suite
+    or no longer fail what the tree passed over."""
+    if verdict.get("over"):
+        target = gitcall.git(lp.wt, "rev-parse", f"{tip}^{{tree}}")
+        return landing._red(turn, verdict["land"])[0] == landing._red(turn, target)[0]
+    # The tree's own suite ran on it whatever the target asked (`land._landing_checks`): that holds
+    # once the receipt naming the checks has expired.
+    return (gitcall.declared_at(lp.wt, verdict["land"], "tests") == gitcall.declared_suite(lp.wt, ref=tip)
+            or _line_checks(lp, turn, verdict, tip) is not None)
+
+
 def _saved_line_pass(lp, tip, suite, own):
     passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
     if not passed or passed != _approval(lp.state):
@@ -1879,7 +1893,7 @@ def _fetch_target_tip(lp, upstream, turn, *, fetch=True):
 
 
 def _line_target_ready(lp, upstream, *, fetch):
-    """Verify a queued PR still integrates `origin`'s advertised target; False stops or rejoins."""
+    """Verify `origin` still advertises the target a queued PR was verified on; False stops or rejoins."""
     saved = (lp.state.get("waiting_on") or {}).get("line")
     turn = saved_turn_path(saved)
     if turn is None:
@@ -1888,7 +1902,8 @@ def _line_target_ready(lp, upstream, *, fetch):
     tip = _fetch_target_tip(lp, upstream, turn, fetch=fetch)
     if tip is None:
         return False
-    if not roundloop.integrated(lp.wt, tip):
+    # HEAD still holds a target rolled back to an ancestor, which can ask for other checks.
+    if tip != lp.state.get("target_sha"):
         return rejoin_line(lp, upstream, "the PR's target moved", checked_turn=turn)
     require_health(lp, tip)
     return True
@@ -2015,6 +2030,9 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                               f"not the {wait['land'][:12]} the lander checked: a change stacked "
                               f"ahead of it has not landed yet, or {upstream} moved")
                     return rejoin_line(lp, upstream, reason, checked_turn=turn)
+                if not wait.get("behind") and not _pass_covers(lp, turn, wait, tip):
+                    return rejoin_line(lp, upstream, f"the lander's pass does not cover {upstream} at "
+                                       f"{tip[:12]}", checked_turn=turn)
                 if gitcall.git_out(lp.wt, "diff", "--quiet", tip, "HEAD")[0] == 0:
                     if not on_checked_line(lp, upstream, turn):
                         return False
