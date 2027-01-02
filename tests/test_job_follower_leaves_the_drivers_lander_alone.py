@@ -14,6 +14,24 @@ from fixtures.sandbox import Sandbox
 
 
 class FollowerLeavesTheDriversLanderAlone(Sandbox):
+    def test_a_follower_offers_free_pages_once_before_polling(self):
+        run_dir = config.RUNS / "fix-api"
+        run_dir.mkdir()
+        record.save_state(run_dir, {"run_id": run_dir.name, "state": "running",
+                                    **record.process_owner()})
+        events = []
+
+        def poll():
+            events.append("poll")
+            self.assertLessEqual(events.count("poll"), 3)
+            if events.count("poll") == 3:
+                record.save_state(run_dir, {"run_id": run_dir.name, "state": "waiting"})
+
+        with patch.object(job, "time", Clock(lambda _: None)), \
+                patch.object(job.turns, "_trim_free_heap", side_effect=lambda: events.append("trim")):
+            self.assertEqual(job.job_await(run_dir, poll)["state"], "waiting")
+        self.assertEqual(events, ["trim", "poll", "poll", "poll"])
+
     def test_a_run_parked_after_a_long_follow_gets_its_lander_an_interval_after_the_first_look(self):
         run_dir = config.RUNS / "fix-api"
         run_dir.mkdir()
