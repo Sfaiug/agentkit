@@ -159,6 +159,15 @@ class AHoveredMeterNamesItsAccount(unittest.TestCase):
             self.term.keys("Escape")
             self.term.wait(lambda screen: under_grid(screen).startswith("  Claude IV  "))
 
+    def test_up_from_a_seats_button_goes_to_the_meter_over_it(self):
+        self.open()
+        Seat(self.home, "acme-docs", model="fable")
+        self.term.wait("1   acme-docs")
+        self.term.keys(*["Right"] * 4)
+        self.term.wait("⏎ stop")
+        self.term.keys("Up")
+        self.term.wait(lambda screen: under_grid(screen).startswith("  Claude V  "))
+
     def test_a_login_that_ends_soon_names_its_email_once_and_only_its_meter_is_amber(self):
         self.open(ends=2 * DAY)
         line = self.hovered("Claude I")
