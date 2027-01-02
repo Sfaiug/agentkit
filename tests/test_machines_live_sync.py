@@ -72,26 +72,28 @@ class MachinesLiveSync(Sandbox):
         """`going` past the answer would end every wait at once: a page drawn without a stop."""
         alive, acts, waits = iter((True, False)), iter(("+", None, "back", "back")), []
         looked = SimpleNamespace(is_alive=lambda: next(alive), answer=lambda: ([], "none"))
-
         def key(*args, going, **_kw):
             waits.append(going is not None)
             return next(acts), args[4], None, 0
-        with patch.object(menu, "Fetch", lambda _: looked), patch.object(
-                machines, "join_line", str), patch.object(menu, "matrix_key", key):
+        with (patch.object(menu, "Fetch", lambda _: looked), patch.object(machines, "join_line", str),
+              patch.object(menu, "matrix_key", key)):
             menu.config_machines(menu._held[0])
         self.assertEqual(waits, [False, True, False, False])     # closed, looking, found, closed
 
     def test_what_another_ak_saves_while_an_address_is_asked_is_kept(self):
-        def asked(_name):
-            edit(lambda cfg: cfg["machines"].update({"acme-new": {"work": ["turns"]}}))
-            return ""
-
-        def show(_read, add):
-            self.assertEqual(add("acme-new", True), "")
-        with patch.object(machines, "add", asked), patch.object(machines_page, "show", show):
+        with (patch.object(machines, "add", lambda _: edit(lambda cfg: cfg["machines"].update(
+                {"acme-new": {"work": ["turns"]}})) or ""), patch.object(
+                machines_page, "show", lambda _r, add: self.assertEqual(add("acme-new", True), ""))):
             menu.config_machines(menu._held[0])
         self.assertEqual(config.load()["machines"],
                          {"acme": {"work": ["tests"]}, "acme-new": {"work": ["turns"]}})
+
+    def test_unbroken_cut_keeps_the_blank_before_keys(self):
+        with patch.object(terminal, "width", return_value=40):
+            u = terminal.unbroken("    " + "x" * 246)
+            self.assertTrue(all(
+                (s := terminal._starts(["h", "r", *u[:n], "", "  keys"]))[3].endswith("…")
+                and s.get(3 + n) == "" for n in range(1, len(u))))
 
 
 if __name__ == "__main__":

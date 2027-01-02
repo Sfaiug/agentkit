@@ -433,12 +433,11 @@ class EachMoment(unittest.TestCase):
 
 @unittest.skipUnless(REAL_TMUX and ran.REAL_SSH, "no tmux or ssh installed")
 class AddedInItsLine(unittest.TestCase):
-    OFF = "  + add a machine"
-    LOOKING = "› Looking on your network  [type its address]"
+    OFF, LOOKING = "  + add a machine", "› Looking on your network  [type its address]"
     FOUND = "› Found on your network   acme-box   studio  [type its address]"
+    let_in = ran.AMachineThatRanTheLineIsAddedByItself.let_in
 
-    def setUp(self):
-        """Two machines on the network ran the line; it answers once `go` is there."""
+    def setUp(self):        # two machines on the network ran the line; answers once `go` is there
         ran.AMachineThatRanTheLineIsAddedByItself.setUp(self)
         peers = ran.NEW, ("studio", True, "linux", 1)
         self.status.write_text(ran.status(*peers))
@@ -451,25 +450,21 @@ class AddedInItsLine(unittest.TestCase):
         self.above = self.over(self.OFF, "+ add")
         self.assertFalse(self.looked.exists())      # never as the page itself opens
 
-    let_in = ran.AMachineThatRanTheLineIsAddedByItself.let_in
-
-    def over(self, last, key):
-        """How each line over the row reading `last` begins, once it does and the key line says
-        `key`."""
+    def over(self, last, key):      # how each line over `last` begins, once the key line has `key`
         lines = self.term.wait(lambda s: last in map(str.rstrip, s.splitlines())
                                and key in s.rpartition(" move")[2]).splitlines()
         return [line[1:50] for line in lines[1:[*map(str.rstrip, lines)].index(last)]]
 
     def click(self, text):
-        lines = self.term.screen().splitlines()
-        row = next(at for at, line in enumerate(lines) if text in line)
-        self.term.type(click(lines[row].index(text) + 2, row + 1))
+        row, line = next((at, l) for at, l in enumerate(self.term.screen().splitlines(), 1)
+                         if text in l)
+        self.term.type(click(line.index(text) + 2, row))
 
     def test_it_looks_beside_the_page_once_an_opening_and_adds_the_one_picked(self):
         self.click("+ add   esc")
-        for last, key, then in (
-                (self.LOOKING, "⏎ add", "Escape"), ("›" + self.OFF[1:], "⏎ open", "Enter"),
-                (self.LOOKING, "⏎ add", "Up"), (self.OFF, "+ add", "+")):
+        for last, key, then in ((self.LOOKING, "⏎ add", "Escape"),
+                                ("›" + self.OFF[1:], "⏎ open", "Enter"),
+                                (self.LOOKING, "⏎ add", "Up"), (self.OFF, "+ add", "+")):
             self.assertEqual(self.over(last, key), self.above)
             self.term.keys(then)
         self.assertEqual(self.over(self.LOOKING, "⏎ add"), self.above)
@@ -499,8 +494,7 @@ class AddedInItsLine(unittest.TestCase):
                                     ((40, 25), self.FOUND[:35], "    studio  [type its address]")):
             self.term.resize(*size)     # none cut, nor the line to run
             self.term.wait(lambda s: f"\n{first.rstrip()}\n{second}\n" in s and "ak'\n" in s)
-        path = self.home.path / ".agentkit/config.toml"
-        new = path.with_name("new")
+        new = (path := self.home.path / ".agentkit/config.toml").with_name("new")
         new.write_text(path.read_text() + f'\n[machines."ak@studio.{ran.NET}"]\n')
         new.replace(path)       # as another ak saves it
         self.term.wait(f"\n{self.FOUND[:34]}\n   [type its address]\n")

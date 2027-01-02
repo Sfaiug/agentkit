@@ -2182,11 +2182,14 @@ def cleared(line):
     return line if cells(line) and not cells(line) % width() else f"{line}\033[K"
 
 
+class _Wrap(str): pass  # an `unbroken` line and its wrap blanks, distinct from a page's blanks
+
+
 def unbroken(text):
     """`text`, a line to paste, as the rows of a screen: on one line however wide, the blank rows
     under it left for the terminal to wrap it onto (`written`), so its selection copies one line
     where one wrapped at words (docs/cli-design.md, for every other line) would paste as several."""
-    return [text, *[""] * (-(-cells(text) // width()) - 1)]
+    return [_Wrap(text), *[_Wrap()] * (-(-cells(text) // width()) - 1)]
 
 
 def _starts(rows):
@@ -2195,12 +2198,12 @@ def _starts(rows):
     starts, row = {}, 1
     while row <= len(rows):
         line, under = rows[row - 1], len(unbroken(rows[row - 1])) - 1
-        ends = next((n for n, below in enumerate(rows[row:row + under]) if below), None)
-        if ends is not None:    # its page ends within it: what fits, over the blank row under that
-            under = max(0, ends - 1)
-            line = cut(line, width() * (1 + under), spaced=True)
-        starts[row] = line
-        row += 1 + under
+        kept = (next((n for n, below in enumerate(rows[row:row + under])
+                      if type(below) is not _Wrap or below), min(under, len(rows) - row))
+                if type(line) is _Wrap else under * (not any(rows[row:row + under])))
+        starts[row] = (cut(line, width() * (1 + kept), spaced=True)
+                       if type(line) is _Wrap and kept < under else line)
+        row += 1 + kept
     return starts
 
 

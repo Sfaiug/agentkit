@@ -204,8 +204,7 @@ def show(read, add):
     # the machine whose history stands, its range, the charts' column picked, the lit row's lit
     # word, "" its first past its marks, `yes` or `no` while it asks, a row just renamed, the places
     shown, at, moment, on, flash, places = machines.HERE, 1, 0, "", None, {}
-    # `+ add a machine` open: the network looked through, what its line says, what a new one runs,
-    # the address typed that could not be added
+    # `+ add a machine` open: network fetch, its lead, what a new one runs, a failed address
     looked, lead, join, failed = None, "", "", ""
 
     def takers(found):
@@ -235,8 +234,7 @@ def show(read, add):
     def keyed(places):      # the line of the lit row to keep in view: its lit word's, or range's
         word = on if here == table.OPEN else at
         mine = [cells for row, cells in places.values() if row == here != MOMENTS]
-        return next((n for n, cells in enumerate(mine) if any(
-            cell[-1] == word for cell in cells)), None)
+        return next((n for n, cs in enumerate(mine) if any(c[-1] == word for c in cs)), None)
 
     def behind(lines, places, at_row):      # the page with a field on line `at_row`: its row
         note = menu.note_lines(under)       # a word said keeps its line
@@ -277,10 +275,11 @@ def show(read, add):
         looking = here == table.OPEN and looked.is_alive()
         if here == table.OPEN:
             names, lead = ([], "Looking on your network") if looking else looked.answer()
-            listed, lead = [machine.name for machine in known], lead or "Found on your network"
+            listed = [machine.name for machine in known]
             words = {name: machines.label(name, listed + names, cfg=cfg)
-                     for name in names if name not in listed} | {ADDRESS: ADDRESS}
-            on = on if on in words else ADDRESS
+                     for name in names if name not in listed}
+            lead = lead or ("Found on your network" if words else machines.NO_ANSWER)
+            words[ADDRESS], on = ADDRESS, on if on in words else ADDRESS
         terminal.keep_lit(asked)        # the pointer off every row leaves it asked
         on = on or next((what for what in words if what not in MARKS), None)
         terminal.rows_are({None: (here, on)})   # what the key line's keys act on
@@ -291,13 +290,14 @@ def show(read, add):
         passes = lit and lit[0] == "machine" and lit[1] != shown
         lines, places = page(lit, words)
         if here == table.OPEN:      # at the top of a page too short for all it opens on
-            top = max(top, min(line for line, (row, _) in places.items() if row == here))
+            top = min(line for line, (row, _) in places.items() if row == here)
         # a row with nothing to do takes no pointer or click (config_page)
         places = {line: (row, [(1, 0, None)] if row[0] == "stand-in" and row not in over else cells)
                   for line, (row, cells) in places.items()}
         under = "\n".join(filter(None, (said, why)))
         picks = [*ids[:len(made)], *words, RANGE, MOMENTS] if here == table.OPEN else None
-        usual = terminal.keys(*["+ add"] * (here not in (ADD, table.OPEN)), "esc back", tab=True,
+        plus = here != table.OPEN and (here != ADD or bool(terminal.OVER.lit()))
+        usual = terminal.keys(*["+ add"] * plus, "esc back", tab=True,
                               space="mark" if on in MARKS else None,
                               enter={ADD: "open", table.OPEN: on in words and "add"}.get(
                                   here, words.get(on)),
@@ -346,7 +346,7 @@ def show(read, add):
             on = terminal.moved(on, [*filter(None, words)], (), 1 if act == "right" else -1)
         elif act == "+" and here != table.OPEN or act == "enter" and here == ADD:
             join = machines.join_line()     # makes ak's key, by which the network is asked
-            here, on, looked = table.OPEN, ADDRESS, menu.Fetch(machines.found)
+            here, on, looked, failed = table.OPEN, ADDRESS, menu.Fetch(machines.found), ""
             terminal.OVER.at = None
         elif here == table.OPEN and what:
             def around(line, empty):    # the field in its place, 30 cells at least to type in
@@ -357,16 +357,14 @@ def show(read, add):
                 at_row, begins = next((line, cell[0]) for line, (_, cells) in places.items()
                                       for cell in cells if cell[-1] == ADDRESS)
                 typed = terminal.cell_texts(line)
-                while terminal.cells("".join(typed)) >= max(1, width - begins):
+                while terminal.cells(text := "".join(typed)) >= max(1, width - begins):
                     typed.pop(0)        # too long for the line: its end
-                lines[at_row] = "".join([*terminal.cell_texts(lines[at_row])[:begins], *typed])
-                return behind(lines, places, at_row), begins + 1 + (
-                    0 if empty else terminal.cells("".join(typed)))
+                lines[at_row] = "".join(terminal.cell_texts(lines[at_row])[:begins]) + text
+                return behind(lines, places, at_row), begins + 1 + (0 if empty else terminal.cells(text))
             name = what
             if what == ADDRESS:
                 clock.forget()          # drawn off the clock: the page back is drawn as it is
-                name = terminal.field("", ADDRESS, around=around, text=failed,
-                                      most=terminal.layout_width())
+                name = terminal.field("", ADDRESS, around=around, text=failed, most=120)
                 name = "" if not name or terminal.is_esc(name) else name.strip()
             said = add(name, what == ADDRESS) if name else None
             failed = name if what == ADDRESS and said != "" else ""

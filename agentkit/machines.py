@@ -36,6 +36,7 @@ TIMEOUT = 10        # the seconds a machine that does not answer holds the tick,
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={TIMEOUT}",
        "-o", "ServerAliveInterval=15")
 KEY = "machines-ssh"    # in config.SECRETS: the key pair ak reaches the machines it adds by
+NO_ANSWER = "No machine on your Tailscale network answered ak's key"
 DAY = 86400
 KEPT = 3 * DAY      # the checks "always on" is judged on; older ones go
 # What the probe says, each read as its type; an answer missing one is no answer.
@@ -548,7 +549,7 @@ def found():
     now = time.time()
     answers = ask([[*SSH, *alone, "--", name, shlex.join(_probe(HERE))] for name in names])
     names = [name for name, (answer, _) in zip(names, answers) if _recorded(name, answer, now)]
-    return names, "" if names else "No machine on your Tailscale network answered ak's key"
+    return names, "" if names else NO_ANSWER
 
 
 def _recorded(name, answer, now):

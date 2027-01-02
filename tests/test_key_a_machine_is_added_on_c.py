@@ -107,6 +107,8 @@ class AMachineIsAdded(unittest.TestCase):
         self.assertEqual(self.ssh_asked(), [address])
         self.term.keys("Enter", "BSpace")       # there to be put right
         self.term.wait(lambda screen: f"{address[:-1]}\n" in screen and "⏎ save" in screen)
+        self.term.keys("Escape", "Escape", "+", "Enter")    # closed and reopened: fresh field
+        self.term.wait(lambda screen: "type its address" in screen and "⏎ save" in screen)
         self.term.keys("Escape")
         self.leave()
 
