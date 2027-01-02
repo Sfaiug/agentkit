@@ -2629,6 +2629,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                           "reviewer": lp.reviewer, "reviewer_provider": review_provider,
                           "returncode": code, "verdict": verdict, "done_when": ok,
                           **validation, **passed, **reviewed_head,
+                          **({"risk": submitted.risk} if submitted.risk else {}),
                           **({"overridden": overridden} if overridden else {}),
                           **({"overridden_log": overridden_log} if overridden_log else {}),
                           **({"target_red": target_red} if target_red else {})}

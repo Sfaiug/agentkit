@@ -21,8 +21,9 @@ from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import (behind, change_rules, config, gitcall, handback, history, land as landing, local_clone, prompts,
-               record as run_record, roundloop, task as taskfile, transitions, turns, worker)
+from . import (behind, change_rules, config, gitcall, hand_in, handback, history, land as landing,
+               local_clone, prompts, record as run_record, roundloop, task as taskfile, transitions,
+               turns, worker)
 
 
 GITHUB_BODY_CAP = 60_000         # below GitHub's 65,536-character body limit, including UTF-8
@@ -1379,12 +1380,19 @@ def forget_landing_counts(state):
         state.pop(key, None)
 
 
-RISK_PATH = re.compile(
-    r"payment|paypal|payout|billing|invoice|check[-_. ]?out|stripe|subscri|refund|auth|log[-_. ]?(in|out)|"
-    r"sign[-_. ]?(in|up|out)|session|passw|pass[-_. ]?key|permission|credential|secret|securit", re.I)
-RISK_LINE = re.compile(
-    r"payment|paypal|payout|billing|invoice|check[-_. ]?out|stripe|subscription|refund|passw|"
-    r"pass[-_. ]?key|oauth|credential|secret|2fa|two[-_ ]?factor", re.I)
+# SQL DDL changed inside application code: stays a check whatever the reviewer said.
+SCHEMA_SQL = re.compile(
+    r"\b(?:"
+    r"(?:create|alter|drop)\s+(?:(?:or\s+replace|temp(?:orary)?|unlogged|unique|materialized|"
+    r"virtual|global|local|fulltext|spatial)\s+)*"
+    r"(?:table|column|index|view|type|schema|sequence|trigger|extension|domain|constraint|"
+    r"function|procedure|database|policy|enum)\b"
+    r"|(?:add|rename|modify|change)\s+(?:if\s+not\s+exists\s+)?(?:column|constraint|table)\b"
+    r"|truncate\s+(?:table|only)\b"
+    r"|truncate\s+[\"`\[]?[a-z_]\w*[\"`\]]?(?:\s*\.\s*[\"`\[]?[a-z_]\w*[\"`\]]?)?"
+    r"(?:\s*;|\s+(?:(?:restart|continue)\s+identity|cascade|restrict)\b)"
+    r"|(?-i:TRUNCATE)\s+[\"`\[]?[A-Za-z_]\w*)",
+    re.I)
 
 
 def _landing_rules(wt, ref):
@@ -1405,15 +1413,17 @@ def _risk(lp):
             continue
         if change_rules.schema(path):
             return f"a database change ({path})"
-        if RISK_PATH.search(path):
-            return f"payments or access ({path})"
         # Mark both sides alike so neither file headers nor hunk context count as edits.
         diff = gitcall.git_bytes(lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
                                  "--no-renames", "--text", "-U0", "--output-indicator-new=!",
                                  "--output-indicator-old=!", lp.base_sha, "HEAD", "--", f":(literal){path}")
-        if any(RISK_LINE.search(line) for line in diff.split("\n") if line.startswith("!")):
-            return f"payments or a secret ({path})"
-    return ""
+        if any(SCHEMA_SQL.search(line[1:]) for line in diff.split("\n") if line.startswith("!")):
+            return f"a database change ({path})"
+    risk = (lp.state.get("review") or {}).get("risk")
+    if (not isinstance(risk, dict) or risk.get("kind") not in hand_in.RISK_KINDS
+            or not isinstance(risk.get("why"), str) or not (why := " ".join(risk["why"].split()))):
+        return "no reviewer answer"
+    return "" if risk["kind"] == "none" else f"{risk['kind']} ({why})"
 
 
 def _approval(state):

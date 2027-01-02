@@ -269,23 +269,27 @@ def main(directory, harness, ak, verb="", *args):
 
 
 def hand_in(ak, argv, workspace, prompt):
-    def once():
-        return subprocess.run([ak, "hand-in", *argv], cwd=workspace, capture_output=True, text=True)
-    done = once()
+    def once(args):
+        return subprocess.run([ak, "hand-in", *args], cwd=workspace, capture_output=True, text=True)
+    done, retried = once(argv), []
+    if argv == ["done"] and done.returncode and "this repository has real users." in done.stderr:
+        retried.append(["done", "none", "fixture"])
+        done = once(retried[-1])
     holds = re.search(r"(?:saw` to|for each to) (\S+)[,:]", Path(prompt).read_text())
     if argv == ["done"] and done.returncode and holds:
         with open(holds[1], "a") as answers:
             answers.writelines(f"{n} | fixture\n" for n in re.findall(
                 r"\d+", re.sub(r"(?s).*no answer for |\n.*", "", done.stderr)))
-        done = once()
-    return done
+        retried.append(argv)
+        done = once(argv)
+    return done, retried
 
 
 def turn(fake, ak, call, model, effort, workspace, prompt, out, session=None):
     script, question = fake._json("beh"), "\n" + Path(prompt).read_text()
     if "\n# Which of these would the owner of seat " in question and not script.get("weighs"):
         call["verb"] = "weigh"
-        return hand_in(ak, ["done"], workspace, prompt).returncode      # each gap it was shown stands
+        return hand_in(ak, ["done"], workspace, prompt)[0].returncode      # each gap it was shown stands
     listing = "\n# What did the owner of seat " in question
     if listing and not script.get("asks"):
         Path(out).mkdir(parents=True, exist_ok=True)
@@ -327,9 +331,9 @@ def turn(fake, ak, call, model, effort, workspace, prompt, out, session=None):
                        capture_output=True)
     call.update(n=n, role=role, step=step, hand_ins=[])
     for argv in todo.get("hand_in", ()):
-        done = hand_in(ak, argv, workspace, prompt)
+        done, retried = hand_in(ak, argv, workspace, prompt)
         call["hand_ins"].append({"argv": argv, "code": done.returncode, "out": done.stdout,
-                                 "err": done.stderr})
+                                 "err": done.stderr, **({"retried": retried} if retried else {})})
     # counted from the turn: a moment fixed before the run could pass before a slow run gets here
     final = re.sub(r"\{in (\d+)\}", lambda m: time.strftime(
         "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + int(m[1]))), todo.get("final", ""))

@@ -1064,9 +1064,6 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     (out_dir / "account").write_text(turn_env.get(config.ACCOUNT_ENV) or config.DEFAULT_ACCOUNT)
     (out_dir / "model").write_text(entry["model"])
     checks = json.loads(turn_env.pop(hand_in.CHECKS_ENV, "null"))
-    turn_env[hand_in.ENV] = hand_in.start(out_dir, workspace, turn_env.pop(hand_in.CONTINUE, None),
-                                        role=role, findings=turn_env.pop(hand_in.FINDINGS_ENV, None),
-                                        checks=checks)
     base = turn_env.pop(BASE_ENV, None)
     preamble = PREAMBLES[role]
     if hand_in.owner_check(role, (checks or {}).get("shared_quote_dir")):
@@ -1077,6 +1074,11 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
         users_env = gitcall._worktree_env(workspace) if role in ("reviewer", "reviewer-pr") else None
         if users_declared(workspace, base, env=users_env) == "real":
             preamble = preamble.replace(GATE, f"{GATE}\n{REAL_USERS}")
+            if role in ("reviewer", "reviewer-pr"):
+                checks = {**(checks or {}), "real_users": True}
+    turn_env[hand_in.ENV] = hand_in.start(out_dir, workspace, turn_env.pop(hand_in.CONTINUE, None),
+                                        role=role, findings=turn_env.pop(hand_in.FINDINGS_ENV, None),
+                                        checks=checks)
     prompt = out_dir / "prompt.md"
     line = where(workspace)
     prompt.write_text(f"{preamble}\n\n{line}\n\n{body}" if line else f"{preamble}\n\n{body}", encoding="utf-8")
