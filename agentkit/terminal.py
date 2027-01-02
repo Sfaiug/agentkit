@@ -635,11 +635,13 @@ def keys(*rest, space=None, enter, move=True, tab=False, lit=None):
     after_move = len(named)
     named += [f"{'space' if ascii_ else '␣'} {space}"] if space else []
     named += [f"{'enter' if ascii_ else '⏎'} {enter}"] if enter else []
+    line = "   ".join((*named, *rest))
     if tab and OVER.tab:
         named.insert(after_move, "tab next tab")
-        if cells("   ".join((*named, *rest))) > layout_width() - 2 and OVER.drawn()[0]:
-            named.pop(after_move)
-    return "   ".join((*named, *rest))
+        more = "   ".join((*named, *rest))
+        if len(key_line(more)) == len(key_line(line)) or not OVER.drawn()[0]:
+            return more     # where it takes no line more, or nothing else says so, no tab drawn
+    return line
 
 
 def key_line(text, term_width=None, first=None):

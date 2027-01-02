@@ -38,6 +38,12 @@ def _unpack(raw):
         used.unrated.update({m: Fraction(v) for m, v in unr})
         used.seconds.update({(h, m): Fraction(v) for h, m, v in secs})
         return used
+    def role_ok(did, role):
+        return did is None or (
+            isinstance(did, dict) and "name" in did and "effort" in did
+            and (role != "reviewer" or isinstance(did.get("reviewed"), bool))
+            and all(did.get(k) is None or isinstance(did.get(k), str)
+                    for k in ("name", "effort", "harness", "model", "given")))
     try:
         plans, r_teams, r_worked = raw["plans"], raw["teams"], raw["worked"]
         if not (isinstance(plans, dict) and isinstance(r_teams, list) and isinstance(r_worked, list)
@@ -46,7 +52,7 @@ def _unpack(raw):
         teams = [{**{r: t[r] for r in ledger.ROLES}, **{k: t[k] for k in ledger.OWN_COUNTS},
                   "hours": {p: None if t["hours"][p] is None else Fraction(t["hours"][p]) for p in HOURS},
                   "usage": {r: usage(*t["usage"][r]) for r in ledger.ROLES}} for t in r_teams
-                 if all(t[r] is None or isinstance(t[r], dict) for r in ledger.ROLES) and all(type(t[k]) is int for k in ledger.OWN_COUNTS)]
+                 if all(role_ok(t[r], r) for r in ledger.ROLES) and all(type(t[k]) is int for k in ledger.OWN_COUNTS)]
         worked = {(n, e, h, m): gaps for n, e, h, m, gaps in r_worked if isinstance(gaps, list)}
         return (raw["at"], (plans, teams, worked)) if len(teams) == len(r_teams) and len(worked) == len(r_worked) else None
     except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError):
