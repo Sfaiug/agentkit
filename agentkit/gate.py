@@ -5177,7 +5177,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                     executed.add(shard)
                                 if publish:
                                     publish.finished(piece)
-                            if reported and flaky is not None and not speculative:
+                            if reported and flaky is not None and not (speculative and only):
                                 flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.
                             if there and (killed or code != helper.FULL):
@@ -5213,6 +5213,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     # check row but leave the ordinary replay due, without stopping them.
                     if speculative and only is None and (stops == ["silence"]
                             or not killed and measure.starved(code, kills)):
+                        if track_flakes and reported:
+                            doubtful = True
                         if split_attempts is not None:
                             note_attempt(shard, only, tests, True)
                         return None
@@ -5248,7 +5250,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if speculative:
                         if code == SUITE_BUSY and not killed:
                             return code, piece, killed, tests, ran    # goes gives back the hold
-                        if flaky is not None and not discard:
+                        if flaky is not None and only and not discard:
                             flaky.extend(reported)
                     elif not there and not killed and measure.starved(code, kills):
                         starved.add(shard)

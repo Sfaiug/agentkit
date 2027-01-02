@@ -555,13 +555,20 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(reds, [("a", 0)])
         self.assertEqual([(r[0], r[2]) for r in rows if r[1]], [(1, want), (1, None)])
         self.assertTrue(all(r[2] is None for r in rows if not r[1]))
+        for mode in ("silence", "oom", -15):
+            with self.subTest(replay=mode):
+                self.replay(mode, kind="tip")
+        with closing(history._connect(readonly=True)) as db:
+            flaked = set(db.execute(
+                "SELECT test, flaky FROM test_reds WHERE run_id='fixture'").fetchall())
+        self.assertLessEqual({(f"flake-{mode}", 1) for mode in ("silence", "oom", -15)}, flaked)
 
     def replay(self, mode, *, kind="landing", split_attempts=None):
         # 2/4 stays out. The named pass frees a turn for 3/4 then 4/4, but its Future
         # cannot finish until the whole replay starts or loses that turn.
         started, release, beside, together, oom = (threading.Event() for _ in range(5))
         turns = [self.stack.enter_context((self.root / str(i)).open("a")) for i in range(2)]
-        raw, pieces, confirmed, calls = {}, {}, {}, Counter()
+        raw, pieces, confirmed, flakes, calls = {}, {}, {}, [], Counter()
         free, guards = [], []
         named = None
 
@@ -587,7 +594,7 @@ class SuitePieces(unittest.TestCase):
             if mode == "pressure":
                 release.set()
 
-        def boxed(*_args, env, only, ran, failed, output, on_timeout, **_kw):
+        def boxed(*_args, env, only, ran, failed, flaky, output, on_timeout, **_kw):
             nonlocal named
             key = only[0] if only else env["AK_SHARD"]
             calls[key] += 1
@@ -633,6 +640,8 @@ class SuitePieces(unittest.TestCase):
                     self.assertEqual(calls["4/4"], 1)
                     release.set()
                     output.write(b"whole replay\n")
+                    if mode in ("silence", "oom", -15):
+                        flaky.append(f"flake-{mode}")
                     if mode == "exception":
                         raise RuntimeError("replay broke")
                     if mode == "launch":
@@ -677,13 +686,15 @@ class SuitePieces(unittest.TestCase):
             try:
                 code, text, killed = gate.run_suite(
                     SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log", output=BytesIO(),
-                    raw=raw, confirmed=confirmed, pieces=pieces, blamed=kind == "landing",
-                    before_replay=guard, spare_replay=lambda tests: lambda: None,
-                    split_attempts=split_attempts,
+                    raw=raw, confirmed=confirmed, pieces=pieces, flaky=flakes,
+                    blamed=kind == "landing", before_replay=guard,
+                    spare_replay=lambda tests: lambda: None, split_attempts=split_attempts,
                     checked=(self.run_dir, None, kind, "tree"))
             finally:
                 self.assertEqual((len(hold.slots), hold.idle), (1, hold.slots))
         self.assertIn("original failure", text)
+        if mode in ("silence", "oom", -15):
+            self.assertIn(f"flake-{mode}", flakes)
         if mode in ("red", "sibling busy"):
             self.assertIn("confirmed alone", text)
         elif mode in ("aborted", "cancelled busy", "cancelled launch"):
