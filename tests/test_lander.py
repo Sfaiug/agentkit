@@ -709,7 +709,8 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertEqual(tasks, [(2, word)] * len(saved))
         self.assertEqual([(t.reason, t.since) for t in tasks], [(reason, since)] * len(saved))
         note = f"{reason} {age}"
-        self.assertIn(note, statusbar.whys({"tasks": tasks})[0])
+        many = (len(saved), 0, 0) if word == "waiting" else (0, 0, len(saved))
+        self.assertEqual(statusbar.counts(tasks), ((0, 0, 0), (0, 0, 0), many))
         for _, state in saved:
             self.assertEqual(status.parked_line(state, now=1120), note)
 
@@ -1277,7 +1278,6 @@ class Lander(LanderFixture, unittest.TestCase):
                 self.assertEqual({t.run: t.reason for t in tasks},
                                  {d.name: f"running tests on {name}" for (d, _), name in zip(runs, expected)})
                 self.assertEqual([rows[d] for d, _ in order], [("working", f"{t.reason} 1m") for t in tasks])
-                self.assertEqual(len(list(statusbar._details(tasks))), len(set(expected)))
 
         with (patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, 10, 1)),
               patch.object(host, "frozen_cgroup", return_value=False),

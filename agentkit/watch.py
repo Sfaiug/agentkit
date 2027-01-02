@@ -4702,7 +4702,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     if mine is None:
         mine = own_runs(name, records)
         if for_bar is not None and not unread:
-            # The task squares belong to the same reading as the word beside them.
+            # The bar's tasks belong to the same reading as the word beside them.
             for_bar["mine"] = mine
     # 1. a login expired: the seat cannot move and only he can move it.  What decides it for
     # this seat is its harness's own `auth seat` verb, as the last tick asked it -- never the

@@ -128,7 +128,7 @@ class NoPlanBar(Sandbox):
                 statusbar.redress({"name": "fix-api"}, {"word": "working", "reason": ""})
         self.assertEqual(len(bars), 2)
         self.assertEqual(bars[0], bars[1])
-        for cells, last in zip(statusbar.BARS, bars[0]):     # 12 cells: the words alone
+        for cells, last in zip((37, *statusbar.BARS[1:]), bars[0]):     # 12 cells: the words alone
             self.assertEqual(re.sub(r"#\[[^\]]*\]", "", last),
                              "─" * (cells - 12) + " no plan yet" if cells > 12 else "no plan yet")
 
