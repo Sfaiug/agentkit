@@ -90,6 +90,10 @@ class InventoryFailure(unittest.TestCase):
                         self.assert_saved(wt, state)
                     else:
                         worktrees.settle_run(state, directory, lines.append)
+                        self.assertTrue(wt.exists())
+                        self.git(wt, "reset", "-q", "--hard")
+                        self.git(wt, "clean", "-qfdx")
+                        worktrees.settle_run(state, directory, lines.append)
                         self.assertFalse(wt.exists())
 
     def test_a_name_like_pathspec_magic_is_read_as_work(self):
