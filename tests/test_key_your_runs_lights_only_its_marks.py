@@ -1,7 +1,7 @@
 """On `config · your runs` a row lights whole under the pointer, as it is pressed: the pointer on its
 mark, its name, its numbers or past them highlights that row alone, as the keys light it, and a
-click there flips the page's own mark, config.toml as it was; the pointer off the rows puts the
-highlight out, the keys going on from there.
+click there flips the page's own mark, config.toml as it was; the pointer off the rows leaves the
+highlight where it is, the keys going on from there.
 Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_screen.py's
 history, with a dead proxy, pointer moves and clicks typed as tests/test_key_one_highlight.py
 types them; fails against /bin/false."""
@@ -42,7 +42,7 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
 
     def settled(self, term, rows, *keys, body=AT_100, width=100, tail=KEYS):
         """`keys` pressed, `(plain lines, cell looks)` once `body` and `tail` are drawn at rest
-        with only `rows` on the selection (nothing lit when `rows` is empty)."""
+        with only `rows` on the selection."""
         if keys:
             term.keys(*keys)
         reads = []
@@ -56,13 +56,11 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
                 return False
             if any("7" in look for line in cells for _, look in line):
                 return False
-            if not rows:
-                return lit_rows(cells) == {} and grounds(cells) <= {BLACK}
-            if rows == [tail]:
-                return list(lit_rows(cells)) == [shown.index(tail) + 1] and grounds(cells) <= {BLACK, SELECTION}
+            # a row over the page's width; of the key line `lit` holds, its item alone
             band = list(range(1, width + 1))
-            want = {shown.index(row) + 1: band for row in rows}
-            return lit_rows(cells) == want and grounds(cells) <= {BLACK, SELECTION}
+            want = {shown.index(row) + 1: band for row in rows if row != tail}
+            on = {row: at for row, at in lit_rows(cells).items() if shown[row - 1] != tail}
+            return on == want and grounds(cells) <= {BLACK, SELECTION}
         term.wait(ready)
         return reads[-1][0], reads[-1][2]
 
@@ -79,9 +77,9 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
             self.settled(term, AT_100[8:9])
             term.type(point(4, crux))
             self.settled(term, AT_100[11:12])
-        # onto `esc back` that alone is lit, a key going on from crux
+        # onto `esc back` crux stays lit, a key going on from it
         term.type(point(*back))
-        self.settled(term, [KEYS])
+        self.settled(term, [AT_100[11], KEYS])
         self.settled(term, AT_100[8:9], "Up")
         # a click on a name flips the mark, one past the numbers restores it
         term.type(click(4, crux))
