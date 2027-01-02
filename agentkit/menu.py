@@ -1578,7 +1578,8 @@ def _worker_birth(state, now):
     return born if record.finite_number(born) and 0 < born <= now else 0
 
 
-_WAIT_REASONS = ("retry", "GitHub retry", "remote retry", "required checks", "GitHub mergeability")
+_WAIT_REASONS = ("retry", "GitHub retry", "remote retry", "required checks", "GitHub mergeability",
+                 "review space")
 
 
 def _wait_mark(state):
@@ -1597,6 +1598,8 @@ def _retry_wait(wait):
     from . import turns
     reason, since = wait.get("reason"), wait.get("since")
     # These marks date one poll, not the wait for the answer.
+    if reason == "review space":
+        return "waiting for disk", None
     if reason == "required checks":
         return "waiting for checks", None
     if reason == "GitHub mergeability":

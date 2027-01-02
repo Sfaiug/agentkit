@@ -156,6 +156,10 @@ class SeatBar(Sandbox):
                 self.assertEqual(status._activity("acme", task, now=at), ("working", "reviewing <1m"))
             bar = statusbar.whys({"tasks": menu.own_tasks([("acme", dict(state, transient_wait=wait))], NOW)})[0]
             self.assertTrue(re.sub(r"#\[[^\]]*\]", "", bar).endswith("reviewing <1m"))
+            disk = dict(state, transient_wait=dict(wait, reason="review space", since=NOW - 30))
+            self.assertTask(disk, (1, "waiting"), "waiting for disk", now=NOW - 21)
+            self.assertEqual(status._activity("acme", disk, now=NOW - 21), ("waiting", "waiting for disk"))
+            self.assertTask(disk, (1, "moving"), "reviewing", NOW - 20)
             # Also works without a slot receipt, and for other actual same-step sleeps (merge, fixer).
             ungated = {key: value for key, value in state.items() if key != "slot_started_at"}
             self.assertTask(dict(ungated, transient_wait=wait), (1, "moving"), "reviewing", NOW - 20)
