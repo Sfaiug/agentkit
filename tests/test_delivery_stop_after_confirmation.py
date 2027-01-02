@@ -94,6 +94,21 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
             self.assertNotIn("delivery", trees[wait["land"]])
         self.assertEqual(self.line.verdict(3)["after"], {"fix-1": self.line.verdict(1)["land"]})
 
+    def test_a_full_check_outlives_its_pass_where_one_ahead_does_not_land(self):
+        (self.line.rig.path / ".git" / "release").touch()
+        for name in ("first", "second", "third"):
+            self.line.member({f"{name}.txt": "x"})
+        runs = [member / "run.json" for member in self.line.members]
+        waiting = [run.read_text() for run in runs]
+        self.assertEqual(self.line.land().code, 0)
+        runs[0].write_text(waiting[0].replace('"waiting"', '"stopped"'))
+        runs[1].write_text(waiting[1].replace('"passed_head_sha": "', '"reviewed_head_sha": "fixed since'))
+        runs[2].write_text(waiting[2])
+        self.assertEqual(self.line.land().code, 0)
+        self.assertTrue(self.line.verdict(3)["behind"])
+        self.assertFalse({"land", "fix"} & self.line.verdict(2).keys())
+        self.assertEqual(self.line.whole(), 1, self.line.runs())
+
     def test_a_requeued_member_keeps_its_own_full_pass(self):
         (self.line.rig.path / ".git" / "release").touch()
         self.line.member({"first.txt": "x"})
