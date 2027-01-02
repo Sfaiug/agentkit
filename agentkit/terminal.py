@@ -2194,8 +2194,13 @@ def _starts(rows):
     than the terminal that it wraps onto (`unbroken`)."""
     starts, row = {}, 1
     while row <= len(rows):
-        starts[row], under = rows[row - 1], len(unbroken(rows[row - 1])) - 1
-        row += 1 + under * (not any(rows[row:row + under]))
+        line, under = rows[row - 1], len(unbroken(rows[row - 1])) - 1
+        ends = next((n for n, below in enumerate(rows[row:row + under]) if below), None)
+        if ends is not None:    # its page ends within it: what fits, over the blank row under that
+            under = max(0, ends - 1)
+            line = cut(line, width() * (1 + under), spaced=True)
+        starts[row] = line
+        row += 1 + under
     return starts
 
 

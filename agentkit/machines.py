@@ -515,10 +515,8 @@ def add(name):
     return ""
 
 
-# The owner, 7 Dec 2026, asked whether a joined Linux machine on their Tailscale network should
-# appear by itself while `add a machine` is open: "Leave it as it is".  Enter on the empty
-# field stays the one ask: it would save one key on Linux alone, as Tailscale names no Mac's
-# user, and would knock at every peer every few seconds for it.
+# Asked once as `+ add a machine` opens, never again while it is open (the owner, 7 Dec 2026, of a
+# machine that joins then: "Leave it as it is"): it would knock at every peer every few seconds.
 def found():
     """Each machine that ran the line (join_line) on the home's Tailscale network: of each peer
     online, on Linux, of the home's Tailscale user and no machine already (a listed one known by
@@ -531,7 +529,7 @@ def found():
     except (OSError, ValueError):       # no tailscale here, or no status from it
         status = {}
     if status.get("BackendState") != "Running":
-        return [], "no Tailscale network here to look through"
+        return [], "No Tailscale network here to look through"
     named = _listed()
     hosts = {line.partition(" ")[2].lower().removesuffix(".")
              for name, (shown, _) in zip(named, ask([["ssh", "-G", "--", name] for name in named]))
@@ -550,7 +548,7 @@ def found():
     now = time.time()
     answers = ask([[*SSH, *alone, "--", name, shlex.join(_probe(HERE))] for name in names])
     names = [name for name, (answer, _) in zip(names, answers) if _recorded(name, answer, now)]
-    return names, "" if names else "no machine on your Tailscale network answered ak's key"
+    return names, "" if names else "No machine on your Tailscale network answered ak's key"
 
 
 def _recorded(name, answer, now):

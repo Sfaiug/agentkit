@@ -1,7 +1,7 @@
 """`+ add a machine` shows the line to paste on a new machine, and ak reaches one that ran it.
 
 Owner, 29 Oct 2026: "The config screen's Machines page shows one line to paste on the new
-machine."  With its field open, `+ add a machine` shows tools/join.sh's line, fetched from this
+machine."  Open, `+ add a machine` shows tools/join.sh's line, fetched from this
 checkout's origin on its default branch, with the public half of a key pair ak makes the first
 time and keeps in its secrets.  Copied off the screen as a terminal copies it, at 80 columns as at
 200, it is one command, and pasted into bash it fetches that URL whatever a fork's branch is
@@ -169,7 +169,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
         _, url, key = self.opened()
         origin = git("remote", "get-url", "origin")
         self.assertEqual(url, expected_join_url(origin, default_branch_path()))
-        self.assertIn("the address it prints", " ".join(self.term.screen().split()))
+        self.assertIn("A new machine runs this first:", self.term.screen())
         self.assertRegex(key, r"^ssh-ed25519 \S+")
         self.assertEqual(self.private_half(key).stat().st_mode & 0o777, 0o600)
         self.assertNotIn("PRIVATE KEY", self.term.screen())
@@ -294,6 +294,7 @@ class AddAMachineShowsTheLine(unittest.TestCase):
     @unittest.skipUnless(REAL_SSH and boxable(), "no ssh, or no bwrap boxing a tick")
     def test_the_ssh_asking_a_typed_address_and_the_ticks_check_offer_the_key(self):
         key = str(self.private_half(self.opened()[2]))
+        self.term.keys("Enter")
         self.term.type(TYPED)
         self.term.keys("Enter")
         self.term.wait(lambda screen: f"{TYPED} did not answer" in " ".join(screen.split()))

@@ -62,6 +62,8 @@ class AMachineGoneAloneFadesWhereItStood(LandsAtOnce, unittest.TestCase):
             added.AMachineIsAdded.setUp(self)
         for address, label in ((FIRST, FIRST), (SECOND, SECOND_LABEL)):
             self.add(address, f"{label} {added.SIZE}")
+        self.term.keys("Down")              # off the one just added
+        self.term.wait(machines.LIT)
         self.hold()
         self.when(lambda rows: all(
             ink != back
@@ -118,12 +120,12 @@ class AMachineGoneAloneFadesWhereItStood(LandsAtOnce, unittest.TestCase):
         self.leave()
 
     def test_a_machine_gone_while_a_field_is_over_machines_lands_at_once(self):
-        self.term.keys("Enter")             # `+ add a machine`'s field over Machines
-        self.term.wait("its ssh address")
+        self.term.keys("Enter", "Enter")    # `+ add a machine`'s field over Machines
+        self.term.wait("⏎ save")
         since = self.raw.stat().st_size
         akconfig.write(self.home, ["fable"], extra=f'[machines."{SECOND}"]\n')
-        self.term.keys("Escape")            # back to Machines: FIRST went while the field was up
-        self.term.wait(lambda screen: "its ssh address" not in screen
+        self.term.keys("Escape", "Escape")  # back to Machines: FIRST went while the field was up
+        self.term.wait(lambda screen: "⏎ save" not in screen
                        and SECOND_LABEL in screen and FIRST not in screen)
         self.landed(since, "this one", SECOND_LABEL, added.ADD)
         self.assertNotIn(FIRST,

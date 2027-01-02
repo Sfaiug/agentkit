@@ -192,14 +192,14 @@ class UsageOverEveryPage(unittest.TestCase):
 
     def test_a_name_is_typed_under_them(self):
         usage = self.open("Machines")[2]
-        self.term.keys("Down", "Enter", *"acme")
+        self.term.keys("+", "Enter", *"acme")
         at = "display-message", "-p", "-t", self.term.pane, "#{cursor_y}"
-        self.wait(lambda shown: shown[2] == usage and "  + add a machine\n    acme" in "\n".join(
-            shown) and shown.index("    acme") == int(self.term._ask(*at)))
+        typed = lambda shown: [int(self.term._ask(*at))] == [
+            n for n, line in enumerate(shown) if line.endswith("   acme")]
+        self.wait(lambda shown: shown[2] == usage and typed(shown))
         for size, meters in ((40, 23), True), ((80, 16), False):    # cut through join, or scrolled for it
             self.term.resize(*size)
-            self.wait(lambda shown: shown[0].startswith("agentkit") and "    acme" in shown
-                      and shown.index("    acme") == int(self.term._ask(*at))
+            self.wait(lambda shown: shown[0].startswith("agentkit") and typed(shown)
                       and (not meters or "Claude" in shown[2] and "ChatGPT" in shown[3]))
 
 

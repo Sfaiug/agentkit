@@ -29,13 +29,13 @@ class AClickOnAFieldsKeys(unittest.TestCase):
         self.term = Terminal(home, size=(120, 40), env={"NO_COLOR": "1"})
         self.term.open("Machines")
         self.term.wait(lambda screen: "config · machines" in screen and ADD in screen)
-        self.term.keys("Down", "Down", "Enter")     # past this one and acme-linux, then open
+        self.term.keys("+", "Enter")     # its line, then the field for an address
         self.term.wait("⏎ save")
         self.term.type(NAME)
 
     def click(self, item):
         """A click on the key line's `item` once the field shows the name typed."""
-        screen = self.term.wait(lambda text: NAME in map(str.strip, text.splitlines()))
+        screen = self.term.wait(lambda text: f"   {NAME}\n" in text)
         row, line = next(at for at in enumerate(screen.splitlines(), 1) if item in at[1])
         at = f"{line.index(item) + 1};{row}"
         self.term.type(f"\x1b[<0;{at}M\x1b[<0;{at}m")
@@ -46,7 +46,7 @@ class AClickOnAFieldsKeys(unittest.TestCase):
 
     def test_a_click_on_back_goes_back_with_nothing_taken(self):
         self.click("esc back")
-        screen = self.term.wait(lambda text: "⏎ save" not in text and f"› {ADD}" in text)
+        screen = self.term.wait(lambda text: "⏎ save" not in text and "type its address" in text)
         self.assertNotIn(REFUSED, screen)
 
 
