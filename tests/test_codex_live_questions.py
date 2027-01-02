@@ -1080,6 +1080,23 @@ class CodexLiveQuestions(Sandbox):
         ask("color")
         self.assertEqual(([self.looked("counting")[0] for _ in "ab"][-1], len(self.posts)), ("needs you", 2))
 
+    def test_one_taken_back_with_its_card_open_asks_no_more(self):       # it takes no keys, and is drawn on
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.status = "delivered"
+        for turn, native in (1, ["acme", "t1"]), (2, None):
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": turn, "native_turn": native})
+            self.posts.clear()
+            watch.keep(SEAT, "Which size?", question_id=codex.question_id("call_1", turn))
+            self.assertEqual(self.looked("open-last")[0], "needs you")
+            notify.settled()
+            self.assertEqual([self.looked(name)[0] for name in ("open-last", "open-last", "counting")], ["working"] * 3)
+            self.assertEqual((self.posts, watch._cut_line(self.cfg, SEAT)), ([], watch.MIDTURN_LINE))
+            watch.keep(SEAT, "Which color?", question_id=codex.question_id("call_2", turn))     # asked since, beside it
+            self.assertEqual(([self.looked("open")[0] for _ in "ab"], len(self.posts)), (["needs you"] * 2, 1))
+            notify.clear(SEAT)
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 5 + turn, "native_turn": native and ["acme", "t2"]})
+            self.assertEqual(self.looked("counting")[0], "needs you")       # another turn's queue
+
     def test_skip_retry(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))

@@ -999,7 +999,7 @@ def settled(words=""):
             answered(name, time.time(), replies=one, withdrawn=True)
         elif clear(name) != unasked:      # one not drawn yet has joined them
             unasked = None
-        with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
+        with suppress(Exception):       # a card that cannot be put away stays drawn, and is taken back all the same
             watch.put_away(name, unasked, one)
         plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:

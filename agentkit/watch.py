@@ -793,7 +793,8 @@ def _cut_line(cfg, name):
     if looked is None:
         return None
     # asked on its card, whatever a look found since
-    if (looked.get("state") == "asking" or seat_read(name).get("unasked")
+    record = seat_read(name)
+    if (looked.get("state") == "asking" and not _taken_back(name, looked, record) or record.get("unasked")
             or owner_question(notify.last(name))):
         return ASKED_LINE
     if _turn_in_flight(harness, looked)[0] or refusal_left(cfg, name, harness):
@@ -3020,12 +3021,24 @@ def _prompt_turn(name):
     return turn, config.native_turn(data.get("native_turn"))
 
 
+def _turn_key(name):
+    """That seat's current turn: its native id, or its prompt's moment where that says none."""
+    turn, native = _prompt_turn(name)
+    return turn if native is None else native
+
+
+def _taken_back(name, found, record):
+    """Whether the queue that look found draws only cards their seat took back in this turn (`put_away`):
+    drawn until it ends, they ask no more.  Whatever it asked since is on its record before it is drawn."""
+    return (found.get("rule") == notify.QUEUED_RULE and record.get("taken_back") == [_turn_key(name)]
+            and not _turn_questions(name, record))
+
+
 def _turn_questions(name, data=None):
     """Kept native questions owned by the current turn (native id when available, else `prompted_at`),
     not yet answered, by a reply to its card or any message the owner typed since (`notify.AGAIN`),
     nor explicitly skipped.  A goal's own next turn has the last prompt's stamp."""
-    turn, native = _prompt_turn(name)
-    current = native if native is not None else turn
+    (turn, native), current = _prompt_turn(name), _turn_key(name)
     unasked = (seat_read(name) if data is None else data).get("unasked")
     kept = [q for q in questions_kept(unasked)
             if isinstance(q.get("id"), str) and q["id"] and not q.get("ended")
@@ -4734,6 +4747,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         waiting = None
     # A sign-in dialog over a login that ended asks for that sign-in: its wait says so.
     signing_in = found.get("login") and (marks.get("usage_wait") or {}).get("signed_out")
+    if harness and not gone and _taken_back(name, found, record):
+        found = {**found, "state": "working", "hooked": "working"}
     if harness and not gone and found.get("state") == "asking" and not signing_in:
         # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), so it reads
         # `working` while less than `TICK_HUNG` has passed since `began` and no pass's key left
@@ -8501,12 +8516,13 @@ def put_away(name, unasked, taken=None):
     one asked since: it is there before its card is (`keep_questions`), and waits for the record's
     lock while the keys go.
 
-    One that is open stays, as its owner may be halfway to an answer.  They can open it at any
-    moment, or answer it, so tmux itself looks as it sends (`queue_shut`), and whether it would
-    hand the keys on to other panes."""
+    One that is open stays, as its owner may be halfway to an answer, and asks no more (`_taken_back`).
+    They can open it at any moment, or answer it, so tmux itself looks as it sends (`queue_shut`),
+    and whether it would hand the keys on to other panes."""
     gone = [taken is None or q["text"] in taken for q in questions.unskipped(name, questions_kept(unasked)) if q["id"]]
     if not any(gone):
         return
+    seat_write(name, taken_back=[_turn_key(name)])
     harness = seat_model(config.load(), name)[0]
     block = screen(harness) if harness else {}
     server = os.environ.get(orch.SOCKET_ENV, orch.home_socket())   # empty names the owner's server
