@@ -486,19 +486,20 @@ def _read(names):
 def _answered(entry, content, cards):
     """The answers that line holds to a card `cards` names, the ids of those asked so far: a blank
     one to a question the owner left."""
-    from . import moment
-    if any(entry.get(key) for key in UNSAID) or not isinstance(content, list):
+    if not isinstance(content, list) or any(entry.get(key) for key in UNSAID):
         return []
     said = []
     try:    # a line of any other shape answers nothing
         parts = [part for part in content if isinstance(part, dict)]
         cards.update(part["id"] for part in parts if part.get("type") == "tool_use"
                      and part.get("name") == "AskUserQuestion")
-        result, at = entry.get("toolUseResult"), moment(entry.get("timestamp"))
-        card = any(part.get("type") == "tool_result" and part.get("tool_use_id") in cards
-                   for part in parts)
-        if not card or at is None:
+        if not cards or not any(part.get("type") == "tool_result" and part.get("tool_use_id") in cards
+                                for part in parts):
             return []
+        from . import moment
+        if (at := moment(entry.get("timestamp"))) is None:
+            return []
+        result = entry.get("toolUseResult")
         picks, notes = result.get("answers", {}), result.get("annotations", {})
         for asked in result["questions"]:
             question = asked["question"]
