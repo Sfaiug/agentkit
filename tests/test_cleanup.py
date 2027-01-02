@@ -213,6 +213,29 @@ class Cleanup(Sandbox):
         self.assertFalse(wt.exists())
         self.assertNotIn("ak run resume", result.read_text())
 
+    def test_a_clean_leaves_a_pass_as_it_opened_and_writes_no_result_of_its_own(self):
+        remove = worktrees.stop_checkout
+
+        def merged_meanwhile(state, *args, run_dir, **kwargs):
+            gone = remove(state, *args, run_dir=run_dir, **kwargs)
+            if run_dir.name == "merged":
+                run_record.save_state(run_dir, {**state, "state": "pass", "merged": True})
+            return gone
+
+        for name, state, before in (("passed", "pass", "result\n"), ("merged", "fail", "result\n"),
+                                    ("dead", "interrupted", None)):
+            with self.subTest(name):
+                directory, wt, _ = self.receipt(name, state=state, merged=False)
+                result = directory / "result.md"
+                if before is None:
+                    result.unlink()
+                with patch.object(config, "load", side_effect=config.Error("broken")), \
+                        patch.object(worktrees, "stop_checkout", merged_meanwhile), \
+                        redirect_stdout(io.StringIO()):
+                    self.assertEqual(stop.cmd_clean([name]), 0)
+                self.assertFalse(wt.exists())
+                self.assertEqual(result.read_text() if result.exists() else None, before)
+
     def test_unconfirmed_merge_keeps_the_change_on_its_branch(self):
         self.assertFalse(run_record.branch_gone({"state": "fail", "merged": "false"}))
         for name, merged in (("draft", "false"), ("failed", True), ("unmerged", False)):

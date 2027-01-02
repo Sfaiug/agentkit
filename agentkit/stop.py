@@ -268,8 +268,12 @@ def cmd_clean(argv):
     told = []
     if not worktrees.stop_checkout(state, told.append, keep_branch=True, run_dir=run_dir):
         raise config.Error(f"{argv[0]}: " + "; ".join(line.removeprefix("WARN ") for line in told))
-    # its result may open with a resume, which needs the checkout
-    handback.save_result(run_dir, opening=handback.result_opening(run_dir, state))
+    with handback.delivery_lock(run_dir):
+        # its result may open with a resume, which needs the checkout; a PASS never does, and
+        # refreshed under a config that cannot be read it would say FAIL
+        ended = run_record.read_state(run_dir) or state
+        if ended.get("state") != "pass" and (run_dir / "result.md").exists():
+            handback.save_result(run_dir, opening=handback.result_opening(run_dir, ended))
     branch = state.get("branch", "?")
     outcome = "removed" if run_record.branch_gone(state) else "kept"
     print(f"{argv[0]}: removed worktree {wt}; branch {branch} {outcome}")

@@ -179,9 +179,12 @@ class RoundsPerPr(Sandbox):
                 run.preflight(launch, {"--review-pr": URL, "--no-merge": False}, logs.append)
             self.assertIn("3 review rounds spent on PR #7 across 2 runs", str(refused.exception))
             # ... and inside the round, where a resumed run reads its own earlier rounds too
-            with self.assertRaises(config.Error) as refused:
+            with self.assertRaises(run.Refused) as refused:
                 run.review_pr_round(self.cfg, launch, URL, {"--review-pr": URL}, logs.append)
             self.assertIn("3 review rounds spent on PR #7", str(refused.exception))
+            with patch.object(run, "pr_view", return_value={**INFO, "state": "MERGED"}), \
+                    self.assertRaisesRegex(run.Refused, "is MERGED, not open"):
+                run.review_pr_round(self.cfg, launch, URL, {"--review-pr": URL}, logs.append)
             # somebody else's PR has one review, whatever anybody spent on it
             with patch.object(run, "own_pr_orchestrator", return_value=(False, None)), \
                     patch.object(run, "checkout_for", side_effect=RuntimeError("past the budget")):
@@ -275,6 +278,12 @@ class RoundsPerPr(Sandbox):
             run.loop(self.cfg, launch, task, opts, logs.append)
         self.assertIn("3 review rounds spent on branch ak/fix-parser across 2 runs",
                       str(refused.exception))
+        for front, why in (("from: ak/gone", "'ak/gone' is not a local branch"),
+                           ("merge: fast", "merge must be one of"), ("rounds: many", "rounds must be a positive")):
+            broken = self.root / "broken.md"
+            broken.write_text(task.read_text().replace("from: ak/fix-parser", front))
+            with self.subTest(front), self.assertRaisesRegex(run.Refused, why):
+                run.loop(self.cfg, self.launch("20260102-0901-fix-parser"), broken, opts, logs.append)
         self.assertEqual([p.name for p in config.WT.iterdir()] if config.WT.exists() else [], [])
         # a task that names no `from:` is a new change, whatever the branch a slug lands on
         self.earlier("20260101-0700-fix-parser", 3, branch="ak/fix-the-parser", **self.own(repo, 3))

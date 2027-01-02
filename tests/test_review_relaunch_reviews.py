@@ -38,14 +38,18 @@ class ReviewRelaunch(Sandbox):
 
     def test_a_start_a_rule_refused_names_no_relaunch(self):
         why = "3 review rounds spent on PR #7 across 1 run: split or redesign it"
-        for refusal, offered in ((run.Refused(why), 0), (config.Error("cannot read the PR"), 1)):
-            run_dir = config.RUNS / f"20260101-0900-review-pr-widget-{offered}"
-            run_dir.mkdir(parents=True)
-            record.save_state(run_dir, {"run_id": run_dir.name, "title": "Review PR #7: widget", "review_pr": PR})
-            run.refused(run_dir, refusal, lambda _line: None, self.cfg)
-            result = (run_dir / "result.md").read_text()
-            self.assertIn(str(refusal), result)
-            self.assertEqual(result.count("relaunch: "), offered)
+        new = lambda run_dir, exc: run.refused(run_dir, exc, lambda _line: None, self.cfg)
+        queued = lambda run_dir, exc: run.refused_in_line(run_dir, exc, self.cfg, lambda _state: None)
+        for name, end, refusal, offered in (("new", new, run.Refused(why), 0), ("queued", queued, run.Refused(why), 0),
+                                            ("unread", new, config.Error("cannot read the PR"), 1)):
+            with self.subTest(name):
+                run_dir = config.RUNS / f"20260101-0900-review-pr-widget-{name}"
+                run_dir.mkdir(parents=True)
+                record.save_state(run_dir, {"run_id": run_dir.name, "title": "Review PR #7: widget", "review_pr": PR})
+                end(run_dir, refusal)
+                result = (run_dir / "result.md").read_text()
+                self.assertIn(str(refusal), result)
+                self.assertEqual(result.count("relaunch: "), offered)
 
     def test_preserves_task_path_bytes(self):
         # a space, UTF-8, a quote, Latin-1, and a CR as a home read from a CRLF file ends
