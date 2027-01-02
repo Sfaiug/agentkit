@@ -460,13 +460,18 @@ class Admission(Sandbox):
         opened, ledger = [], config.STATE / "verification-ledger.json"
         worker_check, whole = verification_worker.compare_partition, verification_worker.check
         during, limits, used, now = [lambda: None], [], [1, 50], [0]
+        after, stuck = [lambda: None], []
 
         @contextmanager
         def spare(repo, log, command=None):
             with config.seat_file_lock(ledger.with_suffix(".lock"), wait=False) as free:
                 self.assertEqual(free, len(opened) % 2 == 1)    # the whole's turn holds it, the split's does not
             opened.append(command)
-            yield {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
+            try:
+                yield {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
+            finally:
+                if stuck:
+                    raise stuck.pop()
 
         def comparing(*args, observe):
             limits.append(args[-1])
@@ -477,6 +482,7 @@ class Admission(Sandbox):
             return worker_check(*args, observe=seen)
 
         def stop():
+            stuck.append(OSError("cannot unlock"))
             raise record.StopRequested
 
         def visited(ending, price=(70, 35)):
@@ -498,6 +504,7 @@ class Admission(Sandbox):
         def checked(*args, **kw):
             reply = whole(*args, **kw)
             now[0] += used[1]
+            after[0]()
             return {**reply, "box_cpu_seconds": used[0]}
 
         def full(path, updates):
@@ -540,7 +547,24 @@ class Admission(Sandbox):
             with patch.object(gate, "write_suite_cost", side_effect=full):
                 self.assertRaises(record.StopRequested, visited, "echo two; : full")
 
+            unread = patch.object(gate, "read_suite_cost", return_value={})
+            during[0] = unread.start
+            visited("echo two; : unread")
+            unread.stop()
+            self.assertEqual((split(), len(opened)), (None, 2))
+
             during[0] = lambda: self.fail("compared")
+            unseen = patch.object(verification_admission, "_snap", side_effect=OSError("unseen"))
+            after[0] = unseen.start
+            visited("echo two; : unseen")
+            unseen.stop()
+            after[0] = lambda: None
+            self.assertEqual((split(), len(opened)), (None, 1))
+            # Only the price that admitted the whole admits its comparison.
+            with patch.object(verification_admission, "compare", side_effect=lambda *a, **kw: (
+                    replace(), compare(*a, **kw))[1]):
+                visited("echo two; : repriced")
+            self.assertEqual((split(), len(opened)), (None, 1))
             # Three wholes of 70 seconds and 35 CPU seconds leave the first 90 and 195 of 300.
             for cpu, wall, price in ((None, 50, 70), (196, 50, 70), (1, 91, 70), (1, 50, 60)):
                 used[:] = cpu, wall

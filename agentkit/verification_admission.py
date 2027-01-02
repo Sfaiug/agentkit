@@ -240,10 +240,20 @@ def _spare(repo, row, log_path, price):
     priced = price(target, tip) if type(target) is str and target and type(tip) is str and tip else None
     if priced:
         command, files, version = priced
-        with gate.spare_turn(repo, log_path, command) as env:
-            if env is not None and price(target, tip) == priced:
-                yield env, files, version, tip, target
-                return
+        failure = None
+        try:
+            with gate.spare_turn(repo, log_path, command) as env:
+                try:
+                    if env is not None and price(target, tip) == priced:
+                        yield env, files, version, tip, target
+                        return
+                except BaseException as exc:
+                    failure = exc
+                    raise
+        except OSError:    # a turn that fails to release never hides a stop under it
+            if failure is not None:
+                raise failure
+            raise
     yield None
 
 
@@ -256,8 +266,9 @@ def turn(repo, row, log_path, wall, cpu):
         yield slot and slot[:3]
 
 
-def compare(repo, row, wall, cpu, *, observe=None):
+def compare(repo, row, wall, cpu, *, bound=None, observe=None):
     """Compare two shares on one spare turn, charging a whole run for each and for the reference.
+    Nothing runs unless the unsharded price is still `bound`, where `turn` handed one out.
     `observe` is `verification_worker.compare_partition`'s."""
     started = time.monotonic()
     shares = SHARES
@@ -270,7 +281,7 @@ def compare(repo, row, wall, cpu, *, observe=None):
         if host.cpu_count() < shares:
             return None
         priced = _priced(repo, target, tip, wall / (shares + 1), cpu / (shares + 1))
-        if priced and priced[2]:
+        if priced and priced[2] and bound in (None, priced[2]):
             path, version, seconds, _ = priced[2]
             if seconds > min(delivery_latency.TARGETS) and _snap(path) == version:
                 return priced
@@ -305,8 +316,7 @@ def keep_partition(repo, price, report, deadline, cpu):
                          "reported": attempt["reported"], "failures": len(attempt["labels"])})
 
     try:
-        if _snap(path) == version:
-            summary = compare(repo, row, deadline - time.monotonic(), cpu, observe=observe)
+        summary = compare(repo, row, deadline - time.monotonic(), cpu, bound=price, observe=observe)
     finally:    # a stop goes on once what came before it is kept
         if attempts:
             kept = dict(commit=row["tip"], green_source=green, pieces=SHARES, attempts=attempts,
@@ -317,7 +327,9 @@ def keep_partition(repo, price, report, deadline, cpu):
             try:
                 with gate.watch.state_lock():
                     # Every cost write replaces the file, even one leaving identical bytes.
-                    if _snap(path) == version:
-                        gate.write_suite_cost(path, {"partition": kept})
-            except OSError:
+                    # Writing back what was read loses nothing when `write_suite_cost` cannot read.
+                    cost = gate.read_suite_cost(path)
+                    if _snap(path) == version and cost.get("green_source") == green:
+                        gate.write_suite_cost(path, {**cost, "partition": kept})
+            except (config.Error, OSError):
                 pass
