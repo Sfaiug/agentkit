@@ -55,7 +55,8 @@ def output_excerpt(output, start=0):
 
 def proof_text(proof):
     status = "did not finish" if proof.get("killed") or proof["returncode"] < 0 else f"exit {proof['returncode']}"
-    return f"[{status}]\n{proof['output']}"
+    # a run started before 2 Jan 2027 saved what it inherited (`prompts.inherited_findings`) without any
+    return f"[{status}]\n{proof.get('output', '')}"
 
 
 def proof_failed(proof):
@@ -144,7 +145,9 @@ def item_text(row, site=None):
         cited = row.get("cited", "ak has not checked it against the task")
         text += ("\nTask requirement (present in the task): " if cited == "present" else
                  f"\nTask requirement (UNVERIFIED: {cited}; challenge it): ") + row["requirement"]
-    evidence = row["evidence"]
+    evidence, base = row["evidence"], row["evidence"].get("base")
+    # until 2 Jan 2027 ak kept base's run though the fix had changed the tests it ran, and did not say whose those were
+    older = base and base.get("tests") != evidence.get("commit")
     if "quote" in evidence:
         text += "\nQuote:\n" + evidence["quote"]
     else:
@@ -152,15 +155,15 @@ def item_text(row, site=None):
         if "commit" in evidence:
             text += f"Commit {evidence['commit']}:\n"
         text += proof_text(evidence)
-        if "base" in evidence:
-            base = evidence["base"]
+        if base:
             restored = (" (cited path restored from the reviewed commit)"
                         if base.get("cited_path_restored") else "")
-            restored += ", as an earlier review ran it" if row.get("replayed") else ""
+            restored += ", as an earlier review ran it, maybe with older tests" if older else ""
             text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
     if "since" in evidence:
         text += f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since"
-    elif row["kind"] == "finding" and row.get("handed") == "follow-up" and "base" in evidence:
+    elif (row["kind"] == "finding" and row.get("handed") == "follow-up" and base and not older
+          and base["returncode"] == 0 and not base.get("killed")):      # base may fail it by a later replay
         text += "\nBlocking: its proof passes on base and fails on this commit, so this change caused it"
     if row.get("before"):
         text += "\nBefore the task: " + row["before"]
