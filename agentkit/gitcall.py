@@ -947,9 +947,13 @@ def dirty_paths(wt, env=None, check=False, *, rev="HEAD"):
     # The parent records only the gitlink. Build output inside a submodule must not mark
     # that link as a gate artifact and hide a later change to its commit.
     tracked = _diff_paths(wt, rev, check=check, env=env, ignore_submodules="dirty")
+    return tracked + _untracked_paths(wt, env, check)
+
+
+def _untracked_paths(wt, env, check):
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env)
-    return tracked + [p for p in untracked.split("\0") if p]
+    return [p for p in untracked.split("\0") if p]
 
 
 def nested_holds(entry, paths):
@@ -1291,6 +1295,28 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
         remove_checkout()
 
 
+FIRST_LOOK = ".git/first-look"      # the index of a reviewer's copy as its turn began
+
+
+def reviewer_edits(wt):
+    """The `dirty_paths` of a reviewer's copy against its first look, none where none was kept.
+    What git ignores is no edit: tests write such files, as 21 of 34 kept copies of one app show
+    (Jan 2027), and a reviewer runs tests."""
+    first = Path(wt, FIRST_LOOK).absolute()
+    if not first.exists():
+        return []
+    env = {**_worktree_env(wt), "GIT_INDEX_FILE": str(first)}
+    # The box can hide the borrowed objects a tree diff needs. Compare index entries instead:
+    # add applies Git's line endings even when restore changed a file's size.
+    with tempfile.TemporaryDirectory(dir=first.parent) as tmp:
+        index = shutil.copyfile(first, Path(tmp) / "index")
+        current = {**env, "GIT_INDEX_FILE": str(index)}
+        git(wt, "-c", "core.ignoreStat=false", "add", "-u", env=current)
+        now = {path: entry for _, entry, path in index_entries(wt, current)}
+    changed = [path for _, entry, path in index_entries(wt, env) if now.get(path) != entry]
+    return changed + _untracked_paths(wt, env, check=True)
+
+
 @contextmanager
 def reviewer_changes(wt, out_dir, log):
     """Keep what a review turn changed in its copy as its round's patch, a failed turn's too: the
@@ -1309,7 +1335,7 @@ def reviewer_changes(wt, out_dir, log):
 
         def snapshot():
             try:
-                git(wt, "add", "--ignore-errors", "-A", "--", ".", env=index)
+                git(wt, "-c", "core.ignoreStat=false", "add", "--ignore-errors", "-A", "--", ".", env=index)
             except Stopped:
                 raise
             except config.Error as exc:
@@ -1337,6 +1363,8 @@ def reviewer_changes(wt, out_dir, log):
             if orig is not None:
                 with suppress(OSError):
                     os.utime(path, ns=(orig.st_atime_ns, orig.st_mtime_ns))
+        if not skipped:
+            shutil.copyfile(path, Path(wt, FIRST_LOOK))
         try:
             yield
         finally:
