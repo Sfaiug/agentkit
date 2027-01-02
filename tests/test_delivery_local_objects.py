@@ -1,5 +1,6 @@
 """Costly-file evidence can borrow objects, never fetch them."""
 
+from contextlib import ExitStack, contextmanager
 import hashlib, itertools, json
 import os
 from pathlib import Path
@@ -9,7 +10,8 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import (config, delivery_latency, gate, gitcall, landing_history, record, suite_entry,
-                      verification_checkout as vc, verification_delta, verification_history as vh,
+                      verification_checkout as vc, verification_coverage, verification_delta,
+                      verification_history as vh, verification_inputs,
                       verification_patterns, verification_result, verification_service as vs, verification_worker as vw,
                       worker)
 from agentkit.suite_maintenance import expensive
@@ -739,6 +741,129 @@ class LocalObjects(Sandbox):
         self.assertIsNone(piece(split, text=huge))
         self.assertLess(tracemalloc.get_traced_memory()[1], verification_delta.LIMIT)
         self.assertEqual((list(config.TMP.iterdir()), (self.source / "x").exists()), ([], False))
+
+    def test_compare_partition_credits_only_a_split_naming_what_an_unsplit_run_names(self):
+        (wrong := self.root / "wrong").write_text("exit 7\n")
+        env = {**gate.suite_env(), "AK_HEAVY_TURN": "1", "AK_SHARD": "1/1",
+               **dict.fromkeys(("AK_ONLY", "AK_TIMES", "AK_RAN", "AK_FAILED", "BASH_ENV"), str(wrong))}
+        held, times = dict(env), '{"test_fee": 2, "test_tax": 1}\r\n'
+        (self.source / "times").write_bytes(times.encode())
+        both, fee, tax = (f'printf "%s\\n" {names} > "$AK_RAN"' for names in ("test_fee test_tax", "test_fee", "test_tax"))
+
+        def version(whole=both, one=fee, two=tax, then="true"):
+            rule = (f'cmp "$AK_TIMES" times && test -z "$AK_ONLY" && test "$AK_HEAVY_TURN" = 1 || exit 127; '
+                    f'case "${{AK_SHARD-unset}}" in unset) {whole};; 1/2) {one};; 2/2) {two};; *) exit 127;; esac; {then}')
+            (self.source / "AGENTS.md").write_text(f"---\ntests: {rule}\n---\n")
+            git(self.source, "add", "AGENTS.md", "times")
+            git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
+            return git(self.source, "rev-parse", "HEAD")
+
+        def compare(oid, total=2, text=times, limit=120):
+            with patch.object(worker, "boxed", wraps=worker.boxed) as runs:
+                result = vw.compare_partition(self.source, oid, "origin/main", env, total, text, limit)
+            self.assertEqual((env, list(config.TMP.iterdir())), (held, []))
+            self.assertTrue(all(run.kwargs["offline"] for run in runs.call_args_list))
+            return result, [run.kwargs["env"].get("AK_SHARD") for run in runs.call_args_list], runs
+
+        good = version()
+        result, shares, runs = compare(good)
+        self.assertEqual(shares, [None, "1/2", "2/2"])
+        self.assertEqual({key: result[key] for key in ("kind", "outcome", "reported", "labels")},
+                         {"kind": "split", "outcome": "pass", "reported": 2, "labels": []})
+        self.assertEqual(result.keys(), {"kind", "outcome", "reported", "labels", "summed_seconds", "box_cpu_seconds"})
+        limits = [run.args[1] for run in runs.call_args_list]
+        self.assertTrue(120 > limits[0] > limits[1] > limits[2] > 0, limits)
+        self.assertEqual(len({run.kwargs["cwd"] for run in runs.call_args_list}), 3)
+
+        # Each ends at the first run after which no later one could make the split match.
+        for change, boxes in (
+                (dict(two=fee), 3), (dict(two="echo test_other > \"$AK_RAN\""), 3), (dict(two="true"), 3),
+                (dict(two=f"{tax}; exit 1"), 3), (dict(two=f'{tax}; echo test_tax > "$AK_FAILED"; exit 1'), 3),
+                (dict(whole='printf "%s\\n" test_fee test_tax test_price > "$AK_RAN"'), 3),
+                (dict(one=both), 2), (dict(one="echo test_other > \"$AK_RAN\""), 2), (dict(one="true"), 2),
+                (dict(whole="true"), 1), (dict(whole=fee), 1), (dict(whole=f"{both}; exit 1"), 1),
+                (dict(whole=f'{both}; echo test_tax >> "$AK_RAN"'), 1),
+                (dict(then='echo test_tax > "$AK_FLAKY"'), 1), (dict(then='echo test_tax > "$AK_NOT_THERE"'), 1),
+                (dict(then='echo test_tax > "$AK_FAILED"'), 1), (dict(then="echo x > dir/test"), 1)):
+            with self.subTest(change):
+                result, shares, _ = compare(version(**change))
+                self.assertEqual((result, shares), (None, [None, "1/2", "2/2"][:boxes]))
+
+        # The one budget also pays for checkouts, and what ends with it spent is no answer.
+        now = [0]
+        clock = SimpleNamespace(monotonic=lambda: now[0])
+        opened, boxed = vc.opened, worker.boxed
+
+        def slow_checkout(*args):
+            now[0] += 10
+            return opened(*args)
+
+        def slow_box(*args, **kw):
+            answer = boxed(*args, **kw)
+            now[0] += 20    # only then, as the box's real watchdog gets what is left
+            return answer
+
+        for limit, want in ((91, [81, 51, 21]), (90, [80, 50, 20]), (70, [60, 30]), (10, [])):
+            now[0] = 0
+            with (self.subTest(limit=limit), patch.object(vw, "time", clock), patch.object(vc, "opened", slow_checkout),
+                  patch.object(worker, "boxed", slow_box)):
+                result, _, runs = compare(good, limit=limit)
+            self.assertEqual(([run.args[1] for run in runs.call_args_list], result is not None), (want, limit == 91))
+
+        # Whichever step spends the budget is the last one started, a run's own or the comparison's.
+        steps, spend = [], None
+
+        def step(name, call):
+            def timed(*args, **kw):
+                steps.append(name)
+                answer = call(*args, **kw)
+                if name == spend:
+                    now[0] = 60
+                return step("guard", answer) if name == "freeze" else answer
+            return timed
+
+        def stepped():
+            now[0] = 0
+            steps.clear()
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(vw, "time", clock))
+                for where, name in ((vw, "_times_sha256"), (vh, "subject"), (vc, "opened"), (verification_inputs, "freeze"),
+                                    (worker.box, "command"), (worker, "limited"), (vw, "_names"), (vw, "_cut"),
+                                    (vw, "_piece"), (verification_coverage, "partition")):
+                    stack.enter_context(patch.object(where, name, step(name, getattr(where, name))))
+                return compare(good, limit=60)[0], list(steps)
+
+        result, every = stepped()
+        self.assertTrue(result)
+        self.assertEqual(len(set(every)), 11)
+        for spend in dict.fromkeys(every):
+            with self.subTest(spend=spend):
+                self.assertEqual(stepped(), (None, every[:every.index(spend) + 1]))
+
+        # The box itself gives the second run a variable the first lacked, as it does once Go has a
+        # cache, or another value of it.
+        command = worker.box.command
+        for first in ({}, {"GOCACHE": "/cold"}):
+            given = iter((first,))
+
+            @contextmanager
+            def warming(*args, **kw):
+                with command(*args, **kw) as (cmd, inside, spawn):
+                    inside = {key: value for key, value in inside.items() if key != "GOCACHE"}
+                    yield cmd, {**inside, **next(given, {"GOCACHE": "/warm"})}, spawn
+
+            with (self.subTest(first=first), patch.object(worker.box, "command", warming),
+                  patch.object(worker, "limited", wraps=worker.limited) as launches):
+                self.assertEqual(compare(good)[:2], (None, [None, "1/2"]))
+                self.assertEqual(launches.call_count, 1)
+
+        bad = [dict(total=total) for total in (True, 1, 2.0, verification_result.PIECES + 1)]
+        bad += [dict(text=text) for text in (None, b"{}", "\ud800")]
+        bad += [dict(limit=limit) for limit in (True, 0, -1, float("nan"), float("inf"), max(delivery_latency.TARGETS) + 1, None)]
+        for request in bad:
+            self.assertEqual(compare(good, **request)[:2], (None, []), request)
+        with patch.object(worker, "boxed", side_effect=gitcall.Stopped("stop")), self.assertRaises(gitcall.Stopped):
+            vw.compare_partition(self.source, good, "origin/main", env, 2, times, 120)
 
     def test_verification_worker_shows_a_worktree_view_without_creating_a_host_worktree(self):
         private_wt, linked_wt, missing = self.root / "private-wt", self.root / "linked-wt", self.root / "missing"

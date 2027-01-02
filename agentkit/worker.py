@@ -823,7 +823,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
 
 def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times=None, only=None,
           failed=None, ran=None, started=None, flaky=None, absent=None, offline=False,
-          worktree_view=False, first=None, reporting=nullcontext, whole=None, **kwargs):
+          worktree_view=False, first=None, reporting=nullcontext, whole=None, ready=None, **kwargs):
     """The check watchdog and status, with worker walls and throwaway HOME writes.
 
     `first`, a shell line, goes before the command, and both see a throwaway copy of the checkout
@@ -845,7 +845,9 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
     just those, and `times`, the test-times record a suite cuts its shares from, into the file
     `AK_TIMES` names: a variable holds no more than 131,072 bytes. `frozen_times`, offline only and never with `times`, mounts those exact UTF-8
     bytes read-only at a box-controlled `AK_TIMES` path. `offline` runs it in a network of its
-    own, holding only loopback; `worktree_view`, then, shows it `cwd` under `config.WT`."""
+    own, holding only loopback; `worktree_view`, then, shows it `cwd` under `config.WT`.
+    `ready`, given the environment the command gets once the box is set up, answers the seconds
+    it has in place of `limit`, or raises to launch nothing."""
     if times is not None and frozen_times is not None:
         raise ValueError("times and frozen_times cannot both be set")
     box._frozen_bytes(frozen_times, offline)
@@ -896,6 +898,8 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
             began, kills = time.monotonic(), oom_kills()
             if check:
                 cmd = check.launch(cmd)
+            if ready is not None:
+                limit = ready(env)
             code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **spawn, **kwargs)
             if oom_kills() > kills:
                 box.spilled(cwd).touch()
