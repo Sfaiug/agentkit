@@ -1,4 +1,4 @@
-"""Only the reviewer of a project with real users gets the hidden-feature rule."""
+"""A scratch workspace with real users gives the hidden-feature rule to its reviewer alone."""
 
 from contextlib import redirect_stdout
 import io

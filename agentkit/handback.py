@@ -2478,13 +2478,14 @@ def _way_on(state, run_dir, gone=None):
         return None
 
 
-def record_result(run_dir, state, log=None, cfg=None):
+def record_result(run_dir, state, log=None, cfg=None, again=True):
     """result.md for a run that stopped rather than finished.
 
     The full report when there is a worktree to report on, its way on the relaunch once that
     worktree is gone, else the reason and the relaunch:
     before a worktree exists there is no diff, no rounds and no delivery, so the file carries
-    the title, no verdict, why the run stopped, and the command to try again (`_relaunch`).  Never
+    the title, no verdict, why the run stopped, and the command to try again (`_relaunch`), but
+    not where a rule refused the start (`again`), as it would refuse the same one again.  Never
     itself a reason a stop goes unreported: whatever goes wrong writing the full report, the
     file still says what happened and what to do about it, and the caller still notifies.
     """
@@ -2505,7 +2506,8 @@ def record_result(run_dir, state, log=None, cfg=None):
             save_result(run_dir, "\n".join([
                 result_opening(run_dir, state, cfg), "", f"VERDICT: {state.get('verdict') or 'none'}",
                 "", *findings_sat(state), "## Why this run stopped", "",
-                state.get("error") or "no reason was recorded", "", f"relaunch: {_relaunch(state, run_dir)}{suffix}", "",
+                state.get("error") or "no reason was recorded", "",
+                f"relaunch: {_relaunch(state, run_dir)}{suffix}" if again else suffix.strip(), "",
                 followup_report(state)]))
     except OSError:
         pass                            # the log below still says why

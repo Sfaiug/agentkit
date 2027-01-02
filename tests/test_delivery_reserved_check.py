@@ -170,6 +170,7 @@ class DeliveryReservedCheck(ProjectMatchFixture):
                 exc, setups = self._run_fresh(run_dir, env={config.SESSION_ENV: "fix-web"})
                 self.assertEqual(setups, 0 if substituted else 1)
                 self.assertIn(CHECK if substituted else "setup", str(exc))
+                self.assertEqual("relaunch: " in (run_dir / "result.md").read_text(), not substituted)
 
     def test_earlier_receipts_outside_seat_resumed_workspaces_and_legacy_jobs(self):
         for label, extra in (

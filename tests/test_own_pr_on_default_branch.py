@@ -15,7 +15,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.own_pr import OwnPr
-from agentkit import config, gitcall, record, run
+from agentkit import gitcall, record, run
 
 
 class OwnPrOnDefaultBranch(OwnPr):
@@ -67,7 +67,7 @@ class OwnPrOnDefaultBranch(OwnPr):
                 with record.record(self.run_dir) as saved:
                     saved.update(extra)
                 with patch.object(run, "verify_work", side_effect=AssertionError("verified")):
-                    with self.assertRaises(config.Error) as caught:
+                    with self.assertRaises(run.Refused) as caught:
                         self.review([])
                 self.assertIn("PR #7 is based on earlier, not main", str(caught.exception))
                 self.assertEqual((self.prompts, self.merges), ([], []))

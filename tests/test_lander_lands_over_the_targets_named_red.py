@@ -20,6 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander as fixture
 import test_lander_red_main as red_main
+from fixtures.landing import proven
 from agentkit import deliver, gate, helper, land, record, roundloop, run
 
 WIDGET, ACME, BETA = "tests/test_widget.py", "tests/test_acme.py", "tests/test_beta.py"
@@ -50,6 +51,7 @@ class LandsOverTheTargetsNamedRed(unittest.TestCase):
         self.commit("declare the suite")
         run.git(self.repo, "push", "origin", "main")
         self.base = run.git(self.repo, "rev-parse", "HEAD")
+        proven(self.repo, self.turn.name, SUITE)
         self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=2))
 
     def line(self, **broken):
@@ -290,6 +292,7 @@ class LandsOverTheTargetsNamedRed(unittest.TestCase):
                     f'echo {WIDGET} >> "$AK_RAN"; echo {WIDGET} >> "$AK_FAILED"; '
                     f'if [ -n "$AK_ONLY" ]; then exit {only}; fi; exit {whole}'
                 )
+                proven(self.repo, self.turn.name, suite)
                 result = land._check_tree(first, state, scratch, tree, [suite], lambda _: None,
                                           suite, over=(WIDGET,))
                 self.assertNotIn("land", result)

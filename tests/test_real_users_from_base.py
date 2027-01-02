@@ -3,7 +3,8 @@
 The `users:` line is read at the target the work lands on, never the branch's files: a
 branch that turns origin's `users: real` into `users: none` is still reviewed with
 REAL_USERS, one that turns `users: none` into `users: real` is not until it has merged, and
-one whose target took `users: real` after the branch was cut is.  Offline: a throwaway repository and its bare origin, a fake adapter for every
+one whose target took `users: real` after the branch was cut is.  Its builder hears the rule too,
+at the target as it stands then.  Offline: a throwaway repository and its bare origin, a fake adapter for every
 harness, a temporary HOME.
 """
 
@@ -121,6 +122,8 @@ class RealUsersFromBase(unittest.TestCase):
                    (self.root / "prompts.jsonl").read_text().splitlines()]
         reviews = [p for p in prompts if p.startswith("You are the reviewer")]
         self.assertTrue(reviews, prompts)
+        [build] = [p for p in prompts if p.startswith("You are the executor")]
+        self.assertEqual(build.count(worker.REAL_USERS), origin_users == "real")
         return reviews
 
     def test_a_branch_turning_real_into_none_is_still_reviewed_as_real(self):
