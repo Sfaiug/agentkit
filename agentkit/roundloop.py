@@ -2193,7 +2193,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         shown = [(standing[id(row)], now, failing) for row, now, failing in replayed]
         work += "\n\n" + prompts.replay_section(shown, delta)
     if handed_disputes:
-        work += "\n\n" + prompts.dispute_section(disputes, handed_disputes)
+        work += "\n\n" + prompts.dispute_section(disputes, handed_disputes) + prompts.earlier_proofs(lp, disputes)
     if listed_rows or handed_disputes or inherited:     # none left is said too: a resumed call keeps its own
         listed = lp.round_dir / "earlier.json"
         listed.parent.mkdir(parents=True, exist_ok=True)

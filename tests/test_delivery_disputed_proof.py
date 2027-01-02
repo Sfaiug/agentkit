@@ -13,7 +13,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import test_blocking_gate as gate
-from agentkit import config, hand_in, roundloop
+from agentkit import config, hand_in, prompts, roundloop
 
 
 CONCEDE = ["concede", "api.py:2", "The flag is correct."]
@@ -154,6 +154,24 @@ class DisputedProof(unittest.TestCase):
             chosen = cli(self.wt, channel, "dispute", site, "Intentional", "--run", "true")
             self.assertEqual(chosen.returncode, 0, chosen.stderr)
         self.lp.state.setdefault("dispute_files", []).append(channel)
+
+    def test_a_dispute_shows_what_first_proved_a_finding_ak_ran_again(self):
+        told = "python3 -S -c 'import api; print(api.mode, api.flag); raise SystemExit(7)'"
+        flag, mode = gate.finding("api.py:2", "flag is wrong", told), gate.finding("api.py:1", "mode is wrong", told)
+        shown = []
+        # a reviewer that stopped without a verdict proved nothing: ak never ran its command on a commit
+        prompts.record_findings(self.lp, self.directory / "round-1/stopped", hand_in.Review([
+            {"kind": "finding", "path": "api.py", "line": 1, "what": "mode is unweighed", "why": "breaks callers",
+             "evidence": {"run": told, "returncode": 7, "output": "edited branch"}}]))
+        # ak's own run is the next proof, then the review's, beside another finding by the same command
+        for value, handed in ("first", [flag]), ("second", []), ("third", [flag, mode]), ("fourth", []):
+            self.write(f'mode = "{value}"\nflag = "branch"\nextra = 1\n', f"Set the mode to {value}")
+            self.assertEqual(self.review(*handed), "FAIL")
+            shown += [f"\n- {site} - {what} - {why}\n  $ {told}\n  Commit {self.head}:\n  [exit 7]\n  {value} branch\n  \n"
+                      f"  Base {self.base}:\n  [exit 7]\n  base base" for _, site, what, why, *_ in handed]
+        self.dispute("api.py", 2, "flag is wrong", "true")
+        self.assertEqual(self.review(CONCEDE), "FAIL")
+        self.assertIn("\n\n## What earlier reviews proved with a disputed finding's command" + "".join(shown), self.prompt())
 
     def attempts(self):
         """Two earlier attempts at this change, whose names sort against the order they started in, and one that passed."""
