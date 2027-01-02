@@ -28,6 +28,7 @@ JOB_TERMINAL = ("merged", "passed", "failed", "blocked", "skipped", "stopped")
 JOB_UNDELIVERED = ("failed", "blocked", "stopped", "skipped")
 # A job's line waiting on its record for its seat's next prompt: the line, why it waits, the mark
 # of its typing.  Whatever answers it strikes them as one; `card_sent` says how.
+MERGE_NOT_LIVE = "a merge it tells of is not live yet"     # why a line waits (`waits_live`)
 LINE_SAID = dict.fromkeys(("handback_pending", "handback_typed", "handback_wait_reason"))
 # ... and the tasks a resume has answered of those it tells of (`answer_job_line`), which a line
 # marked handed back keeps: its harness can still be drawing it, for a resume to withdraw.
@@ -160,14 +161,17 @@ def waits_live(job, read=record.read_state):
 
 
 def saying_why(job):
-    """That receipt with why its result waits for its seat, as `ak run status` shows it: its own word
-    on one that is closed, else what keeps the line from an open one now, which no receipt keeps."""
-    if job.get("handback_pending") and job.get("seat") and not job.get("handback_wait_reason"):
-        with suppress(config.Error, OSError, ValueError, KeyError, TypeError):
+    """That receipt with why its result waits for its seat, as `ak run status` shows it: what keeps
+    the line from an open one now, which no receipt keeps, else the receipt's own word on a closed one."""
+    if job.get("handback_pending") and job.get("seat"):
+        with suppress(config.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
             seat = config.resolve_session(job["seat"])
-            return {**job, "handback_wait_reason":
-                    "its last merge is not live yet" if waits_live(job, record.saved) else
-                    watch.holds_line(seat) if handback.launcher_watched(seat) else "its session is closed"}
+            # a seat open again outdates that word before a tick strikes it (`_hand_back_pending`)
+            is_open = handback.launcher_watched(seat) and not watch.seat_closed_by_owner(seat)
+            if is_open or not job.get("handback_wait_reason"):
+                return {**job, "handback_wait_reason":
+                        MERGE_NOT_LIVE if waits_live(job, record.saved) else
+                        watch.holds_line(seat) if is_open else "its session is closed"}
     return job
 
 
@@ -2004,7 +2008,7 @@ def run_job_loop(cfg, job_dir, job):
         else:
             answer = "live" if waits_live(job) else _hand_back_pending(job_dir, job, line, log)
             if answer in ("busy", "live"):
-                why = ("a merge it tells of is not live yet" if answer == "live"
+                why = (MERGE_NOT_LIVE if answer == "live"
                        else "its seat is not at its prompt")
                 log(f"job {job['job_id']}: {why}; the tick hands it back")
     orch.stop_scope(job.get("scope"), log, wait=False)

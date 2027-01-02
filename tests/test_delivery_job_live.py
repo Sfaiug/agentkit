@@ -144,6 +144,8 @@ class DeliveryJobLive(Sandbox):
             self.assertEqual(jobs.read_job(self.job_dir)["handback_wait_reason"],
                              watch.OWNER_CLOSED_REASON)
             shutil.rmtree(later)
+            # open again, which its receipt has yet to hear
+            self.assertEqual(pending(), ["hand-back waiting: until its chat is free"])
             self.tick()     # opened again, and its composer holds its owner's text
         self.assertEqual(pending(), ["hand-back waiting: until its chat is free"])
         self.tick()
@@ -151,7 +153,7 @@ class DeliveryJobLive(Sandbox):
 
     def test_its_line_says_what_keeps_it_from_an_open_seat(self):
         self.end(self.merged("a"))
-        for look, why in (({"state": "at_prompt"}, "its last merge is not live yet"),
+        for look, why in (({"state": "at_prompt"}, "a merge it tells of is not live yet"),
                           ({"state": "working"}, "its chat is in a turn"),
                           ({"state": "at_prompt", "hooked": "working", "hooked_event": "UserPromptSubmit"},
                            "its chat is in a turn"),
@@ -159,6 +161,11 @@ class DeliveryJobLive(Sandbox):
                           ({"state": "asking"}, "its chat has a question open"),
                           ({"state": "draft", "hooked": None}, "its chat holds unsent text"),
                           ({"state": "draft", "server": True}, "until its chat is free"),
+                          ({"server": None}, "its chat cannot be reached yet"),
+                          ({"state": "at_prompt", "server": True, "unasked": {"text": "Ship it?"}},
+                           "its chat has a question to ask first"),
+                          ({"midturn": {"at": 1}}, "its chat goes on with its cut-off turn first"),
+                          ({"midturn": None, "usage_wait": True}, "until its chat is free"),
                           ({"usage_wait": {"signed_out": True}}, "its session is out of usage"),
                           ({"seat_paused": True}, "its session is paused"),
                           ({"gone": True}, "its session is closed")):
@@ -167,7 +174,7 @@ class DeliveryJobLive(Sandbox):
             for view in ("", "--pending", "--history --plain", "job-acme --why", "job-acme --json", "--pending --json"):
                 with (self.subTest(why, view=view), redirect_stdout(io.StringIO()) as said,
                       patch.object(orch, "watching", return_value="gone" not in look),
-                      patch.object(watch, "_main_route", return_value=(None, "server" in look))):
+                      patch.object(watch, "_main_route", return_value=(None, look.get("server", False)))):
                     status.cmd_status(view.split())
                     line = '"handback_wait_reason": "%s"' if "--json" in view else "\n  hand-back waiting: %s\n"
                     self.assertIn(line % why, said.getvalue())
