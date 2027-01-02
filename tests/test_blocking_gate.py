@@ -528,6 +528,24 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.review(finding("api.py:1", "mode still reads wrong", both),
                                      finding("api.py:2", "flag still reads wrong", both)), "FAIL")
         self.assertEqual([row[:2] for row in self.records("finding")], [("api.py", 1), ("api.py", 2)])
+        # what each later hand-in leaves, by the earlier findings, the fix and what is handed in again
+        same = [finding(f"api.py:{line}", "setting is wrong", both) for line in (1, 2)]
+        for name, earlier, fixed, again, left in (
+                ("in other words, each at a site of its own", (mode, flag), 'mode = "wrong"\nflag = "branch"\nextra = 1\n',
+                 (finding("api.py:1", "mode reads wrong", both), finding("api.py:2", "flag reads wrong", both)), [1, 2]),
+                ("the same words at two lines", same, 'mode = "wrong"\nflag = "wrong"\nextra = 1\n', same[1:], [2, 1]),
+                ("another fault beside one of them", (mode, finding("api.py:3", "extra is wrong", both)),
+                 'mode = "wrong"\nflag = "wrong"\nextra = 2\n', (mode, flag), [1, 2, 3]),
+                ("a command's only finding, on another line the fix wrote", (flag,),
+                 'mode = "wrong"\nflag = "wrong"\nextra = 1\n', (finding("api.py:1", "settings differ", both),), [1])):
+            with self.subTest(name):
+                self.setUp()
+                # the change wrote every line, so each finding is its own
+                self.write('mode = "branch"\nflag = "branch"\nextra = 3\n', "Change the extra")
+                self.assertEqual(self.review(*earlier), "FAIL")
+                self.write(fixed, "Rewrite, badly")
+                self.assertEqual(self.review(*again), "FAIL")
+                self.assertEqual([row[1] for row in self.records("finding")], left)
 
     def test_a_finding_is_upheld_at_its_moved_line(self):
         run.history.start_run("gate-fixture", repo="acme")

@@ -937,24 +937,32 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 lp.log(f"Dropped follow-up {row['path']}:{row['line']}: {reason}")
         records.append(row if row["kind"] == was else {**row, "handed": was})
     if replayed:
-        handed = [row for row in records if isinstance(row.get("evidence"), dict)]
+        # where the fix left each line, whatever base has there: git's diff tells neither a
+        # moved line nor one the change added from one it put back as base has it
+        standing = [(*each, *placed(lp, each[0], since, head)) for each in replayed]
+        # A blocking proof the reviewer also submitted at a site counts once, for one earlier finding:
+        # the only one its command proved there, else one with its words or, failing that, on its
+        # line. Any other was left out, and goes on blocking.
+        again = set()
+        for own in (row for row in records if row["kind"] == "finding"):
+            same = [(row["what"] != own["what"], line != own["line"], index)
+                    for index, (row, now, failing, line, _, sites) in enumerate(standing)
+                    if failing and now["run"] == own["evidence"]["run"]
+                    and row["path"] == own["path"] and own["line"] in sites]
+            if len(same) > 1:
+                same = [each for each in same if each[2] not in again and not all(each[:2])]
+            if same:
+                again.add(min(same)[2])
         extra = []
-        for row, now, failing in replayed:
-            # where the fix left its line, whatever base has there: git's diff tells neither a
-            # moved line nor one the change added from one it put back as base has it
-            line, touched, sites = placed(lp, row, since, head)
+        for index, (row, now, failing, line, touched, _) in enumerate(standing):
+            if index in again:
+                continue
             row = {**row, "line": line, "finding_id": history.finding_id(row)}
             if not failing:
                 extra.append({**row, "handed": row["kind"], "kind": "note", "evidence": now,
                               "replayed": "fixed; its proof passes now"
                               if now["returncode"] == 0 and not now.get("killed")
                               else replay_word(row, now, failing)})
-                continue
-            # Count a blocking proof the reviewer also submitted at this site only once. Where it
-            # proved more findings than they handed in, one they left out goes on blocking.
-            again = [each["what"] for each in handed if each["evidence"].get("run") == now["run"]
-                     and each["kind"] == "finding" and each["path"] == row["path"] and each["line"] in sites]
-            if row["what"] in again or len(again) >= sum(other["run"] == now["run"] for _, other, _ in replayed):
                 continue
             # the next fixer weighs it against base as the first one did, unless main moved since
             kept = {key: value for key, value in row["evidence"].items()
