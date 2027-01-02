@@ -166,7 +166,8 @@ class ApplySaysWhatItWillChange(Sessions):
                 self.term.wait("+ add a subscription")
                 # another window's save, read on that page, is no press
                 akconfig.write(self.home, MODELS, workers=["astra", "fable"], reviewers=["fable"])
-                signs_out.Subscriptions.remove(self, "ChatGPT", "  Remove ChatGPT and its models?")
+                signs_out.Subscriptions.remove(
+                    self, "ChatGPT", "  signs it out and takes its models too")
                 self.term.keys("Escape")
                 self.term.wait("a apply to current sessions")
                 self.term.keys("a")

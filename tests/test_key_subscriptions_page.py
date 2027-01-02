@@ -122,8 +122,8 @@ class SubscriptionsPage(unittest.TestCase):
         self.term.wait(lambda screen: " sign in [remove]" in screen
                        and PAGE_KEYS.format("remove") in lines(screen))
         self.term.keys("Enter")
-        self.term.wait("Remove Claude II?")
-        self.term.keys("Down", "Enter")                  # Keep is picked first
+        self.term.wait("remove it?  yes [no]")
+        self.term.keys("Left", "Enter")
         left = self.term.wait(lambda screen: title(screen) == PAGE and "› ChatGPT" in screen)
         self.assertIn(PRICE, lines(left))
 

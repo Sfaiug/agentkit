@@ -2,7 +2,7 @@
 removed under its row there: that line offers one more of every provider the config has first,
 logs the one picked in on the terminal under a fresh AGENTKIT_ACCOUNT and appends that name to the
 provider's `accounts`, `default` first when it listed none; a login that fails adds nothing.
-`− remove` under the row of any subscription of a provider with several asks with `Keep`
+`− remove` under the row of any subscription of a provider with several asks with `no`
 picked, takes that one name out of `accounts` and signs out that login alone.
 
 Each test runs `menu.show_config` with a real `terminal.Keyboard` in a child process on a pty of
@@ -18,9 +18,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_config_matrix import DOWN, ENTER, ESC, RIGHT, Screen
-from test_provider_screen import (KEYS, PAGE, back, open_providers, open_row, pick,
-                                  remove_asked, removing, subscriptions, title)
+from test_config_matrix import ENTER, ESC, LEFT, RIGHT, Screen, highlighted
+from test_provider_screen import (KEYS, back, open_providers, open_row, pick, remove_asked,
+                                  removing, subscriptions)
 from agentkit import config, menu
 
 FAKE = r"""#!/usr/bin/env bash
@@ -147,14 +147,12 @@ class RemoveSubscription(unittest.TestCase):
         home = screen.path.parent.parent
         before = screen.path.read_bytes()
         asked = remove_asked(screen, "Claude III")
-        self.assertIn("  Remove Claude III?", asked)
-        self.assertIn("  " + menu.REMOVE_SUBSCRIPTION_ASK[1], asked)
-        means = asked.index("  " + menu.REMOVE_SUBSCRIPTION_ASK[1])
-        self.assertEqual(asked[means + 1:means + 3], ["› ✓ Keep", "  × Remove"])
-        screen.press(ENTER, lambda lines: title(lines) == PAGE)            # Enter keeps
+        self.assertRegex(highlighted(asked), "^› Claude III .* remove it[?]  yes  no$")
+        self.assertIn("  signs it out on this machine", asked)
+        screen.press(ENTER, lambda lines: "⏎ remove" in lines[-1])          # Enter keeps
         self.assertEqual(screen.path.read_bytes(), before)
         removing(screen, lambda lines: lines[-1] == KEYS["ask"])
-        screen.press(DOWN + ENTER, lambda lines: title(lines) == PAGE)
+        screen.press(LEFT + ENTER, lambda lines: "Claude III" not in subscriptions(lines))
         saved = screen.saved()
         self.assertEqual(saved["providers"]["anthropic"]["accounts"], ["default", "a1"])
         self.assertEqual(set(saved["providers"]), {"anthropic", "openai"})
@@ -170,8 +168,8 @@ class RemoveSubscription(unittest.TestCase):
                                  'mode = "subscription"\naccounts = ["default", "a1"]')
         screen = Screen(self, child=CHILD, text=several)
         open_row(screen, "Claude II")
-        removing(screen, lambda lines: "  Remove Claude II?" in lines)
-        lines = screen.press(DOWN + ENTER, lambda lines: title(lines) == PAGE)
+        removing(screen, lambda lines: lines[-1] == KEYS["ask"])
+        lines = screen.press(LEFT + ENTER, lambda lines: "Claude II" not in subscriptions(lines))
         self.assertEqual(screen.saved()["providers"]["anthropic"]["accounts"], ["default"])
         # the usual login's row, the one left, is the last provider's: it stays
         before = screen.path.read_bytes()

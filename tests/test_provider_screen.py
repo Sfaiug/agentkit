@@ -1,7 +1,7 @@
 """`Subscriptions` in `c` adds a provider the way it ships and removes one: `+ add a
 subscription` offers the shipped default's providers the config has not, installs the picked
 one's harness when its program is missing, logs it in on the terminal, then adds its shipped table
-and its first catalog model; `− remove` under a provider's last subscription asks with `Keep`
+and its first catalog model; `− remove` under a provider's last subscription asks with `no`
 picked and takes the provider's models, the last provider stays, and a free provider, which has no meter, goes with its
 last model.
 
@@ -24,7 +24,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_config_matrix import (DOWN, ENTER, ESC, HAIKU, REPO, RIGHT, UP, Screen, headings,
+from test_config_matrix import (DOWN, ENTER, ESC, HAIKU, LEFT, REPO, RIGHT, UP, Screen, headings,
                                 highlighted)
 from fixtures.sandbox import menu_input
 from agentkit import config, menu, terminal
@@ -90,12 +90,13 @@ SHIPPED = tomllib.loads(DEFAULT)
 ASTRA = DEFAULT.replace('orchestrator = "opus"', 'orchestrator = "astra"') + HAIKU
 MATRIX, PAGE = "agentkit · config", "agentkit · config · subscriptions"
 ADD = "agentkit · config · add a subscription"
-# the key line on every page, on `+ add`'s list on a provider, and under a question; `a`
+# the key line on every page, on `+ add`'s list on a provider, and while a row asks; `a`
 # on new seats' matrix
 KEYS = {"row": "  ↑↓←→ move   ⏎ open   a apply to current sessions   esc back",
         "list": "  ↑↓←→ move   ⏎ add   esc back",
-        "ask": "  ↑↓←→ move   ⏎ keep   esc back"}
+        "ask": "  ↑↓←→ move   ⏎ no   + add   esc back"}
 GIVE, TAKE = "\x1b[?1049l", "\x1b[?1049h"
+TAKES = "  signs it out and takes its models too"       # a provider's last login, as it goes
 
 
 def title(lines):
@@ -286,9 +287,9 @@ class ProviderScreen(unittest.TestCase):
         meters = providers(screen.frame())
         self.assertEqual(sorted(subscriptions(open_page(screen))), meters)
         asked = remove_asked(screen, "Grok")
-        self.assertEqual((title(asked), asked[-7]), ("agentkit · config · Grok",
-                                                     "  Remove Grok and its models?"))
-        lines = screen.press(ENTER, lambda lines: title(lines) == PAGE)
+        self.assertRegex(highlighted(asked), "^› Grok .* remove it[?]  yes  no$")
+        self.assertIn(TAKES, asked)
+        lines = screen.press(ENTER, lambda lines: "⏎ remove" in lines[-1])
         self.assertEqual(screen.path.read_bytes(), before)
         # a click on Claude's row points at it, opening its line, and one on its `− remove`
         # asks for Claude
@@ -298,10 +299,8 @@ class ProviderScreen(unittest.TestCase):
             return b"\x1b[<0;%d;%dM\x1b[<0;%d;%dm" % (col, row, col, row)
         lines = screen.press(click("Claude"),
                              lambda lines: highlighted(lines).startswith("› Claude"))
-        screen.press(click(" remove"),
-                     lambda lines: "  Remove Claude and its models?" in lines)
-        lines = screen.press(DOWN + ENTER, lambda lines: title(lines) == PAGE)
-        self.assertNotIn("Claude", subscriptions(lines))
+        screen.press(click(" remove"), lambda lines: TAKES in lines)
+        screen.press(LEFT + ENTER, lambda lines: "Claude" not in subscriptions(lines))
         self.assertNotIn("anthropic", screen.saved()["providers"])
         back(screen)
         screen.leave()
@@ -343,8 +342,8 @@ terminal.read_key = read_key
         self.assertEqual(providers(screen.frame()), ["Claude", "Claude"])
         self.assertEqual(subscriptions(open_page(screen)), ["Claude", "Claude"])
         screen.press(DOWN)                  # the second, as its meter is the second
-        removing(screen, lambda lines: "  Remove Claude and its models?" in lines)
-        screen.press(DOWN + ENTER, lambda lines: title(lines) == PAGE)
+        removing(screen, lambda lines: TAKES in lines)
+        screen.press(LEFT + ENTER, lambda lines: subscriptions(lines) == ["Claude"])
         saved = screen.saved()
         self.assertEqual(list(saved["providers"]), ["anthropic"])
         self.assertEqual(list(saved["models"]), ["opus"])
@@ -380,7 +379,7 @@ terminal.read_key = read_key
     def test_a_removed_provider_takes_its_models_and_its_usage_row(self):
         screen = Screen(self, child=CHILD, text=ASTRA)
         remove_asked(screen, "Claude")
-        screen.press(DOWN + ENTER, lambda lines: title(lines) == PAGE)
+        screen.press(LEFT + ENTER, lambda lines: "Claude" not in subscriptions(lines))
         lines = back(screen)
         self.assertNotIn("Claude", lines)
         for name in ("fable", "opus", "haiku"):
