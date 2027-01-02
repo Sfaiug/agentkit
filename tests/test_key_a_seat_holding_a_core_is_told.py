@@ -44,19 +44,20 @@ START = 1_800_000_000
 # every other interval; acme-new a core in the interval before its scope was made again, at once
 # holding more than its old one did, and the next; acme-waits 0.45 of one, and one over the last
 # interval; acme-slow 0.4.  The fourth tick is over an hour after the first and under one after the
-# third, and the last over an hour after acme was first told.
+# third, the fifth three minutes after acme was first told, and the last over an hour after.
 TICKS = [(0, {ACME: 432_000, IDLE: 0, ONCE: 0, OLD: 0, WAITS: 0, SLOW: 0}),
          (180, {ACME: 432_180, IDLE: 72, ONCE: 180, OLD: 180, WAITS: 81, SLOW: 72}),
          (360, {ACME: 432_360, IDLE: 144, ONCE: 190, NEW: 1_000, WAITS: 162, SLOW: 144}),
          (3_780, {ACME: 435_780, IDLE: 1_512, ONCE: 3_610, NEW: 4_420, WAITS: 1_701, SLOW: 1_512}),
-         (7_400, {ACME: 439_400, IDLE: 1_692, ONCE: 3_710, NEW: 4_420, WAITS: 5_321, SLOW: 2_960})]
+         (3_960, {ACME: 435_960, IDLE: 1_584, ONCE: 3_620, NEW: 4_420, WAITS: 1_782, SLOW: 1_584}),
+         (7_400, {ACME: 439_400, IDLE: 1_764, ONCE: 7_060, NEW: 4_420, WAITS: 5_222, SLOW: 2_960})]
 # The CPU seconds by each tick in which a task of a scope with a `cpu.pressure` was ready and had
 # none: acme-waits waits 0.15 of a core while another of its threads runs (`full` stays 0), 0.6
-# with what it uses and 1.15 over the last interval, 0.87 since it was first seen; acme-slow
+# with what it uses and 1.15 over the last interval, 0.86 since it was first seen; acme-slow
 # none since it was first seen.
 WAITED = [{WAITS: 0, SLOW: 60}, {WAITS: 27, SLOW: 60}, {WAITS: 54, SLOW: 60},
-          {WAITS: 567, SLOW: 60}, {WAITS: 1_110, SLOW: 60}]
-TOLD = [0, 0, 0, 1, 2]      # the lines acme and acme-waits have taken by the end of each tick
+          {WAITS: 567, SLOW: 60}, {WAITS: 594, SLOW: 60}, {WAITS: 1_110, SLOW: 60}]
+TOLD = [0, 0, 0, 1, 1, 2]      # the lines acme and acme-waits have taken by the end of each tick
 BOUND = 120     # seconds what a tick started may outlive it, or a typed line take to arrive
 # acme's scope holds a process that spends a fifth of a second on a CPU before each tick, and a
 # younger one that spent its first second there and sleeps since: the larger share of its life,
@@ -150,7 +151,7 @@ class ASeatHoldingACoreIsTold(unittest.TestCase):
 
     def test_a_seat_over_a_core_for_an_hour_is_told_once_naming_its_busiest_command(self):
         heard = self.lines("acme")
-        self.assertEqual([len(lines) for lines in heard][:4], [0, 0, 0, 1], heard)
+        self.assertEqual([len(lines) for lines in heard][:5], [0, 0, 0, 1, 1], heard)
         [line] = heard[3]
         self.assertIn("acme-busy-wait", line)
         self.assertNotIn("acme-done-helper", line)
