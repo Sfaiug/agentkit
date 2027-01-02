@@ -122,9 +122,13 @@ class InlineSessionSelector(Sessions):
     def test_up_and_down_go_between_a_role_and_the_mark_over_it(self):
         self.up(size=(80, 30))
         self.term.keys("a", "Right", "Right")
-        for key, shown in (("Up", "[■]medium"), ("Down", "› □ reviews"), ("Up", "[■]medium")):
-            self.term.keys(key)
-            self.term.wait(shown)
+        for width in 80, 85:        # at 85 the padding of `builds` is under `reviews` too
+            self.term.resize(width, 30)
+            self.term.wait(lambda s: "› □ reviews" in s and "─" * width in s.splitlines())
+            for key, shown in (("Up", "[■]medium"), ("Down", "› □ reviews"),
+                               ("Up", "[■]medium"), ("Down", "› □ reviews")):
+                self.term.keys(key)
+                self.term.wait(shown)
 
     def test_a_page_of_one_line_over_the_question_takes_every_press(self):
         self.up({f"acme-{n}-tools-of-a-long-name": SEATS["acme-docs"] for n in range(6)}, size=(80, 9))
@@ -134,7 +138,7 @@ class InlineSessionSelector(Sessions):
         self.term.wait("› □ reviews")
         self.click("orchestrates", "□")
         self.term.wait("■ builds")
-        self.term.keys("Up")
+        self.term.keys("Up", "Left")        # nearest over `builds` is the mark of `reviews`
         self.term.wait("[−]")
         self.term.keys("Space")
         self.term.wait("[■]")

@@ -312,6 +312,11 @@ def lit(lines, name):
     return lines.lit[1] if lines.lit and lines.lit[0] + 1 == row(lines, name)[0] else None
 
 
+def meter(lines):
+    """The name of the meter the keys are on, off the line that says when it resets."""
+    return next(line for line in lines if " resets " in line).split()[0]
+
+
 def on_effort(lines, name):
     return lit(lines, name) in menu.EFFORT_RANK
 
@@ -457,13 +462,27 @@ class Matrix(unittest.TestCase):
             with self.subTest(session=session):
                 screen = Screen(self, session=session)
                 screen.frame()
-                meter = lambda keys: next(
-                    line for line in screen.through(keys) if " resets " in line).split()[0]
-                self.assertEqual(meter(UP * over + RIGHT), "MiMo")
-                lines = screen.through(DOWN * over + SPACE)     # the mark under it: `reviews`
-                self.assertEqual(row(lines, "fable")[1].split()[-2:], ["■", "xhigh"])
-                self.assertEqual(meter(SPACE + UP * over), "MiMo")
+                self.assertEqual(meter(screen.through(UP * over + RIGHT)), "MiMo")
+                screen.through(DOWN * over + SPACE)     # the mark under it: `reviews`
+                screen.frame(lambda lines: row(lines, "fable")[1].split()[-2:] == ["■", "xhigh"])
+                self.assertEqual(meter(screen.through(UP * over)), "MiMo")
                 screen.leave()
+
+    def test_up_and_down_go_by_what_is_drawn_not_by_its_column_or_its_clicks(self):
+        screen = Screen(self, cols=80)      # only the padding of `orchestrates` is under MiMo
+        screen.frame()
+        self.assertEqual(meter(screen.through(UP + RIGHT)), "MiMo")
+        self.assertEqual(lit(screen.through(DOWN), "fable"), "□")
+        screen.leave()
+        # a model's only effort takes no click
+        text = (REPO / "config.default.toml").read_text().replace(
+            "[models.fable]", HAIKU.replace("xhigh", "none") + "\n[models.fable]")
+        screen = Screen(self, cols=120, workers=["haiku"], text=text)
+        screen.frame()
+        self.assertEqual(lit(screen.through(RIGHT * 4), "haiku"), "none")
+        self.assertEqual(meter(screen.through(UP)), "MiMo")
+        self.assertEqual(lit(screen.through(DOWN), "haiku"), "none")
+        screen.leave()
 
     def test_space_opens_an_effort_s_list_and_picks_or_ticks_in_it(self):
         screen = Screen(self, workers=["opus", "haiku"])

@@ -4966,20 +4966,31 @@ def _role_lined(places, shows, was, here, column, act, top, first, on_page):
     return here, column, top
 
 
-def _stands(drawn, boxes, here, column):
-    """(the column, how far across the page the highlight stands), for ↑/↓ to go over or under it.
-    On a meter or a choice of Apply's, which has no column, it stays what it was where that role
-    is over or under it, and else is the nearest one's; `boxes` is config_body's."""
-    cells = [cell for _, cells, *_ in sorted(drawn, key=lambda line: line[0] != here) for cell in cells]
-    own = next((cell for cell in cells if cell[3:] == (here,)), None)
-    at = sum((own or next((cell for cell in cells if cell[2:] == (column,)), (0, 0)))[:2]) / 2
-    if own:
-        roles = {key[1]: (first, first + width - 1)
-                 for key, (_, first, width) in boxes.items() if isinstance(key, tuple)}
-        column += min(roles, key=lambda role: (
-            max(roles[role][0] - own[1], own[0] - roles[role][1], 0), role != column % 3,
-            abs(sum(roles[role]) / 2 - at)), default=column % 3) - column % 3
-    return column, at
+def _stands(drawn, boxes, shows, here, column):
+    """(the column, its middle on the page), for ↑/↓ to go over or under it, on the model nearest
+    `here`.  On a meter or a choice of Apply's, which has no column, it stays what it was where
+    that mark or effort is over or under it, and else is the nearest one, a mark before an effort;
+    `boxes` is config_body's."""
+    lines = [row for row, *_ in drawn]
+    own = next(((at, *cell[:2]) for at, (_, cells, *_) in enumerate(drawn)
+                for cell in cells if cell[3:] == (here,)), None)
+    at = own[0] if own else lines.index(here) if here in lines else 0
+    model = min((line for line, row in enumerate(lines) if row and row[0] == "model"),
+                key=lambda line: abs(line - at), default=None)
+    if model is None:       # an open list over them all
+        return column, 0
+    name = lines[model][1]
+
+    def span(number):       # as lit: a mark's three cells are one into its role's box
+        _, first, width = boxes[name, number]
+        return (first, first + width - 1) if number >= 3 else (first + 1, first + 3)
+    if own and not boxes[name, 0][0]:       # folded, the roles are over each other: _role_lined's
+        _, left, right = own
+        off = lambda number: max(span(number)[0] - right, left - span(number)[1], 0)
+        if column not in shows[name] or off(column):
+            column = min(shows[name], key=lambda number: (
+                off(number), number >= 3, abs(sum(span(number)) - left - right)))
+    return column, sum(span(column if (name, column) in boxes else column % 3)) / 2
 
 
 def _model_keyed(places, here, column):
@@ -5035,7 +5046,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     A seat's efforts are its record's
     (config.at_efforts).  `in_use` records the running status by model row and line within it,
     so it follows the row even when meters scroll with the page.  `boxes` gets drop_list.laid's
-    cell but its row for each role's efforts by (model, mark's column), `c`'s harnesses' by name.
+    cell but its row for each role's efforts by (model, mark's column), `c`'s harnesses' by name,
+    and each effort's own cells by (model, its column).
     `kept`, {(model, column): efforts}, is what some of Apply's sessions keep: open here, `−`.
     `c` names each harness that stands (_stood), one with no model too.
     """
@@ -5122,6 +5134,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                   motion.toggled(text, width[number], kind, at == row, first)))
                 # a mark is its whole column, an effort its own text: only cells a press answers on
                 last = first - 1 + (width[number] if number < 3 else terminal.cells(text))
+                if number >= 3 and boxes is not None:
+                    boxes[name, number] = len(parts), first, last - first + 1
                 if pool and number == 0 or cell_acts(cfg, selected, selected, name, number, "space",
                                                      levels[name], chosen[number % 3], pool=pool):
                     cells.append((first, last, number))
@@ -6092,7 +6106,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                    for row, _, part in visible.values())):
                 keys, room_keys = make_keys(False, apply), keys
         terminal.rows_are({None: here})     # what the key line's keys act on
-        column, across = _stands([*meters.values(), *places.values()], boxes, here, column)
+        column, across = _stands([*meters.values(), *places.values()], boxes, shows, here, column)
         was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
                                             timeout=STIR, going=asked.is_alive if dropped and asked
