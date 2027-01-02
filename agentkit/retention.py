@@ -353,9 +353,9 @@ def _protected_patterns(junk, excluded=None):
 def disposable_path(path, *, mode=stat.S_IFREG, junk=None, protected=None):
     """Whether a relative checkout path with real-directory ancestors is disposable junk.
 
-    Exclude-only patterns (such as editor recovery files) protect matching entries at any
-    depth, including under a disposable directory. Directory rules match real directories
-    and their descendants; file rules match regular files only.
+    Exclude-only patterns (such as editor recovery files) and nested `.git` entries stay
+    kept at any depth, including under a disposable directory. Directory rules match real
+    directories and their descendants; file rules match regular files only.
     """
     if junk is None or protected is None:
         from . import gitcall
@@ -368,7 +368,7 @@ def disposable_path(path, *, mode=stat.S_IFREG, junk=None, protected=None):
         parts = () if not text or text.endswith("/") else tuple(text.split("/"))
     else:
         parts = tuple(path)
-    if not parts or any(part in ("", ".", "..") for part in parts):
+    if not parts or any(part in ("", ".", "..", ".git") for part in parts):
         return False
     is_dir, is_reg = stat.S_ISDIR(mode), stat.S_ISREG(mode)
     for pat in protected:

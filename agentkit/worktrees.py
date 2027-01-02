@@ -1036,7 +1036,8 @@ def _expected_commit(state, repo, env):
 
 
 def _extra_entry(root, tracked):
-    """First non-directory entry under `root` outside `.git` not in `tracked` or regular junk."""
+    """First nested `.git` or non-directory entry under `root` outside top-level `.git`
+    not in `tracked` or regular junk."""
     protected = retention._protected_patterns(gitcall.JUNK)
     stack = [""]
     while stack:
@@ -1047,6 +1048,10 @@ def _extra_entry(root, tracked):
                     continue
                 path = f"{rel}/{entry.name}" if rel else entry.name
                 mode = entry.stat(follow_symlinks=False).st_mode
+                # A nested .git directory or gitfile may belong to another repository;
+                # reject it here without descending into it.
+                if entry.name == ".git":
+                    return path
                 if stat.S_ISDIR(mode):
                     stack.append(path)
                 elif path not in tracked and not (
