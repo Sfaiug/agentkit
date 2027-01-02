@@ -1059,6 +1059,24 @@ def _proof_env():
             "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0"}
 
 
+def _missing_branch_present(repo, branch):
+    """Whether `branch` is confirmed present in a verified repository."""
+    if not isinstance(branch, str) or not branch.startswith("ak/"):
+        return False
+    try:
+        (_, _, common, *_), _, _ = gitcall._registration(repo)
+        if not retention.safe(Path(repo) / ".git"):
+            return False
+        ref = f"refs/heads/{branch}"
+        if retention.git_ref(common, ref):
+            return True
+        proof_env = {**gitcall.project_env(repo), **_proof_env()}
+        code, out = gitcall.git_out(repo, "rev-parse", "--verify", "--quiet", ref, env=proof_env)
+        return code == 0 and bool(out.strip())
+    except (OSError, ValueError, config.Error):
+        return False
+
+
 def _cleanup_env(state, wt):
     repo, branch = state.get("repo"), run_record.text(state, "branch")
     if not isinstance(repo, str) or not repo or not branch:
@@ -1173,10 +1191,30 @@ def _take_checkout(state, wt, log, keep_branch, *,
             raise _BranchMoved("the run branch moved during removal")
         return common
 
+    def mark_kept():
+        # Record only exceptions to the ending. A missing checkout cannot vouch for a
+        # possibly reused branch name unless this pass verified the branch itself.
+        if (receipt is not None and not receipt.get("branch_removed")
+                and run_record.branch_gone(receipt)):
+            receipt["branch_kept"] = state["branch_kept"] = branch
+
+    def kept(*, verified=bool(locked)):
+        if verified:
+            mark_kept()
+        return True
+
+    def refuse_missing(why):
+        if keep_cleanup_work and not keep_branch and not automatic and _missing_branch_present(repo, branch):
+            mark_kept()
+        return _refuse(state, wt, log, why, run_dir)
+
     check_removal()
     if not locked:
         # Git can remove a directory that returned since our failed open.
-        verify = gc.retire_missing_checkout(repo, wt, branch)
+        try:
+            verify = gc.retire_missing_checkout(repo, wt, branch)
+        except (OSError, RuntimeError, ValueError, config.Error) as exc:
+            return refuse_missing(exc)
     else:
         verify = verify_repo
         if gitcall.checkout_layout(repo) != layout:
@@ -1221,31 +1259,16 @@ def _take_checkout(state, wt, log, keep_branch, *,
                 return _refuse(state, wt, log, "it changed during removal", run_dir)
         removed_tree = True
 
-    def mark_kept():
-        # Record only exceptions to the ending. A missing checkout cannot vouch for a
-        # possibly reused branch name unless this pass verified the branch itself.
-        if (receipt is not None and not receipt.get("branch_removed")
-                and run_record.branch_gone(receipt)):
-            receipt["branch_kept"] = state["branch_kept"] = branch
-
-    def kept(*, verified=bool(locked)):
-        if verified:
-            mark_kept()
-        return True
-
     if keep_branch or (not locked and automatic):
         return kept()
     check_removal()
-    branch_present = False
     if not locked and keep_cleanup_work:
         base_verify = verify
 
         def verify(*, commit=None):
-            nonlocal branch_present
             base_verify(commit=commit)
             if commit is None:
                 return
-            branch_present = True
             proof_env = {**gitcall.project_env(repo), **_proof_env()}
             if gitcall.git(repo, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}",
                            env=proof_env) != commit:
@@ -1261,15 +1284,12 @@ def _take_checkout(state, wt, log, keep_branch, *,
             raise
         log(f"WARN kept branch {branch}: {exc}")
         return kept(verified=True)
-    except (OSError, ValueError, config.Error) as exc:
-        if not branch_present:
-            raise
-        mark_kept()
-        return _refuse(state, wt, log, exc, run_dir)
+    except (OSError, RuntimeError, ValueError, config.Error) as exc:
+        if not locked:
+            return refuse_missing(exc)
+        raise
     if dropped is False and not locked:
-        if branch_present:
-            mark_kept()
-        return _refuse(state, wt, log, "could not release its branch", run_dir)
+        return refuse_missing("could not release its branch")
     if dropped is True:
         # A later deletion also overrides retention implied by the original ending.
         if (receipt is not None and (not locked or receipt.get("branch_kept") == branch)

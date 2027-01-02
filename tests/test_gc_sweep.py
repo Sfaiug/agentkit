@@ -972,13 +972,48 @@ class GcSweep(Sandbox):
             self.assertEqual(self.git(self.repo, "rev-parse", branch), late)
             self.assertFalse(run_record.branch_gone(run_record.read_state(directory)))
 
-            directory, wt, branch = self.receipt("missing-staged", self.repo)
-            self.stage_only(wt)
-            shutil.rmtree(wt)
-            worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
-            admin = self.repo / ".git/worktrees" / wt.name
-            self.assertTrue(self.branch_exists(self.repo, branch) and (admin / "index").is_file())
-            self.assertEqual(self.git(self.repo, f"--git-dir={admin}", "show", ":tracked"), "only staged")
+            # Refusals before branch drop (staged registration or branch held by another checkout)
+            # keep the branch and report it retained honestly.
+            for name, extra, hold in (
+                    ("merged-staged", {}, "staged"),
+                    ("redundant-staged", redundant, "staged"),
+                    ("merged-primary", {}, "primary"),
+                    ("merged-other-wt", {}, "worktree")):
+                with self.subTest(refused=name):
+                    directory, wt, branch = self.receipt(name, self.repo, **extra)
+                    (wt / "tracked").write_text(f"extra {name}\n")
+                    self.git(wt, "commit", "-qam", "local only")
+                    holder = self.root / f"holder-{name}"
+                    if hold == "staged":
+                        self.stage_only(wt)
+                        shutil.rmtree(wt)
+                    else:
+                        self.git(self.repo, "worktree", "remove", str(wt))
+                        if hold == "primary":
+                            self.git(self.repo, "switch", "-q", branch)
+                        else:
+                            self.git(self.repo, "worktree", "add", "-q", str(holder), branch)
+                    for _ in range(2):
+                        worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                    saved = run_record.read_state(directory)
+                    self.assertTrue(self.branch_exists(self.repo, branch))
+                    self.assertFalse(run_record.branch_gone(saved))
+                    self.assertEqual(status.workspace_location(saved, False), "removed; branch/PR retained")
+                    self.assertEqual(transitions.change_on(branch, self.repo), directory.name)
+                    if hold == "staged":
+                        admin = self.repo / ".git/worktrees" / wt.name
+                        self.assertTrue((admin / "index").is_file())
+                        self.assertEqual(self.git(self.repo, f"--git-dir={admin}", "show", ":tracked"),
+                                         "only staged")
+                    else:
+                        if hold == "primary":
+                            self.git(self.repo, "switch", "-q", "main")
+                        else:
+                            self.git(self.repo, "worktree", "remove", str(holder))
+                        self.git(self.repo, "branch", "-f", branch, head)
+                        worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                        self.assertFalse(self.branch_exists(self.repo, branch))
+                        self.assertTrue(run_record.branch_gone(run_record.read_state(directory)))
 
             # Intentional stop still drops a missing checkout's advanced branch.
             directory, wt, branch = self.receipt("stopped-missing", self.repo, state="running", merged=False)
