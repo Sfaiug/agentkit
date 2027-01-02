@@ -327,7 +327,10 @@ def result_opening(run_dir, state, cfg=None, way=...):
     if decided:
         return decided
     heading = "BLOCKED" if state.get("state") == "blocked" else outcome
-    return f"# {heading} — {state.get('title') or run_dir.name}"
+    way = _way_on(state, run_dir) if way is ... else way
+    # a run parked as stalled names its resume in the reason it stopped
+    return f"# {heading} — {state.get('title') or run_dir.name}" + (
+        f"\n{way}" if way and state.get("state") != "stalled" else "")
 
 
 def findings_sat(state):
@@ -1747,9 +1750,8 @@ def decision_reason(run_dir, state, why):
 def decision(run_dir, state, word, why, move, save=True, report=False, current=""):
     """`run <id> <WORD> (<round> of <budget>): <why> Next: <move>. Result: <path>` within DECISION_MOST and
     a typed line's bound (`watch.too_long`): `why` in whole sentences, the move's detail dropped first, then
-    UNSAID for `why`, else refused as `seat_notice` refuses.  A line cut short saves its whole, an older
-    result maybe lacking it; without `save` the caller handles persistence. `report` returns its uncut opening.
-    A changing next step (`current`) lives only in that opening, never in an appended notice."""
+    UNSAID for `why`, else refused as `seat_notice` refuses.  `save` puts the uncut reason and next step in
+    the result's opening, which `report` returns: never in an appended notice, which would outlive the step."""
     rounds = ("(no review)" if run_record.no_review(state) else
               f"({run_record.round_shown(state)} of {state.get('rounds') or 0})")
     if report or save:
@@ -1774,7 +1776,7 @@ def decision(run_dir, state, word, why, move, save=True, report=False, current="
         raise config.Error(f"run {run_dir.name}'s decision line has no room for a reason in {most:,} characters")
     if save:
         save_result(run_dir, opening=opening,
-                    notices=("" if current else whole, followup_report(state)) if line != whole else ())
+                    notices=(followup_report(state),) if line != whole else ())
     return line
 
 

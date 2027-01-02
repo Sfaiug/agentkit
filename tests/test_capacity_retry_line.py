@@ -50,7 +50,7 @@ class CapacityRetryLine(CapacityResumeOwner):
         """A run whose reviewer gave no verdict twice resumes in its worktree while that stands, or may yet once it can be
         looked at again.  One report looks once, as it goes out: gone then, however it moved while its workspace was read
         or after that look, it ends with the relaunch and its opening names no resume.  A hand-back after it went leaves
-        no command in it: a report names its resume in the opening alone."""
+        no command in it, its line cut short or not: a report names its resume in the opening alone."""
         hidden, read, scan, opening = config.WORK / "hidden", "read the result", (gitcall, "links"), (handback, "result_opening")
         (hidden / "saved").mkdir(parents=True)
         for case, worktree, (*where, change), moves in (
@@ -60,7 +60,7 @@ class CapacityRetryLine(CapacityResumeOwner):
                 ("removed-after", True, (*opening, Path.rmdir), ("resume",)), ("restored-after", config.WORK / "back", (*opening, Path.mkdir), (read,))):
             with self.subTest(case=case):
                 target = self.receipt(f"no-verdict-{case}", worktree=worktree, round_summaries=[GOOD_ROUND], state="exhausted",
-                                      review_pending={"round": 1}, error="the reviewer gave no verdict twice")
+                                      review_pending={"round": 1}, error="the reviewer gave no verdict twice. " + "It said no more. " * 30)
                 state, real = record.read_state(target), getattr(*where)
                 hidden.chmod(0 if case == "unreadable" else 0o700)
                 try:

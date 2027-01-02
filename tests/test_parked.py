@@ -337,6 +337,11 @@ class Parked(unittest.TestCase):
                 waiting = record.read_state(run_dir)
                 self.assertEqual(waiting["state"], "waiting")
                 self.assertNotIn("--rounds", transitions.continue_line(waiting, run_dir))
+                if name == "conflict":   # with rounds left, its result opens with the resume and repeats it nowhere
+                    early = {**waiting, "round_summaries": [{**waiting["round_summaries"][0], "summary": "Fixed parser"}], "findings": ""}
+                    handback.write_result(run_dir, early, [])
+                    opening, _, rest = (run_dir / "result.md").read_text().partition("\n\n")
+                    self.assertEqual((opening.count(f"ak run resume {run_dir.name}"), "ak run resume" in rest), (1, False), opening)
                 with patch.object(run, "commit_identity", return_value=identity), \
                         patch.object(run, "drive", return_value=0):
                     self.assertEqual(run.cmd_resume([run_dir.name]), 0)
