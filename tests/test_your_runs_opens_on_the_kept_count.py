@@ -128,11 +128,11 @@ class KeptCountAndOpen(Sandbox):
 
     def test_how_long_a_test_takes_each_machine_is_read_by_itself(self):
         with patch.object(matrix, "counted", return_value=(None, {}, {}, [], {}, [])), \
-                patch("agentkit.history.piece_lengths", return_value={"acme": 420.5}) as asked:
+                patch("agentkit.history.test_lengths", return_value={"acme": 420.5}) as asked:
             self.assertEqual(kept_count.tests(), {})
             kept_count.build(self.cfg, until=10_000)
         self.assertEqual((asked.call_args.args, kept_count.tests()),
-                         ((10_000 - 7 * 86400, 10_000), {"acme": 420.5}))
+                         ((10_000 - 86400, 10_000), {"acme": 420.5}))
         for damaged in ('{"at": 1}', '{"tests": [4]}', '{"',
                         json.dumps({"tests": {"mac": 6, "b": "7", "c": 10 ** 400}})):
             kept_count.path().write_text(damaged)       # one before the key, or broken

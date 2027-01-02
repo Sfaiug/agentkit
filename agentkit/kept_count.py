@@ -86,8 +86,8 @@ def used_before():
 
 
 def tests():
-    """Each machine's median test piece of the 7 days before the count, in seconds, by the name its
-    checks record (history.piece_lengths); none where the count holds none or cannot be read."""
+    """What a test takes on each machine, in seconds, by the name its checks record, of the day
+    before the count (history.test_lengths); none where the count holds none or cannot be read."""
     with suppress(OSError, ValueError, RecursionError, AttributeError):
         return parsed.read(path(), _tests)
     return {}
@@ -178,7 +178,7 @@ def build(cfg, *, until=None, quiet=True):
     got = matrix.counted(cfg, with_own=True) if until is None else matrix.counted(cfg, until=until, with_own=True)
     res = {p: list(f) for p, f in (got[1] or {}).items()}, got[3], got[4]
     at = time.time() if until is None else until
-    took = history.piece_lengths(at - 7 * 86400, at)
+    took = history.test_lengths(at - 86400, at)
     with suppress(OSError) if quiet else suppress():
         stamp = write(*res, at=at, before=week_meters.before(cfg, at), tests=took)
         if not quiet:
