@@ -1011,7 +1011,7 @@ class CleanupExclusive(unittest.TestCase):
             gc.gc(self.told.append)
         self.assertFalse(self.wt.exists())
         self.assertFalse(self.run_dir.exists())
-        self.assertEqual(self.branch(), "")
+        self.assertEqual(self.branch(), self.state["branch"])
         self.assertTrue((self.root / "released").exists())
 
     def test_checkout_replaced_while_waiting_for_recovery_lock_skips_cleanup(self):
