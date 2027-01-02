@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, over, terminal, update, usage  # noqa: E402
+from agentkit import config, menu, terminal, update, usage  # noqa: E402
 
 # the model another process adds, as watch.follow_model adds one a seat picked
 ADDED = {"harness": "claude", "model": "claude-acme-1", "effort": "high", "provider": "anthropic"}
@@ -62,8 +62,8 @@ class ReloadOnWake(Sandbox):
         def matrix_key(title, body, _places, rows, here, top, note, *_a, **_kw):
             drawn.append((title, terminal.plain("\n".join([*body, str(note)])), rows, here))
             act, moved = next(reads)(here, rows)
-            if act in over.TABS:
-                raise over.Pressed(("tab", act))
+            if act in menu.over.TABS:
+                raise menu.over.Pressed(("tab", act))
             return act, moved, None, top
         with patch.object(menu, "matrix_key", matrix_key), redirect_stdout(io.StringIO()):
             (opens or (lambda: menu.show_config(False, Keyboard(), None)))()
@@ -111,6 +111,7 @@ class ReloadOnWake(Sandbox):
                            key(None, first=lambda: path.write_text("review_rounds = -1\n")),
                            key("space"), key("back"))
         self.assertIn(menu.CHANGED, drawn[-1][1])
+        self.assertIn("review_rounds", drawn[-1][1])
 
     def test_settings_saves_nothing_over_a_file_changed_since_its_draw(self):
         row = ("row", "review_rounds", 1)
