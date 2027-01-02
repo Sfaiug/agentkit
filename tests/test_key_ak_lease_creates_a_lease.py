@@ -17,6 +17,7 @@ fails against `/bin/false`.
 """
 
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -139,10 +140,16 @@ class AkLeaseCreatesALease(unittest.TestCase):
     def test_a_silent_remote_ends_each_turn_and_the_mended_one_creates_the_lease(self):
         machines = self.machines("acme-mini")
         mini, = machines
+        mini.skip_silence()
         machines.break_remote("silent")
         for _ in range(3):
+            before, started = mini.clock.stat().st_size, time.monotonic()
             self.turn(mini)
-            self.assertTrue(mini.held.acquire(timeout=0), "a turn never reached the remote")
+            waited = mini.clock.stat().st_size - before
+            self.assertTrue(mini.held.acquire(timeout=0) and waited,
+                            "a turn never reached the remote")
+            # well before the next firing, three minutes on, wants the lease's lock
+            self.assertLess(waited * 60 + time.monotonic() - started, 180, "seconds waited")
         self.assertEqual(mini.install.refs(), {})
         machines.mend_remote()
         self.turn(mini)

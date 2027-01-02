@@ -84,6 +84,7 @@ class Machine(Home):
         self.remote = (None, None)      # how its git calls to the origin fail: `break_remote`
         self._faulting = threading.Lock()   # while a call takes its fault: a write's, one push's
         self.held = threading.Semaphore(0)      # released for each call the origin holds silent
+        self.clock = None       # a minute passed for each byte in it: `skip_silence`
         self._starting, self._started = threading.Lock(), []
         self.sshd = self.tmux_dir / "sshd.sock"     # short, as a socket's path must be
         # ak's cgroups beside its home, never in it: a copy of a home carries none to another
@@ -146,6 +147,31 @@ class Machine(Home):
                         os.kill(pid, signal.SIGKILL)
                 for pid in running:
                     _wait_gone(pid)
+
+    def skip_silence(self):
+        """Pass a minute on this machine's monotonic clock for each bounded wait the origin holds
+        silent.  The caller is told nothing, as by a real silent peer: only a wait with a timeout
+        of its own advances the clock, and one without still waits for ever."""
+        self.clock = self.root / "minutes"
+        self.clock.touch()
+        (self.root / "silent").mkdir(exist_ok=True)
+        self.env["PYTHONPATH"] = str(self.at / "bin")
+        clock, silent = str(self.at / "minutes"), str(self.at / "silent")
+        (self.bin / "sitecustomize.py").write_text(f"""import os, selectors, time
+real, wait = time.monotonic, selectors.PollSelector.select
+time.monotonic = lambda: real() + 60 * os.stat({clock!r}).st_size
+def _select(self, timeout=None):
+    if timeout is None:
+        return wait(self, None)
+    ready = wait(self, min(timeout, 0.05))
+    if not ready and timeout > 0 and any(
+            os.path.exists(os.path.join({silent!r}, str(os.fstat(key.fd).st_ino)))
+            for key in self.get_map().values()):
+        with open({clock!r}, "ab") as clock:
+            clock.write(b"+")
+    return ready
+selectors.PollSelector.select = _select
+""")
 
     def hang(self):
         """Have ssh to this machine take the connection and answer nothing, its command neither
@@ -253,6 +279,9 @@ def _session(peer, caller, machines):
                 elif how == "silent":
                     hung = True
                     caller.held.release()
+                    if caller.clock:
+                        # keyed by ssh's stderr pipe inode so only this waiting call sees it
+                        (caller.root / "silent" / str(os.fstat(fds[2]).st_ino)).touch()
                 else:
                     out = fds[1]
                     if lost:
