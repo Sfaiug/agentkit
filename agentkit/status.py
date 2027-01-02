@@ -755,7 +755,7 @@ def _projection(directory, state, now, checks=None):
     from . import menu, terminal
     try:
         run_dir = directory if isinstance(directory, (str, os.PathLike)) else None
-        projected = menu.task_projection(state, now=now, run_dir=run_dir)
+        projected = menu.task_projection(state, now=now, run_dir=run_dir, full_tests=True)
         if (not isinstance(projected, tuple) or len(projected) < 2
                 or projected[1] not in ("moving", "waiting", "spent")):
             return None, "", ""
