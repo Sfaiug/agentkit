@@ -886,11 +886,9 @@ def _python_suite(files, fallback=None):
         tool = data.get("tool", {})
         if not isinstance(tool, dict):
             return None
-        if "pytest" in tool:
-            pytest = tool["pytest"]
-            if isinstance(pytest, dict) and isinstance(pytest.get("ini_options", {}), dict):
-                return CONFIGURED_PYTEST
-            return None
+        pytest = tool.get("pytest")
+        if isinstance(pytest, dict) and isinstance(pytest.get("ini_options", {}), dict):
+            return CONFIGURED_PYTEST
         project = data.get("project", {})
         if not fallback or not isinstance(project, dict) or _task_settings(tool):
             return None
@@ -900,13 +898,9 @@ def _python_suite(files, fallback=None):
         entries = project.get(group, {})
         if not isinstance(entries, dict) or any(map(_OTHER_SUITE.search, entries)):
             return None
-    setup = files.get("setup.cfg", b"")
-    if b"\0" in setup:
-        return None
-    for line in _commands(setup.decode(errors="replace")):
+    for line in _commands(files.get("setup.cfg", b"").decode(errors="replace")):
         parts = line.split("=")
-        if (_TASK_SETTING.search(parts[0]) or re.match(r"\[(?:tool:)?pytest\b", line, re.I)
-                or any(_OTHER_SUITE.search(name.strip()) for name in parts[:-1])):
+        if _TASK_SETTING.search(parts[0]) or any(_OTHER_SUITE.search(name.strip()) for name in parts[:-1]):
             return None
     return fallback()
 
@@ -925,7 +919,7 @@ _PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
 _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
                      ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
 _DRIVER_ASSETS = (".service", ".timer", ".sh", ".version", ".toml", ".json")
-_COMPETING_MANIFESTS = ("package.json", "package-lock.json", "Cargo.toml", "tox.toml", "deno.json")
+_CONFTEST_ASSETS = (".service", ".timer", ".sh", ".version")
 _DEPLOY_FILES = ("Dockerfile", ".dockerignore", "docker-compose.yml", "docker-compose.yaml",
                  "compose.yml", "compose.yaml")
 # `./...` passes over testdata, vendor and names that start with a dot or an underscore.
@@ -945,6 +939,7 @@ _JS_NAME = r"[^\W_][\w-]*"
 _JS_TEST = re.compile(rf"(?:(?:tests?/)?(?:test|test-{_JS_NAME}|{_JS_NAME}[._-]test)|test/{_JS_NAME})\.[cm]?js",
                       re.ASCII)
 _JS_RUNNER = r"(?:jest|vitest|mocha|ava|jasmine|cypress|playwright|bun|deno|tape)\b"
+_JS_CONFIG = re.compile(rf"\b(?:{_JS_RUNNER}|karma\b|gruntfile\b|gulpfile\b)|\.(?:conf|config|cy)\.|rc\.[cm]?js$", re.I)
 _JS_OTHER_IMPORT = re.compile(rf"""\b(?:from|require|import)(?:\s*\()?\s*['"]@?{_JS_RUNNER}""")
 
 
@@ -972,20 +967,22 @@ def unittest_paths(paths, *, driver=None, conftest=None):
         name = posixpath.basename(path)
         if name in (*_KEPT, "py.typed"):
             continue
-        if driver and name in ("pyproject.toml", "setup.cfg", *_COMPETING_MANIFESTS):
+        if driver and name in ("pyproject.toml", "setup.cfg", "package.json", "package-lock.json",
+                               "Cargo.toml", "tox.toml", "deno.json"):
             return None
-        if conftest and (name in _COMPETING_MANIFESTS or name == "pyproject.toml" and path != "pyproject.toml"):
+        if conftest and path == "setup.cfg":
             return None
-        if is_python_test(path) or driver and path in (DRIVER, CONFTEST) or conftest and path == CONFTEST:
-            if (driver or conftest) and not path.startswith("tests/"):
+        if (is_python_test(path) or driver and path in (DRIVER, CONFTEST)
+                or conftest and path in (CONFTEST, "pyproject.toml")):
+            if (driver or conftest) and path != "pyproject.toml" and not path.startswith("tests/"):
                 return None
             modules.append(path)
             continue
-        if (driver or conftest) and path.endswith(_DRIVER_ASSETS):
+        if driver and path.endswith(_DRIVER_ASSETS):
             path = path.removeprefix("tests/")
         elif conftest and not path.startswith("tests/") and (
-                name in _DEPLOY_FILES
-                or path.endswith(_JS_SUFFIXES) and not re.search(rf"\b{_JS_RUNNER}|\.cy\.", path, re.I)):
+                path.endswith(_CONFTEST_ASSETS) or name in _DEPLOY_FILES
+                or path.endswith(_JS_SUFFIXES) and not _JS_CONFIG.search(path)):
             pass
         elif path.startswith("tests/"):
             path = path.removeprefix("tests/")
@@ -1211,7 +1208,12 @@ def flat_suite(sources):
                 return _pytest_driver(ast.parse(sources[DRIVER]))
             return None
         if CONFTEST in sources:
-            if any(map(is_python_test, sources)) and compiles(sources):
+            if "pyproject.toml" in sources:
+                tool = tomllib.loads(sources["pyproject.toml"].decode()).get("tool", {})
+                if not isinstance(tool, dict) or "pytest" in tool:
+                    return None
+            python = {path: source for path, source in sources.items() if path != "pyproject.toml"}
+            if any(map(is_python_test, python)) and compiles(python):
                 return PYTEST if _pytest_conftest(ast.parse(sources[CONFTEST])) else None
             return None
         if any(path.endswith(_JS_SUFFIXES) for path in sources):

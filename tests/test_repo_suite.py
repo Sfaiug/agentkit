@@ -845,7 +845,6 @@ if not os.getenv("AK_ONLY"):
             "docker/entry.sh": "# shell\n",
             "Dockerfile": "FROM python:3.11\n",
             "units/fee.service": "",
-            "data/fees.json": "{}\n",
         }
         for path, body in files.items():
             file = self.repo / path
@@ -900,12 +899,23 @@ if not os.getenv("AK_ONLY"):
                 ("tox.ini", "[tox]\n", None),
                 ("tox.toml", "", None),
                 ("pytest.toml", "[pytest]\n", None),
+                ("pixi.toml", "[tasks]\ntest = 'x'\n", None),
+                ("hatch.toml", "[envs.default.scripts]\ntest = 'x'\n", None),
+                ("mise.toml", "[tasks.test]\nrun = 'x'\n", None),
+                ("Makefile.toml", "[tasks.test]\ncommand = 'cargo'\n", None),
+                ("composer.json", '{"scripts":{"test":"phpunit"}}', None),
+                ("jest.config.json", "{}", None),
+                ("cypress.json", "{}", None),
+                (".mocharc.json", "{}", None),
+                ("karma.conf.js", "module.exports = () => {}\n", None),
                 ("sub/pyproject.toml", "[tool.ruff]\n", None),
                 ("web/package.json", "{}", None),
                 ("fee.test.js", "throw Error()\n", None),
                 ("web/tax.cy.js", "", None),
                 ("jest.config.js", "", None),
                 ("tests/app.js", "", None),
+                ("tests/smoke.sh", "#!/bin/sh\nexit 1\n", None),
+                ("tests/integration.sh", "#!/bin/sh\nexit 1\n", None),
                 ("scripts/test", "exit 1\n", None),
                 ("test_tax.py", case, None),
                 ("conftest.py", conftest, None),
@@ -923,6 +933,27 @@ if not os.getenv("AK_ONLY"):
                 oid = self.git("hash-object", "-w", str(blob))
                 self.git("update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
                 self.git("commit", "-qm", "case")
+                check(self.git("rev-parse", "HEAD"), expected)
+
+        # Without conftest.py, non-pytest setup.cfg sections or bad tool.pytest still keep existing fallbacks.
+        self.git("rm", "-rfq", ".")
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/test_charge.py").write_text(CASE)
+        cfg = {"setup.cfg": "[metadata]\nname = acme\n\n[pytest-watch]\nnobeep = True\n"}
+        bad_toml = {"pyproject.toml": '[tool.pytest]\nini_options = "bad"\n'}
+        make = {"Makefile": "test:\n\tpython3 -m unittest discover -s tests\n"}
+        node = {"package.json": '{"scripts":{"test":"node --test"}}'}
+        for extra, expected in (
+                ({**make, **cfg}, suite_entry.MAKE_TEST),
+                ({**make, **bad_toml}, suite_entry.MAKE_TEST),
+                (cfg, suite_entry.UNITTEST),
+                ({**node, **cfg}, f"{suite_entry.NODE_TEST} && {suite_entry.UNITTEST}")):
+            with self.subTest(preserved=tuple(sorted(extra))):
+                self.git("rm", "-rfq", "--ignore-unmatch", "Makefile", "package.json", "pyproject.toml", "setup.cfg")
+                for name, body in extra.items():
+                    (self.repo / name).write_text(body)
+                self.git("add", ".")
+                self.git("commit", "-qm", "preserve")
                 check(self.git("rev-parse", "HEAD"), expected)
 
     def test_pytest_conftest_requires_direct_import_and_top_level_sync_fixture(self):
