@@ -5840,7 +5840,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if act in ("esc", "eof", "back"):       # the end of a box's keys closes it and asks nothing
         head.at = None            # the light is the page's again, or the row's it goes back to
         return "eof" if terminal.BOX and act == "eof" else "back", here, column, top
-    at, rows, drawn = head.at or here, [*meters, *rows], [*heads.values(), *places.values()]
+    at, drawn = head.at or here, [*heads.values(), *places.values()]
+    rows = rows if beside and not head.at else [*meters, *rows]   # ↑ stops at a list's first choice
     if pressed := head.pressed(act):
         raise over.Pressed(pressed)
     step = terminal.step(key)
