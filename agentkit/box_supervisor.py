@@ -24,9 +24,10 @@ TERM_WAIT = 4
 
 
 def _state(entry):
-    """The state letter of the process or thread at /proc's `entry`, read as host.proc_stat reads
+    """The state byte of the process or thread at /proc's `entry`, read as host.proc_stat reads
     it, whose copy this is: the name before it is the program's own, any bytes, `)` among them."""
-    return (Path(entry) / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()[0]
+    with open(f"{entry}/stat", "rb") as file:
+        return file.read().rsplit(b")", 1)[1].split(None, 1)[0]
 
 
 def _needed():
@@ -56,7 +57,7 @@ def _needed():
                 continue
             for thread in threads:
                 try:
-                    count += _state(f"/proc/{pid}/task/{thread}") == "R"
+                    count += _state(f"/proc/{pid}/task/{thread}") == b"R"
                 except (OSError, IndexError):
                     continue
         return count
@@ -177,7 +178,7 @@ def _supervise(report, argv, drain=False):
         if not entry.name.isdigit() or int(entry.name) == os.getpid():
             continue
         try:
-            if _state(entry) in ("Z", "X"):
+            if _state(entry) in (b"Z", b"X"):
                 continue
             command = (entry / "cmdline").read_bytes().decode(errors="replace").replace("\0", " ").strip()
         except FileNotFoundError:

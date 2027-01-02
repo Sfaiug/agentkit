@@ -468,8 +468,8 @@ class RunScope(unittest.TestCase):
         reads, refused = [], []
         real_read = record.read_state
 
-        def reading(run_dir):
-            state = real_read(run_dir)
+        def reading(run_dir, *args, **kwargs):
+            state = real_read(run_dir, *args, **kwargs)
             if threading.current_thread().name == "merge":
                 reads.append(state)
             return state

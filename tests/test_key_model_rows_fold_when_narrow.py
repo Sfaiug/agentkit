@@ -95,9 +95,14 @@ class ModelRowsFold(unittest.TestCase):
                           (("Down",), "    reviews       [■]medium"),
                           (("Down",), "    orchestrates  [○]"),        # the next model's first
                           (("Up", "Up"), "    builds        [■]medium"),
-                          (("Right", "Down", "Left"), "    reviews       [■]medium")):   # by the efforts
+                          (("Right", "Down", "Left"), "    reviews       [■]medium"),   # by the efforts
+                          (("Down",), "    orchestrates  [○]")):
             self.term.keys(*keys)
             self.term.wait(lambda screen: lit in lines(screen))
+        self.term.type("\x1b[<35;5;4M")         # the meter over the models under the pointer
+        self.term.wait("resets")
+        self.term.keys("Down")
+        self.term.wait("    orchestrates  [●]medium")
 
     def test_a_page_too_short_for_the_row_stays_on_the_cell_the_keys_are_on(self):
         self.term.resize(32, 12)

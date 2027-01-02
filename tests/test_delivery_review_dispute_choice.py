@@ -99,6 +99,24 @@ class DisputeChoice(unittest.TestCase):
         self.assertEqual([call["argv"][0] for call in first], ["first", "first"])
         self.assertEqual(first[1]["argv"][5:], [])
 
+    def test_who_builds_a_retry_is_heard_by_another_reviewer_shown_what_was_first_proven(self):
+        home = Home()
+        self.addCleanup(home.close)
+        rig = Rig(home, "widgets")
+        akconfig.write(home, MODELS, workers=["writer"], reviewers=["first", "second"])
+        adapters = fakeadapter.install(home, claude=["work", FIX], codex=["fail", "concede"], muse="concede")
+        sent_back = None
+        for title, code in ("Keep it", 1), ("Keep it again", 0):
+            task = taskfile.write(home, rig.path, title, goal="Keep retry.txt.", front={
+                "rounds": 1, **({"from": sent_back["branch"]} if sent_back else {})})
+            done = home.ak("run", str(task), "--no-merge", timeout=300)
+            self.assertEqual(done.code, code, done.out + done.err)
+            sent_back = sent_back or json.loads((taskfile.only_run(home) / "run.json").read_text())
+        self.assertEqual([call["argv"][0] for call in adapters["codex"].runs()], ["first"])
+        call, = adapters["muse"].runs()
+        shown = Path(call["argv"][3]).read_text().split("## What earlier reviews proved with a disputed finding's command")[1]
+        self.assertRegex(shown, rf"fixture defect.*\n.*\n  Commit {sent_back['reviewed_sha']}:\n  \[exit 1\]\n  \n  Base ")
+
 
 if __name__ == "__main__":
     unittest.main()

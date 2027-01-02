@@ -28,6 +28,7 @@ from agentkit import activity, beside_review, history, host, menu, record, repla
 
 # true only on the old code: both replays are commits on base, the branch's files laid over
 ON_BASE = "! grep -q 'if items' broken.py"
+PROJECT_PYTHON = '"$(git rev-parse --path-format=absolute --git-common-dir)/../.venv/bin/python"'
 # In a bash subshell $$ still names the check's shell. Its child must outlive it.
 AFTER_SHELL = "while kill -0 $$ 2>/dev/null; do sleep .01; done"
 
@@ -1156,6 +1157,79 @@ class RegressionFailsBefore(unittest.TestCase):
         (dist := site.with_name("dist-packages")).mkdir()
         (site.parent / "lib-dynload").mkdir(exist_ok=True)
         return venv, site, dist
+
+    def linked_project(self):
+        main, self.wt = self.wt, self.root / "acme copy"
+        run.git(main, "worktree", "add", "--quiet", "--detach", str(self.wt), "HEAD")
+        return self.linked_venv(main / ".venv")[:2]
+
+    def test_project_python_beside_both_replays_keeps_writes_private(self):
+        (self.wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
+        (self.wt / "tests/check.py").write_text(
+            "from pathlib import Path\nimport subprocess, marker, broken\n"
+            "assert not (Path.cwd().parent / '.venv').exists()\n"
+            "assert not subprocess.check_output(['git', 'status', '--porcelain'])\n"
+            "p = Path(marker.__file__).with_name('polluted')\n"
+            "assert not p.exists()\ntry: p.touch()\nexcept OSError: pass\n"
+            "print(marker.value, flush=True)\nassert broken.first([]) is None\n")
+        self.commit("Check empty input with an installed module")
+        _, site = self.linked_project()
+        (site / "marker.py").write_text("value = 'installed marker'\n")
+        cmd = f"(cd tests && PYTHONPATH=.. {PROJECT_PYTHON} -B check.py)"
+        lp = self.loop([cmd], suite="true")
+        ok, text = self.checked(lp)
+        self.assertTrue(ok, text)
+        self.assertEqual(lp.state["base_proof"], "proven", text)
+        for log, code in (("base.log", 1), ("head.log", 0)):
+            output = (self.directory / log).read_text()
+            self.assertIn(f"$ {cmd}\n[exit {code}]", output)
+            self.assertIn("installed marker", output)
+        self.assertFalse((site / "polluted").exists())
+        with roundloop.replay_checkout(lp) as checkout:
+            self.assertEqual(gitcall.common_dir(checkout), checkout / ".git")
+
+    def test_only_direct_python_calls_look_for_a_project_environment(self):
+        check = f"PYTHONPATH=. {PROJECT_PYTHON} -B tests/check.py"
+        with patch.object(gitcall, "common_dir", side_effect=AssertionError):
+            for other in ("true", f"echo {check}", f"test -x {PROJECT_PYTHON}",
+                          f"{check} || true", f"{check} $(date)", f"(cd ../other && {check})"):
+                with self.subTest(other=other):
+                    self.assertIsNone(roundloop._replay_venv(self.wt, [check, other], self.base, "HEAD"))
+
+    def test_project_python_needs_a_linked_worktree_and_no_tracked_venv_on_either_side(self):
+        venv, _ = self.linked_project()
+        cmds = [PROJECT_PYTHON, f"PYTHONPATH=. {PROJECT_PYTHON} -m unittest tests.check"]
+        self.assertIsNone(roundloop._replay_venv(venv.parent, cmds, self.base, "HEAD"))
+        self.assertEqual(roundloop._replay_venv(self.wt, cmds, self.base, "HEAD"), venv)
+        (self.wt / ".venv").mkdir()
+        (self.wt / ".venv/tracked").touch()
+        self.commit("Track part of the environment")
+        for base, head in ((self.base, "HEAD"), ("HEAD", self.base)):
+            self.assertIsNone(roundloop._replay_venv(self.wt, cmds, base, head))
+
+    def test_project_python_must_still_match_after_each_probe(self):
+        self.fixed()
+        venv, site = self.linked_project()
+        lp = self.loop([PROJECT_PYTHON])
+        for when, path in (("base.log", site / "installed.py"), ("head.log", venv / "pyvenv.cfg")):
+            def probe(selected, cwd, log, *args, marks, **_kw):
+                self.assertEqual((gitcall.common_dir(cwd).parent / ".venv").resolve(), venv)
+                if log.name == when:
+                    path.write_text("changed\n")
+                marks.append(1 if log.name == "base.log" else 0)
+                return not marks[0], ""
+
+            with self.subTest(when=when), patch.object(gate, "run_done_when", side_effect=probe) as gate_run:
+                self.assertIn("environment changed", roundloop.fails_on_base(lp))
+                self.assertEqual(gate_run.call_count, 1 if when == "base.log" else 2)
+
+    def test_failed_control_only_reports_git_alone_for_an_unusable_environment(self):
+        self.fixed()
+        venv, _ = self.linked_project()
+        lp = self.loop([f"{PROJECT_PYTHON} -B missing.py"])
+        self.assertIn("project's Python environment", roundloop.fails_on_base(lp))
+        (venv / "pyvenv.cfg").unlink()
+        self.assertIn("made from git alone", roundloop.fails_on_base(lp))
 
     def test_venv_stamp_tracks_changes_and_standard_setuptools_pth_in_one_walk(self):
         venv, site, _ = self.linked_venv()

@@ -72,7 +72,7 @@ class ProofWeighed(unittest.TestCase):
         (self.wt / "same.py").write_text('value = "head"\n')
         (self.wt / "tests/proof [1].py").write_text(
             'from pathlib import Path\nimport api\nprint("proof on", api.mode)\n'
-            'assert not Path("tests/removed.py").exists()\nassert api.mode == "base"\n')
+            'print("removed test there:", Path("tests/removed.py").exists())\nassert api.mode == "base"\n')
         self.commit("Introduce a defect and its check")
         self.head = run.git(self.wt, "rev-parse", "HEAD")
         self.directory = self.root / "run"
@@ -107,7 +107,8 @@ out = pathlib.Path(sys.argv[6])
                            "# Fixture", ["true"], "context")
         self.lp.rnd = 1
         self.lp.validation = run.commit_identity(self.wt)
-        self.fails = "python3 -c " + shlex.quote('import api; print("proof on", api.mode); print("old bug"); exit(7)')
+        self.fails = "python3 -c " + shlex.quote(      # one word of each run's own, so base's may differ there
+            'import api, os; print(f"proof on {api.mode}-{os.urandom(8).hex()}"); print("old bug"); exit(7)')
         self.regression = "PYTHONPATH=. python3 'tests/proof [1].py'"
 
     def commit(self, message):
@@ -140,13 +141,13 @@ out = pathlib.Path(sys.argv[6])
         self.assertIn(self.head, self.lp.findings)
         self.assertIn(self.base, self.lp.findings)
         self.assertIn("proof on branch", self.lp.findings)
-        self.assertIn("proof on base", self.lp.findings)
+        self.assertIn("proof on base\n  removed test there: True", self.lp.findings)
         self.assertIn("[exit 0]", self.lp.findings)
 
     def test_replays_do_not_share_bytecode_across_commits_or_findings(self):
         # Same-size sources and equal whole-second mtimes make stale bytecode look valid.
         python = 'import os; os.utime("same.py", (1700000000, 1700000000)); import same; '
-        old = "python3 -c " + shlex.quote(python + 'print("saw", same.value); print("old bug"); exit(9)')
+        old = "python3 -c " + shlex.quote(python + 'print("old bug"); exit(9)')
         new = "python3 -c " + shlex.quote(
             python + 'print("saw", same.value); exit(7 if same.value == "head" else 0)')
         self.assertEqual(self.review(finding("legacy.py:1", "old defect", old),

@@ -5591,8 +5591,8 @@ LISTS = ("effort", "listed", "login")    # what a row of an open list is
 def page_least(body, places):
     """The lines a page of `body` needs to show any row of it whole between page_said's two, a
     list's under what it hangs from; 0 where no models table is on it.  On fewer the page is a
-    short one: its last line is the counts' alone outside a box, and a row taller than the rest
-    of it keeps its first line at the top (page_shown)."""
+    short one: its last line is the counts' alone, and a row taller than the rest of it keeps its
+    first line at the top (page_shown)."""
     lines = Counter(row for line in places for row in rows_on(places, line))
     listed = any(row[0] in ("model", *LISTS) for row in lines)     # a list may cover every model
     hung = drop_list.hung(body)      # while a list is open, only its one-line rows move under `hung`
@@ -5612,7 +5612,7 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
     rows, never turns it."""
     room = page_room(under, keys, lead)
     short = room < page_least(body, places)
-    room = max(2, room - 1) if short and room > 1 and not terminal.BOX else max(1, room)
+    room = max(2, room - 1) if short and room > 1 else max(1, room)
     # A page too short for every row follows `here` rather than keep its top, which a review of
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
@@ -5674,8 +5674,6 @@ def page_said(body, places, top, room, here=None):
         return {row for line in range(first, end) if line not in but for row in rows_on(places, line)}
     # the keys move in an open list alone, so its rows are all that is counted
     counted = {row for row in rows(0, end) if row[0] in LISTS} or rows(0, end)
-    if terminal.BOX:     # keep the model's name over its marks, without counts
-        counted = set()
     hung = drop_list.hung(body)
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
@@ -5695,7 +5693,7 @@ def page_said(body, places, top, room, here=None):
     nameless = above - {places[line][0] for line in hung}
     said = {line - top: "" for line in range(top, last + short)
             if places.get(line, (None,))[0] in nameless}
-    if short and counted:
+    if short:
         said[room] = up + down
     else:
         said.update({0: up + names[len(up):]} if lead else {})
@@ -5812,6 +5810,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     below = [*under, *said]
     top, room = matrix_page(body, places, here, top, below, sized, lead, keyed)
     shown, visible = page_shown(body, places, here, top, room)
+    if terminal.BOX:        # no line to spare for a short page's counts
+        shown = shown[:max(1, page_room(below, sized))]
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
     first, head, (_, heads, led) = terminal.top(), terminal.OVER, terminal.OVER.drawn()
@@ -5901,8 +5901,11 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
             at = terminal.moved(at, rows, drawn, step, across=across)
     elif act in ("left", "right") and at in rows:
         at = terminal.moved(at, rows, drawn, along=1 if act == "right" else -1)
-    if head.at and at not in meters:        # ↓ gives the page its light back, where it was
-        act, at = None, here
+    if head.at and at not in meters:        # ↓ is onto the page's first line, at its top
+        wheel = key.name.startswith("wheel")
+        top = top if wheel else 0
+        if wheel or any({here, at} <= rows_on(places, line) for line in places):
+            at = here       # the wheel goes on from where the light was, ↓ too on that line
     if step and at != head.at and at in meters and at[0] == "tab":
         at = "tab", head.tab       # from a line above or below: the open one
     was_over, head.at = bool(head.at), at if at in meters else None
@@ -6186,8 +6189,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                    for row, _, part in visible.values())):
                 keys = make_keys(False, apply)
         terminal.rows_are({None: here})     # what the key line's keys act on
+        lit = terminal.OVER.lit()
         column, across = _stands([*terminal.OVER.drawn()[1].values(), *places.values()], boxes,
-                                 shows, here if terminal.OVER.tab else terminal.OVER.lit() or here, column)
+                                 shows, here if terminal.OVER.tab else lit or here, column)
         try:
             was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
@@ -6203,7 +6207,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             opening, = pressed.args
             continue
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
-        here, column, top = _role_lined(places, shows, was, here, column, act, top, first, on_page)
+        here, column, top = _role_lined(places, shows, lit or was, here, column, act, top, first, on_page)
         if act is None:
             here = was if here == drop_list.BESIDE else here    # the pointer off an open list
             hub.drain()               # the warm server's word, if one woke it, taken

@@ -131,7 +131,8 @@ class ProofMustRun(unittest.TestCase):
 
     def test_completed_unittest_failures_can_report_child_launch_errors_on_commit_and_base(self):
         (self.wt / "tests/test_app.py").write_text(
-            "import subprocess, unittest\n"
+            # a clock that stands still: a time only base's run prints would be another failure
+            "import subprocess, time, unittest\ntime.perf_counter = lambda: 0\n"
             "class App(unittest.TestCase):\n"
             "    def test_checks_pass(self):\n"
             "        for command in (['bash', '-c', './check.sh'],\n"

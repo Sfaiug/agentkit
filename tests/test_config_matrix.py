@@ -458,6 +458,11 @@ class Matrix(unittest.TestCase):
                 screen.through(DOWN * over + SPACE)     # the mark under it: `reviews`
                 screen.frame(lambda lines: row(lines, "fable")[1].split()[-2:] == ["■", "xhigh"])
                 self.assertEqual(meter(screen.through(UP * over)), back)    # on `c` off the open tab
+                lines = screen.through(DOWN * (over + 3))       # further down, then the pointer on a meter
+                line = next(n for n, text in enumerate(lines, 1) if "MiMo" in text)
+                screen.press(b"\x1b[<35;%d;%dM" % (lines[line - 1].index("MiMo") + 1, line),
+                             lambda lines: re.search("MiMo .* resets ", "\n".join(lines)))
+                self.assertIn(lit(screen.through(DOWN * over), "fable"), ("■", "□"))    # past no row
                 screen.leave()
 
     def test_up_and_down_go_by_what_is_drawn_not_by_its_column_or_its_clicks(self):

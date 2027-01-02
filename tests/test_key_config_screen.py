@@ -168,6 +168,13 @@ class UsageOverEveryPage(unittest.TestCase):
                 self.assertEqual((over[2], len(over)), (page[2], len(page)))
                 self.term.keys("Down", "Down")
                 self.wait(lambda shown: shown[1:] == page[1:])
+                self.term.keys("Down", *["Enter"] * (name == "Settings"))       # there onto its table
+                self.wait(lambda shown: shown[5:] != page[5:])
+                self.term.type("\x1b[<35;5;3M")     # a meter under the pointer
+                self.wait(lambda shown: shown[3])
+                self.term.keys("Down", "Down")      # as any ↓: the page's first row, with what goes with it
+                self.wait(lambda shown: shown[1:] == page[1:] or "[○] Phone push" in shown[6]
+                          and "ntfy" in "".join(shown))
                 self.term.keys("Up", "Up", "Escape")
                 if name not in ("Settings", "Machines"):        # a tab leaves `c`
                     self.wait(lambda shown: name.lower() not in shown[0] and lit(shown) == name)
