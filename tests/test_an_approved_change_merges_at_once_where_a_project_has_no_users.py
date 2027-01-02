@@ -246,7 +246,7 @@ class Join(JoinBench):
         (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: true\n---\n")
         self.advance()
         self.parked(lp)
-        self.line_passes(lp)
+        lp.state["waiting_on"].update(land=lp.state["review"]["tree_sha"], after={})
         with patch.object(deliver.shutil, "which", return_value="/fixture/gh"), \
                 patch.object(deliver, "rights", return_value=("acme/widget", "WRITE")), \
                 self.assertRaisesRegex(run.Blocked, "health:"):
@@ -1142,8 +1142,8 @@ class Join(JoinBench):
 
     def test_one_the_line_passed_lands_on_that_where_its_target_stood_still(self):
         lp = self.passed()
-        lp.state["waiting_on"] = {"line": deliver.turn_path(lp, lp.upstream).name, "joined": 1}
-        self.line_passes(lp)
+        lp.state["waiting_on"] = {"line": deliver.turn_path(lp, lp.upstream).name, "joined": 1,
+                                  "land": run.git(lp.wt, "rev-parse", "HEAD^{tree}")}
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"]["where"], "landing")
 

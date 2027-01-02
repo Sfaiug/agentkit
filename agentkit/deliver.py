@@ -1444,7 +1444,10 @@ def _pass_covers(lp, turn, wait, tip):
     if "over" in wait:
         target = gitcall.git(lp.wt, "rev-parse", f"{tip}^{{tree}}")
         return landing._red(turn, wait["land"])[0] == landing._red(turn, target)[0]
-    return _line_checks(lp, turn, wait, tip) is not None
+    # The tree's own suite ran on it whatever the target asked (`land._landing_checks`): that holds
+    # once the receipt naming the checks has expired.
+    return (gitcall.declared_at(lp.wt, wait["land"], "tests") == gitcall.declared_suite(lp.wt, ref=tip)
+            or _line_checks(lp, turn, wait, tip) is not None)
 
 
 def _saved_line_pass(lp, tip, suite, own):
