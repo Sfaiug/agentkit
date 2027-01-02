@@ -1437,9 +1437,8 @@ def _line_checks(lp, turn, verdict, tip):
 
 
 def _saved_line_pass(lp, tip, suite, own):
-    passed, checks, wait = lp.state.get("line_pass"), lp.state.get("line_checks"), lp.state.get("waiting_on") or {}
-    if (not passed or passed != _approval(lp.state) or lp.state.get("moved_tests", {}).keys()
-            & {f"{tip} {lp.state['review']['tree_sha']}", f"{wait.get('tip')} {wait.get('land')}"}):
+    passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
+    if not passed or passed != _approval(lp.state):
         return False
     tested = lp.state.get("line_tree")
     if own != suite:
@@ -1566,8 +1565,7 @@ def _moved_tests_pass(lp, tip, suite, tests, *, run):
     failure or cut-off leaves the candidate to the whole suite; keyed by `tip` and `tree` (amended delivery
     changes HEAD, while a new tip changes history even with identical files)."""
     head, tree = (lp.state["review"][key] for key in ("head_sha", "tree_sha"))
-    goes, here = lp.state.get("moved_tests", {}), f"{tip} {tree}"
-    wait = lp.state.get("waiting_on") or {}
+    goes, here, wait = lp.state.get("moved_tests", {}), f"{tip} {tree}", lp.state.get("waiting_on") or {}
     # A change let in by a go stays bound to it, even where a newer tip took the test's edit back.
     if not tests and goes.keys().isdisjoint((here, f"{wait.get('tip')} {wait.get('land')}")):
         return True
@@ -1651,7 +1649,7 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
                 return False, ""
         # Only the line runs task # once checks.
         return (all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))
-                and (moved is None or _moved_tests_pass(lp, tip, suite, moved, run=run))), ""
+                and (checked or _moved_tests_pass(lp, tip, suite, moved or [], run=run))), ""
     except (config.Error, OSError, ValueError):
         return False, ""
 

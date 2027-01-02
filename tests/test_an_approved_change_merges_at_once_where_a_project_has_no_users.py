@@ -516,23 +516,27 @@ class Join(JoinBench):
             with self.assertRaises(KeyboardInterrupt):      # resumed, it delivers on the pass it has
                 deliver.join_line(lp, lp.upstream, Mock(side_effect=KeyboardInterrupt))
             joined, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
-            # Same files (even with an older full pass), as history can change; then restored to review's text.
-            for least, prior in ((100, False), (100, True), (98, False)):
+            # The same files, as a test can still count commits; then the test as the review ran it.
+            for least in (100, 98):
                 self.limit(least)
                 run.git(self.owner, "commit", "--allow-empty", "-am", "release")
                 run.git(self.owner, "push", "origin", "main")
                 lp.state = json.loads(joined)
-                if prior:
-                    lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED], line_tree=lp.state["review"]["tree_sha"])
                 run.git(lp.wt, "reset", "--hard", head)
                 self.parked(lp)
             go.assert_called_once()
-        lp.state.pop("waiting_on")
-        self.limit(101, push=True)
-        lock = deliver.merge_lock
-        with self.goes(lp) as go, patch.object(deliver, "merge_lock", lambda *a: (self.drop_checks(), lock(*a))[1]):
-            self.parked(lp)
-        go.assert_called_once()
+        lp.state, lock = json.loads(joined), deliver.merge_lock
+        run.git(lp.wt, "reset", "--hard", head)
+        lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED], line_tree=lp.state["review"]["tree_sha"])
+        for least, act in ((97, lambda: (self.limit(100), (self.owner / "other").write_text("restored\n"), self.advance())),
+                           (96, self.drop_checks),
+                           (95, lambda: (self.limit(102), (self.owner / "AGENTS.md").write_text(contract("none", users="none")), self.advance()))):
+            lp.state.pop("waiting_on", None)
+            self.limit(least, push=True)
+            with self.goes(lp) as go, patch.object(deliver, "merge_lock", lambda *a, f=act: (f(), lock(*a))[1]):
+                self.parked(lp)
+            go.assert_called_once()
+            lp.state.pop("line_pass", None)
 
     def test_a_saved_full_pass_covers_a_selected_test_only_until_it_changes(self):
         lp = self.chose_limit("99", users="real", billing="99")
