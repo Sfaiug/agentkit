@@ -1446,8 +1446,11 @@ def _saved_line_pass(lp, tip, suite, own):
         # A rebase can change what the replacement runs without changing its command.
         return (tested == lp.state["review"]["tree_sha"] and isinstance(checks, list)
                 and all(cmd in checks for cmd in (suite, own) if cmd))
+    reviewed = lp.state["review"].get("reviewed_head_sha")
     return not suite or (isinstance(checks, list) and suite in checks
-                         and _added_tests(lp, tip, tested) is not None)
+                         and _added_tests(lp, tip, tested) is not None
+                         and (not history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
+                              or _moved_tests(lp, tip, reviewed, suite, tested) == []))
 
 
 def _prior_times(lp, reviewed, env):
@@ -1466,7 +1469,6 @@ def _prior_times(lp, reviewed, env):
 def _tree_entries(lp, tree, env, paths):
     """{path: mode and type} of `paths` in `tree`, a directory named with its slash listed."""
     from . import verification_delta, verification_history
-
     listed = verification_delta._git(lp.wt, gitcall.call_env(env), "--literal-pathspecs", "ls-tree",
                                      "-z", "--full-tree", tree, "--", *paths)
     if listed is None:
@@ -1535,17 +1537,14 @@ def _added_tests(lp, tip, tested, *, chosen=False):
     return required
 
 
-def _moved_tests(lp, tip, reviewed, suite):
-    """The runner's names for the chosen test files the target changed since the review. None where
-    the review did not run each added test and untimed peer it owes whole, or where a change could
-    have reached a chosen test unseen."""
+def _moved_tests(lp, tip, reviewed, suite, since=...):
+    """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven."""
     from . import verification_history, verification_selection
-
-    required = _added_tests(lp, tip, reviewed, chosen=True)
-    if required is None or not prompts.commit_sha(reviewed):
+    required = _added_tests(lp, tip, reviewed, chosen=True) if since is ... else set()
+    if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):
         return None
     tree, env = _exact_tree(lp)
-    changed = _changes(lp, reviewed, tree, env)
+    changed = _changes(lp, since, tree, env)
     if required or changed:
         chosen = verification_selection.whole_files(lp.run_dir, reviewed, suite)
         if not chosen or not required <= set(chosen.values()):
@@ -1554,22 +1553,17 @@ def _moved_tests(lp, tip, reviewed, suite):
         return []
     # Behind a case, a link or an old path, any change could be the test's: no reading of its name tells.
     # That holds on either side: a file in a link's place is not the test the review ran.
-    if not all(chosen.values()):
+    paths = set(chosen.values())
+    if None in paths or any(not all(entries.get(path) in verification_history._REGULAR for path in paths)
+                            for side in (since, tree) for entries in (_tree_entries(lp, side, env, paths),)):
         return None
-    for side in (reviewed, tree):
-        entries = _tree_entries(lp, side, env, set(chosen.values()))
-        if not all(entries.get(path) in verification_history._REGULAR for path in chosen.values()):
-            return None
     return sorted(name for name, path in chosen.items() if path in changed)
 
 
 def _moved_tests_pass(lp, tip, suite, tests, *, run):
-    """Whether `tests` passed on the change as it stands on `tip`, in the one go it gets there.
-
-    `run` gives it that go, so never under the merge lock. The go is on record before it starts:
-    one that failed or was cut off leaves the change there to the whole suite, however often it is
-    asked. Delivery amends its commit's message, so the tip and the tree name what was tested: a
-    test can read the history below it, which a new tip changes even with the same files."""
+    """Whether `tests` passed on `tip`, in its one pre-lock go (`run`). Recorded before starting so a
+    failure or cut-off leaves the candidate to the whole suite; keyed by `tip` and `tree` (amended delivery
+    changes HEAD, while a new tip changes history even with identical files)."""
     head, tree = (lp.state["review"][key] for key in ("head_sha", "tree_sha"))
     goes, here = lp.state.get("moved_tests", {}), f"{tip} {tree}"
     wait = lp.state.get("waiting_on") or {}
@@ -2033,7 +2027,8 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
                 # set_base has already saved the new target, even on a retry after a crash.
-                if wait.get("behind") and (resuming or wait.get("tip", tip) != tip or lp.state.get("line_pass")):
+                if wait.get("behind") and (resuming or wait.get("tip", tip) != tip
+                                           or lp.state.get("line_pass") or lp.state.get("moved_tests")):
                     ahead, reason = _merges_ahead(lp, tip, turn.name)
                     if not ahead:
                         wait.pop("behind")
