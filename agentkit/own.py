@@ -403,13 +403,18 @@ class UsageAmounts:
         self.missing.update(model for part in used for model in part.unrated)
         return amount + self.MARK
 
+    @classmethod
+    def note(cls, models):
+        """What the `MARK` by an amount says: whose tokens it leaves out."""
+        names = sorted({terminal.plain(config.model_label("", model or "")) or "an unknown model"
+                        for model in models})
+        return f"{cls.NOTE} for {', '.join(names)}."
+
     def notes(self, cfg):
         """A sentence each on what the amounts drawn lack: what the `MARK` by one says, and the
         plans without a price, in the order first drawn on."""
-        names = sorted({terminal.plain(config.model_label("", model or "")) or "an unknown model"
-                        for model in self.missing})
         plans = dict.fromkeys(plan_name(cfg, *plan) for plan in self.unpriced)
-        return [*[f"{self.NOTE} for {', '.join(names)}."] * bool(names),
+        return [*[self.note(self.missing)] * bool(self.missing),
                 *[f"no amount: no price in {menu.CURRENCY_NAMES[self.paid['currency']]} for "
                   f"{', '.join(plans)} (c, Subscriptions)"] * bool(plans)]
 

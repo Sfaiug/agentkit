@@ -564,7 +564,7 @@ class LandingLine(Sandbox):
             link.symlink_to(outside, target_is_directory=True)
             seen = []
 
-            def record_dir(st, now=None, run_dir=None):
+            def record_dir(st, now=None, run_dir=None, **_kw):
                 seen.append(run_dir)
                 return menu.Task(2, "waiting", "x", "waiting to land", 10, 200000)
 
@@ -681,7 +681,7 @@ class LandingLine(Sandbox):
                 ("running tests", patch.object(check_activity, "running", return_value=("running tests", 199940))),
                 ("waiting for test capacity", patch.object(
                     menu, "task_projection",
-                    side_effect=lambda st, now=None, run_dir=None: (
+                    side_effect=lambda st, now=None, run_dir=None, **_kw: (
                         menu.Task(2, "waiting", pending.name, "waiting for test capacity", 199880, 200000)
                         if st.get("run_id") == pending.name else real_proj(st, now=now, run_dir=run_dir))))):
             with self.subTest(label=label), ctx, patch.object(land, "line", wraps=land.line) as lined, \
