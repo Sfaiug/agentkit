@@ -247,7 +247,6 @@ class EachPartner(unittest.TestCase):
     longer; echo, which is not marked, 50 of bolt and 5 of gale; 20 of bolt's given crux at low
     were never read, and 5 at no effort known, so they stand beside no reviewer.  Nova's count as
     its row does, under the reviewers marked, but at low, where that leaves none, under any."""
-    open_c = YourRunsScreen.open_c
     PARTS = {
         "Acme Nova 7 Plus high with each builder": ["■ Bolt 3 max 49", "□ gale high 50",
                                                     "□ hale high 20"],
@@ -271,20 +270,19 @@ class EachPartner(unittest.TestCase):
             ("ungiven", 5, 0, {"reviewer_effort": None, "rounds_used": 0, "reviewer_seconds": 0})],
             lambda name, *of: [] if "given" in name else reviews(name, *of))
         self.addCleanup(self.home.close)
+        self.term = Terminal(self.home, size=(100, 46), env=ENV)
+        self.term.open("Your runs")
 
-    def part(self, term, title, *keys):
+    def part(self, title, *keys):
         """The lines from the rule over `title` to the key line, once `keys` show it there."""
-        term.keys(*keys)
-        shown = lines(term.wait(lambda s: f"\n  {title}\n" in re.sub(" +\n", "\n", s)))
+        self.term.keys(*keys)
+        shown = lines(self.term.wait(lambda s: f"\n  {title}\n" in re.sub(" +\n", "\n", s)))
         return shown, next(n for n, line in enumerate(shown) if line.strip() == title) - 1
 
     def test_the_lit_row_stands_with_each_partner_and_nothing_moves(self):
-        term, _ = self.open_c((100, 46))
-        term.keys("Escape")
-        term.open("Your runs")
         at, step = set(), ()
         for title, partners in self.PARTS.items():
-            shown, rule = self.part(term, title, *step)
+            shown, rule = self.part(title, *step)
             step = ("Down",)
             at.add((rule, shown.index(last_line(shown))))
             self.assertEqual(set(shown[rule]), {"─"})
@@ -297,26 +295,30 @@ class EachPartner(unittest.TestCase):
             if title.startswith("Bolt"):        # none of echo's merged: no time or price of one
                 self.assertEqual(rows[1].split()[-2:], ["–"] * 2)
             if title.startswith("gale"):        # `+ 1 older` is no model: gale's stay
-                term.keys("Down")
-                term.wait(lambda s: re.search(r"(?m)^› +\+ 1 older", s))
-                self.assertEqual(self.part(term, title)[1], rule)
+                self.term.keys("Down")
+                self.term.wait(lambda s: re.search(r"(?m)^› +\+ 1 older", s))
+                self.assertEqual(self.part(title)[1], rule)
         self.assertEqual(len(at), 1, at)
         # echo marked too: gale's few tasks with it are named, nova's row and its partner count its
-        shown, rule = self.part(term, "gale high with each reviewer", "Space", *["Up"] * 3)
+        shown, rule = self.part("gale high with each reviewer", "Space", *["Up"] * 3)
         self.assertEqual(shown[rule + 4:rule + 5], ["    under 20 tasks  echo medium"])
-        term.keys(*["Up"] * 3)
-        term.wait(lambda s: re.search(r"(?m)^› ● Acme Nova 7 Plus +high +79 ", s)
-                  and re.search(r"(?m)^  ■ Bolt 3 +max +79 ", s))
+        shown, rule = self.part("Acme Nova 7 Plus high with each builder", *["Up"] * 3)
+        self.assertRegex("\n".join(shown[:rule]), r"(?m)^› ● Acme Nova 7 Plus +high +79 ")
+        self.assertRegex(shown[rule + 3], r"^  ■ Bolt 3 +max +79 ")
+        # Both builders marked, gale did more with crux but nothing with nova at low.
+        shown, rule = self.part("Crux 2[ medium with each builder",
+                                *["Down"] * 3, "Space", "Down", "Down")
+        self.assertEqual([" ".join(line.split()[:2]) for line in shown[rule + 3:rule + 5]],
+                         ["■ gale", "■ Bolt"])
+        shown, rule = self.part("Acme Nova 7 Plus low with each builder", *["Up"] * 4)
+        self.assertEqual(shown[rule + 4], "    under 20 tasks  gale high")
 
     def test_on_a_short_screen_the_part_is_scrolled_to(self):
-        term, _ = self.open_c()
-        term.keys("Escape")
-        term.open("Your runs")
-        term.resize(40, 60)
-        self.part(term, "Acme Nova 7 Plus high with each build…")     # cut to the page
-        term.resize(100, 16)
-        term.wait(lambda s: "orchestrates" in s and "echo" not in s and "with each" not in s)
-        shown, rule = self.part(term, "echo medium with each builder", *["Down"] * 6)
+        self.term.resize(40, 60)
+        self.part("Acme Nova 7 Plus high with each build…")     # cut to the page
+        self.term.resize(100, 16)
+        self.term.wait(lambda s: "orchestrates" in s and "echo" not in s and "with each" not in s)
+        shown, rule = self.part("echo medium with each builder", *["Down"] * 6)
         self.assertIn("Bolt 3", shown[rule + 3])
 
 

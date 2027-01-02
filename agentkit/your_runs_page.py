@@ -11,7 +11,6 @@ from . import config, kept_count, ledger, menu, money, own, terminal, usage
 
 TITLE = f"config · your runs, last {ledger.WINDOW // 86400} days"
 WORDS = {"orchestrator": "orchestrates", "executor": "builds", "reviewer": "reviews"}
-NOUNS = {"executor": "builder", "reviewer": "reviewer"}
 OLDER = "older"     # in the place of a row's number: the line under its role's rows (`_foot`)
 # Which of the three places between `merged` and `time` each of a role's own columns takes, and
 # the page's layouts, the first that fits: the cells of `tasks`, of `merged` and its bar, where
@@ -95,11 +94,15 @@ def _tables(mine, cfg, width, amounts, at, older, pairs, about):
     said = {role: [(*named(own.mark_of(row)), *own.figures(role, row, sized))
                    for row in [mine[role][n] for n in shown] + folded]
             for role, (shown, folded, _, _) in parts.items()}
+    marked = {role: {own.mark_of(row): row for row in mine[role] if row["in_use"]}
+              for role in own.PAIR}
     beside = {held: {one: (*named(one), *_beside(held[0], row, sized))
-                     for one, row in its.items() if row["tasks"] >= own.FEW}
+                     for one, row in its.items()}
               for held, its in pairs.items()}
-    feet = {held: _foot(cfg, [own.model_row(one) for one in pairs[held] if one not in its], "",
-                        width) for held, its in beside.items() if its}
+    feet = {}
+    for held, its in pairs.items():
+        team = marked[own.PARTNER[held[0]]]
+        feet[held] = _foot(cfg, [team[one] for one in team if one not in its], "", width)
     currency = amounts.paid["currency"]
     sign = usage.SIGNS[currency] if terminal.utf8() else currency
     sizes, name_w, bar, ends = _sizes(
@@ -136,13 +139,14 @@ def _tables(mine, cfg, width, amounts, at, older, pairs, about):
     for role in own.ROLES:
         lines += ["", head(role, WORDS[role])]
         shown, _, few, fold = parts[role]
-        for n, (name, effort, tasks, *rest) in zip(shown, said[role]):
+        for n, figures in zip(shown, said[role]):
             row = mine[role][n]
-            drawn = told(role, role, row["in_use"], row, name, effort, tasks, *rest)
+            drawn = told(role, role, row["in_use"], row, *figures)
             if sizes[5]:        # the notes speak of its partners' amounts too, lit or not
-                its = pairs.get((role, own.mark_of(row)), {}).values()
-                for one in (row, *(with_one for with_one in its if with_one["live"])):
-                    if one["tasks"] >= own.FEW:
+                if row["tasks"] >= own.FEW:
+                    amounts.took(row, (role,))
+                for one in pairs.get((role, own.mark_of(row)), {}).values():
+                    if one["live"]:
                         amounts.took(one, (role,))
             places[len(lines)] = role, n
             lines.append(terminal.highlight(drawn) if at == (role, n) else drawn)
@@ -151,19 +155,18 @@ def _tables(mine, cfg, width, amounts, at, older, pairs, about):
             lines.append(terminal.highlight(text, not n) if at == (role, OLDER) else text)
     part = []
     if about:
-        role, other = about[0], own.PAIR[about[0] == "executor"]
+        role, other = about[0], own.PARTNER[about[0]]
         its, rows = beside.get(about, {}), pairs.get(about, {})
-        team = [own.mark_of(row) for row in mine[other] if row["in_use"]]
-        part = ["", terminal.styled(("─" if terminal.utf8() else "-") * width, "border"),
-                "  " + terminal.cut(" ".join(filter(None, named(about[1])))
-                                    + f" with each {NOUNS[other]}", width - 2),
+        team = marked[other]
+        noun = "builder" if other == "executor" else "reviewer"
+        title = " ".join(filter(None, named(about[1]))) + f" with each {noun}"
+        part = ["", terminal.rule_line(width), "  " + terminal.cut(title, width - 2),
                 head(role, "") if its else f"  {dim(f'under {own.FEW} tasks with each')}",
                 *(told(role, other, one in team, rows[one], *its[one]) for one in sorted(
-                    its, key=lambda one: (team.index(one) if one in team else len(team),
-                                          -rows[one]["tasks"]))),
+                    its, key=lambda one: (one not in team, -rows[one]["tasks"]))),
                 *feet.get(about, ())]
-        part += [""] * (4 + max((len(its) + len(feet.get(held, ())) for held, its in
-                                 beside.items()), default=0) - len(part))
+        most = max((len(pairs[held]) + len(foot) for held, foot in feet.items()), default=0)
+        part += [""] * (4 + most - len(part))
     return lines, places, part
 
 
@@ -300,9 +303,6 @@ def _show(cfg, hub):
         together = any(marked[role] != opened[role] for role in own.PAIR)
         lines, drawn, part = laid(mine, cfg, paid, width, lit, together, every, older, pairs,
                                   about)
-        # under the tables while these keep 6 lines to scroll in, else after them, as one page
-        if terminal.height() - terminal.top() < len(part) + 9:
-            lines, part = lines + part, []
         # the owner, 10 Nov 2026, of the orchestrator in use: "when hoverign here, it looks and
         # feels like you can press it, but you cant"
         inert = [at for (role, n), at in spots.items() if (
@@ -317,6 +317,9 @@ def _show(cfg, hub):
             space=does, lit=over) for does, over in (
                 (space, None), (None, False), ("in the team or not", False)))
         sized = bare if len(terminal.key_line(full)) <= len(terminal.key_line(bare)) + 1 else full
+        # under the tables while these keep 6 lines to scroll in, else after them, as one page
+        if menu.page_room(part, sized) < 6:
+            lines, part = lines + part, []
         # ↑ to the first row, or on it, brings the team's line with it, ↓ to the last what is said
         # under it, a resize either's again; the pointer turns no page from under itself, nor a
         # jump past lines of a row taller than the page
