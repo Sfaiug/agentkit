@@ -7084,6 +7084,19 @@ def usage_out(name):
     return until is not None and until > time.time() and not waiting.get("guessed")
 
 
+def holds_line(name):
+    """What keeps a line from that open seat's chat, by its last look, as `ak run status` says it."""
+    if config.paused(name):
+        return "its session is paused"
+    if usage_out(name):
+        return "its session is out of usage"
+    state = seat_read(name).get("state")
+    if state == "draft" and _main_route(name, None)[1]:
+        state = None        # its harness's server takes a line past any text (`_offer_main`)
+    return {"working": "its chat is in a turn", "asking": "its chat has a question open",
+            "draft": "its chat holds unsent text"}.get(state, "until its chat is free")
+
+
 def untyped(session, cfg=None):
     """What a look at that seat reads when no line went into it -- its state, what decided it, and
     its composer -- and whether it read at its prompt.  One read at its prompt that took no line

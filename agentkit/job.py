@@ -159,6 +159,18 @@ def waits_live(job):
         return True
 
 
+def saying_why(job):
+    """That receipt with why its result waits for its seat, as `ak run status` shows it: its own word
+    on one that is closed, else what keeps the line from an open one now, which no receipt keeps."""
+    if job.get("handback_pending") and job.get("seat") and not job.get("handback_wait_reason"):
+        with suppress(config.Error, OSError, ValueError, KeyError, TypeError):
+            seat = config.resolve_session(job["seat"])
+            return {**job, "handback_wait_reason":
+                    "its last merge is not live yet" if waits_live(job) else
+                    watch.holds_line(seat) if handback.launcher_watched(seat) else "its session is closed"}
+    return job
+
+
 def job_task_by_name(job, name):
     for task in job["tasks"]:
         if task["name"] == name:

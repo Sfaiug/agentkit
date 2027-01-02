@@ -1313,7 +1313,8 @@ def cmd_status(argv):
             "usage: ak run status [ID] [--history] [--why] [--plain] [--json] [--tests] [--pending]")
     wanted = args[0] if args else None
     receipts = [(d, jobs.read_job(d)) for d in jobs.job_dirs()]
-    receipts = [(d, job) for d, job in receipts if job and isinstance(job.get("tasks"), list)]
+    receipts = [(d, jobs.saying_why(job)) for d, job in receipts
+                if job and isinstance(job.get("tasks"), list)]
     # A seat reads its own work after a compaction or a resume, not the whole host's;
     # `ak orch list` tallies every seat's, and any run still shows by its id.
     caller = config.current_session()
