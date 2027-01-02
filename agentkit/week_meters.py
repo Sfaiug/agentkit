@@ -348,7 +348,7 @@ def _readings(db, meters, since, until):
     (`_countable`) of its shared week in [since, until] (`meters`, `of_week`).  A reading whose
     usable `resets_at` (`_reset`) had passed as it was read, or is over two hours (`RESET_SHIFT`)
     before its week's and names no other plan, is a late echo and dropped as no reading at all,
-    unless the login stays on such a sooner week (`_stays`); one with no usable `resets_at` changes
+    unless the login stays on that sooner week (`_stays`); one with no usable `resets_at` changes
     no week by it.  A new week begins at the first reading, at one naming another plan than the last
     one named, though it resets sooner (a plan that came back on 29 Dec 2026 ended its week a day
     before the one it had left, and five days of it read as echoes), at one whose usable `resets_at`
@@ -374,7 +374,7 @@ def _readings(db, meters, since, until):
         for n, (at, used, plan, reset) in enumerate(read):
             other = week and None not in (plan, week[2]) and plan != week[2]
             moved = reset - week[1] if week and None not in (reset, week[1]) else 0
-            if moved < -RESET_SHIFT and not other and not _stays(read, n, week[1]):
+            if moved < -RESET_SHIFT and not other and not _stays(read, n, week):
                 continue            # late echo of an earlier week: no reading at all
             if week is None or other or abs(moved) > RESET_SHIFT or week[0] - used > RESET_DROP:
                 began = (reset - WEEK > week[3] - RESET_SHIFT if abs(moved) > RESET_SHIFT
@@ -393,13 +393,19 @@ def _readings(db, meters, since, until):
     return logins
 
 
-def _stays(read, n, due):
-    """Whether the login of `read` stays on a week sooner than the one ending at `due` from its
-    `n`th reading on: it is still on one over two hours later, with no reading of the later week
-    between.  An echo is followed by the later week again, however long no probe read before it."""
-    began = read[n][0]
-    return next((due - reset > RESET_SHIFT for at, _, _, reset in islice(read, n + 1, None)
-                 if reset and (at - began > RESET_SHIFT or due - reset <= RESET_SHIFT)), False)
+def _stays(read, n, week):
+    """Whether the login of `read` stays on the week of its `n`th reading, sooner than `week`: it
+    is read again over two hours later, with no reading of another week or plan between.  An echo
+    is followed by the later week again, however long no probe read before it, or by another plan."""
+    began, _, plan, ends = read[n]
+    plan = plan or week[2]
+    for at, _, then, reset in islice(read, n + 1, None):
+        if None not in (plan, then) and then != plan or reset and (
+                abs(reset - ends) > RESET_SHIFT or week[1] - reset <= RESET_SHIFT):
+            return False
+        if reset and at - began > RESET_SHIFT:
+            return True
+    return False
 
 
 def _seat(ours, event, tokens, counts):

@@ -3,7 +3,7 @@ rise nothing keep their tokens on their day.  A new week begins at a reading who
 `resets_at` is over two hours later than the week's, that reads over 5 points under the week's
 high or that names another plan; a reading whose usable `resets_at` had passed as it was read,
 or is over two hours before the week's and of its plan, is a late echo (no reading at all) unless
-its login is still on such a week over two hours later, the later one not read between; one
+that week is read again over two hours later, no other week or plan read between; one
 with no usable `resets_at` changes no week by it.
 
 Black-box: tests/test_key_models_json_week_meters.py's `WeekMeters` (`ak models --json`)."""
@@ -83,7 +83,13 @@ class AWobblingMeterCountsOnlyNewHighs(WeekMeters):
         self.read(50, 12, resets_at=t2 - 2 * HOUR)               # exactly 2h before t2: kept (+2)
         self.seat(45, 4_000)
         self.read(40, 15, resets_at=t2)                          # +3
-        found = self.week_meters()["acme"]["Max"]
+        # an echo that another plan follows, its week ending sooner too, is one all the same
+        for ago, used, plan, ends in ((60, 10, "Pro", t2), (59, 95, "Pro", t1),
+                                      (58, 25, "Pro", None), (55, 0, "Free", t2 - 2 * DAY)):
+            self.read(ago, used, plan, account="second", resets_at=ends)
+        plans = self.week_meters()["acme"]
+        self.assertEqual(plans["Pro"]["points"], 15)
+        found = plans["Max"]
         self.assertEqual(found["points"], 5)
         self.assertEqual(found["tokens"], {
             "anvil-1": {"input": 7_000, "cache_write": 0, "cache_read": 0, "output": 0}})
