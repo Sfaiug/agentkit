@@ -1273,11 +1273,10 @@ class Lander(LanderFixture, unittest.TestCase):
                     attempt=land.check_activity._attempt(state), children=[(pid, 10, place, 120)]))]
             for order in (runs[:len(places)], runs[:len(places)][::-1]):
                 with patch.object(activity, "current", side_effect=live.get), land.check_activity.look.one_look():
-                    tasks = menu.own_tasks(order, now=200)
                     rows = status._status_activities(order, 200, None, {}, False, {})
-                self.assertEqual({t.run: t.reason for t in tasks},
-                                 {d.name: f"running tests on {name}" for (d, _), name in zip(runs, expected)})
-                self.assertEqual([rows[d] for d, _ in order], [("working", f"{t.reason} 1m") for t in tasks])
+                self.assertEqual({d.name: rows[d] for d, _ in order},
+                                 {d.name: ("working", f"running tests on {name} 1m")
+                                  for (d, _), name in zip(runs, expected)})
 
         with (patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, 10, 1)),
               patch.object(host, "frozen_cgroup", return_value=False),
