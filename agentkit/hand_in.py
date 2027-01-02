@@ -295,7 +295,7 @@ def read(path, *, strict=False):
         records = rows[1:]
         role = rows[0].get("role", "reviewer")
         allowed = (("finding", "follow-up", *ANSWERS, "done") if role.startswith("reviewer")
-                   else ("dispute", *CLOSING) if role.startswith("fixer") else CLOSING)
+                   else ("dispute", *CLOSING) if may_dispute(role, rows[0].get("findings")) else CLOSING)
         if any(row.get("kind") not in allowed for row in records):
             return bad
         for row in records:
@@ -438,6 +438,11 @@ def objection(finding, evidence):
     return [each.get(key) for each in (finding["evidence"], evidence) for key in ("run", "quote")]
 
 
+def may_dispute(role, findings):
+    """A fixer, and a builder handed what an earlier attempt at its change was sent back for."""
+    return role.startswith("fixer") or role == "executor" and bool(findings)
+
+
 def owner_check(role, shared_quote_dir):
     return role == "reviewer-scratch" and shared_quote_dir == OWNER_DIR
 
@@ -467,7 +472,7 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         return {"kind": argv[0], "why": argv[1].strip()}
     if argv and argv[0] in ("finding", "follow-up") and not reviewing:
         raise config.Error("finding and follow-up are only for review turns")
-    if argv and argv[0] == "dispute" and not role.startswith("fixer"):
+    if argv and argv[0] == "dispute" and not may_dispute(role, findings):
         raise config.Error("dispute is only for fixer turns")
     if argv and argv[0] == "done" and real_users and role in ("reviewer", "reviewer-pr"):
         if len(argv) == 3 and argv[1] in RISK_KINDS and argv[2].strip():

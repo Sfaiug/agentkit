@@ -288,6 +288,39 @@ class DisputedProof(unittest.TestCase):
         prompt = (self.directory / "round-1/reviewer-attempt3/prompt.md").read_text()
         self.assertEqual(prompt.count(" - flag is wrong - Breaks callers\n"), 3)
 
+    def builder_disputes_flag(self):
+        inherited = self.directory / "inherited.json"
+        inherited.write_text(json.dumps(prompts.inherited_findings(self.lp)))
+        builder = self.directory / "round-1/executor"
+        builder.mkdir(parents=True)
+        channel = hand_in.start(builder, self.wt, role="executor", findings=inherited)
+        result = cli(self.wt, channel, "dispute", "api.py:2", "It is never read.", "--run", "grep -q 'extra = 1' api.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        roundloop.record_disputes(self.lp, builder)
+
+    def test_upholding_a_builders_dispute_requires_the_failure_originally_proven(self):
+        self.lp.state["inherited"] = [
+            dict(kind="finding", path="api.py", line=2, what="flag is wrong", why="Breaks callers",
+                 evidence=dict(run=self.flag_fixed, returncode=8))]
+        self.builder_disputes_flag()
+        self.assertEqual(self.review(["uphold", "api.py:2", "The flag is required."]), "PASS")
+        note, = hand_in.Review(self.lp.state["review_records"]).notes
+        self.assertIn("fails with exit 7, not the exit 8 it was proven with", note)
+
+    def test_a_builders_dispute_is_answered_again_once_its_change_moved_on(self):
+        self.attempts()
+        self.builder_disputes_flag()
+        again = self.interrupt_review(*(["concede", site, "It is never read."] for site in ("api.py:2", "api.py:3")))
+        self.assertIn("left to you\n- api.py:2 - flag is wrong - disputed by the builder\n"
+                      "- api.py:3 - flag is wrong - an earlier", self.prompt())
+        self.write('mode = "branch"\nflag = "branch"\nextra = 2\n', "Merge newer main")
+        with self.assertRaisesRegex(config.Error, "unanswered disputes:\napi.py:2 .*\napi.py:3 "):
+            again()
+        # A passing proof still gets an answer where disputed, but an uphold no longer blocks.
+        self.write('mode = "branch"\nflag = "fixed"\nextra = 2\n', "Fix the flag")
+        self.commands = [["uphold", "api.py:2", "The flag is required."]]
+        self.assertEqual(again(), "PASS")
+
     def test_scratch_replays_only_the_finding_still_upheld(self):
         self.lp.scratch = True
         self.lp.validation = {}

@@ -1,4 +1,4 @@
-"""A fixer disputes checked findings; the next review answers each one."""
+"""A builder or fixer disputes checked findings. The next review answers each one."""
 
 from contextlib import ExitStack
 import json
@@ -192,6 +192,42 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         for refused in calls[4][0], calls[4][1], calls[4][3]:
             self.assertIn("turned that very evidence down", refused["error"])
 
+    def test_a_later_attempts_builder_disputes_what_an_earlier_review_proved(self):
+        earlier = config.RUNS / "20270101-0900-earlier"
+        earlier.mkdir()
+        findings = [
+            {"kind": "finding", "path": "api.py", "line": 1, "what": what, "why": "task requires it",
+             "evidence": {"run": f"grep -qx '{line}' api.py", "commit": "c0", "returncode": 1, "output": "old proof"}}
+            for what, line in (("feature disabled", "enabled = True"), ("wrong answer", "answer = 2"))]
+        (earlier / "run.json").write_text(json.dumps(
+            dict(run_id=earlier.name, change=earlier.name, verdict="FAIL", review_records=findings)))
+        self.lp.state.update(rounds=1, change=earlier.name)
+        proof = 'grep -q False api.py && echo "proof from ${PROOF_ORIGIN:-loop}"'
+        plans = [
+            {"edits": {"api.py": "enabled = False\nanswer = 2\nuntouched = True\n"}, "commands": [
+                (["dispute", "api.py:2", WHY, "--run", "touch unhanded-proof"], 2),
+                (["dispute", "api.py:1@1", WHY, "--run", "false"], 2),
+                (["dispute", "api.py:1@1", "Disabled by default", "--quote", "enabled = False"], 0),
+                (["dispute", "api.py:1@1", "The task dropped it", "--run", proof], 0)]},
+            {"commands": [(["concede", "api.py:1", "The task dropped it."], 0)]}]
+        self.plan.write_text(json.dumps(plans))
+        run.rounds(self.lp)
+        builder, reviewer = map(json.loads, self.calls.read_text().splitlines())
+        for call, plan in zip((builder, reviewer), plans):
+            self.assertEqual([row["code"] for row in call["results"]], [code for _, code in plan["commands"]] + [0])
+        self.assertEqual(len(hand_in.read(builder["file"]).disputes), 2)
+        self.assertFalse((self.wt / "unhanded-proof").exists())
+        self.assertIn('ak hand-in dispute PATH:LINE "WHY IT IS WRONG"', builder["prompt"])
+        self.assertIn("api.py:1@1 - feature disabled", builder["prompt"])
+        self.assertIn("api.py:1@2 - wrong answer", builder["prompt"])
+        # Asked once for both proofs, with only this commit's output.
+        self.assertEqual(reviewer["prompt"].count("- api.py:1 - feature disabled - disputed by the builder"), 1)
+        self.assertIn("Dispute: Disabled by default\n  Quote:\n  enabled = False", reviewer["prompt"])
+        self.assertIn("Dispute: The task dropped it", reviewer["prompt"])
+        self.assertIn("\n  proof from loop", reviewer["prompt"])
+        self.assertNotIn("old proof", reviewer["prompt"])
+        self.assertEqual(self.lp.state["verdict"], "PASS")
+
     def test_conceding_a_dispute_survives_a_blocking_finding_on_a_replaced_line(self):
         fix_edit = "enabled = True  # kept\nanswer = 1\nbroken = True\nuntouched = True\n"
         concede = ["concede", "api.py:1", WHY]
@@ -322,8 +358,8 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         self.assertEqual(len(submitted.disputes), 2)
         self.assertEqual(submitted.handed_findings, hand_in.read(file).handed_findings)
 
-    def test_review_and_first_executor_turns_refuse_disputes_before_running_the_proof(self):
-        for role in ("reviewer", "reviewer-pr", "reviewer-scratch", "executor", "executor-scratch"):
+    def test_review_and_scratch_executor_turns_refuse_disputes_before_running_the_proof(self):
+        for role in ("reviewer", "reviewer-pr", "reviewer-scratch", "executor-scratch"):
             with self.subTest(role=role):
                 file = self.turn(role)
                 before = file.read_bytes()

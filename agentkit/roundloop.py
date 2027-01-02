@@ -1863,6 +1863,9 @@ def execute(lp, role, text, name):
         findings = Path(lp.state["findings_file"]).with_name(hand_in.FINDINGS_FILE)
         if findings.is_file():
             resume["findings"] = findings
+    elif role == "executor" and lp.state.get("inherited"):
+        resume["findings"] = lp.run_dir / "inherited.json"
+        resume["findings"].write_text(json.dumps(lp.state["inherited"]))
     while True:
         # read once the attempt ends, however it ends -- a refused, parked or killed turn spent
         # tokens too -- off its own model and directory, which a handover below moves on from
@@ -2176,8 +2179,17 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         # the reviewer says of each that still fails whether it holds or the task dropped it
         inherited = prompts.inherited_findings(lp)
         tried = prompts.replay_findings(lp, inherited, at)
-    # asked as each fails on this very commit: an answer a review gave before its change moved on is none to these
-    questions = disputes.disputes + [{**row, "evidence": now} for row, now, failing in tried if failing]
+    questions = disputes.disputes
+    for row, now, failing in tried:
+        # An answer belongs to the reviewed commit, even when the builder disputed the finding.
+        asked = {**row, "evidence": now}
+        if now["returncode"] != row["evidence"]["returncode"]:
+            asked["proven_exit"] = row["evidence"]["returncode"]
+        contesting = [each for each in disputes.disputes if each["finding"] == row]
+        for dispute in contesting:
+            dispute["finding"] = asked
+        if failing and not contesting:
+            questions.append(asked)
     disputed, handed_disputes = [], []
     for row in questions:
         finding = row.get("finding", row)
@@ -2194,7 +2206,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         shown = [(standing[id(row)], now, failing) for row, now, failing in replayed]
         work += "\n\n" + prompts.replay_section(shown, delta)
     if handed_disputes:
-        work += "\n\n" + prompts.dispute_section(disputes, handed_disputes) + prompts.earlier_proofs(lp, disputes)
+        work += ("\n\n" + prompts.dispute_section(disputes, handed_disputes, "builder" if inherited else "fixer")
+                 + prompts.earlier_proofs(lp, disputes))
     if listed_rows or handed_disputes or inherited:     # none left is said too: a resumed call keeps its own
         listed = lp.round_dir / "earlier.json"
         listed.parent.mkdir(parents=True, exist_ok=True)
@@ -2505,7 +2518,14 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         checkout_changed = checkout_changed or moved()
         if not checkout_changed:
             record_base_proof(lp, why, base=proof_commits[0], head=proof_commits[1])
-    upheld = [row for row in disputed if hand_in.answer(row, submitted.records)["kind"] == "uphold"]
+    upheld = []
+    for row in disputed:
+        if hand_in.answer(row, submitted.records)["kind"] == "uphold":
+            # A different failure on this commit cannot establish a new blocking proof.
+            if "proven_exit" in row:
+                row = dict(row)
+                row["evidence"] = {"run": row["evidence"]["run"], "returncode": row.pop("proven_exit")}
+            upheld.append(row)
     replayed += prompts.replay_findings(lp, upheld, at, start=len(replayed) + len(tried) + 1)
     submitted = prompts.weigh_review(lp, submitted, identity.get("head_sha"), since=delta, replayed=replayed)
     verdict = submitted.verdict
@@ -2634,7 +2654,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                           **({"overridden": overridden} if overridden else {}),
                           **({"overridden_log": overridden_log} if overridden_log else {}),
                           **({"target_red": target_red} if target_red else {})}
-    # Until the verdict is saved, a resumed reviewer still needs the fixer's disputes.
+    # Until the verdict is saved, a resumed reviewer still needs the disputes.
     for row in questions:
         answer = hand_in.answer(row.get("finding", row), submitted.records)
         row["outcome"] = "conceded" if answer["kind"] == "concede" else "upheld"
