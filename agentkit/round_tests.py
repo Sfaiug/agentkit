@@ -231,7 +231,7 @@ def repair_observations(lp):
         red = () if isinstance(raw_red := land.red_tests(turn, tree), (str, bytes)) else tuple(raw_red)
         if isinstance(raw_red, (str, bytes)) or any(not isinstance(t, str) for t in red):
             return ""
-        times = suite_times.read(suite_times.snapshot(wt, limit=verification_delta.LIMIT)[1])
+        times = suite_times.read(suite_times.snapshot(wt, limit=verification_delta.LIMIT, ref=None)[1])
         if not times or len(times) > verification_patterns.MAX_TESTS:
             return ""
         with localcontext(prec=650):
@@ -645,7 +645,7 @@ def chosen(lp):
     fresh = context is not None and _observed(os.path.lexists, context[0]) is False
     env = gitcall.base_env(lp.wt)
     line = gitcall.declared_suite(lp.wt, lp.upstream, ref=lp.state.get("target_sha"), env=env)
-    repository_id, raw_times = suite_times.snapshot(lp.wt, env=env) if line else (None, "")
+    repository_id, raw_times = suite_times.snapshot(lp.wt, env=env, ref=None) if line else (None, "")
     times = suite_times.read(raw_times)
     if not times:
         return None

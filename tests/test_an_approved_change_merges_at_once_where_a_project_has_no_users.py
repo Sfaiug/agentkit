@@ -293,7 +293,7 @@ class Join(JoinBench):
         self.assertFalse(self.decided(lp))
         times.write_text(json.dumps({peer: round_tests.LONGEST + 1}))
         self.assertFalse(self.decided(lp))
-        times.write_text(json.dumps({peer: 1}))
+        times.write_text(json.dumps({peer: 1, "": {peer: {"another version": 1}}}))
         self.assertFalse(self.ahead(lp, missing + "::case"))
         self.assertFalse(self.ahead(lp, missing, selected=None))
         self.assertTrue(self.ahead(lp, "./" + missing))

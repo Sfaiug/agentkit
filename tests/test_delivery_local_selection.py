@@ -57,7 +57,7 @@ class LocalSelection(LiveRuns):
                 lp.state["target_sha"] = target
                 times.unlink(missing_ok=True)
                 self.assertIsNone(round_tests.chosen(lp))
-                times.write_text('{"api.py":1}')
+                times.write_text('{"api.py":1,"":{"api.py":{"another version":1}}}')
                 with patch.object(land, "red_tests", return_value=[]) as red:
                     self.assertEqual(round_tests.chosen(lp), (LINE, [new]))
                     red.assert_called_once_with(turn, tree)
@@ -76,7 +76,8 @@ class LocalSelection(LiveRuns):
         self.git(self.repo, "commit", "-qm", "rename and edit shop")
         lp = SimpleNamespace(wt=self.repo, scratch=False, upstream="origin/main", base_sha=self.base,
                              state=dict(repo=str(self.repo), worktree=str(self.repo), target_sha=self.base))
-        suite_times._path(suite_times.snapshot(self.repo)[0]).write_text('{"renamed.py":150,"other.py":200}')
+        suite_times._path(suite_times.snapshot(self.repo)[0]).write_text(json.dumps(
+            {"renamed.py": 150, "other.py": 200, "": {"other.py": {"another version": 200}}}))
         past = [("earlier", "renamed.py", {"billing.py"}, 1)]
         with patch.object(history, "round_audit", return_value=({}, past)):
             self.assertEqual(round_tests.chosen(lp), (LINE, ["other.py"]))

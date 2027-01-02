@@ -41,8 +41,10 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.addCleanup(self.line.close)
         self.home = self.line.home
         project = hashlib.sha256(bytes(self.line.rig.path.resolve())).hexdigest()[:12]
+        times = {t: 0.001 for t in TESTS if t.startswith("t/")}
+        # Each was timed only as some other version: a check still owes it a run.
         self.home.write(f".agentkit/state/test-times-{project}.json",
-                        {t: 0.001 for t in TESTS if t.startswith("t/")})
+                        {**times, "": {t: {"0" * 40: took} for t, took in times.items()}})
         self.home.env.pop("AK_MAX_RUNS")     # heavy suite turns, which it turns off
 
     def started(self):

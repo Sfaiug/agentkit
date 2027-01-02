@@ -48,7 +48,7 @@ class ACheckSCostLeavesOutItsWaitForATurn(unittest.TestCase):
                     (land, "_clean_checkout", lambda *_args: True),
                     (land, "_flaked", lambda *_args: None),
                     (gate, "gate_turn", turn), (gate, "run_done_when", check),
-                    (suite_times, "handed", lambda _: record)):
+                    (suite_times, "handed", lambda _, **_kw: record)):
                 stack.enter_context(patch.object(target, name, value))
             proven(root, ".merge-acme", SUITE)
             state = {"repo": str(root), "waiting_on": {"joined": 1, "line": ".merge-acme"}}

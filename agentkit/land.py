@@ -1793,7 +1793,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     def spare_replay(tests):
         # The check may end here only if it already took what its parts are charged below, at
         # these same prices: another check can publish dearer ones before it ends.
-        times = suite_times.read(suite_times.handed(scratch))
+        times = suite_times.read(suite_times.handed(scratch, ref=None))
 
         def keep():
             nonlocal prices
@@ -1808,6 +1808,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     with ((nullcontext() if only else gate.list_turn(None, log_path, log, cmds, scratch,
                                                      shard=shard, context=context)) as sharded,
           gate._record(scratch) if finish_all else nullcontext() as snapshot):
+        # Every test on record, as it stood for this check: one edited since it was timed is owed too.
+        listed = suite_times.estimates(snapshot) if finish_all else None
         helper_free = None
         # A spare check must never get the last turn ahead of the check it predicts.
         if (checked_target and not only and sharded and sharded == suite and len(cmds) == 1
@@ -1892,14 +1894,14 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
         # A moved checkout cleared its confirmations above. Every red piece must
         # have a repeat of its own, and even a recovered timeout costs a whole check.
         if finish_all:
-            prices = suite_times.read(snapshot[1])
+            prices = listed
             if (prices and red["command"] == suite and (codes := pieces.get(suite))
                     and len(codes) == int(red["piece"].split("/")[1])
                     and all(gate.ran_to_end(code) for tries in exits for code in tries)
                     and all(code == 0 or confirmed[suite].get(share) for share, code in codes.items())):
                 attempt.rerun = SimpleNamespace(tree=identity["tree_sha"], times=prices, took=took,
                                                 passed=timings[suite][0])
-        times = prices if prices is not None else suite_times.read(suite_times.handed(scratch))
+        times = prices if prices is not None else suite_times.read(suite_times.handed(scratch, ref=None))
         if charge(times, (test for part in parts for test in part["tests"])) > took:
             parts.clear()
     if attempt and not any(map(red.get, ("short", "interrupted", "excused"))):

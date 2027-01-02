@@ -978,7 +978,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     cost = cpus, mem
     initial = helper.places(*cost, lp.wt)
     deadline = clock() + budget
-    groups = _deal_chosen(tests, suite_times.read(times), host.cpu_count(), setup)
+    groups = _deal_chosen(tests, suite_times.estimates(timing), host.cpu_count(), setup)
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, fill=fill,
                   blamed=True, snapshot=snapshot)
     confirmed_dicts, decidings = [{} for _ in groups], [{} for _ in groups]

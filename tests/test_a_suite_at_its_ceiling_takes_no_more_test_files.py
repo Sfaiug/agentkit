@@ -46,7 +46,7 @@ class ASuiteAtItsCeiling(unittest.TestCase):
             "web/login.spec.js": CASES,
             "tests/helper.py": CASES})
         self.times = {CART: 4800}
-        self.enterContext(patch.object(suite_times, "handed", side_effect=lambda _: json.dumps(self.times)))
+        self.enterContext(patch.object(suite_times, "_kept", side_effect=lambda *_: json.dumps(self.times)))
 
     def rules(self, base=None, **state):
         """What a round says of the checked-out branch, its run's record holding `state`."""
