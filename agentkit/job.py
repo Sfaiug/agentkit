@@ -959,7 +959,7 @@ def job_round_shortfall(run_state):
 
     Integration invalidating the review at the last round (and a merge error with a
     pending review) raises `Exhausted` with outstanding `review_pending` work that only
-    a resume finishes -- the run itself prints the way on. The ladder treats this like a
+    a resume finishes -- its result names the way on. The ladder treats this like a
     FAIL at its budget that no review failed: no more rounds, since three is the budget,
     but the one rerun on the next executor model, rather than the budget wait (which would
     never help) or a failure on the spot.

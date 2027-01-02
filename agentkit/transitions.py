@@ -917,7 +917,8 @@ def worktree_gone(state):
 def continue_line(state, run_dir=None, *, gone=None):
     """The way on from a FAIL at its round budget, an integration FAIL below it,
     a judged FAIL after the rebase with rounds left, a recorded post-rebase rejection
-    pending recovery, a reviewer that never answered, or a run parked `stalled`.
+    pending recovery, a reviewer that never answered, a pending review past the run's
+    rounds, or a run parked `stalled`.
     A report passes its own `worktree_gone` reading so its advice agrees with its relaunch."""
     if gone or not state.get("run_id") or recorded_rescope(state):
         return ""
@@ -930,6 +931,14 @@ def continue_line(state, run_dir=None, *, gone=None):
         if gone is None and worktree_gone(state):
             return ""
         return f"continue: ak run resume {state['run_id']}"
+    # integration can undo the last round's review: the next needs a larger `--rounds`
+    rnd = (state.get("review_pending") or {}).get("round") or 0
+    if (state.get("state") == "exhausted" and not state.get("quota_dry") and rnd > (state.get("rounds") or 0)
+            and not run_record.review_off(state) and not extra_round(state, rnd)):
+        if (gone is None and worktree_gone(state)
+                or rnd > lineage_cap(state, run_dir or config.RUNS / state["run_id"])):
+            return ""
+        return f"continue: ak run resume {state['run_id']} --rounds {rnd}"
     if failed_at_budget(state):
         # A run can have spent more than its allocation. Other runs can only reduce the limit.
         spent = len(state["round_summaries"])

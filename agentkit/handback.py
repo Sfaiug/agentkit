@@ -2245,7 +2245,7 @@ def _deliver_recovery(run_dir, state, owner, log):
                 mark_delivery(run_dir, state, recovery_notified="orchestrator")
             return
     line = (f"Run {run_dir.name} ({notice_title(state)}) is unfinished: {transitions.recovery_reason(state)} "
-            f"Run `ak run status {run_dir.name}` to look and `ak run resume {run_dir.name}` to resume. "
+            f"Run `ak run status {run_dir.name}` to look. "   # it names the resume only while the checkout stands
             "Do not automatically rerun it; check for effects from the interrupted attempt.")
     told = _tell_gone(state, run_dir, owner, line, f"run {run_dir.name} is unfinished.", log)
     if told:

@@ -300,6 +300,28 @@ class Parked(unittest.TestCase):
             watch.resume_waiting(log=self.log, now=self.now)
         self.assertEqual(record.read_state(spent)["state"], "fail")
 
+    def test_a_review_pending_past_its_rounds_names_its_resume_in_the_opening_alone(self):
+        review = dict(executor="astra", reviewer="spark", returncode=0, verdict="PASS", done_when=True,
+                      head_sha="1" * 40, tree_sha="2" * 40)
+        review["executor_provider"], review["reviewer_provider"] = transitions.review_providers(self.cfg, "astra", "spark")
+        run_dir = self.receipt("acme", state="running", verdict="PASS", rounds=1, review=review, findings="", error=None,
+                               round_summaries=[dict(round=1, summary="Fixed parser", **review)])
+        state = record.read_state(run_dir)
+        save = lambda: record.save_state(run_dir, state)
+        lp = SimpleNamespace(state=state, run_dir=run_dir, wt=Path(state["worktree"]), cfg=self.cfg, scratch=False,
+                             rnd=1, rounds=1, log=self.log, save=save, write=save)
+        with patch.object(gitcall, "commit_identity", return_value=dict(head_sha="3" * 40, tree_sha="4" * 40)), \
+                patch.object(gitcall, "git", return_value="(fixture diff)"):
+            with self.assertRaises(run.Exhausted) as stop:
+                roundloop.rounds(lp)
+            transitions.park_exhausted(state, stop.exception)
+            handback.record_result(run_dir, state)
+            opening, _, rest = (run_dir / "result.md").read_text().partition("\n\n")
+            self.assertEqual((opening.count("ak run resume acme --rounds 2"), "ak run resume" in rest), (1, False), opening)
+            Path(state["worktree"]).rmdir()
+            handback.record_result(run_dir, state)
+        self.assertNotIn("ak run resume", (run_dir / "result.md").read_text())
+
     def test_parked_merge_wait_resumes_with_task_rounds_spent(self):
         old, new = "0" * 40, "1" * 40
         identity = {"head_sha": "2" * 40, "tree_sha": "3" * 40}

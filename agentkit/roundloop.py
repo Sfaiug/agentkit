@@ -2716,13 +2716,12 @@ def resume_review(lp, verified=None):
     if (pending["round"] > allowed and not run_record.review_off(lp.state)
             and not transitions.extra_round(lp.state, pending["round"])):
         work = f"for commit {identity['head_sha']} (tree {identity['tree_sha']}) " if identity else ""
-        # a larger budget is only for asking up to what the change has left: past it the next
-        # step is the orchestrator's, and naming a `--rounds` that is refused would send it nowhere
-        onward = (f"resume with ak run resume {lp.run_dir.name} --rounds {pending['round']}"
-                  if pending["round"] <= transitions.lineage_cap(lp.state, lp.run_dir)
-                  else "split or redesign the task")
+        # up to what the change has left `continue_line` names the resume; past it the next step
+        # is the orchestrator's
+        onward = ("" if pending["round"] <= transitions.lineage_cap(lp.state, lp.run_dir)
+                  else "; split or redesign the task")
         reason = (f"{pending.get('reason', 'unfinished review')}; done-when and review are pending "
-                  f"{work}at round {pending['round']}, but the round budget ({allowed}) is spent; "
+                  f"{work}at round {pending['round']}, but the round budget ({allowed}) is spent"
                   f"{onward}")
         note(lp, reason, failed=True)
         raise turns.Exhausted(reason)

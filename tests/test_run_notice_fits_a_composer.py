@@ -186,6 +186,7 @@ class RunNotice(Sandbox):
         self.assertIn(reason, saved)
         self.assertIn("Do not automatically rerun it; check for effects from the interrupted attempt.",
                       saved)
+        self.assertNotIn("ak run resume", saved)   # a saved notice outlives the checkout a resume needs
         self.assertEqual(record.read_state(directory)["recovery_notified"], "orchestrator")
 
     def test_an_after_merge_failure_survives_delivery_and_episode_cleanup(self):
