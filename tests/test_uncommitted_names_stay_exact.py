@@ -83,6 +83,8 @@ class UncommittedNames(unittest.TestCase):
         state = {"repo": str(repo.path), "branch": "fix-api"}
         self.assertFalse(worktrees.preserve_checkout(state, repo.path, self.logs.append))
         self.assertIn(b"caf\\xe9-api/ is a repository of its own", self.logs[-1].encode())
+        # Move the first nested repo out so directory order cannot name it again below.
+        (repo.path / f"{name}-api").rename(self.home.root / f"{name}-api")
         (repo.path / f"{name}-sub" / "tracked.txt").parent.mkdir()
         (repo.path / f"{name}-sub" / "tracked.txt").write_text("base")
         repo.git("add", f"{name}-sub/tracked.txt")
