@@ -218,6 +218,9 @@ class DeliveryReceipts(Sandbox):
 
     def test_only_a_pass_by_both_start_and_join_survives_a_resume(self):
         self.sealed_split()     # finished at 10000
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.executemany("INSERT INTO landing_decisions(line,decision,finished_at) VALUES('main','hold',11000)",
+                           [()] * batch_replay.LIMIT)
         for start in (9999, 10001, float("inf")):
             name = f"waiting-{start}"
             history.start_run(name, started_at=start)

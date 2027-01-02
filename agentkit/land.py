@@ -108,7 +108,7 @@ def _answering(turn, kind):
 
 
 def note(turn, trees, leader, *, checks=(), tested=None, at=None, code=None, red=None,
-         red_stacks=None, delivery=None):
+         red_stacks=None, delivery=None, unsplit=()):
     """Keep stack evidence, with the `checks` it ran and the lander `code` that ran them,
     separately from target probes awaiting their repair.  A pass a later one of the same tree
     replaces stays on record as its code's (`passed`), as it still proves that code passed the
@@ -125,8 +125,9 @@ def note(turn, trees, leader, *, checks=(), tested=None, at=None, code=None, red
         for old in (kept[tree] for tree in trees if kept.get(tree, {}).get("code")):
             passes[old["code"]] = {"at": max(old["at"], passes.get(old["code"], {}).get("at", 0))}
         checked_at = time.time() if at is None else at
+        modes = {"unsplit": sorted(set(checks) & set(unsplit))} if unsplit else {}
         kept.update({tree: {"at": checked_at, "tested": tested or tree, "leader": leader,
-                            "checks": list(checks), "code": _code() if at is None else code,
+                            "checks": list(checks), **modes, "code": _code() if at is None else code,
                             **({"delivery": delivery} if delivery and at is None and tree == tested
                                else {})}
                      for tree in trees})
@@ -136,7 +137,7 @@ def note(turn, trees, leader, *, checks=(), tested=None, at=None, code=None, red
             else:
                 repairs[tree] = entry
                 kept.pop(tree, None)     # a target found red holds no earlier pass
-        failed.update({tree: {"at": time.time(), **fix, "checks": list(checks), "code": _code()}
+        failed.update({tree: {"at": time.time(), **fix, "checks": list(checks), **modes, "code": _code()}
                        for tree, fix in (red_stacks or {}).items()})
         for tree in trees:
             failed.pop(tree, None)
@@ -621,7 +622,8 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
                 # a stack's red kept this pass may be the outage's alone
                 note(turn, [], directory.name, red_stacks={})
             return bool(absent)
-    if whole and (held := _red(turn, tree)[1]) and not held["probe"].get("whole"):
+    if (whole and (held := _red(turn, tree)[1]) and held["probe"].get("command") == suite
+            and not held["probe"].get("whole")):
         # This comparison answers the stack alone. The target still owes its split repair.
         return ok
     if ok:
@@ -816,7 +818,7 @@ def _excuse(turn, tests, command):
     for directory, state in members:
         fix = state["waiting_on"].get("fix") or {}
         # a conflict, moved head or rule has no command
-        if (fix.get("command") != command or fix.get("excused") == tests
+        if (fix.get("whole") or fix.get("command") != command or fix.get("excused") == tests
                 or repairs & {directory.name, *state["waiting_on"].get("after", ())}):
             continue
         with record.recovery_lock(directory):
@@ -1590,13 +1592,6 @@ def _needs_whole(directory, state, command, repo=None):
         gate.names_shard(command) and not verification_result.suite_passed(
             wait["line"], history.suite_repository(repo or state["repo"]), command,
             before=(directory.name, wait["joined"])))
-
-
-def _evidence_names(checks, cold):
-    """Keep the original name for delivery. Only unsplit evidence has the second name,
-    which no executable command can have."""
-    return [name for cmd in checks
-            for name in ((cmd, "\0" + cmd) if cmd in cold else (cmd,))]
 
 
 def _as_run(command, red):
@@ -2479,7 +2474,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
     heads = {}      # each PR's head on GitHub, read once a pass
     tip_green = set(tip_green or ())   # the pieces the target's tip passed on this pass, the
                                        # pass's own re-probe of a paused piece included
-    limit = None
+    limit = whole_over = None
     carried = []    # the red parts the pass's last red whole check confirmed (`_check_tree`)
 
     def ahead(index):
@@ -2580,11 +2575,13 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             # the same tree, and each owes its own `# once` commands.
             def checked(entry, checks):
                 ran = iter(entry.get("checks", ()))
-                return all(cmd in ran for cmd in _evidence_names(checks, cold))
+                return (cold.intersection(checks).issubset(entry.get("unsplit", ()))
+                        and all(cmd in ran for cmd in checks))
 
             def cached_red(tree, checks, excused):
                 kept = red.get(tree, {})
-                if (kept.get("checks") == _evidence_names(checks, cold)
+                if (kept.get("checks") == list(checks)
+                        and cold.intersection(checks) == set(kept.get("unsplit", ()))
                         and kept.get("excused", []) == list(spared(kept.get("command"), excused))):
                     return {"fix": {key: kept[key] for key in (
                         "line", "log", "command", "piece", "tests", "failed", "excused",
@@ -2630,7 +2627,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 snapshots = [s[:2] for s in covered + shared]
                 return (names, len(snapshots)), snapshots
 
-            def cover(index, checks, tested, at=None, code=None, failed=()):
+            def cover(index, checks, tested, at=None, code=None, unsplit=cold, failed=()):
                 covered = covered_stacks(index)
                 delivery = None
                 # Only a fresh passing whole batch with a declared suite, distinct member trees
@@ -2649,7 +2646,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         delivery = {"members": batch_members, "trees": batch_trees}
                 # landed over the target's red, proven green by none: each tree holds that red
                 note(turn, [] if failed else [stack[3] for stack in covered], directory.name,
-                     checks=_evidence_names(checks, cold) if at is None else checks, tested=tested, at=at, code=code,
+                     checks=checks, tested=tested, at=at, code=code, unsplit=unsplit,
                      red=failed and {stack[3]: {"as": over["tree"]} for stack in covered
                                      if stack[3] != over["tree"]},
                      delivery=delivery)
@@ -2664,7 +2661,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     evidence = green.get(tree)
                     if evidence and checked(evidence, commands(index)):
                         cover(index, evidence["checks"], evidence["tested"], evidence["at"],
-                              evidence.get("code"))
+                              evidence.get("code"), evidence.get("unsplit", ()))
 
             def answer_tree(index, checks, check, failed=None):
                 nonlocal short
@@ -2691,7 +2688,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     # beside the target's own red, it may be nothing else; cut off
                     # (`red_part`'s `interrupted`), nothing at all
                     if not target_red and "interrupted" not in answer["fix"]:
-                        note(turn, [], directory.name, checks=_evidence_names(checks, cold),
+                        note(turn, [], directory.name, checks=checks, unsplit=cold,
                              red_stacks={tree: answer["fix"]})
 
             rebuild, target_red, stale, short = False, False, False, False
@@ -2824,6 +2821,9 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                             and (fix.get("interrupted") or (
                                 "whole" not in tip_green if fix.get("whole") else
                                 index == 0 and not prefix and not {piece, ""} & tip_green))):
+                        if fix.get("whole") and whole_over is not None and not fix.get("interrupted"):
+                            target_red = True
+                            return
                         if stopped():
                             return
                         _put_back(scratch, tip)
@@ -3014,6 +3014,21 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                             _keep_passes(turn, held.start)
                                     break
                                 _admitted(turn, held, snapshots)
+                                # A split red excuses only names the bare tip also fails unsplit.
+                                if excused and suite in cold:
+                                    if whole_over is None:
+                                        bare, text = _scratch(repo, tip, opened)
+                                        if bare is None:
+                                            log(f"WARN {text.splitlines()[-1]}")
+                                            return verdicts
+                                        with _isolation(member, saved, snapshots):
+                                            ok, _, issue = _check(
+                                                member, saved, bare, [gate.Unsharded(suite)], member / "target-probe.log",
+                                                log, suite=suite, kind="tip", over=excused)
+                                        whole_over = tuple(issue.get("over", ()))
+                                        if ok or whole_over:
+                                            tip_green.add("whole")
+                                    excused = whole_over
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
                                                   checks, log, suite, excused, group, target_tree,
                                                   (repo, upstream, tip), covered=snapshots,

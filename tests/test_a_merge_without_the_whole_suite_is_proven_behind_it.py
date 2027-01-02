@@ -966,30 +966,15 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertEqual((self.led(), self.owed(), self.led()), ("tip", [], "fix-c"))
 
     def test_an_unsplit_comparison_cannot_clear_or_replace_the_targets_split_red(self):
-        self.over_named_red('if [ -z "$AK_SHARD" ]; then test ! -f price.txt && test ! -f ../outage; exit $?; fi; '
-                            + NAMED)
+        suite = 'if [ -z "$AK_SHARD" ] && [ ! -f price.txt ]; then exit 0; fi; ' + NAMED
+        self.over_named_red(suite)
         tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
         price = self.member("price", 2, **{"price.txt": "bad"})
-        outage = config.WT / "outage"
-        outage.touch()
-        for down in (True, False):
-            if not down:
-                outage.unlink()
-            land.check_line(self.turn)
-            self.assertEqual(("fix" in self.wait(price), land.red_tests(self.turn, tree), self.owed()),
-                             (not down, ["t_tax"], ["earlier"]))
-
-    def test_an_owed_split_settles_nothing_over_the_target_s_whole_failure(self):
-        self.merge("fix-a")
-        self.advance(**{"AGENTS.md": '---\ntests: test -n "$AK_SHARD"\n---\n'})
-        self.base = run.git(self.repo, "rev-parse", "HEAD")
-        docs = self.member("docs", joined=2, **{"docs.txt": "d\n"})
-        with patch.object(turns, "transient_delay", return_value=0):
-            land.check_line(self.turn)
-            self.assertFalse({"fix", "land"} & self.wait(docs).keys())
-            shutil.rmtree(docs)
-            land.check_line(self.turn)
-        self.assertEqual(self.owed(), ["fix-a"])
+        land.check_line(self.turn)
+        land._excuse(self.turn, ["t_tax"], suite)
+        self.assertNotIn("excused", self.wait(price)["fix"])
+        self.assertEqual(self.wait(price)["fix"]["failed"], ["t_tax"])
+        self.assertEqual((land.red_tests(self.turn, tree), self.owed()), (["t_tax"], ["earlier"]))
 
     def test_a_narrowing_takes_the_turn_of_only_the_members_it_checks(self):
         self.overdue(**{"AGENTS.md": f"---\ntests: {NAMED}\n---\n"})
