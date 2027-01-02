@@ -15,7 +15,7 @@ import sys
 import time
 import unittest
 from contextlib import ExitStack
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, history, look, notify, orch, record, watch
@@ -875,7 +875,21 @@ class CodexLiveQuestions(Sandbox):
         port("y"), types(), pair("z"), look(21, "queued"), look(22, "queued")
         with patch("agentkit.questions.unskipped", return_value=[]), notify.session_lock(SEAT):
             watch.turn_ended(SEAT), self.assertFalse(notify.ask_kept(SEAT))
+        self.now += 1
         port("1"), types(), port("2"), look(22), look(23)       # skipped, and asked anew
+
+        def chat():
+            with notify.session_lock(SEAT):
+                notify._said(SEAT, "needs", "Which port?")
+        for call, joins in (("3", lambda: port("4")), ("5", lambda: None)):     # in the chat too, minutes later and dated anew
+            self.now += 300
+            chat(), joins(), types(), port(call), look(23), look(23)        # one message puts away each record of it
+        for over in (lambda: (types(), notify.answer_typed(log=str)), lambda: notify.main(["settled"])):
+            with patch.object(notify, "_card_write", wraps=write, side_effect=[OSError("disk"), *[DEFAULT] * 9]):
+                over()      # put away, though its card could not say so
+            self.assertFalse(watch.seat_read(SEAT).get("unasked"))
+            self.now += 90
+            port(f"6{len(self.posts)}"), look(len(self.posts)), look(len(self.posts) + 1)
         watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
         types(), notify.answer_typed(log=str)
 
@@ -1986,7 +2000,7 @@ class CodexLiveQuestions(Sandbox):
         with patch.object(notify, "_card_write", side_effect=write_locked):
             self.assertTrue(notify.answered(SEAT, reply + 1, typed=reply, replies=ids[:1]))
         self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids[1:])
-        self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:], "told": {"Which size? 1?": "alert"}})
+        self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:], "told": {"Which size? 1?": card["told"]["Which size? 1?"]}})
         self.now = reply + 2
         self.assertTrue(watch.keep(SEAT, "Which port?", question_id=ids[1]))
         self.assertTrue(notify.answered(SEAT, self.now, typed=reply, replies=ids[1:]))
