@@ -145,8 +145,12 @@ class RowsKeepTheirSize(Sandbox):
             col = line.index("reset Fable") + 2
             yield send(f"\x1b[<35;{col};{row}M".encode())
             self.assertIn("[reset Fable] remove", screen_row()[1])
-            yield send(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode())
-            yield send(b"\x1b")
+            click = f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
+            yield send(click)
+            self.assertIn("spend it?  yes [no]", screen_row()[1])
+            os.write(writer, click + b"\x1b[D\r\x1b")     # the question itself takes no press
+            while True:         # one read more where the pointer, over what came up, is due first
+                yield read_key(0)
 
         with patch.object(sys, "stdin", stdin), redirect_stdout(io.StringIO()), \
                 patch.multiple(terminal, width=lambda: 40, utf8=lambda: True,

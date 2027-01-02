@@ -40,8 +40,8 @@ class SubscriptionActionRefresh(Sandbox):
     def click_across(self, before, change, after, expected, *, col=None, into=0, number=2):
         """Press on `before`, or at `col` on its line, let the page redraw `after` under the press,
         its first cell or `into` cells past it, release and click `after` afresh: only the fresh
-        click acts, `expected`, a removal once its row's `yes` is pressed; ("back",) is a click
-        leaving the page."""
+        click acts, `expected`, a reset or a removal once its row's `yes` is pressed; ("back",) is
+        a click leaving the page."""
         reader, writer = os.pipe()
         self.addCleanup(os.close, writer)
         stdin = self.stack.enter_context(os.fdopen(reader, "rb", buffering=0))
@@ -73,7 +73,7 @@ class SubscriptionActionRefresh(Sandbox):
             fresh = f"\x1b[<0;{next_col};{next_row}".encode()
             self.effects.append(("back",))     # ... unless the page reads on after the click
             yield send(fresh + b"M" + fresh + b"m")
-            if expected[0] == "remove":
+            if expected[0] in ("remove", "spend"):
                 self.assertEqual(self.effects, [("back",)])
                 yield send(b"\x1b[D")
                 yield send(b"\r")

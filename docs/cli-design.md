@@ -18,8 +18,8 @@ models, two spaces in; a blank line parts projects.
 
 Rows are fixed columns, sized once per draw, split by two-space gutters, never `·`:
 number, first's `■` or blank, name, model, state, count, tasks, line.
-Actions end the lit row so rows keep their size (`table.laid`).
-`remove` asks there, `no` lit.
+Actions end the lit row so rows keep size (`table.laid`).
+`remove`, `reset` ask there, `no` lit.
 
 Drop columns first. Wrap at words, indent continuations and trim trailing spaces.
 Keep words, glyphs and sentences whole. Use `terminal.cut`, `terminal.wrap`, `terminal.pad`,
