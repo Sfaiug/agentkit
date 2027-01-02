@@ -856,6 +856,11 @@ class Harness:
             return bool(hook(record, cwd, conversation))
         return bool(conversation) and record.get("id_source") == LAUNCHER
 
+    def is_process(self, words):
+        """Whether those words run its client by more than its program's name (`orch.agent_program`)."""
+        hook = self._hook("is_process")
+        return bool(hook and hook(words))
+
     def restart_word(self, record):
         """Why a row restarts instead of resuming, or None where it has no words for it."""
         hook = self._hook("restart_word")

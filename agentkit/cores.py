@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 import time
 
-from . import front, host, orch, watch
+from . import config, front, harness, host, orch, watch
 
 # Of a core: a wait that polls hard, reading a long log every second or two between short
 # sleeps, holds 0.5 to 0.8 for hours, while on 18 Nov 2026 the busiest of 19 seats at work used
@@ -29,7 +29,6 @@ FLOOR = 0.5
 AGAIN = 3600    # seconds before a seat still holding FLOOR is told again
 LINE = ("This seat has held {cores:.1f} CPU cores for {held}{busiest}. A wait belongs in `sleep` "
         "inside a script, or in `ak wait`.")
-WRAPPER = "idle-compact.py"     # what each seat's launch runs its model's program in
 
 
 def _now():
@@ -71,23 +70,19 @@ def tell(state, log):
         going = "since_held" in last
         seen.update(since=last["since"] if going else last["at"],
                     since_held=last["since_held"] if going else last["held"],
-                    told=last.get("told"), ticks={}, theirs={})
-        for process, (ticks, theirs) in host.cpu_ticks(scope).items():
-            seen["ticks"][process], seen["theirs"][process] = ticks, theirs
+                    told=last.get("told"), ticks={}, theirs={}, parents={})
+        for process, read in host.cpu_ticks(scope).items():
+            seen["ticks"][process], seen["theirs"][process], seen["parents"][process] = read
         if going and (seen["told"] is None or now - seen["told"] >= AGAIN):
             # a start is read in whole ticks, rounded down: one born in the reading's own tick
             # but after it reads as that tick
             spent = {process: ticks - last["ticks"].get(process, 0)
                      for process, ticks in seen["ticks"].items() if process in last["ticks"]
                      or int(process.split(" ")[1]) >= int(last["at"] * os.sysconf("SC_CLK_TCK"))}
-            # A child's whole life reaches its parent as it ends: what those gone since had spent by
-            # the last reading is no part of this interval.  A reading saved before 2 Jan 2027 has
-            # no `theirs`, and says nothing of them.
-            counted, own = last.get("theirs"), _own(seen["ticks"])
-            gone = sum(ticks + (counted or {}).get(process, 0)
-                       for process, ticks in last["ticks"].items() if process not in seen["ticks"])
-            for process in spent.keys() - own if counted is not None else ():
-                spent[process] += max(0, seen["theirs"][process] - counted.get(process, 0) - gone)
+            own = _own(seen["parents"])
+            for process, ticks in _theirs(last, seen).items():
+                if process in spent and process not in own:
+                    spent[process] += ticks
             # level with a job, the seat's own: no job is the busiest
             busiest = max(spent, key=lambda process: (spent[process], process in own), default="")
             if busiest in own:
@@ -97,24 +92,50 @@ def tell(state, log):
             _tell(front.seat_now(launched), command, held - seen["since_held"], now - seen["since"], log)
 
 
-def _own(processes):
-    """Of a scope's processes ("pid start"), those that are the seat itself: the oldest that is
-    ak's wrapper or a harness's program, what that wrapper started, and the program a harness's
-    script (npm's) starts as itself.  A harness that a job runs is a job."""
-    own = {}        # {pid: the words of its command}, a parent before its children
-    for _, pid in sorted(tuple(map(int, reversed(process.split(" ")))) for process in processes):
-        words, stat = host.words(pid), host.proc_stat(pid, host.PROC)
-        if not own:
-            mine = orch.program(words) == WRAPPER or orch.agent_program(words)
-        elif parent := stat and own.get(stat.ppid):
-            running = orch.program(parent)
-            mine = running == WRAPPER or (running != Path(parent[0]).name
-                                           and orch.agent_program(words) == orch.agent_program(parent))
-        else:
-            mine = False
-        if mine:
-            own[pid] = words
-    return {process for process in processes if int(process.split(" ")[0]) in own}
+def _theirs(last, seen):
+    """{process: ticks its ended children spent between those two readings}.  A child's whole life
+    reaches its parent as it ends, so what one gone since had spent by the last reading comes off
+    its nearest ancestor left.  A reading saved before 2 Jan 2027 says nothing of children."""
+    if "parents" not in last:
+        return {}
+    before, pids = dict(last["theirs"]), {int(process.split(" ")[0]): process for process in last["ticks"]}
+    for process, ticks in last["ticks"].items():
+        heir = process
+        while heir and heir not in seen["ticks"]:
+            heir = pids.get(last["parents"][heir])
+        if heir and heir != process:
+            before[heir] += ticks + last["theirs"][process]
+    return {process: max(0, ticks - before.get(process, 0)) for process, ticks in seen["theirs"].items()}
+
+
+def _own(parents):
+    """Of a scope's processes ({"pid start": its parent's pid}), those that are the seat itself: from
+    the oldest that is a tool of ak's or a harness's client, all such a tool started, and the client
+    a harness's script (npm's) starts as itself.  A harness that a job runs is a job."""
+    programs, started, tools, clients, scripts = orch.agent_programs(), {}, set(), {}, set()
+    for process, parent in parents.items():
+        pid, start = map(int, process.split(" "))
+        words = host.words(pid)
+        started[pid] = start, parent, process
+        running = orch.program(words)
+        if (config.REPO / "tools" / running).is_file():
+            tools.add(pid)
+        elif client := orch.agent_program(words, programs) or next(
+                (name for name in programs if harness.load(name).is_process(words)), None):
+            clients[pid] = client
+            if running != Path(words[0]).name:
+                scripts.add(pid)
+    found = tools | clients.keys()
+    if not found:
+        return set()
+    top = min(found, key=started.get)
+    while started[top][1] in found:     # a child can share its parent's tick, and have a lower pid
+        top = started[top][1]
+    own = [top]
+    for pid in own:
+        own += [child for child, (_, parent, _) in started.items() if parent == pid
+                and (pid in tools or pid in scripts and clients.get(child) == clients[pid])]
+    return {started[pid][2] for pid in own}
 
 
 def _counted(saved):

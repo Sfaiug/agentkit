@@ -265,7 +265,7 @@ class FiniteCpuCounter(unittest.TestCase):
         with patch.dict(os.environ, {"AK_CORES_CLOCK": str(clock)}), \
                 patch.object(front, "scopes", return_value=scopes), \
                 patch.object(front, "seat_now", side_effect=lambda name: name), \
-                patch.object(host, "cpu_ticks", return_value={"42 1": (100, 0)}), \
+                patch.object(host, "cpu_ticks", return_value={"42 1": (100, 0, 1)}), \
                 patch.object(host, "command", return_value="acme-spin"), \
                 patch.object(watch, "seat_read", return_value={}), \
                 patch.object(watch, "owe_line",
@@ -332,6 +332,11 @@ class FiniteCpuCounter(unittest.TestCase):
                         (101, ["bash", "run-build.sh"], [0] * 3, [0, 0, 24_000]),
                         (101, poll, [0, spin, 2 * spin], [0] * 3),
                         (102, build, [24_000, 24_000, None], [0] * 3)], poll),
+            # and takes nothing from a loop beside it
+            "reaped beside": ([(1, claude, [0, 300, 600], [0] * 3),
+                               (101, ["bash", "acme-loop.sh"], [0, 100, 200], [0, 17_600, 35_200]),
+                               (101, ["bash", "run-build.sh"], [0] * 3, [0, 0, 17_600]),
+                               (103, build, [17_600, 17_600, None], [0] * 3)], ["bash", "acme-loop.sh"]),
             "upgrade": ([(1, claude, [0, 100, 200], [0] * 3),
                          (101, ["bash", "run-build.sh"], [0] * 3, [90_000] * 3),
                          (101, poll, [0, spin, 2 * spin], [0] * 3)], poll),
@@ -341,6 +346,7 @@ class FiniteCpuCounter(unittest.TestCase):
         }
         for case, (processes, told) in cases.items():
             state, owed = {}, []
+            wrap = 1000 if case == "shim" else 0    # each child a lower pid than its parent's
             with self.subTest(case), patch.object(host, "PROC", proc), \
                     patch.dict(os.environ, {"AK_CORES_CLOCK": str(clock), "AK_CGROUP_ROOT": str(self.root)}), \
                     patch.object(front, "scopes", return_value={scope: "acme"}), \
@@ -353,6 +359,7 @@ class FiniteCpuCounter(unittest.TestCase):
                     write_stat(scope, tick * 180_000_000)
                     alive = []
                     for pid, (parent, words, own, theirs) in enumerate(processes, 101):
+                        pid, parent = (abs(n - wrap) if n > 1 else n for n in (pid, parent))
                         if own[tick] is None:
                             continue
                         alive.append(pid)
@@ -360,11 +367,12 @@ class FiniteCpuCounter(unittest.TestCase):
                         (proc / str(pid) / "cmdline").write_text("\0".join(words) + "\0")
                         (proc / str(pid) / "stat").write_text(" ".join(map(str, (
                             pid, "(acme)", "S", parent, *[0] * 9, own[tick], 0, theirs[tick], 0,
-                            20, 0, 1, 0, pid, *[0] * 30))))
+                            20, 0, 1, 0, 100, *[0] * 30))))
                     (scope / "cgroup.procs").write_text("\n".join(map(str, alive)))
                     cores.tell(state, lambda _line: None)
                     if case == "upgrade":       # as an older watcher saved it
                         state["seat_cores"][scope.name].pop("theirs", None)
+                        state["seat_cores"][scope.name].pop("parents", None)
                 self.assertEqual([f"`{' '.join(told)}`" in line for line in owed],
                                  [True] if told else [], owed)
 

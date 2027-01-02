@@ -31,8 +31,6 @@ unswitched = ["${CODEX_HOME:-~/.codex}/AGENTS.md", "~/.codex-$AGENTKIT_ACCOUNT/A
 
 [launch]
 seat_env = ["AGENTKIT_CODEX_RECEIPT", "AGENTKIT_CODEX_CAPTURE"]
-# what its seat's Codex runs in (`orch.agent_programs`)
-programs = ["codex-seat.py"]
 # No `first_prompt`: measured on Codex 0.172.0 (30 Nov 2026), resuming a thread whose last turn
 # ended on 429 usage_limit_reached drew the thread in 1.1 s with an empty composer and sent no
 # first prompt in 20 s (answered sent in 4.2 s, HTTP 400 in 1.7 s), while a line typed into that

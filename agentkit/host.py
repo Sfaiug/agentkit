@@ -1293,15 +1293,15 @@ def cpu_held_usec(cgroup):
 
 
 def cpu_ticks(cgroup):
-    """{"pid start": (clock ticks it has spent on a CPU, those of the children it waited for)} of
-    each process in the cgroup at that directory, or under it, that can be read: its start tells
-    a pid used again from the one read before."""
+    """{"pid start": (clock ticks it has spent on a CPU, those of the children it waited for, its
+    parent's pid)} of each process in the cgroup at that directory, or under it, that can be
+    read: its start tells a pid used again from the one read before."""
     ticks = {}
     for pid in cgroup_pids(cgroup.relative_to(cgroup_path()).as_posix()):
         try:
             fields = _stat_fields(PROC / str(pid))
             own, own_kernel, theirs, theirs_kernel = map(int, fields[11:15])
-            ticks[f"{pid} {fields[19]}"] = own + own_kernel, theirs + theirs_kernel
+            ticks[f"{pid} {fields[19]}"] = own + own_kernel, theirs + theirs_kernel, int(fields[1])
         except (OSError, ValueError, IndexError):
             continue
     return ticks
