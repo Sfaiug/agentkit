@@ -6467,9 +6467,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     ended["exit"] = None if killed else code
                     end = progress.tell()
                     if whole_landing and code == 0 and not killed:
+                        began = clock()
                         ended["timings_complete"] = suite_times.timings_complete(
                             log_path, ended.get("ran"), offset)
-                        waited(time.time() - ended["finished_at"])
+                        waited(clock() - began + ended.get("reading", 0))
                     if clean_start:
                         elapsed = time.monotonic() - started
                         began = clock()     # the go's own seconds leave this read out

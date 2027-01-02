@@ -839,7 +839,8 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
     failing, then passing on a re-run, in `AK_FLAKY`'s, and `absent` those it named as not
     there, in `AK_NOT_THERE`'s, as it went: a killed one's too, as what it had begun and not
     ended is what hung (`gate.unfinished`). `whole`, a dict, gets the time the command ended as
-    `finished_at`, and as `ran` each name in its `AK_RAN`, repeats too, where that can be read.
+    `finished_at`, as `ran` each name in its `AK_RAN`, repeats too, where that can be read, and
+    as `reading` the seconds that took.
     `only`, test names, go one per line into the file `AK_ONLY` names, for a command that runs
     just those, and `times`, the test-times record a suite cuts its shares from, into the file
     `AK_TIMES` names: a variable holds no more than 131,072 bytes. `frozen_times`, offline only and never with `times`, mounts those exact UTF-8
@@ -920,9 +921,10 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
                     raise config.Error(f"could not prepare a copy of {cwd}: {detail}")
         if whole is not None:
             # Reading what it reports is no part of the command's time, nor can it fail the check.
-            whole["finished_at"] = time.time()
+            whole["finished_at"], began = time.time(), (check or time).monotonic()
             with suppress(OSError):
                 whole["ran"] = names(report, repeated=True)
+            whole["reading"] = (check or time).monotonic() - began
         for path, into in named.values():
             if killed:
                 # Only names AK_ONLY can carry can be retried after a silence stop.

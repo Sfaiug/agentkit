@@ -1895,26 +1895,28 @@ exit 0'''),
         history.start_run(self.run_dir.name, repo=self.root)
         command = gate.Unsharded('echo a.py >"$AK_RAN"; echo "PASS  a.py (1s)" # AK_SHARD')
         late, took, wall, monotonic = [0], {}, time.time, time.monotonic
+        names, complete = worker.names, suite_times.timings_complete
 
-        def slow(read):
-            def reading(*args, **kwargs):
-                late[0] += 10_000
-                return read(*args, **kwargs)
-            return reading
+        def slow(read, *args):
+            late[0] += 10_000
+            return read(*args)
 
-        with patch.object(time, "time", lambda: wall() + late[0]), \
+        # The wall clock is set forward meanwhile too, which moves no duration.
+        with patch.object(time, "time", lambda: wall() + 7 * late[0]), \
                 patch.object(time, "monotonic", lambda: monotonic() + late[0]), \
-                patch.object(worker, "names", slow(worker.names)), \
-                patch.object(suite_times, "timings_complete", slow(suite_times.timings_complete)):
+                patch.object(worker, "names", lambda path, repeated=False: (
+                    slow(names, path, True) if repeated else names(path))), \
+                patch.object(suite_times, "timings_complete", lambda *args: slow(complete, *args)):
             ok, text = self.check([command], took=took,
                                   checked=(self.run_dir, None, "landing", "a" * 40))
         self.assertTrue(ok, text)
-        self.assertGreaterEqual(late[0], 20_000)
+        self.assertEqual(late[0], 20_000)
         with closing(history._connect(readonly=True)) as db:
             (kept, seconds), = db.execute("SELECT timings_complete, finished_at - started_at FROM checks")
         self.assertEqual(kept, 1)
-        self.assertLess(seconds, 10_000)
-        self.assertLess(took[command][0], 10_000)
+        for measured in (seconds, took[command][0]):
+            self.assertGreater(measured, 0)
+            self.assertLess(measured, 10_000)
 
 
 if __name__ == "__main__":
