@@ -84,7 +84,7 @@ def _tables(mine, cfg, width, amounts, at):
             mark = menu.ROLE_MARKS[not terminal.utf8()][
                 2 * (role != "orchestrator") + (not row["in_use"])]
             merged, *_, last, took, price = rest or [""] * 4
-            name = terminal.pad(terminal.cut(name, name_w), name_w)
+            name = terminal.pad(name, name_w)
             drawn = line(f"{terminal.styled(mark, kind)} {text(name)} {muted(effort)}",
                          muted(tasks), merged and terminal.share_line(
                              row["live"] / row["tasks"], bar, kind) + text(merged.rjust(5)),
@@ -108,17 +108,17 @@ def _sizes(rows, sign, width):
     model_w, effort_w = (max((terminal.cells(row[n]) for row in rows), default=0) for n in (0, 1))
     times, prices = (max(terminal.cells(text) for text in (
         head, *(row[n] for row in rows if row[3:]))) for head, n in (("time", -2), (sign, -1)))
-    least = max(map(len, WORDS.values()))       # where no model has a row
+    least = max(4 + effort_w, *map(len, WORDS.values()))    # a name cut as far as it goes
     for tasks, merged, bar, last, time, price in LAYOUTS:
         sizes = [max(least, 3 + model_w + effort_w), tasks, merged, last,
                  time and max(time, times), price and max(price, prices)]
         spare = width - 2 - sum(size + 2 for size in sizes if size)
-        if spare >= (0 if time else min(0, 14 - sizes[0])):
+        if spare >= (0 if time else min(0, least - sizes[0])):
             break
-    sizes[0] = max(least, 4 + effort_w, sizes[0] + min(spare, 0))
+    sizes[0] = max(least, sizes[0] + min(spare, 0))
     half = max(spare, 0) // 2 if time else 0
     sizes[4] += half
-    sizes[5] += max(spare, 0) - half if price else 0
+    sizes[5 if price else 2] += max(spare, 0) - half
     return sizes, sizes[0] - 3 - effort_w, bar
 
 

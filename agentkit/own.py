@@ -556,10 +556,3 @@ def named(cfg, row):
                             config.model_label(row["harness"] or "", row["model"]))
     return menu.named({"name": label if terminal.plain(label) else row["model"],
                        "effort": None if row["effort"] == "none" else row["effort"]})
-
-
-def indented(text, room):
-    """Wrap two cells in, giving up indentation before splitting a word that fits."""
-    widest = max((size for size in map(terminal.cells, text.split()) if size <= room), default=0)
-    lead = " " * min(2, room - widest)
-    return [lead + line for line in terminal.wrap(text, room - len(lead))]

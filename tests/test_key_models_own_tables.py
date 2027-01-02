@@ -215,6 +215,8 @@ class ModelsOwnTables(unittest.TestCase):
         with home_of([("now", 20, 20, {"executor_seconds": 2.0 ** 200 * 3600})]) as home:
             for columns in (40, WIDE):      # nor do 2**200 h of building
                 self.own(columns, home)
+        with used_home(merged=0) as home:       # a price in all cuts the names, never leaves
+            self.assertIn("  ■ Bol… max         0%  $10.15 in all", self.priced(columns=40, home=home))
 
     def test_hours_a_sum_overflowed_are_unknown_and_below_zero_keep_their_minus(self):
         # a REAL column a sum overflowed holds no number of hours, so neither does any sum of it,
