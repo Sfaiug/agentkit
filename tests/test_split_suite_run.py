@@ -382,8 +382,6 @@ class TidyRun(unittest.TestCase):
 
     def setUp(self):
         SplitSuiteRun.setUp(self)
-        for key in gate.SUITE_CONTROLS:     # a suite running this file hands it its own
-            os.environ.pop(key, None)       # put back with the environment `setUp` patched
         self.now, clock = time.time(), Clock(time.sleep)
         clock.time = lambda: self.now
         self.times = {CART: 300, TAX: 200, LOGIN + "::a": 60, LOGIN + "::b": 40}
@@ -583,7 +581,7 @@ class TidyRun(unittest.TestCase):
         write, popen, started = Path.write_text, subprocess.Popen, []
 
         def start(*args, **kw):
-            if "AK_TIMES" in (kw.get("env") or {}):
+            if args[0][:2] == ["bash", "-c"]:
                 started.append(kw["cwd"])
                 raise AssertionError("a suite started")
             return popen(*args, **kw)
