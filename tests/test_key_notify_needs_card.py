@@ -6,7 +6,8 @@ answered.  The question is kept for the seat's row and bar, its card holds the e
 paged once, and the outbox holds the page until it is delivered, with the webhook's receipt.  A
 host with no webhook still records it all and says so, and the command succeeds: a seat asking
 is never an error.  Black-box: the program `AK_BIN` names runs from outside through
-tests/fixtures/akbin.py, before a seat of tests/fixtures/akseat.py, paging tests/fixtures/sink.py.
+tests/fixtures/akbin.py, for a name with no seat, whose page goes out at once (a seat's waits a
+minute), paging tests/fixtures/sink.py.
 """
 
 import json
@@ -16,7 +17,6 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akseat import Seat
 from fixtures.sink import Sink
 
 QUESTION = "Which branch should the fix land on? It touches the parser."
@@ -45,7 +45,6 @@ class WithoutAWebhook(unittest.TestCase):
         # a test's `off` or `dry-run`, and a host where nothing names a webhook at all
         for seat, sink in (("fix-api", "off"), ("fix-web", "dry-run"), ("fix-cli", None)):
             with self.subTest(sink=sink):
-                Seat(self.home, seat)
                 done = self.home.ak("notify", "needs", QUESTION, "--session", seat,
                                     env={"AK_NOTIFY_SINK": sink})
                 self.assertEqual(done.code, 0, done.err)
@@ -76,7 +75,6 @@ class ToTheWebhook(unittest.TestCase):
         sink = Sink(self.home, "/hook?thread_id=7")
         self.addCleanup(sink.close)
         sink.script((200, None, {"id": "42", "mentions": []}))
-        Seat(self.home, "fix-api")
         done = self.home.ak("notify", "needs", "Which branch?", "--session", "fix-api")
         self.assertEqual(done.code, 0, done.err)
         sink.wait(1)
@@ -94,7 +92,6 @@ class ToTheWebhook(unittest.TestCase):
         sink = Sink(self.home)
         self.addCleanup(sink.close)
         self.home.write(".agentkit/secrets/discord_user_id", "42\n")
-        Seat(self.home, "acme")
         question = "Which schema should the parser read?"
         done = self.home.ak("notify", "needs", question, "--session", "acme")
         self.assertEqual(done.code, 0, done.err)

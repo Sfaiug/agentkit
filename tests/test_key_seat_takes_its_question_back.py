@@ -107,7 +107,6 @@ class ItsPage(unittest.TestCase):
             sink = Sink(home)
             self.addCleanup(sink.close)
             sink.script(*[503] * 100)
-            Seat(home, "fix-api")
 
             def page():
                 found = [json.loads(path.read_text()) for path in
@@ -118,6 +117,7 @@ class ItsPage(unittest.TestCase):
             done = home.ak("notify", "needs", QUESTION, "--session", "fix-api")
             self.assertEqual(done.code, 0, done.err)
             self.assertEqual(page(), ("pending", "HTTP 503"))
+            Seat(home, "fix-api")       # from here on: for a seat its page would wait a minute
             took_back(self, home, "fix-api")
             self.assertEqual(page(), OVER)
             ticked = home.tick()

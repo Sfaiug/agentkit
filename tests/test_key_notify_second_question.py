@@ -5,8 +5,8 @@ The owner is paged once for the episode, the page saying only that the seat need
 reads every question in the seat, in the order asked, each once: the notice keeps them all,
 joined with ` Also: `, and the card already out stays the only one.  The same question asked
 again, in any case or spacing, keeps its first words and is dated anew.  Black-box: the program
-`AK_BIN` names runs from outside through tests/fixtures/akbin.py, before a seat of
-tests/fixtures/akseat.py, paging tests/fixtures/sink.py.
+`AK_BIN` names runs from outside through tests/fixtures/akbin.py, for a name with no seat, whose
+page goes out at once (a seat's waits a minute), paging tests/fixtures/sink.py.
 """
 
 import json
@@ -16,7 +16,6 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akseat import Seat
 from fixtures.sink import Sink
 
 FIRST, SECOND = "Which branch?", "Should I also bump the version?"
@@ -50,8 +49,7 @@ class SecondQuestion(unittest.TestCase):
         return self.sink.pages().count(f"🙋 Needs you · {seat}")
 
     def opened(self, seat):
-        """A seat that asked FIRST and was paged for it."""
-        Seat(self.home, seat)
+        """A name that asked FIRST and was paged for it, at once as it is no seat's."""
         before = len(self.sink.requests)
         self.ask(seat, FIRST)
         self.sink.wait(before + 1)

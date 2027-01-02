@@ -2186,14 +2186,13 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
                 # its own turn's end, and is asked beside this one then (`ask_kept`)
                 watch.seat_write(name, wait=None)
             # Even a repeated watcher event retries a missed card, without hurrying a
-            # question of the seat's own. Only an outside caller asks for it at once.
+            # question.  One asked where no tick sees a seat goes out at once, or never would.
             # A live seat on ak's own server publishes that word now, its record and bar moving
             # with the command; under this lock, so no rename between brings a retired name's
             # record back.  Any other seat, or a publish that failed, waits for the next look.
             stamp, answer, wait = time.time(), None, 0
             try:
-                if watch.owner_question(last(name)) and (
-                        _watcher_source(event_id) or own and watch.seat_model(config.load(), name)[0]):
+                if watch.owner_question(last(name)) and (_watcher_source(event_id) or watch.seat_model(config.load(), name)[0]):
                     wait = CARD_WAIT
                 seat = orch.find(name)
                 if (seat and orch.on_own_server(seat)

@@ -158,10 +158,19 @@ class QuestionsDuringWork(Sandbox):
             notify.answered(SEAT, self.now)
         with self.clock(1), patch.dict(os.environ, {"AGENTKIT_SESSION": "inbox"}):
             self.assertEqual(notify.main(["needs", "--session", SEAT, FIRST]), 0)
-        self.assertEqual(len(self.posts), 4)
+        self.assertEqual((len(self.posts), len(self.carded())), (3, 4))
         self.asks(SECOND)
         self.assertTrue(notify.answered(SEAT, self.now, replies=[[FIRST]]))
         self.assertEqual(len(self.carded()), 5)     # one minute from the answer, even without a tick
+
+    def test_one_asked_from_outside_waits_its_minute_too(self):
+        for harness, alerts in ("codex", [0, 1, 1]), (None, [1, 1, 1]):     # no seat: no later look would send it
+            with self.subTest(harness=harness):
+                self.setUp()
+                self.harness = harness
+                with self.clock(1), patch.dict(os.environ, {"AGENTKIT_SESSION": "inbox"}):
+                    self.assertEqual(notify.main(["needs", "--session", SEAT, FIRST]), 0)
+                self.assertEqual([len(self.posts), *(len(self.carded()) for _ in "ab")], alerts)
 
     def test_one_taken_back_leaves_the_others_their_dates_and_alert(self):
         """`+` asks, `=` keeps a dialog's back for the turn's end, `-` takes back, `~` as `d` is asked that moment; a
