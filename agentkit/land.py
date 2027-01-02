@@ -1233,7 +1233,7 @@ def check_line(turn, log=lambda _: None):
             else:
                 candidates = [(directory, state)]
             sent, snapshots, offered, cut = set(), dict(candidates), {}, len(candidates)
-            unproven = [merge["run"] for merge in owed if not merge.get("proven")] if checked else []
+            unproven = [merge["run"] for merge in owed] if checked else []
             proved = set()
 
             def publish(answers, whole=None):
@@ -1328,8 +1328,8 @@ def check_line(turn, log=lambda _: None):
                                           {fix.get("piece"): fix.get("tests") or
                                            fix.get("failed", ())}, ())
                     sent.update(fresh)
-                    if unproven and any(answer.get("land") in proved and "tested" not in answer
-                                        and not answer.get("over") for answer in fresh.values()):
+                    if unproven and any((member, answer.get("land")) in proved and "tested" not in answer
+                                        and not answer.get("over") for member, answer in fresh.items()):
                         behind.prove(turn, unproven)
                         log(f"{upstream} at {tip[:12]} passed in a stack check and proves "
                             f"the {len(unproven)} merges it held")
@@ -2656,12 +2656,12 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     short = True
                 elif "land" in answer:
                     cover(index, checks, tree, failed=answer.get("over"))
-                    # Record for `ready` (`publish`): only a tree that actually keeps its place
-                    # in line and gets its `land` verdict proves the target's owed merges.
+                    # Two members can share a tree. Only publishing the checked member's
+                    # own verdict proves the target, even if the other lands first.
                     if (proved is not None and not answer.get("over") and not over_used
                             and (target_suite := gitcall.declared_at(repo, tip, "tests"))
                             and target_suite in checks):
-                        proved.add(tree)
+                        proved.add((stacks[index][0], tree))
                 else:
                     if failed is None:
                         carried[:] = answer.pop("parts")
@@ -3017,6 +3017,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         answer_tree(index, checks, check, failed, over_used)
             if target_red or stale or short or not rebuild:
                 break
+            if proved:
+                proved.clear()    # a kept answer on the rebuilt stack proves nothing
             # A culprit just left, and the members still waiting need another whole check, hours
             # long: on a target that moved it would prove a tree nobody lands, so the next pass
             # checks them there.  A green stack of this line that merged moved it only to a tree

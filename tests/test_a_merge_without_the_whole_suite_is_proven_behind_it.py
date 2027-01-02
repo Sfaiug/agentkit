@@ -1050,7 +1050,10 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
     def test_a_stopped_member_cannot_prove_the_target_it_never_lands_on(self):
         self.merge("broken", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        # The same tree, but different checks: only the last member's stack runs.
+        first = self.member("first", 1, **{"test_tax.sh": "true\n"})
         mender = self.member("mender", 2, **{"test_tax.sh": "true\n"})
+        self.once(mender, "test -f test_tax.sh")
         check = self.gate_run
 
         def stop(*args, **kw):
@@ -1058,8 +1061,10 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 state["state"] = "stopped"
             return check(*args, **kw)
 
-        with patch.object(self, "gate_run", stop):
+        with patch.object(self, "gate_run", stop), patch.object(gate, "whole_checks_that_fit", return_value=1):
             land.check_line(self.turn)
+        self.assertEqual([kw["checked"][0] for _, _, kw in self.checks], [mender])
+        self.assertIn("land", self.wait(first))
         self.assertNotIn("land", self.wait(mender))
         self.assertEqual(self.owed(), ["broken"])
         with patch.object(gate, "derived_heavy_limit", return_value=2), patch.object(land, "_blame_tip"):
