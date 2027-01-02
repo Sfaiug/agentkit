@@ -1152,12 +1152,6 @@ PYBIN="$WORK/pybin"; mkdir -p -- "$PYBIN"
 ln -sf "$(python3 -c 'import sys; print(sys.executable)')" "$PYBIN/python3"
 ln -sf "$(command -v tmux)" "$PYBIN/tmux"
 . "$REPO/tests/acceptance.sh"
-# The tick's look at SEAT's alert once its question has stood its minute: minute_later HOME SEAT
-minute_later() {
-  HOME="$1" AGENTKIT_DISCORD_WEBHOOK= PYTHONPATH="$REPO" python3 -c 'import sys, time
-from agentkit import notify
-sys.exit(notify.transition(sys.argv[1], now=time.time() + notify.CARD_WAIT))' "$2" 2>&1
-}
 newrepo() {
   local d="$WORK/$1"; mkdir -p -- "$d"
   git init -q -b main -- "$d"
@@ -1166,6 +1160,12 @@ newrepo() {
   : >"$d/.keep"; git -C "$d" add -A; git -C "$d" commit -qm init
   git -C "$d" update-ref refs/remotes/origin/HEAD HEAD
   printf '%s' "$d"
+}
+# The tick's look at SEAT's alert once its question has stood its minute: minute_later HOME SEAT
+minute_later() {
+  HOME="$1" AGENTKIT_DISCORD_WEBHOOK= PYTHONPATH="$REPO" python3 -c 'import sys, time
+from agentkit import notify
+sys.exit(notify.transition(sys.argv[1], now=time.time() + notify.CARD_WAIT))' "$2" 2>&1
 }
 newseat() {   # newseat <model> <seat>: that seat on that model, as a person opens one
   local repo   # a repository no seat had before: two models' seats may share a name
