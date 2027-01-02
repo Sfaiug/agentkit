@@ -325,12 +325,12 @@ class ClaimStamp(unittest.TestCase):
             (run := (runs := self.root / f"runs-{name}") / "acme").mkdir(parents=True)
             (run / "run.json").write_text('{"state":"stopped"}')
             reads = []
-            def watch_read(path, *a, read_text=Path.read_text, **kw):
-                if path == run / "run.json":
+            def watch_read(path, *a, open_regular=config.open_regular, **kw):
+                if Path(path) == run / "run.json":
                     reads.append(str(run) in getattr(record._RECOVERY_HELD, "paths", ()))
-                return read_text(path, *a, **kw)
+                return open_regular(path, *a, **kw)
             with self.subTest(name), patch.object(config, "RUNS", runs), patch.dict(os.environ, env), \
-                    patch.object(Path, "read_text", watch_read), descriptors(slots + 2), self.request(command) as hold:
+                    patch.object(config, "open_regular", watch_read), descriptors(slots + 2), self.request(command) as hold:
                 self.assertEqual(len(hold.slots), slots)
                 (pieces := gate._Pieces(range(2))).hold, calls = hold, iter((False,))
                 self.assertRaises(record.StopRequested, pieces.next, lambda: record.stop_check(run), None)

@@ -945,6 +945,39 @@ class RunStop(Sandbox):
         self.assertEqual(list(directory.iterdir()), [])
         lock.assert_not_called()
 
+    def test_special_receipts_never_block_or_follow_links(self):
+        directory = self.root / "special-receipt"
+        directory.mkdir()
+        stored = directory / "stored.json"
+        stored.write_text(json.dumps({"state": "stopped"}))
+        receipt = directory / "run.json"
+        receipt.symlink_to(stored)
+        with patch.object(record, "recovery_lock", wraps=record.recovery_lock) as lock:
+            self.assertIsNone(record.stop_check(directory))
+            self.assertTrue(receipt.is_symlink())
+            receipt.unlink()
+            os.mkfifo(receipt)
+            self.assertIsNone(record.stop_check(directory))
+            held = os.open(receipt, os.O_RDWR)
+            try:
+                self.assertIsNone(record.stop_check(directory))
+            finally:
+                os.close(held)
+        lock.assert_not_called()
+
+        # Even if swapped after the fast check, the locked open refuses links and pipes non-blockingly.
+        real_lock = record.recovery_lock
+        for kind, swap in (("link", lambda: (receipt.unlink(), receipt.symlink_to(stored))),
+                           ("fifo", lambda: (receipt.unlink(), os.mkfifo(receipt)))):
+            receipt.unlink(missing_ok=True)
+            receipt.write_text(json.dumps({"state": "running"}))
+            def swap_at_lock(run_dir, *, _swap=swap, **kw):
+                _swap()
+                return real_lock(run_dir, **kw)
+            with self.subTest(kind=kind), patch.object(record, "recovery_lock", swap_at_lock):
+                self.assertIsNone(record.stop_check(directory))
+            self.assertTrue(receipt.is_symlink() if kind == "link" else receipt.is_fifo())
+
     def test_spawn_boundaries_ask_under_the_stop_lock(self):
         import threading
         run_id = "20260101-0900-stop-gate"

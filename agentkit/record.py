@@ -1008,6 +1008,16 @@ def _write_lock(run_dir):
         os.close(directory)
 
 
+def _nonregular_receipt(run_dir):
+    """True when run.json exists as a link, pipe or other non-regular entry."""
+    try:
+        return not stat.S_ISREG(os.lstat(Path(run_dir) / "run.json").st_mode)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
     """The bare record write every save ends in; the stop guard lives in `save_state`.
 
@@ -1023,7 +1033,7 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
     """
     from . import delivery_intervals, history, land
     with _write_lock(run_dir):
-        previous = read_state(run_dir)
+        previous = None if _nonregular_receipt(run_dir) else read_state(run_dir)
         # A copy: `previous` stays the before against which the line starts below are decided.
         if onto is not None and (state := onto(copy.deepcopy(previous))) is None:
             return False
@@ -1165,6 +1175,8 @@ class Record(dict):
         removed = self.written.keys() - self.keys()
 
         def onto(current):
+            if _nonregular_receipt(self.run_dir):
+                raise Unreadable("run.json cannot be read")
             current = copy.deepcopy(self.written) if current is None else current
             for key in removed:
                 current.pop(key, None)
@@ -1197,6 +1209,9 @@ def record(run_dir):
             held.enter_context(recovery_lock(run_dir))
         except FileNotFoundError:   # its directory is gone, run.json with it
             raise Unreadable("run.json cannot be read") from None
+        # Only a regular receipt is safe to read and replace: a link would be split, a pipe can block.
+        if _nonregular_receipt(run_dir):
+            raise Unreadable("run.json cannot be read")
         loaded = read_state(run_dir)
         if loaded is None:
             raise Unreadable("run.json cannot be read")
@@ -1216,15 +1231,17 @@ def stop_check(run_dir):
     """
     if run_dir is None:
         return
+    receipt = Path(run_dir) / "run.json"
     try:
-        # A stop refuses a run with no receipt, so there is no stop to race.
-        if not (Path(run_dir) / "run.json").exists():
+        # A stop refuses a run with no regular receipt, so there is no stop to race.
+        if not stat.S_ISREG(os.lstat(receipt).st_mode):
             return
         with recovery_lock(run_dir):
             try:
-                stopped = (json.loads((Path(run_dir) / "run.json").read_text())
-                           .get("state") == "stopped")
-            except (OSError, ValueError):
+                with config.open_regular(receipt, nofollow=True) as file:
+                    loaded = json.loads(file.read())
+                stopped = isinstance(loaded, dict) and loaded.get("state") == "stopped"
+            except (OSError, ValueError, RecursionError):
                 return
     except OSError:
         return

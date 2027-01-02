@@ -291,6 +291,36 @@ class Contract(Fixture):
                 state["thawed_at"] = 7000
         self.assertFalse(path.exists())
 
+    def test_a_special_record_is_left_intact(self):
+        path = self.run_dir / "run.json"
+        stored = path.rename(self.run_dir / "stored.json")
+        before = stored.read_bytes()
+        path.symlink_to(stored)
+        with self.assertRaises(record.Unreadable), self.writes() as write:
+            with record.record(self.run_dir) as state:
+                state["thawed_at"] = 7000
+        write.assert_not_called()
+        self.assertTrue(path.is_symlink() and path.samefile(stored))
+        self.assertEqual(stored.read_bytes(), before)
+
+        path.unlink()
+        os.mkfifo(path)
+        with self.assertRaises(record.Unreadable), self.writes() as write:
+            with record.record(self.run_dir) as state:
+                state["thawed_at"] = 7000
+        write.assert_not_called()
+
+        for kind, swap in (("link", lambda: (path.unlink(), path.symlink_to(stored))),
+                           ("fifo", lambda: (path.unlink(), os.mkfifo(path)))):
+            path.unlink(missing_ok=True)
+            path.write_bytes(before)
+            with self.subTest(kind=kind), self.assertRaises(record.Unreadable):
+                with record.record(self.run_dir) as state:
+                    state["thawed_at"] = 7000
+                    swap()
+            self.assertTrue(path.is_symlink() if kind == "link" else path.is_fifo())
+            self.assertEqual(stored.read_bytes(), before)
+
     def test_a_malformed_policy_does_not_block_healthy_runs(self):
         wt = self.root / "worktree"
         wt.mkdir()
