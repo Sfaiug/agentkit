@@ -335,12 +335,13 @@ class LocalObjects(Sandbox):
                 self.assertEqual(vw.check(self.source, head, "origin/main", env)["outcome"], want)
         self.assertEqual(env["AK_SHARD"], "2/3")
 
-    def test_verification_worker_runs_the_pinned_rule_once_offline_in_a_private_checkout(self):
-        def version(command):
-            (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
-            git(self.source, "add", "AGENTS.md"); git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
-            return git(self.source, "rev-parse", "HEAD")
+    def _rule(self, command):
+        (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
+        git(self.source, "add", "AGENTS.md"); git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
+        return git(self.source, "rev-parse", "HEAD")
 
+    def test_verification_worker_runs_the_pinned_rule_once_offline_in_a_private_checkout(self):
+        version = self._rule
         (start := self.root / "start").write_text("exit 3\n")
         inherited = {**gate.suite_env(), "AK_HEAVY_TURN": "1", "AK_SHARD": "2/3", "AK_ONLY": str(start),
                      "AK_TIMES": str(start), "AK_RAN": str(start), "BASH_ENV": str(start), "ENV": str(start),
@@ -410,6 +411,47 @@ class LocalObjects(Sandbox):
         self.assertEqual(declined + [vw.check(self.source, head, "origin/main", inherited), list(config.TMP.iterdir()),
                                      (self.source / "x").exists(), git(self.source, "status", "--porcelain")],
                          [None] * 5 + [[], False, "M AGENTS.md"])
+
+    def test_whole_limit_pays_for_lookup_checkout_and_both_box_launches(self):
+        env = {**gate.suite_env(), "AK_HEAVY_TURN": "1", "AK_SHARD": "2/3"}
+
+        good = self._rule('test -z "$AK_SHARD"')
+        bad = self._rule("false")
+        named = self._rule('echo dir/test > "$AK_FAILED"; exit 1')
+        with patch.object(vh, "subject", side_effect=AssertionError("unexpected lookup")):
+            for limit in (True, False, 0, -1, "3", float("nan"), float("inf"), 10**4500, max(delivery_latency.TARGETS) + 1):
+                self.assertIsNone(vw.check(self.source, good, "origin/main", env, limit=limit))
+
+        clock = SimpleNamespace(monotonic=lambda: clock.now)
+
+        def charge(call, seconds):
+            def timed(*args, **kw):
+                clock.now += seconds
+                return call(*args, **kw)
+            return timed
+
+        def sample(oid, limit, launches):
+            clock.now = 100
+            with (patch.object(vw, "time", clock), patch.object(vh, "subject", charge(vh.subject, 1)),
+                  patch.object(vc, "opened", charge(vc.opened, 2)), patch.object(worker, "boxed", charge(worker.boxed, 3)),
+                  patch.object(worker, "limited", wraps=charge(worker.limited, 4)) as ran,
+                  patch.object(vw, "_measured", charge(vw._measured, 1))):
+                result = vw.check(self.source, oid, "origin/main", env, unsharded=True, limit=limit)
+            self.assertEqual([run.args[1] for run in ran.call_args_list], launches)
+            self.assertEqual((env["AK_SHARD"], list(config.TMP.iterdir())), ("2/3", []))
+            return result
+
+        # Lookup and checkout cost 3, then each box takes 3 to prepare and 4 to run.
+        for limit in (1, 3, 6):
+            self.assertIsNone(sample(good, limit, []))
+        for limit in (10, 11):
+            result = sample(good, limit, [limit - 6])
+            self.assertFalse(result and result["outcome"] == "pass")
+        self.assertEqual(sample(good, 11.5, [5.5])["outcome"], "pass")
+        self.assertEqual(sample(named, 10, [4])["outcome"], "fail")
+        self.assertIsNone(sample(bad, 13, [7]))
+        result = sample(bad, 30, [24, 17])
+        self.assertEqual((result["outcome"], result["seconds"]), ("fail", 7))
 
     def test_selected_reports_count_every_nonblank_name_or_decline_the_file(self):
         fd = os.open(self.source, os.O_RDONLY | os.O_DIRECTORY)
@@ -482,11 +524,7 @@ class LocalObjects(Sandbox):
             self.assertIsNone(vw.selected_reports(request, (ran, b"", b"", b""), 0, False), request)
 
     def test_verification_worker_selected_runs_pinned_selection_with_isolated_guards(self):
-        def version(command):
-            (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
-            git(self.source, "add", "AGENTS.md"); git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
-            return git(self.source, "rev-parse", "HEAD")
-
+        version = self._rule
         sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
         files = ["dir/test", "[case]"]
         (start := self.root / "start").write_text("exit 3\n")
@@ -585,11 +623,7 @@ class LocalObjects(Sandbox):
         self.assertEqual((list(config.TMP.iterdir()), (self.source / "x").exists()), ([], False))
 
     def test_verification_worker_all_reported_runs_whole_split_suite_against_expected_files(self):
-        def version(command):
-            (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
-            git(self.source, "add", "AGENTS.md"); git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
-            return git(self.source, "rev-parse", "HEAD")
-
+        version = self._rule
         sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
         files = ["dir/test", "[case]"]
         inherited = {**gate.suite_env(), "AK_SHARD": "2/3", "AK_ONLY": "wrong", "AK_TIMES": "wrong"}
@@ -629,11 +663,7 @@ class LocalObjects(Sandbox):
                          (["dir/test", "[case]"], "wrong", "2/3", []))
 
     def test_verification_worker_piece_runs_one_pinned_share_on_frozen_times(self):
-        def version(command):
-            (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")
-            git(self.source, "add", "AGENTS.md"); git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
-            return git(self.source, "rev-parse", "HEAD")
-
+        version = self._rule
         sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
         times = json.dumps({"dir/tést": 2, "[case]": 3}, ensure_ascii=False) + "\r\n"
         (self.source / "times").write_bytes(times.encode()); git(self.source, "add", "times")

@@ -39,6 +39,7 @@ DOING = {"orchestrator": "orchestrating", "executor": "building", "reviewer": "r
 # The roles whose marks constrain what is counted: builders under marked reviewers, reviewers
 # under marked builders, orchestrators and `team` under both, whoever orchestrated.
 PAIR = ("executor", "reviewer")
+PARTNER = {"executor": "reviewer", "reviewer": "executor", "orchestrator": "executor"}
 
 
 def share(part, whole, least=1):
@@ -267,6 +268,37 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
             rows, key=lambda one: (-total.get(one, 0), one[1], *(
                 (part is None, part or "") for part in (one[0], one[2], one[3])))))]
     return own
+
+
+def partners(teams, now, cfg):
+    """For each (role, mark), its row with each partner it did FEW tasks or more with.
+    Group by the partner first so a task never reviewed counts only at the effort it was
+    given. No check belongs to a pair, and neither partner need be marked."""
+    empty = {role: {} for role in ROLES}
+
+    def with_each(teams, partner, roles):
+        groups, rows = {}, {}
+        for team in teams:
+            one = counted_as(given(team[partner]), cfg)
+            if one and one[3] is not None:
+                groups.setdefault(one, []).append(team)
+        for one, found in groups.items():
+            mine = by_role(found, empty, {}, cfg)
+            for role in roles:
+                for row in mine[role]:
+                    if row["tasks"] >= FEW:
+                        rows.setdefault((role, mark_of(row)), {})[one] = row
+        return rows
+
+    rows = {}
+    for partner in PAIR:
+        roles = [role for role in ROLES if PARTNER[role] == partner]
+        rows.update(with_each(teams, partner, roles))
+    # Keep all reviewers only for orchestrators with no qualifying builder under the marks.
+    if now["reviewer"]:
+        marked = [team for team in teams if ours(team, "reviewer", now, cfg)]
+        rows.update(with_each(marked, "executor", ("orchestrator",)))
+    return rows
 
 
 def flip(now, role, held):

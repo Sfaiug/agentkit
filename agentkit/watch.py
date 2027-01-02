@@ -7078,11 +7078,36 @@ def usage_out(name):
     come, not one `seat_account` guessed, which it guesses anew as each passes; or its login ended,
     which no moment brings back.  A line for it waits for its usage, or for its move to a model that
     has some."""
-    waiting = seat_read(name).get("usage_wait") or {}
+    waiting = seat_read(name).get("usage_wait")
+    if not isinstance(waiting, dict):
+        return False
     if waiting.get("signed_out"):
         return True
     until = _stamp(waiting.get("until"))
     return until is not None and until > time.time() and not waiting.get("guessed")
+
+
+def holds_line(name):
+    """What keeps a line from that open seat's chat, by its last look, as `ak run status` says it."""
+    if config.paused(name):
+        return "its session is paused"
+    if usage_out(name):
+        return "its session is out of usage"
+    found = seat_read(name)
+    if found.get("state") == "asking":
+        return "its chat has a question open"
+    if not _composer_open(orch.seat_harness(config.resolved_record(name) or {}), found):
+        return "its chat is in a turn"      # its hook's turn too, under a composer drawn open
+    thread = _main_route(name, None)[1]
+    if thread is None:
+        return "its chat cannot be reached yet"
+    if thread is False and found.get("state") == "draft":   # a server takes a line past any text (`_offer_main`)
+        return "its chat holds unsent text"
+    if relaunch_first(name, None):
+        return "its chat goes on with its cut-off turn first"
+    if thread and found.get("unasked"):     # a typed line asks it on its way (`kept_asked_first`)
+        return "its chat has a question to ask first"
+    return "until its chat is free"
 
 
 def untyped(session, cfg=None):

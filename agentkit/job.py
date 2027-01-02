@@ -26,6 +26,7 @@ JOB_TERMINAL = ("merged", "passed", "failed", "blocked", "skipped", "stopped")
 # A task whose work never landed: the job ends nonzero. A blocked or stopped one keeps its own
 # word on the log and the status block; a skipped one never started.
 JOB_UNDELIVERED = ("failed", "blocked", "stopped", "skipped")
+MERGE_NOT_LIVE = "a merge it tells of is not live yet"     # why a line waits (`waits_live`)
 # A job's line waiting on its record for its seat's next prompt: the line, why it waits, the mark
 # of its typing.  Whatever answers it strikes them as one; `card_sent` says how.
 LINE_SAID = dict.fromkeys(("handback_pending", "handback_typed", "handback_wait_reason"))
@@ -137,7 +138,7 @@ def job_tells(job, state):
     return not (job.get("finished_at") and (state.get("finished_at") or 0) > job["finished_at"])
 
 
-def waits_live(job):
+def waits_live(job, read=record.read_state):
     """Whether an ordered job's line of every task delivered waits for a merge it tells of to go
     live (`watch.awaiting_live`) while its seat's plan has no open line: that line is the seat's
     only word of its going live (`in_order`), so typed now it wakes a seat with nothing to do
@@ -146,7 +147,7 @@ def waits_live(job):
     if (not (job.get("opts") or {}).get("--in-order") or job.get("handback_typed")
             or any(task["state"] in JOB_UNDELIVERED for task in job["tasks"])):
         return False
-    states = (record.read_state(config.RUNS / task["run_id"])
+    states = (read(config.RUNS / task["run_id"])
               for task in job["tasks"] if task.get("run_id"))
     # awaiting_live first: it alone reads a record's finished_at only as a number
     if not any(state and watch.awaiting_live(state) and job_tells(job, state) for state in states):
@@ -157,6 +158,21 @@ def waits_live(job):
         return False
     except (OSError, config.Error):     # an unread seat waits: it cannot say it owes work
         return True
+
+
+def saying_why(job):
+    """That receipt with why its result waits for its seat, as `ak run status` shows it: what keeps
+    the line from an open one now, which no receipt keeps, else the receipt's own word on a closed one."""
+    if job.get("handback_pending") and job.get("seat"):
+        with suppress(config.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
+            seat = config.resolve_session(job["seat"])
+            # a seat open again outdates that word before a tick strikes it (`_hand_back_pending`)
+            is_open = handback.launcher_watched(seat) and not watch.seat_closed_by_owner(seat)
+            if is_open or not job.get("handback_wait_reason"):
+                return {**job, "handback_wait_reason":
+                        MERGE_NOT_LIVE if waits_live(job, record.saved) else
+                        watch.holds_line(seat) if is_open else "its session is closed"}
+    return job
 
 
 def job_task_by_name(job, name):
@@ -1992,7 +2008,7 @@ def run_job_loop(cfg, job_dir, job):
         else:
             answer = "live" if waits_live(job) else _hand_back_pending(job_dir, job, line, log)
             if answer in ("busy", "live"):
-                why = ("a merge it tells of is not live yet" if answer == "live"
+                why = (MERGE_NOT_LIVE if answer == "live"
                        else "its seat is not at its prompt")
                 log(f"job {job['job_id']}: {why}; the tick hands it back")
     orch.stop_scope(job.get("scope"), log, wait=False)

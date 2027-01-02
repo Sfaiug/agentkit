@@ -54,7 +54,8 @@ def rested(term, rows, body, *keys):
         term.keys(*keys)
     reads = []      # what is asserted of the screen is what the wait read
     term.wait(lambda _: reads.append(read(term.screen(colours=True)))
-              or (reads[-1][1], body_lines(reads[-1][0])) == (rows, body))
+              or (reads[-1][1], body_lines(reads[-1][0])) == (rows, body)
+              and "esc back" in last_line(reads[-1][0]))       # under what `body` leaves out
     return reads[-1][0]
 
 
@@ -82,7 +83,7 @@ class YourRunsHighlight(unittest.TestCase):
         self.open((100, room + 6))
         rows = [line for line in AT_100 if set("●○■□") & {*line}]
         self.page(rows[:1], AT_100[:room])
-        self.page(rows[-1:], AT_100[1 - room:], *["Down"] * (len(rows) - 1))
+        self.page(rows[-1:], AT_100[-2:], *["Down"] * (len(rows) - 1))    # over its partners
         self.page(rows[:1], AT_100[:room], *["Up"] * (len(rows) - 1))
         for height, body in ((8, AT_100[2:4]), (12, AT_100[:6])):
             self.term.resize(100, height)
