@@ -553,7 +553,32 @@ class Join(JoinBench):
             run.git(lp.wt, "reset", "--hard", head)
             self.limit(100, push=True)
             self.parked(lp)
+            lp.state = json.loads(saved)
+            run.git(lp.wt, "reset", "--hard", head)
+            with closing(history._connect()) as db, db:
+                db.execute("DELETE FROM checks WHERE kind='chosen'")
+            self.parked(lp)
         go.assert_not_called()
+
+    def test_a_saved_full_pass_cannot_override_a_moved_test_pass_on_another_move(self):
+        lp = self.chose_limit("99")
+        self.limit(99)
+        self.integrate_target(lp)
+        lp.state["review"].update(gitcall.commit_identity(lp.wt))
+        lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED],
+                        line_tree=lp.state["review"]["tree_sha"])
+        self.limit(97, push=True)
+        lock = deliver.merge_lock
+
+        def move(*args):
+            self.limit(99)
+            (self.owner / "other").write_text("restored\n")
+            self.advance()
+            return lock(*args)
+
+        with patch.object(deliver, "merge_lock", move), self.goes(lp) as go:
+            self.parked(lp)
+        go.assert_called_once()
 
     def test_a_changed_chosen_test_needs_a_report_that_agrees(self):
         lp = self.chose_limit("101")

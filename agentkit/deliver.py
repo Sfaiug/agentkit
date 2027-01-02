@@ -1437,20 +1437,24 @@ def _line_checks(lp, turn, verdict, tip):
 
 
 def _saved_line_pass(lp, tip, suite, own):
-    passed = lp.state.get("line_pass")
-    checks = lp.state.get("line_checks")
-    if not passed or passed != _approval(lp.state):
+    from . import verification_selection
+    passed, checks, wait = lp.state.get("line_pass"), lp.state.get("line_checks"), lp.state.get("waiting_on") or {}
+    if (not passed or passed != _approval(lp.state) or lp.state.get("moved_tests", {}).keys()
+            & {f"{tip} {lp.state['review']['tree_sha']}", f"{wait.get('tip')} {wait.get('land')}"}):
         return False
     tested = lp.state.get("line_tree")
     if own != suite:
         # A rebase can change what the replacement runs without changing its command.
         return (tested == lp.state["review"]["tree_sha"] and isinstance(checks, list)
                 and all(cmd in checks for cmd in (suite, own) if cmd))
+    if not suite:
+        return True
     reviewed = lp.state["review"].get("reviewed_head_sha")
-    return not suite or (isinstance(checks, list) and suite in checks
-                         and _added_tests(lp, tip, tested) is not None
-                         and (not history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
-                              or _moved_tests(lp, tip, reviewed, suite, tested) == []))
+    selected = (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
+                or (prompts.commit_sha(reviewed)
+                    and verification_selection.has_receipt(lp.run_dir, reviewed, suite)))
+    return (isinstance(checks, list) and suite in checks and _added_tests(lp, tip, tested) is not None
+            and (not selected or _moved_tests(lp, tip, reviewed, suite, tested) == []))
 
 
 def _prior_times(lp, reviewed, env):

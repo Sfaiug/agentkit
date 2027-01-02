@@ -272,6 +272,20 @@ def whole_files(run_dir, head, command):
         return {}
 
 
+def has_receipt(run_dir, head, command):
+    """Whether `run_dir` holds a selection receipt for `head` and `command`, or one unreadable as another."""
+    for path in Path(run_dir).glob(f"round-*/selection-{head}.json"):
+        try:
+            saved, _ = _saved(run_dir, int(path.parent.name.removeprefix("round-")), head)
+            if _sha256(command) == saved["command_fingerprint"]:
+                return True
+        except (gitcall.Stopped, record.StopRequested):
+            raise
+        except Exception:
+            return True
+    return False
+
+
 def _saved(run_dir, number, head):
     """The proposal a round wrote for `head` and when. Raises where it is not that review's."""
     path = Path(run_dir) / f"round-{number}" / f"selection-{head}.json"
