@@ -46,7 +46,7 @@ AT_100 = """\
   □ echo             medium      30  ──────────   0%            –         15.0 h          – in all
 """.splitlines()
 # and on 40, where a role's own columns, the bars, the tasks and the time went
-AT_40 = [*OWN_40[:2], "", *OWN_40[2:5], "  ○ Acme Nova…  low        25%         –",
+AT_40 = [*OWN_40[:2], "", *OWN_40[2:5], "  ○ Acme Nova 7… low       25%         –",
          *OWN_40[5:8], "  □ gale        high       50%         –", *OWN_40[8:]]
 NOVA_40, BOLT_40, CRUX_40, ECHO_40 = (AT_40[n:n + 1] for n in (5, 9, 13, 14))
 KEYS_40 = "  esc back"      # the last of the two lines KEYS takes there
