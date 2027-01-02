@@ -5902,10 +5902,10 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     elif act in ("left", "right") and at in rows:
         at = terminal.moved(at, rows, drawn, along=1 if act == "right" else -1)
     if head.at and at not in meters:        # ↓ is onto the page's first line, at its top
-        if key.name.startswith("wheel") or any({here, at} <= rows_on(places, line) for line in places):
+        wheel = key.name.startswith("wheel")
+        top = top if wheel else 0
+        if wheel or any({here, at} <= rows_on(places, line) for line in places):
             at = here       # the wheel goes on from where the light was, ↓ too on that line
-        else:
-            top = 0
     if step and at != head.at and at in meters and at[0] == "tab":
         at = "tab", head.tab       # from a line above or below: the open one
     was_over, head.at = bool(head.at), at if at in meters else None

@@ -50,14 +50,23 @@ def settled(term, rows, body, tail, *keys, head=""):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsTurnsItsPage(unittest.TestCase):
-    def open(self, size, teams=TEAMS[:1]):
-        """`Your runs` on `c` over `teams`, drawn in every colour on `size`."""
+    def open(self, size, teams=TEAMS[:1], *metered):
+        """`Your runs` on `c` over `teams`, drawn in every colour on `size`, the
+        usage of `metered` read."""
         self.home = home_of(teams)
         self.addCleanup(self.home.close)
+        if metered:
+            self.home.metered(*metered)
         self.term = Terminal(self.home, size=size, env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.open("Your runs")
+
+    def over(self, press, line=3):
+        """`press` with the pointer on a tab, they on `line`."""
+        self.term.type(point(5, line))
+        self.term.wait("⏎ open")
+        self.term.type(press)
 
     def test_on_100_by_9_each_row_stands_under_its_heading(self):
         self.open((100, 9))
@@ -69,7 +78,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
     def test_the_only_row_turns_to_the_lines_over_it_and_to_those_under_it(self):
         with patch.dict(MODELS, bolt={**MODELS["bolt"], "exec_effort": ""},
                         crux={**MODELS["crux"], "review_effort": ""}):
-            self.open((100, 12), ())
+            self.open((100, 12), (), "anthropic", "openai")
         sole = """\
   Your team   no tasks yet
 
@@ -82,6 +91,22 @@ class YourRunsTurnsItsPage(unittest.TestCase):
 """.splitlines()
         for body, *keys in ((sole[:6],), (sole[2:], "Down", "Space", "Enter"), (sole[:6], "Up")):
             settled(self.term, sole[3:4], body, ORCH_KEYS, *keys, head=HEAD)
+        # more models folded into that row, on a pane with meters and tabs over the page and too few lines
+        config = self.home.path / ".agentkit/config.toml"
+        config.write_text(config.read_text() + "\n[defaults.role_choices.orchestrator]\n" + "".join(
+            f'{name} = ["high", "medium"]\n' for name in ("nova", "bolt", "crux", "echo", "gale")))
+        self.term.resize(32, 22)
+        self.term.wait(lambda screen: "ChatGPT" in screen and "↓ more" in screen)
+        top = body_lines(read(self.term.screen(colours=True))[0])
+        self.assertIn("Your team", top[0])
+        for press, turned in (("\x1b[B", False), ("\x1b[<65;5;6M", True)):     # ↓, then the wheel
+            if turned:
+                self.term.keys("Down")
+                self.term.wait("↑ more")
+            self.over(press, 6)
+            self.term.wait(lambda screen: "⏎ open" not in screen)
+            self.term.wait("↑ more" if turned else "Your team")
+            self.assertEqual(body_lines(read(self.term.screen(colours=True))[0]) == top, not turned)
 
     def test_on_a_pane_holding_the_page_up_on_the_first_and_down_on_the_last_change_nothing(self):
         # the frame after ↑ or ↓ there is the one before it: the key after it says where it
@@ -111,10 +136,14 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, page[12:], page[3:], KEYS, *["Down"] * 5, head=HEAD)
         for press, row, body in (("\x1b[<65;5;3M", page[12:], page[3:]),     # the wheel: on from there
                                  ("\x1b[B", page[3:4], page[:10])):     # ↓: the first row, the page at its top
-            self.term.type(point(5, 3))         # the pointer on a tab
-            self.term.wait("⏎ open")
-            self.term.type(press)
+            self.over(press)
             settled(self.term, row, body, KEYS, head=HEAD)
+        # and where the pointer lit that row on its way up over a page turned down
+        shown = settled(self.term, page[12:], page[3:], KEYS, *["Down"] * 5, head=HEAD)
+        self.term.type(point(5, shown.index(page[3]) + 1))
+        settled(self.term, page[3:4], page[3:], KEYS, head=HEAD)
+        self.over("\x1b[B")
+        settled(self.term, page[3:4], page[:10], KEYS, head=HEAD)
 
 
 if __name__ == "__main__":
