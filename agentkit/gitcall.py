@@ -1246,15 +1246,17 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
 
     remove_checkout()
     try:
-        with review_space.for_copy(wt, checkout.parent, inputs, log,
-                                   git=lambda: _review_git_inputs(wt, source_env)):
-            make_copy()
-        if log_allocation:
-            size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"
-            with suppress(OSError):     # The copy is complete even if its measurement cannot be logged.
-                log(f"review inputs: {size}")
-        prepare(checkout)
-        with reviewer_changes(checkout, out_dir, log):
+        with ExitStack() as review:
+            # Preparing and the first snapshot write to the copy too; the review itself holds no room.
+            with review_space.for_copy(wt, checkout.parent, inputs, log,
+                                       git=lambda: _review_git_inputs(wt, source_env)):
+                make_copy()
+                if log_allocation:
+                    size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"
+                    with suppress(OSError):     # The copy is complete even if its measurement cannot be logged.
+                        log(f"review inputs: {size}")
+                prepare(checkout)
+                review.enter_context(reviewer_changes(checkout, out_dir, log))
             yield checkout
     finally:
         remove_checkout()

@@ -1,6 +1,6 @@
 """An interrupted file copy leaves no partial working file in a review checkout."""
 
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 import errno
 import json
 import os
@@ -355,6 +355,48 @@ class FreshReviewerCopy(unittest.TestCase):
             self.fail("stopped copy started")
         with self.copy(10):
             pass
+
+    def test_a_review_holds_its_bytes_through_its_first_snapshot_only(self):
+        repo, git = self.make_repo(), gitcall.git
+        before = work(repo, exact=True)
+        self.room(20)
+
+        def step(name):
+            held = review_space._claimed(config.STATE / "review-space", self.round.stat().st_dev)[0]
+            events.append((name, held > 0))
+            if name == failing:
+                raise ZeroDivisionError
+
+        def prepare(copy):
+            (copy / "work.txt").write_text("prepared\n")
+            step("prepare")
+
+        def watch(wt, command, *args, **kwargs):
+            if command == "add":
+                step("snapshot")
+            return git(wt, command, *args, **kwargs)
+
+        ready = [("prepare", True), ("snapshot", True)]
+        for failing, expected in (("prepare", ready[:1]), ("snapshot", ready),
+                                  ("model", [*ready, ("model", False), ("snapshot", False)]),
+                                  (None, [*ready, ("model", False), ("snapshot", False)])):
+            with self.subTest(failing=failing), patch.object(gitcall, "git", watch):
+                events = []
+                with self.assertRaises(ZeroDivisionError) if failing else nullcontext(), \
+                        gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append,
+                                                  prepare) as copy:
+                    (copy / "work.txt").write_text("private change\n")
+                    step("model")
+                self.assertEqual(events, expected)
+                failing = None
+                step("ended")
+                self.assertEqual(events[-1], ("ended", False))
+                saved = self.round / "reviewer-changes.patch"
+                self.assertEqual(os.listdir(self.round), [saved.name] if len(expected) > 2 else [])
+                if saved.exists():
+                    self.assertIn("-prepared\n+private change\n", saved.read_text())
+                    saved.unlink()
+                self.assertEqual(work(repo, exact=True), before)
 
     def test_copies_on_two_devices_share_only_a_backing_volume(self):
         other, stat_path = self.root / "other", os.stat
