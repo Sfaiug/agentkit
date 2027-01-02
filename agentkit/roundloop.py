@@ -2016,6 +2016,9 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
                                 "verdict": verdict, "returncode": 0, "done_when": ok,
                                 **validation, **_reviewed_head(lp, head if ok else None)})
         lp.state.pop("review_pending", None)
+        if ok:
+            lp.state.pop("findings_by", None)
+            lp.state.pop("turned_down", None)
         transitions.drop_error_retry(lp.state, episode=True)
         lp.log(f"no review: checks {'passed' if ok else 'FAILED'}")
         lp.save()
@@ -2339,7 +2342,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     # Only a new decision on a dispute gets this preference. Keep the ordinary pick's
     # lab and usage exclusions, even when they leave only the previous reviewer.
     # A harness default leaves the model that issued the verdict unknown.
-    findings_by = lp.state.pop("findings_by", None)     # an earlier attempt's too (`prompts.inherited_findings`)
+    # Kept until the next verdict replaces or drops it, so a retry of a run stopped mid-review still knows who raised them.
+    findings_by = lp.state.get("findings_by")     # an earlier attempt's too (`prompts.inherited_findings`)
     if (record and not pending and not attempt and not pinned and disputes.disputes
             and config.model_id(findings_by)
             and findings_by == staffing.model_identity(config.model(lp.cfg, lp.reviewer))):
@@ -2645,6 +2649,9 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     if verdict == "FAIL":
         # A fixer clears the review and a handover can change who holds the role.
         lp.state["findings_by"] = staffing.model_identity(reviewed)
+    else:
+        lp.state.pop("findings_by", None)
+        lp.state.pop("turned_down", None)
     reviewed_head = _reviewed_head(lp, None if checkout_changed else validation.get("head_sha"))
     lp.state["review"] = {"executor": lp.executor, "executor_provider": exec_provider,
                           "reviewer": lp.reviewer, "reviewer_provider": review_provider,
@@ -2664,7 +2671,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             text_dispute = "Conceded: " + hand_in.item_text(row)
             if text_dispute not in conceded:
                 conceded.append(text_dispute)
-        elif row["kind"] == "dispute":      # for good: no later fixer disputes by it again (`hand_in.checked`)
+        elif verdict == "FAIL" and row["kind"] == "dispute":      # for good: no later fixer disputes by it again (`hand_in.checked`)
             lp.state.setdefault("turned_down", []).append(hand_in.objection(row["finding"], row["evidence"]))
     lp.state.pop("dispute_files", None)
     lp.state.pop("review_pending", None)

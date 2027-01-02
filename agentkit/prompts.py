@@ -705,7 +705,11 @@ def inherited_findings(lp):
                     key=lambda state: state.get("started_at") or 0, reverse=True)
     last = max((state for state in others if state.get("reviewed_sha")), default={}, key=lambda state: gitcall.git_out(
         lp.wt, "merge-base", "--is-ancestor", state["reviewed_sha"], "HEAD")[0] == 0)
-    if last.get("verdict") == "PASS":
+    # A run stopped, blocked or re-entering landing after a passing review overwrites `verdict`: its last
+    # review still left neither `findings_by` nor open findings, or named PASS on `review`.
+    if (last.get("verdict") == "PASS"
+            or (last.get("review") or {}).get("verdict") == "PASS"
+            or not last.get("findings_by") and not earlier_findings(last)):
         last = {}
     # what was proved there is asked again here; how that attempt weighed it stays there, and so does an
     # earlier commit's pass (`since`) where ak ran the proof again: not on that one, and tests may have changed

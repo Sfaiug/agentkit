@@ -241,6 +241,40 @@ class DisputedProof(unittest.TestCase):
         disputes = hand_in.Review([{"kind": "dispute", "finding": {"evidence": {"run": self.flag_fixed}}}])
         self.assertEqual(prompts.earlier_proofs(self.lp, disputes), "")
 
+    def test_stopped_runs_keep_findings_by_mid_review_and_drop_turned_down_after_pass(self):
+        change = "20270101-0900-stopped"
+        self.lp.state.update(run_id=change)
+        self.assertEqual(self.review(gate.finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
+        by = self.lp.state["findings_by"]
+        self.dispute("api.py", 2, "flag is wrong", "true")
+        self.assertEqual(self.review(["uphold", "api.py:2", "Required"]), "FAIL")
+        turned = self.lp.state["turned_down"]
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Mend the mode")
+        self.interrupt_review()
+        earlier = config.RUNS / change
+        earlier.mkdir(parents=True)
+        for task in earlier, self.directory:
+            (task / "task.md").write_text("# Fix\n\n## Goal\nFix the flag.\n")
+        # Stopped during the next review: findings, who raised them and turned-down evidence all come over.
+        (earlier / "run.json").write_text(json.dumps({**self.lp.state, "state": "stopped", "verdict": "STOPPED"}))
+        mid = dict(self.lp.state)
+        self.lp.state = {"run_id": "now", "change": change}
+        self.assertEqual([row["what"] for row in prompts.inherited_findings(self.lp)], ["flag is wrong"])
+        self.assertEqual((self.lp.state.get("findings_by"), self.lp.state.get("turned_down")), (by, turned))
+        # Once a review passes, stopping, blocking or pending landing leaves nothing to take over, even on older state.
+        self.lp.state = mid
+        self.write('mode = "branch"\nflag = "fixed"\nextra = 1\n', "Fix the flag")
+        self.assertEqual(self.review(), "PASS")
+        self.assertNotIn("findings_by", self.lp.state)
+        self.assertNotIn("turned_down", self.lp.state)
+        for extra in ({"verdict": "STOPPED", "turned_down": turned},
+                      {"verdict": "BLOCKED", "turned_down": turned},
+                      {"verdict": None, "review": None, "review_pending": {"earlier": []}, "turned_down": turned}):
+            (earlier / "run.json").write_text(json.dumps({**self.lp.state, **extra}))
+            self.lp.state = {"run_id": "now", "change": change}
+            self.assertEqual((prompts.inherited_findings(self.lp), self.lp.state.get("findings_by"),
+                              self.lp.state.get("turned_down")), ([], None, None), extra)
+
     def test_what_earlier_attempts_were_sent_back_for_is_tried_again_and_answered(self):
         self.attempts()
         first = json.dumps(self.lp.state)
