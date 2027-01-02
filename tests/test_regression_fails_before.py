@@ -1,6 +1,7 @@
 """A change's checks pass on HEAD, one fails on base, and HEAD is left clean."""
 
 from contextlib import ExitStack, contextmanager, nullcontext
+import errno
 from functools import partial
 import mmap
 import os
@@ -1078,6 +1079,10 @@ class RegressionFailsBefore(unittest.TestCase):
                 before = replay_python.contents(venv)
                 change()
                 self.assertNotIn(replay_python.contents(venv), (None, before))
+        raw_root = os.fsencode(venv)
+        before = replay_python.contents(raw_root)
+        (site / "b.py").write_bytes(b"xyz")
+        self.assertNotIn(replay_python.contents(raw_root), (None, before))
 
     def test_installed_contents_decline_what_they_cannot_know(self):
         venv, site = self.installed()
@@ -1144,12 +1149,11 @@ class RegressionFailsBefore(unittest.TestCase):
                   self.assertRaises(stop)):
                 replay_python.contents(venv)
 
-    def linked_venv(self, name=".venv"):
+    def linked_venv(self, name=".venv", exe=None):
         venv = self.root / name
-        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+        subprocess.run([exe or sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
         site = next(venv.glob("lib/python*/site-packages"))
-        dist = site.with_name("dist-packages")
-        dist.mkdir()
+        (dist := site.with_name("dist-packages")).mkdir()
         (site.parent / "lib-dynload").mkdir(exist_ok=True)
         return venv, site, dist
 
@@ -1159,61 +1163,53 @@ class RegressionFailsBefore(unittest.TestCase):
         with patch.object(replay_python.os, "scandir",
                           side_effect=lambda p: (scanned.append(os.fspath(p)), real_scandir(p))[1]):
             before = replay_python.stamp(venv)
-        self.assertTrue(before)
-        self.assertEqual(len(scanned), len(set(scanned)))
+        self.assertTrue(before and len(scanned) == len(set(scanned)))
         self.assertEqual(replay_python.stamp(venv), before)
 
         # Exact standard setuptools hook bytes, checked independently of the implementation.
         hook = (b"import os; var = 'SETUPTOOLS_USE_DISTUTILS'; "
                 b"enabled = os.environ.get(var, 'local') == 'local'; "
                 b"enabled and __import__('_distutils_hack').add_shim(); \n")
-        pth = site / "distutils-precedence.pth"
-        pth.write_bytes(hook)
-        with_pth = replay_python.stamp(venv)
-        self.assertNotIn(with_pth, (None, before))
-
-        pkg = site / "pkg"
-        pkg.mkdir()
-        mod = pkg / "mod.py"
-        mod.write_bytes(b"x = 1\n")
+        (pth := site / "distutils-precedence.pth").write_bytes(hook)
+        self.assertNotIn(with_pth := replay_python.stamp(venv), (None, before))
+        (pkg := site / "pkg").mkdir()
+        (mod := pkg / "mod.py").write_bytes(b"x = 1\n")
         (pkg / "weights.pth").write_bytes(b"not-a-site-pth\n")
-        with_pkg = replay_python.stamp(venv)
-        self.assertNotIn(with_pkg, (None, with_pth))
+        self.assertNotIn(with_pkg := replay_python.stamp(venv), (None, with_pth))
         with mod.open("r+b") as file, mmap.mmap(file.fileno(), 0) as data:
             data[4] = ord("2")
             self.assertNotIn(replay_python.stamp(venv), (None, with_pkg))
-
         for bad in (f"{self.root}\n".encode(), hook + f"{self.root}\n".encode(),
                     b"import os\n", b"\xef\xbb\xbf" + hook, hook + b" " * 1024):
             pth.write_bytes(bad)
             self.assertIsNone(replay_python.stamp(venv), bad[:32])
         pth.unlink()
-        outside = self.root / "elsewhere.pth"
-        outside.write_bytes(hook)
-        pth.symlink_to(outside)
+        (self.root / "elsewhere.pth").write_bytes(hook)
+        pth.symlink_to(self.root / "elsewhere.pth")
         self.assertIsNone(replay_python.stamp(venv))
+
+        # A venv created via a symlinked host prefix leads through home to the resolved binary.
+        base = Path(sys.executable).resolve()
+        (alias := self.root / "prefix/bin" / base.name).parent.mkdir(parents=True)
+        alias.symlink_to(base)
+        (self.root / "prefix/lib").symlink_to(base.parent.parent / "lib")
+        self.assertTrue(replay_python.stamp(self.linked_venv(".venv-prefix", exe=alias)[0]))
 
     def test_venv_stamp_declines_bad_setup_and_linked_interpreter_layout(self):
         venv, _, _ = self.linked_venv()
-        cfg = venv / "pyvenv.cfg"
-        content = cfg.read_text()
-        for label, raw in (
-                ("missing system flag", b"home = /bin\n"),
-                ("system packages true", content.replace("false", "true").encode()),
-                ("duplicate system flag", (content + "include-system-site-packages = true\n").encode()),
-                ("duplicate home", (content + "HOME = /usr/bin\n").encode()),
-                ("missing home", b"include-system-site-packages = false\n"),
-                ("malformed line", (content + "not-a-setting\n").encode()),
-                ("empty key", (content + "= value\n").encode()),
-                ("bom", b"\xef\xbb\xbf" + content.encode()),
-                ("nul byte", content.encode() + b"\x00"),
-                ("bad utf8", content.encode() + b"\xff\n"),
-                ("oversized", content.encode() + b"x = " + b"a" * replay_python._CFG_MAX)):
+        cfg, content = venv / "pyvenv.cfg", (venv / "pyvenv.cfg").read_text()
+        ver_line = next(l for l in content.splitlines() if l.startswith("version ="))
+        for raw in (b"home = /bin\n", content.replace("false", "true").encode(),
+                    (content + "include-system-site-packages = true\n").encode(),
+                    (content + "HOME = /usr/bin\n").encode(), b"include-system-site-packages = false\n",
+                    (content + "not-a-setting\n").encode(), (content + "= value\n").encode(),
+                    b"\xef\xbb\xbf" + content.encode(), content.encode() + b"\x00",
+                    content.encode() + b"\xff\n", content.encode() + b"x = " + b"a" * replay_python._CFG_MAX,
+                    *(content.replace(ver_line, f"version = {v}").encode()
+                      for v in ("3.10.14", "unknown", "", "3.99.0"))):
             cfg.write_bytes(raw)
-            self.assertIsNone(replay_python.stamp(venv), label)
+            self.assertIsNone(replay_python.stamp(venv), raw[:40])
         cfg.write_text(content)
-        self.assertTrue(replay_python.stamp(venv))
-
         for path in (cfg, venv / "bin", venv):
             saved = path.rename(self.root / "elsewhere")
             path.symlink_to(saved)
@@ -1223,53 +1219,47 @@ class RegressionFailsBefore(unittest.TestCase):
         (venv / "bin/pyvenv.cfg").write_text(content)
         self.assertIsNone(replay_python.stamp(venv))
         (venv / "bin/pyvenv.cfg").unlink()
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--copies", str(self.root / ".venv-copy")], check=True)
+        self.assertIsNone(replay_python.stamp(self.root / ".venv-copy"))
 
-        copied = self.root / ".venv-copy"
-        subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--copies", str(copied)], check=True)
-        self.assertIsNone(replay_python.stamp(copied))
-
-        # Synthetic host interpreter: unrunnable ELF header proves stamp never executes it.
-        host_bin = self.root / "host/bin"
+        base = Path(sys.executable).resolve()
+        host_bin, host_bytes = self.root / "host/bin", base.read_bytes()
         host_bin.mkdir(parents=True)
-        host_py = host_bin / "python3.11"
-        host_py.write_bytes(b"\x7fELF\x00\x00")
+        (host_py := host_bin / base.name).write_bytes(host_bytes)
         host_py.chmod(0o755)
-        sv = self.root / ".venv-synth"
-        (sv / "bin").mkdir(parents=True)
-        (sv / "bin/python3.11").symlink_to(host_py)
-        (sv / "bin/python").symlink_to("python3.11")
-        scfg = sv / "pyvenv.cfg"
-        valid = f"home = {host_bin}\ninclude-system-site-packages = false\nexecutable = {host_py}\n"
-        scfg.write_text(valid)
-        self.assertTrue(replay_python.stamp(sv))
-
+        sv, _, _ = self.linked_venv(".venv-host", exe=host_py)
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("executed")):
+            self.assertTrue(replay_python.stamp(sv))
         for bad_bytes, mode in ((b"", 0o755), (b"#!/bin/sh\nexec python3 \"$@\"\n", 0o755),
-                                (b"\x7fELF\x00\x00", 0o644)):
+                                (host_bytes[:6], 0o755), (host_bytes[:64], 0o755), (host_bytes, 0o644)):
             host_py.write_bytes(bad_bytes)
             host_py.chmod(mode)
             self.assertIsNone(replay_python.stamp(sv))
         host_py.chmod(0o755)
-        (host_bin / "python3.11._pth").write_text(".\n")
+        (host_bin / f"{base.name}._pth").write_text(".\n")
         self.assertIsNone(replay_python.stamp(sv))
-        (host_bin / "python3.11._pth").unlink()
-
+        (host_bin / f"{base.name}._pth").unlink()
+        scfg, valid = sv / "pyvenv.cfg", (sv / "pyvenv.cfg").read_text()
         for old, new in ((str(host_bin), str(host_py)), (str(host_bin), str(self.root)),
                          (str(host_bin), "host/bin"), (str(host_bin), str(sv / "bin")),
                          (str(host_py), str(self.root / "other"))):
             scfg.write_text(valid.replace(old, new, 1))
             self.assertIsNone(replay_python.stamp(sv), new)
+        (py := sv / "bin/python").unlink()
+        py.symlink_to("/usr/bin/true")
+        scfg.write_text(valid.replace(f"home = {host_bin}", "home = /usr/bin").replace(
+            f"executable = {host_py}", "executable = /usr/bin/true"))
+        self.assertIsNone(replay_python.stamp(sv))
+        py.unlink()
+        py.touch()
         scfg.write_text(valid)
-        self.assertTrue(replay_python.stamp(sv))
-        (sv / "bin/python").unlink()
-        (sv / "bin/python").touch()
         self.assertIsNone(replay_python.stamp(sv))
 
     def test_venv_stamp_declines_startup_hooks_unsupported_trees_and_errors(self):
         venv, site, dist = self.linked_venv()
         for where in (venv / "bin", site, dist, site.parent, site.parent / "lib-dynload"):
             for name in ("sitecustomize.py", "usercustomize.py", "Python._pth", "plugin.start"):
-                hook = where / name
-                hook.write_text("extra\n")
+                (hook := where / name).write_text("extra\n")
                 self.assertIsNone(replay_python.stamp(venv), f"{where.name}/{name}")
                 hook.unlink()
         for bad in (site / "custom.pth", site / "UPPER.PTH", dist / "local.pth"):
@@ -1279,13 +1269,17 @@ class RegressionFailsBefore(unittest.TestCase):
         (site / "sitecustomize").mkdir()
         self.assertIsNone(replay_python.stamp(venv))
         (site / "sitecustomize").rmdir()
-
-        fifo = site / "pipe"
-        os.mkfifo(fifo)
+        os.mkfifo(site / "pipe")
         self.assertIsNone(replay_python.stamp(venv))
-        fifo.unlink()
+        (site / "pipe").unlink()
         with patch.object(replay_python, "_MAX_ENTRIES", 2):
             self.assertIsNone(replay_python.stamp(venv))
+        orig_lstat = os.lstat
+        for fail_path in (f"{(venv / 'bin/python').resolve()}._pth", str(venv / "bin/pyvenv.cfg")):
+            with patch.object(replay_python.os, "lstat",
+                              side_effect=lambda n, *a, _p=fail_path, **kw: (_ for _ in ()).throw(
+                                  OSError(errno.EIO, "I/O", _p)) if os.fspath(n) == _p else orig_lstat(n, *a, **kw)):
+                self.assertIsNone(replay_python.stamp(venv), fail_path)
         for name in ("open", "scandir"):
             with patch.object(replay_python.os, name, side_effect=PermissionError):
                 self.assertIsNone(replay_python.stamp(venv))
