@@ -301,7 +301,8 @@ def show(cfg):
         for value, line in zip(values, drawn[key][1]):
             places[len(body)] = (row := ("row", key, value)), []
             body.append(terminal.highlight(line) if lit == row else line)
-        line, spots = menu.page_body([(page, PAGE, notifications_page.value())], lit)
+        told = [(notifications_page.value(), "muted")]
+        line, spots = menu.page_body([(page, PAGE, told)], lit)
         going = build.is_alive if build.is_alive() else None
         # what a press says stands in the build's place until the next key, as on Models
         foot = menu.note_lines(note or ("Version" if going else f"Version {build.answer() or '?'}"))
