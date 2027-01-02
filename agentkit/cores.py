@@ -8,7 +8,9 @@ the next: a thread that never sleeps on a busy host is given less than a core an
 rest, so its use alone misses it exactly when the core it takes is most missed.  Two samples
 inside one tick (`host._cpu_rates`) cannot tell a wait that spins from a moment's work.  Only a
 difference over a known interval counts, so a scope new since the last tick is no offence, and
-a late tick's is spread over the time it took.
+a late tick's is spread over the time it took.  The model's own program waits like that on any
+busy host while it uses hundredths of a core: where it is the busiest, its seat has nothing to
+end and hears nothing (it was in 1,054 of the 1,231 lines of 9 Dec 2026 to 2 Jan 2027).
 """
 
 import math
@@ -67,15 +69,17 @@ def tell(state, log):
                     since_held=last["since_held"] if going else last["held"],
                     told=last.get("told"), ticks=host.cpu_ticks(scope))
         if going and (seen["told"] is None or now - seen["told"] >= AGAIN):
-            seen["told"] = now
             # a start is read in whole ticks, rounded down: one born in the reading's own tick
             # but after it reads as that tick
             spent = {process: ticks - last["ticks"].get(process, 0)
                      for process, ticks in seen["ticks"].items() if process in last["ticks"]
                      or int(process.split(" ")[1]) >= int(last["at"] * os.sysconf("SC_CLK_TCK"))}
             busiest = max(spent, key=spent.get, default="").split(" ")[0]
-            _tell(front.seat_now(launched), busiest and host.command(busiest),
-                  held - seen["since_held"], now - seen["since"], log)
+            command = busiest and host.command(busiest)
+            if orch.agent_program(command.split()):
+                continue
+            seen["told"] = now
+            _tell(front.seat_now(launched), command, held - seen["since_held"], now - seen["since"], log)
 
 
 def _counted(saved):

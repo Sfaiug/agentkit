@@ -9,6 +9,8 @@ seat is typed one line at its quiet prompt naming how much of a core, to one dec
 its busiest command and where a wait belongs; the tick's log says the same.  Only a difference
 over a known interval counts: a seat seen first, a scope new since the last tick and a late tick
 are no offence, and a process moved into a scope brings none of the CPU time it spent before.
+Nor is one whose busiest process is the model's own program, which waits for a core on any busy
+host; a loop that holds one through the short commands it runs is named though each has ended.
 A `cpu.pressure` unread for one tick is not covered: the owner accepted it (`cores.tell`).
 
 Black-box: the program `AK_BIN` names ticks from outside through tests/fixtures/akbin.py, on a
@@ -37,6 +39,8 @@ ONCE = "agentkit-seat-acme-once-4567cdef.scope"
 # acme-new's seat launched again between two ticks, in a scope of another name
 OLD, NEW = "agentkit-seat-acme-new-1111aaaa.scope", "agentkit-seat-acme-new-2222bbbb.scope"
 WAITS, SLOW = "agentkit-seat-acme-waits-3333cccc.scope", "agentkit-seat-acme-slow-4444dddd.scope"
+# these two hold what acme-waits does: one in its model's program alone, one in a loop beside it
+MODEL, POLLS = "agentkit-seat-acme-model-5555eeee.scope", "agentkit-seat-acme-polls-6666ffff.scope"
 START = 1_800_000_000
 # Each tick's clock past START, and the CPU seconds each seat scope has used by then.  acme holds
 # a core from the first interval on, after five days' use before it was first seen; acme-idle
@@ -55,7 +59,9 @@ TICKS = [(0, {ACME: 432_000, IDLE: 0, ONCE: 0, OLD: 0, WAITS: 0, SLOW: 0}),
 # none since it was first seen.
 WAITED = [{WAITS: 0, SLOW: 60}, {WAITS: 27, SLOW: 60}, {WAITS: 54, SLOW: 60},
           {WAITS: 81, SLOW: 60}, {WAITS: 600, SLOW: 60}]
-TOLD = [0, 0, 1, 1, 2]      # the lines acme and acme-waits have taken by the end of each tick
+for held in (*(used for _, used in TICKS), *WAITED):
+    held.update({MODEL: held[WAITS], POLLS: held[WAITS]})
+TOLD = [0, 0, 1, 1, 2]      # the lines each seat told has taken by the end of each tick
 BOUND = 120     # seconds what a tick started may outlive it, or a typed line take to arrive
 # acme's scope holds a process that spends a fifth of a second on a CPU before each tick, and a
 # younger one that spent its first second there and sleeps since: the larger share of its life,
@@ -64,6 +70,9 @@ BOUND = 120     # seconds what a tick started may outlive it, or a typed line ta
 BUSY = ("# acme-busy-wait\nimport sys, time\nwhile sys.stdin.readline():\n"
         "    began = time.process_time()\n    while time.process_time() - began < 0.2:\n"
         "        pass\n    print(flush=True)\n")
+LOOP = ("# acme-loop\nimport subprocess, sys\nwhile sys.stdin.readline():\n"
+        "    subprocess.run([sys.executable, '-c', 'import time\\nwhile time.process_time() < 1: pass'])\n"
+        "    print(flush=True)\n")
 HELPER = ("# acme-{}-helper\nimport sys, time\nwhile time.process_time() < 1:\n    pass\n"
           "print(flush=True)\nsys.stdin.readline()\n")
 
@@ -97,6 +106,13 @@ class ASeatHoldingACoreIsTold(unittest.TestCase):
         procs.write_text(f"{busy.pid}\n{helper.pid}\n")
         cls.seat = {name: Seat(home, name) for name in ("acme", "acme-idle", "acme-once",
                                                         "acme-new", "acme-waits", "acme-slow")}
+        loop = cls.held(LOOP)
+        for name, scope, *beside in (("acme-model", MODEL), ("acme-polls", POLLS, loop.pid)):
+            cls.seat[name] = Seat(home, name, program="claude")
+            pane = home.tmux("display-message", "-p", "-t", f"={name}:", "#{pane_pid}").out.strip()
+            model = Path(f"/proc/{pane}/task/{pane}/children").read_text().split()
+            (cls.seats / scope).mkdir()
+            (cls.seats / scope / "cgroup.procs").write_text("\n".join(map(str, [pane, *model, *beside])))
         cls.ticks = []
         for (at, used), waited, told in zip(TICKS, WAITED, TOLD):
             clock.write_text(str(START + at))
@@ -112,12 +128,13 @@ class ASeatHoldingACoreIsTold(unittest.TestCase):
                     "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
             if told:
                 procs.write_text(f"{busy.pid}\n{helper.pid}\n{moved.pid}\n")
-            busy.stdin.write("\n")
-            busy.stdin.flush()
-            busy.stdout.readline()
+            for proc in (busy, loop):
+                proc.stdin.write("\n")
+                proc.stdin.flush()
+                proc.stdout.readline()
             done = cls.tick()
             deadline = time.monotonic() + BOUND
-            while (min(len(cls.seat[name].lines()) for name in ("acme", "acme-waits")) < told
+            while (min(len(cls.seat[name].lines()) for name in ("acme", "acme-waits", "acme-polls")) < told
                    and time.monotonic() < deadline):
                 time.sleep(0.05)
             cls.ticks.append((done, {name: seat.lines() for name, seat in cls.seat.items()}))
@@ -170,6 +187,12 @@ class ASeatHoldingACoreIsTold(unittest.TestCase):
         self.assertIn("0.6", heard[2][0])
         self.assertIn(heard[2][0], self.ticks[2][0].out)
         self.assertIn("0.9", heard[-1][1])      # what it held since it was first seen
+
+    def test_only_a_wait_beside_the_models_own_program_is_told(self):
+        self.assertEqual(self.lines("acme-model"), [[]] * len(TICKS))
+        heard = self.lines("acme-polls")
+        self.assertEqual([len(lines) for lines in heard], TOLD, heard)
+        self.assertIn("acme-loop", heard[2][0])
 
     def test_a_seat_using_less_than_the_floor_and_waiting_for_none_hears_nothing(self):
         self.assertEqual(self.lines("acme-slow"), [[]] * len(TICKS))

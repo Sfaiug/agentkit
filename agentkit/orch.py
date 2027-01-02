@@ -1560,6 +1560,14 @@ def _invalidate(table, pids):
     return True
 
 
+def agent_program(words, programs=None):
+    """The harness that a process started with those words runs, by the names its program goes by
+    (`agent_programs`), or None."""
+    running = program(words)
+    return next((harness for harness, names in (programs or agent_programs()).items()
+                 if any(fnmatch.fnmatchcase(running, name) for name in names)), None)
+
+
 def agent_in(pids, table):
     """The harness of the agent at or under those processes of that table (`processes`), by the
     names its program goes by (`agent_programs`), or None.  An ak worker and everything under
@@ -1572,10 +1580,7 @@ def agent_in(pids, table):
         if pid in seen:
             continue
         seen.add(pid)
-        running = program(table[pid][1])
-        harness = next((harness for harness, names in programs.items()
-                        if any(fnmatch.fnmatchcase(running, name) for name in names)), None)
-        if harness:
+        if harness := agent_program(table[pid][1], programs):
             try:
                 env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
                 if b"AK_RUN_ROLE=worker" in env:
