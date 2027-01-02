@@ -879,7 +879,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if not lp.scratch and "run" in evidence:
                 command = evidence["run"]
                 base = proof_before(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
-                                    proof=evidence)
+                                    cited=row["path"], proof=evidence)
                 evidence = {"run": command, "commit": lp.base_sha, **base}
                 if deferred:
                     evidence = {"run": command, "commit": head, **proof_on(
