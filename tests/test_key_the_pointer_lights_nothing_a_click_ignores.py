@@ -4,7 +4,7 @@ The owner, 10 Nov 2026: "when hoverign here, it looks and feels like you can pre
 cant."  docs/cli-design.md, Keys: "The pointer lights what a click acts on, never a second
 highlight."
 
-Under and over the machines (their heads, a chart and its words), and on Features (a switch drawn `—`,
+Under and over the machines (their heads, a chart's own words), and on Features (a switch drawn `—`,
 `you_switchable` false), the pointer lights nothing and moves no highlight -- the screen is the
 one with the pointer on a line of the page that holds nothing, colours and all -- and a click
 changes nothing on the screen or in config.toml.  With the keys on a switch that cannot be
@@ -96,7 +96,7 @@ class MachinePointer(_PointerChecks, unittest.TestCase):
         saved = self.config.read_bytes()
         active = self.row(shown, "this one")
         targets = []
-        for label in ("storage free", "full", "no readings yet"):
+        for label in ("storage free", "full", "storage     no readings yet"):
             col, row = self.row(shown, label)
             targets.append((label, col + 2, row))
         self.check_ignored(

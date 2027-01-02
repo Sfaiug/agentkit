@@ -97,8 +97,8 @@ class ReadingsByTheHour(unittest.TestCase):
                 drawn = []
                 for now in (at + 1, at + 185, at + 285):     # the next check can run late
                     with patch.object(machines_page.time, "time", return_value=now):
-                        drawn.append([terminal.plain(line, spaced=True) for line, _ in machines_page.charts(
-                            made, [], [machine], here, 0, False)])
+                        drawn.append([terminal.plain(line, spaced=True) for line, *_ in machines_page.charts(
+                            made, [], [machine], here, 0, False, 0)])
                 self.assertEqual(drawn, drawn[:1] * 3)
                 self.assertTrue(drawn[0][5].endswith(" 10000%"))
                 mark = "▁" if terminal.utf8() else "_"

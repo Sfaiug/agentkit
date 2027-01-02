@@ -3,10 +3,11 @@ storage it has left, or why it takes no work, what holds it back in the warning 
 two marks (`■`/`□` under UTF-8, `#`/`-` under ASCII): `builds` on where `machines.work` holds
 `turns` and `tests` where it holds `tests`, in the light's accent or dim.  A stand-in that is not a
 listed machine has no marks.  The light moves no row, and on a
-narrower screen columns go, never a name or its marks.  Under the table stands the lit machine's
-history, for a day, a week or a month.
+narrower screen columns go, never a name or its marks.  Under the table stands the history of the
+machine the light last stayed on, for a day, a week or a month.
 ←→ or a click light a lit row's mark, and Space or a click then turns it; Enter does nothing there.
 `rename` takes its name in its row, and `remove` asks there before it goes from config.toml.
+The pointer on a column of the charts, or ←→ in them, says what that moment was, and when.
 
 Black-box: AK_BIN under a terminal in a temporary HOME with invented machines and recorded
 readings, the home's clocks from AK_NOW (`wall seconds-since-boot boot`).  No machine is asked
@@ -335,7 +336,7 @@ class HistoryUnderTheTable(unittest.TestCase):
             "  not answering since 10 Sep 00:25", ["no", "readings", "yet"]))
         self.term.resize(120, 20)       # too short for all three: on the ranges the page scrolls
         self.term.keys(*["Down"] * 4)
-        self.term.wait(lambda s: "storage free" not in s and " now\n" in s and "› acme-idle" in s)
+        self.term.wait(lambda s: "storage free" not in s and " now\n" in s and "› acme-mac" in s)
         self.term.resize(80, 24)        # the charts in view in part: pointing turns no page
         self.term.keys(*["Up"] * 6)
         lines = [plain(line) for line in settled(self.term, "› this")]
@@ -348,15 +349,78 @@ class HistoryUnderTheTable(unittest.TestCase):
             lambda s: shown in s and " now\n" in s).splitlines()].index(True)
         whole = ends("\n  not answering since 10 Sep 00:25\n")
         self.term.keys("Up", "Up")      # the home's history as long, that line blank
-        self.assertEqual(ends("› this"), whole)
+        self.assertEqual(ends("\n  this one"), whole)
         self.term.resize(40, 14)        # too short for the charts as well: the ranges are in view
         self.term.keys(*["Down"] * 6)
         self.term.wait(lambda s: any("›" in line and "7 days" in line for line in s.splitlines()))
-        self.term.keys("Down", "Down")          # and from them the page goes on to its last line
-        self.term.wait(" now\n")
+        self.term.keys("Down", "Down", "Down")  # and from them over the charts to their last line
+        self.term.wait(lambda s: re.search(r"storage +▆+ +60 GB\n +\w+ \d\d:\d\d\n", s))
         self.leave()
 
     leave = OneTable.leave
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class EachMoment(unittest.TestCase):
+    open_page, leave, table = OneTable.open_page, OneTable.leave, OneTable.table
+
+    def setUp(self):
+        OneTable.setUp(self)
+        self.now = int(time.time())
+        for ago, load, free, disk in (2.1, 12, 2, 98), (40.1, 2, 6, 50):     # columns ago
+            at = self.now - ago * 7 * 86400 / 98
+            self.home.write(time.strftime(".agentkit/state/readings/%Y-%m-%d.jsonl", time.gmtime(at)),
+                            json.dumps({**reading("Linux", 4, 8, free, load, disk)["said"],
+                                        "home": socket.gethostname(), "at": at}))
+
+    def said(self, *values, back=None, days=7, form="%a %H:%M"):
+        """The charts' first line and the line under them, once they say `values`, and under the
+        column `back` from the last when it began, or as far right as that has room, else `now`."""
+        begun = {"now"} if back is None else {
+            time.strftime(form, time.gmtime(tick * 180 - (back + 1) * days * 86400 / 98))
+            for tick in range(self.now // 180, int(time.time()) // 180 + 2)}
+
+        def there(screen):
+            lines = screen.splitlines()
+            charts = [at for at, line in enumerate(lines)
+                      if re.match("  (processor|memory|storage) ", line)]
+            under = lines[charts[-1] + 1] if charts else ""
+            return ([lines[at][112:].strip() for at in charts] == [*values] and any(
+                under[14 + min(97 if back is None else 97 - back, 98 - len(word)):] == word
+                for word in begun)) and (charts[0], under)
+        return there(self.term.wait(there))
+
+    def test_the_keys_go_back_in_time_from_the_last_column(self):
+        self.open_page(env={"COLORTERM": "truecolor"})
+        self.said("124%", "48%", "111 GB")
+        self.term.keys(*["Down"] * 7)           # past the other machines, still the home's
+        top, _ = self.said("away", "", "", back=0)
+        self.assertIn("↑↓ move   ←→ back in time   ", self.term.screen())
+        self.term.keys("Right", "Left", "Left")         # no further than the last
+        self.said("300%", "75%", "98 GB", back=2)
+        shown = settled(self.term, "300%")      # bright in all three, but not what is over full
+        self.assertEqual([ink(shown[top + n][109][1]) == ink(shown[top + n][71][1])
+                          for n in (0, 3, 6)], [False] * 3)
+        self.assertEqual(ink(shown[top - 2][109][1]), ink(look(shown, "124%")))
+        self.term.keys("Up")
+        self.said("124%", "48%", "111 GB")
+        self.leave()
+
+    def test_the_pointer_picks_a_column_and_off_them_the_table_s_words_are_back(self):
+        self.open_page()
+        saved, (top, _) = self.config.read_bytes(), self.said("124%", "48%", "111 GB")
+        self.term.type("z".join(point(5, row) for row in range(6, 11))   # past the others, not by
+                       + point(15 + 57, top + 4))       # one move, on memory's: all three's
+        self.said("50%", "25%", "50 GB", back=40)
+        self.assertEqual(self.table(self.term.screen()), TABLE)
+        self.term.type(click(15 + 5, top + 1))      # where the range's own begin has no room
+        self.assertEqual(len(self.said("away", "", "", back=92)[1].split()), 2)
+        self.term.type(point(1, 1))
+        self.said("124%", "48%", "111 GB")
+        self.term.keys("Up", "Right", "Right", "Down")      # a month's
+        self.said("300%", "75%", "98 GB", back=0, days=30, form="%-d %b")
+        self.assertEqual(self.config.read_bytes(), saved)
+        self.leave()
 
 
 if __name__ == "__main__":
