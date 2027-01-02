@@ -163,11 +163,7 @@ def may_hide_cases(node, observed):
         if not observed and isinstance(node, ast.ClassDef) and (node.bases or node.keywords or node.decorator_list):
             return True
         return node.name == "load_tests"
-    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        if any(isinstance(part, ast.Attribute) and part.attr == "TYPE_CHECKING"
-               for target in targets for part in ast.walk(target)):
-            return True
+    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
         value = node.value
         if observed:
             return isinstance(value, (ast.IfExp, ast.BoolOp))
@@ -215,7 +211,11 @@ def pytest_only(path, module):
                 paths = [os.path.dirname(path), os.path.join(os.getcwd(), "tests"), os.getcwd(),
                          *(os.path.abspath(entry) for entry in os.getenv("PYTHONPATH", "").split(os.pathsep) if entry)]
                 spec = PathFinder.find_spec("typing", paths)
-                shadowed = (getattr(module, "TYPE_CHECKING", None) is not False
+                mutated = any(isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING"
+                              and not isinstance(node.ctx, ast.Load)
+                              for node in ast.walk(tree))
+                shadowed = (mutated
+                            or getattr(module, "TYPE_CHECKING", None) is not False
                             or getattr(sys.modules.get("typing"), "TYPE_CHECKING", None) is not False
                             or spec is not None and spec.loader is not None)
             if shadowed:

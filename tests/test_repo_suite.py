@@ -1388,11 +1388,14 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                           "class Kind(enum.Enum): FEE = 1\ndef test_fee(): assert price(4) == 4\n")
         optional = module.with_name("test_optional.py")
         skip = "import pytest\nextra = pytest.importorskip('acme_optional')\n"
-        optional.write_text(skip)
+        optional.write_text("import sys\nsys.path += ['src']\n" + skip)
         self.assertTrue(passes(command))
-        optional.write_text("from prices import price\nfrom typing import Any, TYPE_CHECKING\n"
+        optional.write_text("import sys\nfrom prices import price\nfrom typing import Any, TYPE_CHECKING\n"
                             "if TYPE_CHECKING:\n    import pathlib\n    from decimal import Decimal\n"
-                            "def test_extra(): assert price(4) == 4\n")
+                            "CASES = [1]\nif sys.version_info >= (3, 12):\n    CASES += [2]\n"
+                            "LIMIT = 1\nLIMIT += 2 if sys.platform == 'linux' else 3\n"
+                            "def test_extra(): assert price(4) == 4\n"
+                            "if __name__ == '__main__':\n    sys.argv += ['-q']\n")
         self.assertTrue(passes(command))
         shadow = module.with_name("typing.py")
         shadow.write_text("TYPE_CHECKING = True\n")
@@ -1420,6 +1423,8 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                      "from prices import price\n" + tc + "from unittest import TestCase\n",
                      "from prices import price\n" + tc + "from legacy import load_tests\n",
                      f"from prices import price\nimport sys, typing\nif {old}:\n    typing.TYPE_CHECKING = True\n"
+                     + tc + "from legacy import Charge\n",
+                     f"from prices import price\nimport sys, typing\nif {old}:\n    typing.TYPE_CHECKING |= True\n"
                      + tc + "from legacy import Charge\n",
                      f"import sys, legacy\nclass Bulk(legacy.Charge if {old} else object): pass\n",
                      f"import sys, legacy\nclass Bulk({old} and legacy.Charge or object): pass\n",
