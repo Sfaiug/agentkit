@@ -114,8 +114,8 @@ class SideChat(MainResult):
         lines = lambda: watch.seat_read("acme").get("owed_lines")
         return lambda: watch.tell_owed("acme", QUIET), lambda: lines()[0].get("typed"), lambda: not lines()
 
-    def parked(self):
-        directory = self.ended("20260101-0900-ui", "acme", state="running", finished_at=None, stalls=[{"step": "review"}] * 2)
+    def parked(self, run="20260101-0900-ui"):
+        directory = self.ended(run, "acme", state="running", finished_at=None, stalls=[{"step": "review"}] * 2)
         self.enterContext(patch.object(watch, "stall_clock", return_value=1))    # its first pass parks it
         state = lambda: record.read_state(directory)
         return (lambda: watch.recover_runs(self.cfg, log=QUIET), lambda: state().get("handback_typed"),
@@ -221,6 +221,56 @@ class SideChat(MainResult):
                 patch.object(watch, "type_into", side_effect=AssertionError("told a second way")):
             send()
 
+    def test_a_parked_run_is_told_once_as_its_seat_closes_or_moves(self):
+        card = self.enterContext(patch.object(notify, "shaped", return_value=0))
+        typed = self.enterContext(patch.object(watch, "type_into", return_value=True))
+        news = lambda: orch.prompt_news("acme", "main", "go on").count("parked: ak run resume")
+        for prompt_first, moves in (True, False), (False, False), (True, True):
+            with self.subTest(prompt_first=prompt_first, moves=moves):
+                (send, _mark, told), self.status, seats = self.parked(f"{prompt_first}-{moves}"), "active", self.seats
+                config.update_session("acme", orchestrator="astra")
+                send()
+                heard = news() if prompt_first else 0
+                if moves:
+                    config.update_session("acme", orchestrator="opus")
+                else:
+                    self.seats = []
+                send()
+                self.seats = seats
+                heard += news()
+                self.assertEqual((heard + card.call_count + typed.call_count, told()), (1, True))
+                card.reset_mock(), typed.reset_mock()
+
+    def test_a_parked_run_s_line_queued_as_its_seat_closes_makes_no_card(self):
+        card, self.escaped, self.whole = self.enterContext(patch.object(notify, "shaped", return_value=0)), True, 5.1
+        self.after_list = lambda: setattr(self, "now", self.now + 1.6)      # it stands for now
+        send, mark, told = self.parked()
+        send()
+        self.assertTrue(mark())
+        self.seats, seats = [], self.seats
+        with patch.object(watch, "offer_arrived", return_value=None):
+            send()
+        self.assertEqual((told(), card.call_count), (False, 0))
+        self.seats = seats
+        send(), send()
+        self.assertEqual((told(), len(self.turns), self.queued, card.call_count), (True, 1, ["main"], 0))
+
+    def test_a_parked_run_s_seat_moving_here_as_its_pane_is_found_hears_it_once(self):
+        card, pane = self.enterContext(patch.object(notify, "shaped", return_value=0)), orch.harness_pane
+
+        def moved(name, server):
+            config.update_session(name, orchestrator="astra")
+            return pane(name, server)
+        for status in "active", "idle":
+            (send, _mark, told), self.status, self.escaped = self.parked(status), status, status == "idle"
+            self.turns.clear()
+            config.update_session("acme", orchestrator="opus")
+            with patch.object(orch, "harness_pane", moved):
+                send()
+            self.status = "idle"
+            send(), send()
+            self.assertEqual((card.call_count, self.standing, len(self.turns), told()), (0, [], 1, True))
+
     def test_no_key_goes_to_a_seat_whose_server_opens_as_a_line_is_typed(self):
         self.pane = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
         opens = lambda *_a, **_kw: bool(self.connection.write_text(json.dumps(
@@ -231,6 +281,19 @@ class SideChat(MainResult):
                 send()
             self.assertEqual((mark(), self.queued), (None, []))
             self.told_once(send, mark, told)
+
+    def test_ak_s_editor_opens_on_no_draft_once_the_seat_s_server_is_up(self):
+        (send, mark, told), _receipt = self.parked(), codex.prepare("acme", self.root, "main")
+        (tty := self.root / "tty").touch(), os.utime(tty, (9000, 9000))
+
+        def editor(*_a):
+            self.connection.write_text(json.dumps(
+                {"socket": self.sock, "launch": codex.read(config.session_record("acme"))["launch"]}))
+            return dict(id="%7", keys=["C-g"], tty=tty, harness="codex")
+        with patch.object(watch, "seat_editor", editor):
+            send()      # `setUp` refuses any key
+        self.assertEqual((mark(), self.queued), (None, []))
+        self.told_once(send, mark, told)
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True

@@ -7031,9 +7031,11 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
         if too_long(text):
             return False    # no room to ask for the refused turn: that one goes on first (`health`)
     mark = _mark(session, text)
+    # asked under the send lock, last before a key: the seat's server takes lines since
+    opened = lambda held: plugin and thread is False and _main_route(held, cfg)[1] is not False
     if where:
         with notify.session_lock(session["name"]) as held:
-            if stale(held) or _past_text(session, cfg) != where:
+            if stale(held) or _past_text(session, cfg) != where or opened(held):
                 return False
             kept_asked_first(dict(session, name=held))
             return _line_through(dict(session, name=held), where, held, mark, log, receipt, cfg,
@@ -7048,7 +7050,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
         composed.append(True)
         # text ak's editor keeps, or gave back, can be drawn late: only that editor reads it
         return (not quiet_prompt(session, held, cfg, switch=switch) or _editor_kept(session) != {}
-                or plugin and thread is False and _main_route(held, cfg)[1] is not False)   # its server opened since
+                or opened(held))
 
     return (type_checked(session, text, log, None,
                          guard=lambda: notify.session_lock(session["name"]), veto=veto,
@@ -9755,7 +9757,11 @@ def tell_parked(run_id, step, seat, log):
     A refused card stays pending in `stalled_notified` and is retried on a later tick.
     """
     run_dir = config.RUNS / run_id
+    state = run_record.read_state(run_dir) or {}
+    if handback.already_handed_back(state):
+        return True         # a prompt carried it (`handback.riding`)
     line = f"run {run_id} stalled three times at {step}; parked: ak run resume {run_id}"
+    handed = lambda held: orch.seat_plugin(config.session_record(held) or {})._hook("result_thread")
     if seat:
         if config.paused(seat):
             return False    # the seat's to hear once it plays, and nobody's meanwhile
@@ -9763,10 +9769,11 @@ def tell_parked(run_id, step, seat, log):
             alive = handback.launcher_watched(seat)
         except (config.Error, OSError):
             alive = False
-        state = run_record.read_state(run_dir) or {}
+        typed = state.get("handback_typed")
+        if not alive and _direct_mark(typed) and not seat_gone(seat):
+            alive = offer_arrived(seat, typed) is not False     # queued there, it can still be heard
         # queued there it stood unheard after its owner's Escape (1 Jan 2027); one waiting so goes on so after a move
-        if alive and (state.get("handback_pending")
-                      or orch.seat_plugin(config.session_record(seat) or {})._hook("result_thread")):
+        if alive and (state.get("handback_pending") or typed or handed(seat)):
             return handback.hand_back(state, run_dir, log)
         if alive:
             found = _harness_session(orch.find(seat) or {"name": seat})
@@ -9775,7 +9782,9 @@ def tell_parked(run_id, step, seat, log):
                     line, state, run_dir,
                     f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
-                told = type_into(found, line, log)
+                told = type_into(found, line, log, stale=handed)
+                if not told and handed(found["name"]):      # it moved there since
+                    return handback.hand_back(state, run_dir, log)
                 harness = orch.seat_plugin(config.session_record(found["name"]) or {}).name
                 if (told or marked_line(found["name"])
                         or told is None and _beside(harness, pane_text(found)) and seat_editor(found)):
@@ -9783,6 +9792,11 @@ def tell_parked(run_id, step, seat, log):
             except (config.Error, OSError):
                 pass
         if config.paused(seat):
+            return False
+        # taken back before the card goes, or the seat's next prompt would carry it too
+        if state.get("handback_pending") and not handback.mark_delivery(
+                run_dir, state, only_if=lambda now: now and not handback.already_handed_back(now),
+                handback_pending=None, handback_typed=None, handback_wait_reason=None):
             return False
     event_id = f"stalled:{run_id}:{step}"[:200]
     if (notify.shaped("needs", line, session=seat, event_id=event_id) if seat
