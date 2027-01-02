@@ -513,7 +513,7 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
         if replies is None:
             _typed(session, reply_at)
         else:
-            _cross_out(session, lambda times: max((when for when, card in times if card in replies and when < reply_at), default=0))
+            _cross_out(session, lambda times: max((when for when, card in times if card in replies and when < reply_at), default=-1))
         left = _left(asked, replies or ())
         took = _answered_kept(session, replies, reply_at, renewed, renewed_at, left, after=after,
                               withdrawn=withdrawn) if replies is not None else []
@@ -711,7 +711,7 @@ def answer_written(name, at=None, wait=0):
                     native_answered = bool(answered(name, at or time.time(), typed=message["at"],
                                                    replies=message["replies"])) or native_answered
                 elif (past := [q["id"] for q in kept if isinstance(q["id"], str) and q["id"] and q.get("at", math.inf) < message["at"]]
-                      ) or any(0 < _first(one) < message["at"] for one in asked.values()):
+                      ) or any(_first(one) < message["at"] for one in asked.values()):
                     # It replies to no card and puts away each asked before it; what stands is judged by its own date, below.
                     with session_lock(name) as locked, ExitStack() as after:
                         _typed(locked, message["at"])
@@ -1692,10 +1692,10 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     A sent queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
-    Of the questions in the seat's notice, `card` stands for each its alert named, each its owner was
-    told of (`_knows`), and each asked on a card or in other words before it (its two dates lie either
-    side): one that joined them since gets an alert of its own once none of them is open. So does a
-    dialog that shows no id, where the owner answered one since that alert.
+    Of the questions in the seat's notice, `card` stands for each its alert named, and each asked
+    on a card or in other words before it (its two dates lie either side): one that joined them
+    since gets an alert of its own once none of them is open. So does a dialog that shows no id,
+    where the owner answered one since that alert.
     """
     from . import watch
     event = _read_event(_card_key(card["episode"])) or {}
@@ -1720,10 +1720,8 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     if event and (chat or answer.get("question") and answer.get("question_rule") != QUEUED_RULE):
         notice, went = notice or last(session) or {}, event["created_at"]
         named, asked = f"{ALSO}{question_key(event['text'])}{ALSO}".casefold(), notice.get("asked_at") or {}
-        askings = _askings(session, notice)
         return not _queue_card_open(session, card, notice=notice) and not any(
-            _knows(card, key, askings[key]) or f"{ALSO}{key}{ALSO}".casefold() in named
-            or (asked.get(key, went) <= went) != (said(notice, key) <= went)
+            f"{ALSO}{key}{ALSO}".casefold() in named or (asked.get(key, went) <= went) != (said(notice, key) <= went)
             for key in map(question_key, questions(notice) if watch.owner_question(notice) else ())) and (
             chat or any(at > went for at, *_ in dialog_answers(session)))
     if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
@@ -1735,33 +1733,33 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     return bool(ids) and delivered.isdisjoint(ids)
 
 
-def _askings(session, notice=None):
+def _askings(session):
     """{words: [(when, its card's id or None)]} of each time every question that seat has open was asked, on a card or in
     the chat, at 0 where nothing dates it."""
     from . import watch
-    notice, asked = notice or last(session), {}
+    notice, asked = last(session), {}
     for q in watch.questions_kept(watch.seat_read(session).get("unasked")):
         if q["id"]:
             asked.setdefault(question_key(q["text"]), []).append((q.get("at", 0), q["id"]))
     for q in map(question_key, questions(notice) if watch.owner_question(notice) else ()):
-        asked.setdefault(q, []).extend(map(tuple, (notice.get("askings") or {}).get(q) or [
-            ((notice.get("asked_at") or {}).get(q, 0), (notice.get("question_ids") or {}).get(q))]))
+        before, when, card = ((notice.get(field) or {}).get(q) for field in ("asked_before", "question_times", "question_ids"))
+        asked.setdefault(q, []).extend([*map(tuple, before or ()), (when or 0, card)])
     return asked
 
 
 def _first(asked):
-    return min(at for at, _ in asked)
+    return min(when for when, _ in asked)
 
 
 def _cross_out(session, until):
-    """What their owner wrote put away each question as asked `until(its askings)`: one the seat's notice asks that was
-    asked again later, before this was read, stands as asked then alone."""
-    notice = last(session)
-    askings = (notice or {}).get("askings") or {}
-    left = {q: [one for one in asked if not 0 < one[0] <= until(asked)] or asked for q, asked in askings.items()}
-    if left != askings:
+    """What their owner wrote put away each question as asked `until(its askings)`.  One the seat's notice asks was asked
+    again later, before that was read: it stands as asked since."""
+    notice = last(session) or {}
+    before = notice.get("asked_before") or {}
+    left = {q: [one for one in asked if one[0] > until(asked)] for q, asked in before.items()}
+    if left != before:
         record(session, notice["kind"], notice["text"],
-               **{**{k: v for k, v in notice.items() if k not in ("session", "kind", "text")}, "askings": left})
+               **{**{k: v for k, v in notice.items() if k not in ("session", "kind", "text")}, "asked_before": left})
 
 
 def _knows(card, question, asked, again=False):
@@ -1784,7 +1782,7 @@ def _typed(session, at):
     """A message of its owner's at `at` is read: it puts away all that was asked before it, and the seat is told to ask
     again at once what it left open (`AGAIN`).  One they were told of is no news for that minute."""
     with suppress(OSError, ValueError, RecursionError):     # read again at the next look, while one of them stands
-        past = {q: asked for q, asked in _askings(session).items() if 0 < _first(asked) < at}
+        past = {q: asked for q, asked in _askings(session).items() if _first(asked) < at}
         if not past:
             return
         card = _card_read(session)
@@ -2402,9 +2400,8 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
                      if not (gone and question_key(q) in took)]
             extra["asked_at"] = dated
             extra["question_times"] = said_dates
-            stood = _askings(name)      # all kept, as what puts some of them away may not be read yet (`_cross_out`)
-            extra["askings"] = {q: list(dict.fromkeys([*stood.get(q, ()), (said_dates.get(q, 0), ids.get(q))]))
-                                for q in map(question_key, asked)}
+            # Kept, as what its owner wrote between two of them may be read only later (`_cross_out`).
+            extra["asked_before"] = {q: list(dict.fromkeys(times)) for q, times in _askings(name).items() if q in seen}
             extra["question_ids"] = ids
             if card_dates:
                 extra["card_times"] = card_dates

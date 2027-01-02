@@ -950,6 +950,16 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual(notify.main(["settled"]), 0)
         self.now += 1
         port("11"), look(posts), look(posts + 1)        # taken back within that minute, though its card could not say so
+        types(), port("12"), types(replies=[codex.question_id("12", 0)]), notify.answer_typed(log=str)
+        port("12"), look(posts + 1), look(posts + 2)        # or answered: news, on a card of an id used before
+        types(replies=[codex.question_id("other", 0)]), ends()
+        self.now += 300
+        chat(), look(posts + 2, "worked-on")        # no answer since was its own
+        types(), port("13"), look(posts + 2), look(posts + 2)
+        self.now += 300
+        types(), port("14"), port("15"), look(posts + 2, "queued"), look(posts + 3, "queued")
+        types(replies=[codex.question_id("14", 0)]), look(posts + 3)        # the other of its words stands, told of
+        types(), port("16"), look(posts + 3), look(posts + 3)
         watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
         types(), notify.answer_typed(log=str)
 
