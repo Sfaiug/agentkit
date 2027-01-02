@@ -1398,7 +1398,11 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                      skip + imported, branch + "class Bulk(legacy.Charge): pass\n",
                      branch + "Bulk = legacy.Charge\n", branch + "def load_tests(*args): raise AssertionError\n",
                      f"import sys, legacy\nclass Bulk(legacy.Charge if {old} else object): pass\n",
-                     f"import sys, legacy\nclass Bulk({old} and legacy.Charge or object): pass\n"):
+                     f"import sys, legacy\nclass Bulk({old} and legacy.Charge or object): pass\n",
+                     f"import sys, legacy\ndef bulk():\n    class Bulk(legacy.Charge if {old} else object): pass\n"
+                     "    return Bulk\nBulk = bulk()\n",
+                     f"import sys, legacy\nclass Cases:\n    class Bulk({old} and legacy.Charge or object): pass\n"
+                     "Bulk = Cases.Bulk\n"):
             optional.write_text(body + "def test_extra(): pass\n")
             self.assertFalse(passes(command), body)
         optional.unlink()

@@ -158,12 +158,8 @@ def may_hide_cases(node, observed):
                    for alias in node.names)
     # Local bindings inside a function or class are not module attributes.
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        if isinstance(node, ast.ClassDef):
-            if not observed and (node.bases or node.keywords or node.decorator_list):
-                return True
-            # The loaded class shows only the base this interpreter chose.
-            if any(isinstance(part, (ast.IfExp, ast.BoolOp)) for base in node.bases for part in ast.walk(base)):
-                return True
+        if not observed and isinstance(node, ast.ClassDef) and (node.bases or node.keywords or node.decorator_list):
+            return True
         return node.name == "load_tests"
     if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
         value = node.value
@@ -187,6 +183,11 @@ def pytest_only(path, module):
                 return False
     with open(path, "rb") as source:
         tree = ast.parse(source.read())
+    # A loaded class shows only the base this interpreter chose, and a class made in a
+    # function or another class can still become a module attribute.
+    bases = [base for node in ast.walk(tree) if isinstance(node, ast.ClassDef) for base in node.bases]
+    if any(isinstance(part, (ast.IfExp, ast.BoolOp)) for base in bases for part in ast.walk(base)):
+        return False
     return not any(may_hide_cases(statement, module is not None) for statement in tree.body)
 
 class Observation:
