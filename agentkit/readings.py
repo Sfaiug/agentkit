@@ -295,9 +295,13 @@ def _usable(raw, slot=None):
     dfree = None if dfree is None or dfree < 0 else dfree
     storage = (disk_mb - dfree) / disk_mb if disk_mb is not None and dfree is not None and disk_mb >= 1 and dfree <= disk_mb else None
     proc = Fraction(load, cores) if type(load) is int and type(cores) is int else Fraction(load) / Fraction(cores)
-    host_free = _finite(line.get("host_free_mb"))
-    host_free = None if host_free is None or host_free < 0 else host_free
-    return tag, (at, proc, (memory_mb - free_mb) / memory_mb, storage, dfree, host_free)
+    return tag, (at, proc, (memory_mb - free_mb) / memory_mb, storage, dfree, recorded_host_free(line))
+
+
+def recorded_host_free(line):
+    """Backing volume's free MiB, absent from older or guest-only readings."""
+    room = _finite(line.get("host_free_mb"))
+    return room if room is not None and room >= 0 else None
 
 
 def _finite(value, *, exact=False):

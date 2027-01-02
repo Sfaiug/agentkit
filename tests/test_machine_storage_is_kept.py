@@ -15,6 +15,18 @@ BASE = {"system": "Linux", "processor": "x86_64", "cores": 4, "memory_mb": 1000,
 
 
 class MachineStorageIsKept(unittest.TestCase):
+    def test_doctor_reports_the_tighter_disk_from_the_same_reading(self):
+        guest = dict(BASE, at=M, disk_free_mb=65536)
+        for backing, expected in ((3072, 3), (0, 0), (131072, 64), (None, 64),
+                                  (-1, 64), (True, 64), ("1", 64), (float("nan"), 64)):
+            with self.subTest(backing=backing):
+                said = guest.copy()
+                if backing is not None:
+                    said["host_free_mb"] = backing
+                row = str(machines.Machine(machines.HERE, [], said))
+                self.assertIn(f"{expected} GB disk free", row.split(" · "))
+                self.assertEqual(said["disk_free_mb"], guest["disk_free_mb"])
+
     def test_probe_and_machines_may(self):
         with tempfile.TemporaryDirectory() as home:
             done = subprocess.run(["bash", str(REPO / "tools/machine.sh")], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30)
