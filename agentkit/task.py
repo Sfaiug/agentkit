@@ -157,6 +157,12 @@ def settled(path):
     return decided(parse_task(path)[1]) if path.is_file() else []
 
 
+def asked(body):
+    """The lines of a task's body that can ask for something: all but its `## Decided`."""
+    start, end = next(_spans(body, "Decided"), (0, 0))
+    return body[:start].splitlines()[:-1] + body[end:].splitlines()     # less the heading too
+
+
 def _checks(body):
     """The first real `## Done when`'s command block, as a match on body: False without a
     block, None without the section.  The block is a backtick fence, so it starts on a line

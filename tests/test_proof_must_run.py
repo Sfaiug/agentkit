@@ -54,10 +54,9 @@ class ProofMustRun(unittest.TestCase):
                                    f"print({diagnostic!r}, file=sys.stderr)\nsys.exit({code})\n")
                 program.chmod(0o755)
                 command = shlex.quote(str(program)) + " probe"
-                base_only = "if grep -q branch api.py; then exit 7; fi; " + command
                 self.assertEqual(self.review(
                     proof.finding("api.py:1", "missing changed-line proof", command),
-                    proof.finding("legacy.py:1", "missing base proof", base_only),
+                    proof.finding("legacy.py:1", "missing base proof", command),
                     proof.finding("api.py:2", "missing follow-up proof", command,
                                   kind="follow-up", before=self.base)), "FAIL")
                 # the same loop reviewed again: the earlier programs' findings are ak's replays

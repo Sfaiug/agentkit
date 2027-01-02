@@ -608,7 +608,7 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
         # a pinned piece confirms none of the tests it failed: only those say a red is `over`'s,
         # or that one cut off is no outage's
         piece = "" if over or cut else piece
-        ok, probe, red = _check(directory, state, scratch, [suite], path, log,
+        ok, probe, red = _check(directory, state, scratch, [suite], path, log, suite=suite,
                                 shard=piece or None, kind="tip", over=over)
         if "over" in red:
             green.add(piece)
@@ -757,6 +757,8 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
     """Keep the target's own red, `probe` what `piece` of `suite` printed on its tip: held on the
     retry ladder, or repaired at once where its tests `again` failed again alone (`_probe_tip`)."""
     held = _red(turn, tree)[1] or {}
+    if (held.get("probe") or {}).get("command", suite) != suite:
+        held = {}       # another command's red, landed over: its names are not this suite's
     # A repeat is kept as the whole ladder climbed: a later pass, after a PR's fixer took the
     # red or a crash came before its repair was noted, finds the target's own red, never a pause.
     probes = (len(turns.TRANSIENT_BACKOFF) + 1 if again else
@@ -803,13 +805,14 @@ def _excuse(turn, tests, command):
     checks gave (`red_part`): one given before they were known, often on the very pass that
     found them, tells its fixer of them as one given after does (`prompts.excused`).  As there,
     a stack that held a repair of `command`, the repair or a member behind it (`after`), answers
-    for them (`_check_members`)."""
+    for them (`_check_members`), and a fix of another command keeps its failures its own."""
     members = line(turn)
     repairs = {directory.name for directory, state in members
                if (state.get("repair") or {}).get("command") == command}
     for directory, state in members:
         fix = state["waiting_on"].get("fix") or {}
-        if ("command" not in fix or fix.get("excused") == tests    # a conflict, moved head or rule
+        # a conflict, moved head or rule has no command
+        if (fix.get("command") != command or fix.get("excused") == tests
                 or repairs & {directory.name, *state["waiting_on"].get("after", ())}):
             continue
         with record.recovery_lock(directory):
@@ -1211,7 +1214,10 @@ def check_line(turn, log=lambda _: None):
                     name = holds = _repair(turn, directory, state, root, red, log)
                     if not name:
                         continue    # refused: a later member may start it, a PR may mend it
-                if holds and red.get("tests"):
+                if (holds and red.get("tests") and red["probe"].get("command")
+                        not in (None, gitcall.declared_at(repo, tip, "tests"))):
+                    name = None     # a `tests:` line landed since: this suite owns no such red
+                elif holds and red.get("tests"):
                     # named tests are their repair's alone: the line lands over them meanwhile
                     over, name = {"tree": root, "tests": red["tests"], "run": name}, None
                 elif not holds or state.get("review_pr"):
@@ -1580,10 +1586,11 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     `parts`, a list, gets every red piece of that command that confirmed tests no
     piece before it did, each as this names one, with just those tests, and this one first, where
     this one confirmed any.
-    Tests among `over`, the target's own red, are named by none: a piece that confirmed nothing
-    else is not red, checks red in nothing else are `over` those they failed, and a red of
-    anything else has them all `excused`; that red, or one `short`, is `interrupted` where a piece
-    its runner did not end (`gate.ran_to_end`: a signal, a timeout, the limit, memory) confirmed
+    Tests among `over`, the target's own red, are named by none of `suite`, whose red that is
+    (another command failing one of the same name is red in its own): a piece of it that
+    confirmed nothing else is not red, checks red in nothing else are `over` those they failed,
+    and a red of anything else of `suite` has them all `excused`; that red, or one `short`, is
+    `interrupted` where a piece its runner did not end (`gate.ran_to_end`: a signal, a timeout, the limit, memory) confirmed
     none: what the checks found then may be the host's, so it gets no `parts`, no later pass
     keeps it and the bare tip answers it afresh (`_check_members`).  So is a red its tests
     confirmed alone beside a piece killed confirming none where the check, sure of that red,
@@ -1598,7 +1605,8 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         if mark == 0:
             continue
         codes, named = pieces.get(cmd, {}), confirmed.get(cmd) or {}
-        own = {share: [test for test in named.get(share, ()) if test not in over]
+        known = over if cmd == suite else ()
+        own = {share: [test for test in named.get(share, ()) if test not in known]
                for share in codes}
         def probeable(tests):
             return tests if tests and all(suite_times.runner_path(t) for t in tests) else []
@@ -1612,7 +1620,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
             continue
         killed = any(code is None and not named.get(share) for share, code in codes.items())
         stopped = reds and probeable(own[reds[0]]) and len(codes) < int(reds[0].split("/")[1])
-        cut = {"interrupted": True} if over and any(
+        cut = {"interrupted": True} if known and any(
             not named.get(share) and not gate.ran_to_end(code) for share, code in codes.items()
         ) or killed and stopped else {}
         piece = reds[0] if reds and (not killed or cut and probeable(own[reds[0]])) else ""
@@ -1634,9 +1642,9 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
             [test for test in own[piece] if suite_times.runner_path(test)]
             if piece and not tests
             else [] if codes else [test for tests in named.values() for test in tests
-                                   if test not in over and suite_times.runner_path(test)])
+                                   if test not in known and suite_times.runner_path(test)])
         return {"command": cmd, "piece": piece, **({"tests": tests} if tests else {}),
-                **({"failed": failed} if failed else {}), **excused, **cut}
+                **({"failed": failed} if failed else {}), **(excused if known else {}), **cut}
     if short:
         return short
     if landed:
@@ -1802,7 +1810,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             silence=60 * state.get("silence_minutes", record.SILENCE_MINUTES), heavy=True,
             marks=marks, shard=shard, pieces=pieces, only=only, confirmed=confirmed,
             flaky=flaky, checked=checked, exits=exits, timings=timings, took=lengths,
-            absent=absent, known=over, blamed=lead or kind == "landing",
+            absent=absent, known={suite: over} if over else {}, blamed=lead or kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
             spare_replay=spare_replay if len(cmds) == 1 and not (shard or only or over) and (
                 kind == "landing" or kind == "tip" and attempt) else None,
@@ -2502,6 +2510,11 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             # Retry its own check after a kill or flake; later evidence survives a crash.
             if not prefix:
                 red.pop(stacks[0][3], None)
+
+            def spared(command, excused):
+                """Those of `excused`, its suite's own red, that `command` is spared."""
+                return excused if command == suite else ()
+
             # Evidence answers a stack only for the checks it ran: two tasks can stack
             # the same tree, and each owes its own `# once` commands.
             def checked(entry, checks):
@@ -2510,7 +2523,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
 
             def cached_red(tree, checks, excused):
                 kept = red.get(tree, {})
-                if kept.get("checks") == list(checks) and kept.get("excused", []) == list(excused):
+                if (kept.get("checks") == list(checks)
+                        and kept.get("excused", []) == list(spared(kept.get("command"), excused))):
                     return {"fix": {key: kept[key] for key in (
                         "line", "log", "command", "piece", "tests", "failed", "excused",
                         "commit") if key in kept}}
@@ -2671,7 +2685,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 # cut off, its red the bare tip answered already (`decide`); no verdict keeps it
                 compared = fix.pop("interrupted", None)
                 # alone on the tip it stands on no repair of `over` but its own
-                known = () if not over or member.name == over["run"] else tuple(over["tests"])
+                known = () if not over or member.name == over["run"] else spared(
+                    fix.get("command"), tuple(over["tests"]))
                 if member not in verdicts:
                     if after and fix.get("tests") and not stopped():
                         _, text = _stack_member(repo, saved, tip, upstream, opened, scratch)
@@ -2789,10 +2804,11 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         if (tuple(stacks[top][3:]) in answers or rebuild or target_red
                                 or stopped()):
                             break
-                        _took_turn(turn, held, (s[0] for s in stacks), part["tests"], stacks[top][5])
+                        known = spared(part["command"], stacks[top][5])
+                        _took_turn(turn, held, (s[0] for s in stacks), part["tests"], known)
                         answer_tree(top, None, pool.submit(
                             _check_tests, *stacks[top][:4], part["command"], part["piece"],
-                            part["tests"], log, stacks[top][5], *batch(top)),
+                            part["tests"], log, known, *batch(top)),
                             (part["command"], tuple(part["tests"])))
                         if tuple(stacks[top][3:]) in answers:
                             batched = True
@@ -2888,6 +2904,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                 command if index >= owner else suite)
                             group, snapshots = batch(index)
                             if runs:
+                                excused = spared(runs, excused)
                                 job = pool.submit(_check_tests, member, saved, scratch, tree,
                                                   runs, failing["fix"]["piece"], tests, log,
                                                   excused, group, snapshots)

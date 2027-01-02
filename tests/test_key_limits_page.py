@@ -169,7 +169,8 @@ class FourSentencesOverOneTable(unittest.TestCase):
             "done after     $",
             "  ● tasks of 251 to 300 lines" + " " * 16 + "8          50%          4    ━━━━━━━━━ 12.0 h"
             + " " * 6 + "1.66"])
-        term.keys("Down")       # 3 reviews but none beside them have 20 of the team's launches
+        term.keys("Down", "Left")       # 3 reviews but none beside them have 20 of the team's launches
+        term.wait("[3] reviews")
         term.wait("1,000 finished lines by every team")
         for limit in (50, 350):      # nobody tried it, below or above both tried values
             _, shown = self.c({"executor_lines": limit}, size=(60, 30))
