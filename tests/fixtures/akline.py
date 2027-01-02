@@ -84,7 +84,7 @@ class Line:
 
     def proven(self, command):
         """Put on record, as an older ak left it, that the split `command` passed whole on this
-        line, in two pieces, for the repository the clone's config names now."""
+        line before any member joined, in two pieces, for the repository the clone's config names now."""
         tag = uuid.uuid4().hex[:24]
         run, head, tree = f"passed-{tag}", "a" * 40, "b" * 40
         repository = hashlib.sha256(os.fsencode(self.rig.path.resolve())).hexdigest()[:12]
@@ -111,13 +111,13 @@ class Line:
                 last = db.execute(
                     "INSERT INTO checks (run_id, kind, command, tree, place, exit, requested_at, "
                     "started_at, finished_at, rerun, narrow, repository_id, split_id) "
-                    "VALUES (?, 'landing', ?, ?, 'here', 0, 998, 998, 999, 0, 0, ?, ?)",
+                    "VALUES (?, 'landing', ?, ?, 'here', 0, 0.2, 0.2, 0.3, 0, 0, ?, ?)",
                     (run, f"AK_SHARD={k}/2 {command}", head, repository, tag)).lastrowid
             db.execute(
                 "INSERT INTO landing_decisions (line, run_id, tree_sha, head_sha, members, "
                 "batch_size, decision, started_at, finished_at, outcome, after_check, "
                 "through_check, verification_shadow) "
-                "VALUES (?, ?, ?, ?, ?, 1, 'check', 997, 1000, 'pass', ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, 1, 'check', 0.1, 0.4, 'pass', ?, ?, ?)",
                 (self.line, run, tree, head, json.dumps([run]), last - 2, last, seal))
 
     def close(self):

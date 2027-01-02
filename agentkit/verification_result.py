@@ -370,9 +370,10 @@ def _recent(db, line):
         (line, None if indexed else "check", batch_replay.LIMIT))
 
 
-def suite_passed(line, repository, command, *, landed=False):
+def suite_passed(line, repository, command, *, landed=False, before=None):
     """Has one recent landing or tip check passed this project's whole suite on this line?  With
-    `landed`, only the landing check of a run that has finished counts."""
+    `landed`, only the landing check of a run that has finished counts.  With `before`, a run's id
+    and when it joined the line, the pass must predate both the join and any valid start."""
     if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
             and all(type(s) is str and len(s) <= TEXT and s.strip() and "\0" not in s
                     for s in (line, command))):
@@ -381,6 +382,10 @@ def suite_passed(line, repository, command, *, landed=False):
     try:
         with _snapshot() as db:
             now = time.time()
+            if before:
+                run, joined = before
+                start = db.execute("SELECT started_at FROM runs WHERE run_id=?", (run,)).fetchone()
+                now = min(now, joined, start[0] if start and _moment(start[0]) else now)
             last = db.execute(landing_history._CHECKS_END).fetchone()[0]
             columns = {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}
             alert = "verification_alert" if "verification_alert" in columns else "NULL"
@@ -395,7 +400,7 @@ def suite_passed(line, repository, command, *, landed=False):
                     row = db.execute(query, (rowid, line)).fetchone()
                     if row and _passed(db, row, line, repository, command, digest, last, now, landed):
                         return True
-    except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError):
+    except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError, TypeError):
         pass
     return False
 

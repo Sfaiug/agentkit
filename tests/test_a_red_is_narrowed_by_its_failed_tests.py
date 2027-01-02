@@ -25,9 +25,11 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -35,8 +37,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander
 import test_merge_train
-from agentkit import (gate, gitcall, helper, history, land, local_objects, record, run, verification,
-                      verification_history, verification_isolation)
+from fixtures.landing import proven
+from agentkit import (config, gate, gitcall, helper, history, land, local_objects, record, run, turns,
+                      verification, verification_history, verification_isolation, worker)
 
 # t_fine then t_tax, or just those AK_ONLY lists; t_tax fails on a tree holding broken.txt.
 NAMED = ('if [ -n "$AK_ONLY" ]; then tests=$(cat "$AK_ONLY"); else tests="t_fine t_tax"; fi; '
@@ -87,6 +90,7 @@ class NarrowFixture(test_lander.LanderFixture):
         self.commit("declare a suite that names its failed tests")
         run.git(self.repo, "push", "origin", "main")
         self.base = run.git(self.repo, "rev-parse", "HEAD")
+        proven(self.repo, self.turn.name, suite)
         members = [self.member(f"member-{n}", joined=n, **{
             f"member-{n}.txt": f"{n}\n", **(change if n == culprit else {})})
             for n in range(1, count + 1)]
@@ -213,6 +217,112 @@ class RedNarrowedByItsFailedTests(NarrowFixture, unittest.TestCase):
             (on(), ["test_new"]),
             (on(1, 2, 4), ["test_new"]),
             (on(1, 2, 4), None)])
+
+
+# NAMED, whose every share skips the failure hidden.txt makes t_tax.
+HIDING = ('if [ -z "$AK_SHARD" ] && [ -f hidden.txt ]; then '
+          'echo t_tax | tee -a "$AK_RAN" >> "$AK_FAILED"; exit 1; fi; ' + NAMED + " # price")
+
+
+class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=2))
+        self.target()
+
+    def target(self, suite=HIDING, **files):
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n", **files})
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+
+    def join(self, name, joined, **files):
+        member = self.member(name, joined=joined, once="", **files)
+        history.start_run(name, repo=self.repo)     # a run with no row keeps no checks
+        return member
+
+    def sent_back(self, member):
+        with record.record(member) as state:
+            state["waiting_on"] = {key: state["waiting_on"][key] for key in ("line", "joined")}
+
+    def landed(self, name, **files):
+        """What a pass leaves the next member waiting on, and its checks' commands and exits."""
+        member = self.join(name, time.time(), **files)
+        land.check_line(self.turn, self.log.append)
+        with closing(history._connect(readonly=True)) as db:
+            return self.wait(member), sorted(db.execute(
+                "SELECT command, exit FROM checks WHERE run_id=? AND kind='landing'", (name,)))
+
+    def test_a_split_is_trusted_only_once_its_own_command_passed_whole_on_the_line(self):
+        wait, rows = self.landed("bad", **{"hidden.txt": "99\n"})
+        self.assertEqual((wait["fix"]["piece"], wait["fix"]["failed"], rows), ("", ["t_tax"], [(HIDING, 1)] * 2))
+        self.assertEqual(self.landed("good")[1], [(HIDING, 0)])     # a red proved nothing
+        self.assertEqual(self.landed("later", **{"later.txt": "x\n"})[1],
+                         [(f"AK_SHARD={k}/2 {HIDING}", 0) for k in (1, 2)])
+        fresh = HIDING + " # fresh"     # owes a whole pass of its own
+        _, rows = self.landed("rewrite", **{"AGENTS.md": f"---\ntests: {fresh}\n---\n"})
+        self.assertEqual([row for row in rows if "AK_SHARD=" not in row[0]], [(fresh, 0)])
+
+    def test_narrowing_and_rebuilding_run_whole_even_after_a_pass(self):
+        ahead = self.join("ahead", 1, **{"ahead.txt": "ok"})
+        price = self.join("price", 2, **{"hidden.txt": "99"})
+        docs = self.join("docs", 3, **{"docs.txt": "ok"})
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+        self.assertIn("fix", self.wait(price))
+        for member in (ahead, docs):
+            self.assertIn("land", self.wait(member))
+        self.assertTrue(all(isinstance(cmd, gate.Unsharded) and not kw["only"]
+                            for (cmd,), _, kw in self.checks))
+
+    def test_a_clone_leaves_after_an_outage_and_the_lander_dies_after_the_tip_passes(self):
+        suite = 'if [ -z "$AK_SHARD" ]; then test ! -f price.txt && test ! -f ../outage; fi'
+        self.target(suite)
+        proven(self.repo, self.turn.name, suite)
+        price = self.join("price", 1, **{"price.txt": "99"})
+        other = self.root / "acme-two"
+        run.git(self.root, "clone", "-c", "user.name=fixture", "-c", "user.email=fixture@localhost",
+                str(self.remote), str(other))
+        with patch.object(self, "repo", other):
+            second = self.join("second", 2, **{"b.txt": "b"})
+        outage = config.WT / "outage"
+        outage.touch()
+        with patch.object(turns, "transient_delay", return_value=0), \
+                patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+            shutil.rmtree(second)
+            land.check_line(self.turn)
+            self.assertEqual([red["probes"] for red in land._trees(self.turn, "red")[1].values()], [2])
+            outage.unlink()
+            with patch.object(land, "_check_members", side_effect=KeyboardInterrupt):
+                self.assertRaises(KeyboardInterrupt, land.check_line, self.turn)
+            self.assertFalse(land._trees(self.turn, "red")[1])
+            for _ in range(2):
+                land.check_line(self.turn)
+                self.assertIn("fix", self.wait(price))
+                self.sent_back(price)
+
+    def test_no_split_answers_a_check_owed_whole(self):
+        self.join("ahead", 1, **{"ahead.txt": "99\n"})
+        price = self.join("price", 2, **{"hidden.txt": "99\n"})
+        for split in ("", "green", "red", "proof"):
+            with self.subTest(split=split):
+                if split == "proof":        # older than price, which was found red whole since
+                    proven(self.repo, self.turn.name, HIDING)
+                elif split:     # of the same tree and commands, as another clone's check leaves it
+                    land.note(self.turn, [tree] * (split == "green"), "other", checks=[HIDING, HIDING + " (AK_SHARD unset)"],
+                              red_stacks={tree: {"command": HIDING, "piece": "1/2"}} if split == "red" else None)
+                land.check_line(self.turn)
+                fix = self.wait(price)["fix"]
+                self.assertEqual((fix["failed"], fix["piece"]), (["t_tax"], ""))
+                tree = Path(fix["log"]).stem.removeprefix("lander-")
+                self.sent_back(price)
+
+    def test_a_whole_command_out_of_memory_names_no_share(self):
+        with patch.object(gate._SuiteMeasure, "oom", side_effect=range(1, 99)), \
+                patch.object(worker, "boxed", return_value=(-9, "", False)) as boxed:
+            wait, _ = self.landed("first")
+        self.assertEqual([call.kwargs["env"].get("AK_SHARD") for call in boxed.call_args_list], [None] * 2)
+        self.assertFalse({"fix", "land"} & wait.keys())
+        self.assertFalse([line for line in self.log if "AK_SHARD=" in line])
 
 
 class ARedTestsFileIsOneItsTreeHolds(test_lander.LanderFixture, unittest.TestCase):

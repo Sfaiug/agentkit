@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.akbin import rerun_on_tmpfs
+from fixtures.landing import proven
 from fixtures.sandbox import account_home
 from test_capacity_reserve_before_slots import descriptors
 from agentkit import (activity, box, config, deliver, gate, gc, helper, host, land, menu, record, roundloop,
@@ -794,6 +795,7 @@ class Lander(LanderFixture, unittest.TestCase):
         directory = self.member(once=suite)
         saved = [(directory, record.read_state(directory))]
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        proven(self.repo, self.turn.name, suite)
         wait, busy, placement = gate.wait, [True], []
 
         def boxed(*_args, env, only, failed, ran, **_kw):
@@ -1410,6 +1412,7 @@ class Lander(LanderFixture, unittest.TestCase):
         directory = self.member(once=suite)     # leading its list, it takes its turns first
         original = record.read_state(directory)
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        proven(self.repo, self.turn.name, suite)
         (config.HOME / config.CONFIG_NAME).write_text("max_gates = 9\n")
         launch = worker.limited
         last_sibling = iter((False, False, True))
@@ -1490,6 +1493,7 @@ class Lander(LanderFixture, unittest.TestCase):
         directory = self.member(once=suite)
         saved = [(directory, record.read_state(directory))]
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        proven(self.repo, self.turn.name, suite)
         away = helper.Away("acme-helper", "key", "acme", "img", 2, 2, 820, 2, "", "", "")
         admit, running, release = (self.root / name for name in ("admit", "running", "release"))
 
@@ -1531,6 +1535,7 @@ class Lander(LanderFixture, unittest.TestCase):
         suite = ': "$AK_SHARD"'
         members = [self.member("first", once=suite), self.member("later", 2, once=suite, more="yes")]
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        proven(self.repo, self.turn.name, suite)
         away = helper.Away("acme-helper", "key", "acme", "img", 1, 2, 820, 1, "", "", "")
         launch, places = worker.limited, []
 

@@ -584,8 +584,8 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
     no stack's red is kept, but tests the tip named as not there (`absent`) failed on the member
     alone, its own.  The suite whole decides too for a red `cut` off beside a piece killed
     confirming none (`red_part`'s `interrupted`) that its tests leave unanswered, as for a red
-    that named no piece."""
-    path = directory / "target-probe.log"
+    that named no piece.  A `gate.Unsharded` `suite` (`_as_run`) passes as "whole" in `green`."""
+    path, whole = directory / "target-probe.log", _ran_whole(suite)
     again, clean, absent = None, False, []
     if tests:
         tip_marks, tip_exits = [], []
@@ -611,7 +611,7 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
         ok, probe, red = _check(directory, state, scratch, [suite], path, log, suite=suite,
                                 shard=piece or None, kind="tip", over=over)
         if "over" in red:
-            green.add(piece)
+            green.add("whole" if whole else piece)
             return True
         if "interrupted" in red:
             log(f"{upstream} at {tip[:12]} was cut off running its suite: " + (
@@ -621,11 +621,14 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
                 # a stack's red kept this pass may be the outage's alone
                 note(turn, [], directory.name, red_stacks={})
             return bool(absent)
+    if whole and (held := _red(turn, tree)[1]) and not held["probe"].get("whole"):
+        # This comparison answers the stack alone. The target still owes its split repair.
+        return ok
     if ok:
         # the pass is the piece's, named so it covers no stack's own checks
         note(turn, [tree], directory.name, checks=[f"{suite} (AK_SHARD={piece})" if piece else suite],
              red={tree: None})
-        green.add(piece)
+        green.add("whole" if whole else piece)
         return True
     return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe,
                     again, log, recheck=bool(clean and not over and not cut
@@ -763,7 +766,8 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
     # red or a crash came before its repair was noted, finds the target's own red, never a pause.
     probes = (len(turns.TRANSIENT_BACKOFF) + 1 if again else
               held.get("probes", 0) + 1 if (held.get("probe") or {}).get("sha") == tip else 1)
-    red = {"probe": {"command": suite, "piece": piece, "check": f"{suite}  # once", "sha": tip,
+    red = {"probe": {"command": suite, "piece": piece, **_ran_whole(suite),
+                     "check": f"{suite}  # once", "sha": tip,
                      "text": prompts.red_target_text(suite, upstream, tip, probe, directory,
                                                      piece=piece)},
            "at": time.time(), "probes": probes,
@@ -1196,7 +1200,8 @@ def check_line(turn, log=lambda _: None):
                         return
                     piece = red["probe"].get("piece") or ""
                     if not _probe_tip(turn, directory, state, scratch, tip, upstream, target_tree,
-                                      red["probe"]["command"], piece, log, tip_green):
+                                      _as_run(red["probe"]["command"], red["probe"]), piece,
+                                      log, tip_green):
                         return
                 red = None
             if red and (passed(turn, target_tree) or {}).get("tested") == target_tree:
@@ -1262,7 +1267,7 @@ def check_line(turn, log=lambda _: None):
                 candidates = [(directory, state)]
             sent, snapshots, offered, cut = set(), dict(candidates), {}, len(candidates)
 
-            def publish(answers):
+            def publish(answers, whole=None):
                 """Write each verdict offered this pass that still stands, under the recovery
                 locks, and say how many candidates, from the first, a verdict of it could still
                 go to.  Candidates stack in line order, so a candidate's tree holds the prefix
@@ -1312,6 +1317,12 @@ def check_line(turn, log=lambda _: None):
                                     f"{cut} ahead of it: it and the {len(candidates) - cut - 1} "
                                     "behind it wait for the next pass")
                             break
+                        if whole and member not in sent and whole.get(member):
+                            owed = sorted(set(saved.get("landing_whole", ())) | whole[member])
+                            if owed != saved.get("landing_whole"):
+                                with record.record(member) as current:
+                                    current["landing_whole"] = owed
+                                saved["landing_whole"] = owed
                     # the member a covered verdict's check ran on gives its own verdict just after
                     tested = {answer["land"]: member for member, answer in offered.items()
                               if "land" in answer and "tested" not in answer}
@@ -1542,7 +1553,8 @@ def _prove_tip(turn, held, log):
                     shadow=(tree, tree, (suite,))) as attempt:
                 split_attempts = [] if ordinary else None
                 started = time.time()
-                ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
+                command = _as_run(suite, red["probe"] if red else {})
+                ok, text, red = _check(directory, state, scratch, [command], directory / "target-probe.log",
                                        log, suite=suite, kind="tip", exits=[], parts=[], attempt=attempt,
                                        split_attempts=split_attempts)
                 finished = time.time()
@@ -1553,7 +1565,7 @@ def _prove_tip(turn, held, log):
                 if split_attempts and _one_confirmed_piece(attempt, tip, suite, red, split_attempts):
                     merge = _repair_merge(turn, owed, upstream, suite, again, started, finished)
                 with check_activity.prepare_behind(runs, left, isolating=True):
-                    result = _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
+                    result = _red_tip(turn, directory, state, scratch, tip, upstream, tree, command,
                                       red["piece"] if again else "", text, again, log,
                                       attempt=attempt, repair_merge=merge,
                                       batch_start=left[0].get("commit"))
@@ -1567,6 +1579,38 @@ def _prove_tip(turn, held, log):
         from . import host
         held.next_idle = host.idle_reading()
     log(f"{upstream} at {tip[:12]} settles the {len(left)} merged ahead of its whole suite")
+
+
+def _never_whole(directory, state, command, repo=None):
+    """Whether `command` can split but had not passed for `repo`, by default the member's own, on
+    its line when the member in `directory` started: ten green pieces skipped the one test that
+    failed a first customer's price, and it merged (31 Dec 2026).  A sibling's later pass changes
+    nothing, so no retry of a check owed whole trusts the split."""
+    from . import gate, history, verification_result
+    wait = state["waiting_on"]
+    return command in state.get("landing_whole", ()) or (
+        gate.names_shard(command) and not verification_result.suite_passed(
+            wait["line"], history.suite_repository(repo or state["repo"]), command,
+            before=(directory.name, wait["joined"])))
+
+
+def _evidence_names(checks, cold):
+    """`checks` as the line's evidence names them: one of `cold` also as run whole, so that no
+    pass or red of its pieces, another clone's included, answers for it."""
+    return [name for cmd in checks
+            for name in ((cmd, "\0" + cmd) if cmd in cold else (cmd,))]
+
+
+def _as_run(command, red):
+    """`command` in the mode `red` was found in: only the same one can compare or clear it."""
+    from . import gate
+    return gate.Unsharded(command) if red.get("whole") and red["command"] == command else command
+
+
+def _ran_whole(command):
+    """The `whole` mark of a red `command` showed with AK_SHARD unset, for `_as_run`."""
+    from . import gate
+    return {"whole": True} if isinstance(command, gate.Unsharded) else {}
 
 
 def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
@@ -1594,10 +1638,13 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     none: what the checks found then may be the host's, so it gets no `parts`, no later pass
     keeps it and the bare tip answers it afresh (`_check_members`).  So is a red its tests
     confirmed alone beside a piece killed confirming none where the check, sure of that red,
-    started no more pieces, which left no exit (`gate.run_suite`'s `blamed`)."""
+    started no more pieces, which left no exit (`gate.run_suite`'s `blamed`).
+    A command run `gate.Unsharded` is judged by the tests its last go named, where its runner ended
+    it; its red, marked `whole` (`_as_run`), names no piece, nor `tests`, which would run in one."""
     from . import gate
     if ok or not marks:
         return {}
+    suite = next((cmd for cmd in cmds if cmd == suite), suite)      # as it ran
     landed = []     # the tests of `over` the checks failed
     short = None
     excused = {"excused": list(over)} if over else {}
@@ -1605,6 +1652,9 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         if mark == 0:
             continue
         codes, named = pieces.get(cmd, {}), confirmed.get(cmd) or {}
+        whole = _ran_whole(cmd)
+        if whole and not codes:
+            codes, named = {"1/1": mark}, named if gate.ran_to_end(mark) else {}
         known = over if cmd == suite else ()
         own = {share: [test for test in named.get(share, ()) if test not in known]
                for share in codes}
@@ -1627,7 +1677,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         if piece and codes[piece] == gate.OUT_OF_MEMORY:
             short = short or {"command": cmd, "piece": piece, "short": True, **cut}
             continue
-        tests = probeable(own[piece]) if piece else None
+        tests = probeable(own[piece]) if piece and not whole else None
         if tests and parts is not None and not cut:
             # A test every piece runs, red in each, is one question: asked once for each piece,
             # it ran alone on the top rebuilt without the culprit 21 times, passing each time,
@@ -1643,13 +1693,13 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
             if piece and not tests
             else [] if codes else [test for tests in named.values() for test in tests
                                    if test not in known and suite_times.runner_path(test)])
-        return {"command": cmd, "piece": piece, **({"tests": tests} if tests else {}),
+        return {"command": cmd, "piece": "" if whole else piece, **whole, **({"tests": tests} if tests else {}),
                 **({"failed": failed} if failed else {}), **(excused if known else {}), **cut}
     if short:
         return short
     if landed:
         return {"over": sorted(set(landed))}
-    return {"command": suite, "piece": "", **excused} if suite else {}
+    return {"command": suite, "piece": "", **_ran_whole(suite), **excused} if suite else {}
 
 
 def _scratch_env(wt):
@@ -2149,11 +2199,13 @@ class _Obsolete(Exception):
 
 
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
-                target_tree=None, checked_target=None, covered=None, isolating=False):
+                target_tree=None, checked_target=None, covered=None, isolating=False, cold=None):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
     (`red_part`), {} where it ran out of memory again, or None where an unmerged run in it was
     stopped before its red pieces went whole again: they had hours to go for a tree nobody will
-    land, so the check ends there, interrupted in history, its runs' rows kept."""
+    land, so the check ends there, interrupted in history, its runs' rows kept.  Those of
+    `checks` in `cold`, by default the member's own `_never_whole`, run whole."""
+    from . import gate
     log_path = directory / f"lander-{tree}.log"
     parts, exits, flaky = [], [], []
     identity = gitcall.commit_identity(scratch, env=_scratch_env(scratch))
@@ -2180,12 +2232,13 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
     with suppress(_Obsolete), check_activity.prepare(members, isolating=isolating), landing_history.check(
             directory, state, identity, "check", batch, collect=clean_timings is not None,
             shadow=shadow, scratch=scratch) as attempt:
-        ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
+        runs = [gate.Unsharded(cmd) if (_never_whole(directory, state, cmd) if cold is None
+                                        else cmd in cold) else cmd for cmd in checks]
+        ok, text, red = _check(directory, state, scratch, runs, log_path, log, suite=suite,
                                exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt,
                                clean_timings=clean_timings, checked_target=checked_target,
                                before_replay=still_wanted)
         if red.get("short"):
-            from . import gate
             if gate.names_shard(red["command"]):
                 why = (f"AK_SHARD={red['piece']} of {directory.name}'s tree "
                        "ran out of memory again, run alone")
@@ -2506,6 +2559,16 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             if limit is None:
                 limit = gate.whole_checks_that_fit(suite)
             green, red = (_answering(turn, kind) for kind in ("trees", "red_stacks"))
+            # A single contributing clone can force the whole stack to run a command unsplit.
+            # Keep each member's share before checking, even if that clone leaves during a retry.
+            probe = (_red(turn, target_tree)[1] or {}).get("probe", {})
+            cold = {suite} if "whole" in tip_green or probe.get("whole") and probe["command"] == suite else set()
+            own_checks = {}
+            for member, saved, _, _, own, _ in stacks:
+                own_checks[member] = set(_batch_commands([own], suite))
+                cold.update(cmd for cmd in own_checks[member] - cold if any(
+                    _never_whole(member, saved, cmd, where) for where in {str(repo), saved["repo"]}))
+            whole = {member: checks & cold for member, checks in own_checks.items()}
             # The first stack has no green prefix to attribute a cached failure to.
             # Retry its own check after a kill or flake; later evidence survives a crash.
             if not prefix:
@@ -2519,15 +2582,15 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             # the same tree, and each owes its own `# once` commands.
             def checked(entry, checks):
                 ran = iter(entry.get("checks", ()))
-                return all(cmd in ran for cmd in checks)
+                return all(cmd in ran for cmd in _evidence_names(checks, cold))
 
             def cached_red(tree, checks, excused):
                 kept = red.get(tree, {})
-                if (kept.get("checks") == list(checks)
+                if (kept.get("checks") == _evidence_names(checks, cold)
                         and kept.get("excused", []) == list(spared(kept.get("command"), excused))):
                     return {"fix": {key: kept[key] for key in (
                         "line", "log", "command", "piece", "tests", "failed", "excused",
-                        "commit") if key in kept}}
+                        "whole", "commit") if key in kept}}
 
             def green_answer(tree, tested):
                 return {"land": tree} if tree == tested else {"land": tree, "tested": tested}
@@ -2588,7 +2651,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         delivery = {"members": batch_members, "trees": batch_trees}
                 # landed over the target's red, proven green by none: each tree holds that red
                 note(turn, [] if failed else [stack[3] for stack in covered], directory.name,
-                     checks=checks, tested=tested, at=at, code=code,
+                     checks=_evidence_names(checks, cold) if at is None else checks, tested=tested, at=at, code=code,
                      red=failed and {stack[3]: {"as": over["tree"]} for stack in covered
                                      if stack[3] != over["tree"]},
                      delivery=delivery)
@@ -2630,7 +2693,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     # beside the target's own red, it may be nothing else; cut off
                     # (`red_part`'s `interrupted`), nothing at all
                     if not target_red and "interrupted" not in answer["fix"]:
-                        note(turn, [], directory.name, checks=checks,
+                        note(turn, [], directory.name, checks=_evidence_names(checks, cold),
                              red_stacks={tree: answer["fix"]})
 
             rebuild, target_red, stale, short = False, False, False, False
@@ -2644,7 +2707,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 nonlocal stale, pending, rebuild
                 if stale:
                     return True
-                standing = ready({})
+                standing = ready({}, whole)
                 if not standing:
                     stale = True
                     log("the line changed during this pass; the next pass checks it afresh")
@@ -2757,16 +2820,19 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     # A piece cut off beside the target's named red, confirming nothing
                     # (`red_part`), asks the tip afresh wherever its stack stands, whatever the
                     # tip passed before: cut off there too, the outage is nobody's.
+                    # One found whole asks it whole wherever it stands, once a pass: the stacks
+                    # ahead may have passed in pieces alone, which can hide the target's own red.
                     if ("piece" in fix and fix["command"] == suite and _may_probe_tip(saved, tests)
-                            and (fix.get("interrupted") or index == 0 and not prefix
-                                 and not {piece, ""} & tip_green)):
+                            and (fix.get("interrupted") or (
+                                "whole" not in tip_green if fix.get("whole") else
+                                index == 0 and not prefix and not {piece, ""} & tip_green))):
                         if stopped():
                             return
                         _put_back(scratch, tip)
                         ended = []
                         if not _probe_tip(turn, member, saved, scratch, tip, upstream,
-                                          target_tree, suite, piece, log, tip_green, tests,
-                                          excused, cut=fix.get("interrupted"),
+                                          target_tree, _as_run(suite, fix), piece, log,
+                                          tip_green, tests, excused, cut=fix.get("interrupted"),
                                           covered=batch(index)[1], ended=ended):
                             target_red = True
                             if (ended and not fix.get("interrupted")
@@ -2949,7 +3015,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
                                                   checks, log, suite, excused, group, target_tree,
                                                   (repo, upstream, tip), covered=snapshots,
-                                                  isolating=red_index is not None)
+                                                  isolating=red_index is not None, cold=cold)
                                 running[job] = index, checks, None
                             _took_turn(turn, held, (s[0] for s in stacks[:index + 1]),
                                        tests if runs else None, excused)
