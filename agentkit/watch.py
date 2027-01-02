@@ -5959,20 +5959,26 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     return False
 
 
-def type_into(session, text, log, stale=lambda held: False, *, source="ak", asked=False):
+def type_into(session, text, log, stale=lambda held: False, *, source="ak", asked=False, owed=False):
     """One line and Enter into a seat, the way the inbox is asked its question.
 
     `stale` is asked beside the owner's question, under the same lock and with the name the
     seat goes by now, so what changed while the pane was read or the lock waited still counts.
     `asked` types it past an open question too: the line goes on with a turn it never stopped.
     None goes in before a relaunch's own (`relaunch_first`).
-    Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet.
+    Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet;
+    with `owed` that line is owed the seat from then on (`tell_owed`), until a turn has it.
     """
     refused = lambda held: (not asked and holds_typing(held)
                             or stale(held) or relaunch_first(held, text))
     plugin, thread = _main_route(session["name"], None)
     if thread is not False:
-        return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
+        mark = {"line": terminal_mod.keyed(text)}
+        sent = _offer_main(session, mark, None, refused, None) or None
+        if sent and owed:       # else it stands unheard after its owner's Escape (1 Jan 2027)
+            with suppress(config.Error, OSError):
+                owe_line(session["name"], None, {"line": mark["line"], "typed": mark})
+        return sent
     return type_checked(session, refused_too(plugin, session["name"], text, None), log, None,
                         guard=lambda: notify.session_lock(session["name"]),
                         veto=refused, source=source)
@@ -7366,7 +7372,7 @@ def revive(name, line, log, cfg=None, *, prepare, typed=None):
 
 def owe_line(name, was, *owed, wait=True, **fields):
     """The line owed to that seat as read, `was`, becomes the lines `owed`, in one write: added
-    where `was` is None, a move's (`switch`) ahead of all but those begun or of an earlier move,
+    where `was` is None, a move's (`switch`) ahead of all but those in its composer or of an earlier move,
     and gone where none is given; nothing where `was` is owed no more.  Each added takes an id,
     so a teller late to retire the line it told never retires a later one with the same text.
     `fields` go into the seat's record in that same write, so both land or neither does.
@@ -7381,7 +7387,8 @@ def owe_line(name, was, *owed, wait=True, **fields):
             for line in owed:
                 line = {**line, "id": os.urandom(8).hex()}
                 lines.insert(next((at for at, old in enumerate(lines)
-                                   if not (old.get("switch") or old.get("typed"))), len(lines))
+                                   if not (old.get("switch") or old.get("typed")
+                                           and "message_id" not in old["typed"])), len(lines))
                              if line.get("switch") else len(lines), line)
         elif was in lines:
             at = lines.index(was)
@@ -9779,11 +9786,11 @@ def tell_parked(run_id, step, seat, log):
                     line, run_record.read_state(run_dir) or {}, run_dir,
                     f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
-                told = type_into(found, line, log)
-                harness = orch.seat_plugin(config.session_record(found["name"]) or {}).name
+                told = type_into(found, line, log, owed=True)
                 if (told or marked_line(found["name"]) or told is None and (
                         _main_route(found["name"], None)[1]
-                        or _beside(harness, pane_text(found)) and seat_editor(found))):
+                        or _beside(orch.seat_plugin(config.session_record(found["name"]) or {}).name,
+                                   pane_text(found)) and seat_editor(found))):
                     return bool(told)   # not yet: the seat takes it on a later tick
             except (config.Error, OSError):
                 pass

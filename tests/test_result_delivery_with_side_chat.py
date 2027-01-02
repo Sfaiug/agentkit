@@ -114,6 +114,14 @@ class SideChat(MainResult):
         lines = lambda: watch.seat_read("acme").get("owed_lines")
         return lambda: watch.tell_owed("acme", QUIET), lambda: lines()[0].get("typed"), lambda: not lines()
 
+    def parked(self):
+        directory = self.ended("20260101-0900-ui", "acme", state="running", finished_at=None, stalls=[{"step": "review"}] * 2)
+        self.enterContext(patch.object(watch, "stall_clock", return_value=1))    # its first pass parks it
+        lines = lambda: watch.seat_read(config.resolve_session("acme")).get("owed_lines")
+        return (lambda: (watch.recover_runs(self.cfg, log=QUIET), [watch.tell_owed(name, QUIET) for name in config.session_records()]),
+                lambda: lines() and lines()[0].get("typed"),
+                lambda: bool(record.read_state(directory).get("stalled_notified") and not lines()))
+
     def told_once(self, send, mark, told, thread="main"):
         before = mark()
         for self.status, done in ("active", False), ("idle", True), ("idle", True):
@@ -122,7 +130,7 @@ class SideChat(MainResult):
         self.queued.clear()
 
     def test_told_once_main_is_idle(self):
-        for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end):
+        for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end, self.parked):
             self.told_once(*caller())
 
     def test_told_once_in_a_reopened_main_not_prompted_yet(self):
@@ -200,6 +208,15 @@ class SideChat(MainResult):
                 self.assertEqual((len(self.standing), told(), self.queued), (standing, done, ["main"]))
             self.queued.clear()
 
+    def test_a_parked_run_s_line_begins_after_its_owner_s_escape_too(self):
+        card, self.escaped = self.enterContext(patch.object(notify, "shaped", return_value=0)), True
+        send, _mark, told = self.parked()
+        for self.status, sent, done in ("active", 0, False), ("idle", 1, False), ("idle", 1, True):     # seen a pass on
+            send()
+            self.assertEqual((len(self.queued), len(self.turns), self.standing, told()), (sent, sent, [], done))
+        said = "run 20260101-0900-ui stalled three times at loop gone; parked: ak run resume 20260101-0900-ui"
+        self.assertEqual((self.turns[0]["items"][0]["content"][0]["text"], card.call_count), (said, 0))
+
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True
         directory = self.ended("20260101-0900-api", "acme", pr=url, foreign=True)
@@ -223,7 +240,7 @@ class SideChat(MainResult):
             self.told_once(send, mark, told)
 
     def test_a_line_main_never_got_is_sent_once_more(self):
-        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked:
             watch.time.time.return_value, self.lost, self.starts = 10000, True, False
             send, _mark, told = caller()
             for watch.time.time.return_value, sent in (10000, 1), (10300, 1), (10301, 2), (10302, 2):
@@ -486,8 +503,6 @@ class SideChat(MainResult):
                            QUIET, lambda: "nudged_at" in stall)
         self.assertTrue(watch.type_into(self.seats[0], "/goal resume", QUIET))      # its composer's command
         self.assertEqual((unframe(self.sent[-1])["method"], self.queued), ("thread/goal/set", []))
-        for self.status, told in ("active", False), ("idle", True):     # not yet, and no card
-            self.assertIs(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET), told)
 
     def test_pausing_during_a_safety_server_retry_waits_for_resume(self):
         self.pane = "■ Declined.\n\n› Ask Codex\n  Astra high · /acme"
