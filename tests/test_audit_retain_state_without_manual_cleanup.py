@@ -578,6 +578,7 @@ if not review:
         for stage, kept, published in (
                 ("replace-part", replacement, None), ("change-source", replacement, None),
                 ("shared-writer", b"child", None), ("compete", b"", replacement),
+                ("overwrite-part", None, replacement),
                 ("unsupported", b"", None), ("replace-at-rename", None, replacement),
                 ("replace-published", None, replacement), ("interrupted", None, data),
                 ("unchanged", None, data)):
@@ -611,6 +612,10 @@ if not review:
                             other.replace(part)
                         elif stage == "compete":
                             other.replace(dest)
+                        elif stage == "overwrite-part":
+                            with os.fdopen(os.dup(fd), "wb") as child:
+                                child.truncate(0)
+                                os.pwrite(child.fileno(), replacement, 0)
                         log.write_bytes(source) if source != data else None
                     elif stage == "replace-published":
                         other.replace(dest)
@@ -660,6 +665,24 @@ if not review:
         os.link(dest, part)
         self.assertFalse(retention.compress(log, retention.fingerprint(log)))
         self.assertTrue(log.exists() and part.samefile(dest))
+
+        # Another directory held the path just while the parent was opened: nothing in it moves.
+        work, moved, real_open = self.root / "unchanged", self.root / "moved", os.open
+        moved.mkdir()
+        log, part = work / "log", work / "log.gz.part"
+        (work / "log.gz").unlink()
+        log.write_bytes(data)
+        part.write_bytes(b"interrupted")
+        (moved / "keep").write_bytes(b"independent")
+        os.link(moved / "keep", moved / part.name)
+
+        def open_moved(name, flags, *args, **kwargs):
+            return real_open(moved if name == work else name, flags, *args, **kwargs)
+
+        with patch.object(os, "open", open_moved):
+            self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+        self.assertEqual({f.name for f in moved.iterdir()}, {"keep", part.name})
+        self.assertEqual((log.read_bytes(), (moved / part.name).read_bytes()), (data, b"independent"))
 
     def test_named_archive_keeps_source_on_verification_error(self):
         log, dest = self.root / "log.txt", self.root / "log.txt.gz"
