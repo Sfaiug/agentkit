@@ -55,7 +55,7 @@ SCRIPT = "\n".join(["set -uo pipefail",
 ALONE = """
 set -uo pipefail
 NPASS=0 NFAIL=0
-skip_spent() { [[ $2 == spent* ]]; }
+skip_spent() { eval "${CHECKING-}"; [[ $2 == spent* ]]; }
 ok_call() { echo "pass $*"; NPASS=$((NPASS + 1)); }
 no() { echo "fail $*"; NFAIL=$((NFAIL + 1)); }
 newseat() { echo "open $2" >>log; }
@@ -155,6 +155,7 @@ class SeatsSideBySide(unittest.TestCase):
                 (kit / f"{module}.py").write_text(text)
             done = subprocess.run(
                 ["/bin/bash", "-c", ALONE], cwd=root, text=True, capture_output=True, timeout=300,
+                start_new_session=True,
                 env={"PATH": "/usr/local/bin:/usr/bin:/bin", "REPO": root, "WORK": root,
                      "HOME": root, "SMOKE_CALLER_HOME": root, **env})
             return done, Path(root, "log").read_text().splitlines()
@@ -191,6 +192,8 @@ class SeatsSideBySide(unittest.TestCase):
                 ("little memory", self.THREE, {"free": 2000}),
                 ("unknown memory", self.THREE, {"free": None}),
                 ("one provider", [(name, "one", seat) for name, _, seat in self.THREE], {}),
+                ("one name, a provider's empty", [("alpha", "one", "a"), ("beta", "", "a"),
+                                                  ("gamma", "three", "a")], {}),
                 ("one name", [(name, who, "a") for name, who, _ in self.THREE], {})):
             with self.subTest(why):
                 done, log = self.alone(seats, **host, PROBE_beta="(exit 80)")
@@ -208,11 +211,35 @@ class SeatsSideBySide(unittest.TestCase):
                                                        "kill =b", "kill =a")],
                          [2, 4, 1, 2, 1, 0], log)
 
+    def test_a_stopped_probe_is_waited_for_under_job_control(self):
+        done, log = self.alone(self.THREE[:2], SHELLOPTS="monitor", PROBE_alpha=(
+            "p=$BASHPID; (sleep 0.3; kill -CONT $p) & kill -STOP $p; (exit 80)"))
+        self.assertIn("fail 6h.before-enter alpha: said by alpha (exit 80)", done.stdout, log)
+
     def test_a_signal_ends_the_suite_after_every_seat_is_stopped(self):
-        done, log = self.alone(self.THREE, PROBE_alpha="await signalled",
-                               PROBE_beta="kill -TERM $$; echo signalled >>log; sleep 0.5")
-        self.assertEqual(done.returncode, -signal.SIGTERM, done.stdout + done.stderr)
-        self.assertEqual([log.count(f"stop {seat}") for seat in "abc"], [2, 2, 0], log)
+        # To the suite alone or its whole group, while it waits for a probe or checks the next.
+        beside = {"PROBE_alpha": "await 'open b'; await signalled; (exit 81)"}
+        tell = "echo signalled >>log; kill -TERM -- "
+        checking = "[[ $2 != gamma ]] || { await '%s'; " + tell + "%s; }"
+        # A probe in parentheses dies of the group's signal, as the real one does.
+        for why, env, verdicts in (
+                ("waiting", {**beside, "PROBE_beta": tell + "$$; sleep 0.5"},
+                 ["fail 6h.after-enter alpha", "fail 6h beta"]),
+                ("waiting, the group", {"PROBE_alpha": "(sleep 60)",
+                                        "PROBE_beta": "(await 'open a'; " + tell + "-$$; sleep 60)"},
+                 []),
+                ("checking", {"CHECKING": checking % ("stop b", "$$"), "PROBE_beta": "(exit 81)"},
+                 ["pass 6h alpha", "fail 6h.after-enter beta"]),
+                ("checking, the group", {"CHECKING": checking % ("open b", "-$$"),
+                                         "PROBE_beta": "(sleep 60)"}, ["pass 6h alpha"])):
+            with self.subTest(why):
+                done, log = self.alone(self.THREE, STUCK="b", **env)
+                said = done.stdout + done.stderr
+                self.assertEqual(done.returncode, -signal.SIGTERM, said)
+                self.assertEqual([log.count(f"stop {seat}") for seat in "abc"], [2, 2, 0], log)
+                self.assertEqual(log.count("kill =b"), 1, log)
+                self.assertEqual([line.split(":")[0] for line in done.stdout.splitlines()
+                                  if line[0] != " "], verdicts, said)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
