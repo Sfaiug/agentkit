@@ -26,7 +26,7 @@ class Over:
         if self.read is None or self.read[0] != key:
             cfg, moves, most = self.cfg(), [], key[1] - 7 - KEEPS     # 5 a frame's, 2 its keys
             lines, spots = menu.config_meters(cfg, None if key[3] else self.at, moves)
-            if not lines or len(lines) > most:
+            if len(lines) > most:
                 lines, spots, moves = menu.usage_summary(cfg, terminal.layout_width()), {}, []
                 lines = [*lines, ""] if lines and len(lines) < most else []
             spots = {line - len(lines): place for line, place in spots.items()}
