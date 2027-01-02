@@ -196,13 +196,15 @@ class _Refresh(tuple):
 
 
 @contextmanager
-def unswept(stays=False):
-    """Read much without Python's collector, which would stop every thread again and again to
-    search it for garbage, and plain data holds none.  What `stays` is left out of all it does."""
+def unswept():
+    """Read much that stays without Python's collector, which would stop every thread again and
+    again to search it for garbage, and plain data holds none: it is left out of all it does.  So
+    is whatever else the process then holds, so the garbage goes first, in a search still short."""
+    gc.collect()
     gc.disable()
     try:
         yield
-        stays and gc.freeze()
+        gc.freeze()
     finally:
         gc.enable()
 

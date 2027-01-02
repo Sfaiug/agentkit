@@ -3786,7 +3786,6 @@ class _RunRecords:
             held.close()
         return cls(root, cache=cache)
 
-    @parsed.unswept(stays=True)
     def __init__(self, root, *, cache=True):
         self.root, self.saved, self.db, self.reader = root, {}, None, open_runs.Reader()
         if not cache:
@@ -3809,9 +3808,10 @@ class _RunRecords:
             self.db = sqlite3.connect(config.STATE / RUN_RECORDS, timeout=0,
                                       check_same_thread=False)
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (name TEXT PRIMARY KEY, value TEXT)")
-            for name, stamp, state in self._rows(self.db):
-                self.saved[name] = stamp
-                parsed.keep(config.RUNS / name / "run.json", self.parse, stamp, state)
+            with parsed.unswept():
+                for name, stamp, state in self._rows(self.db):
+                    self.saved[name] = stamp
+                    parsed.keep(config.RUNS / name / "run.json", self.parse, stamp, state)
         except sqlite3.Error:
             self.close()       # the run files remain authoritative, even with no writable cache
 
