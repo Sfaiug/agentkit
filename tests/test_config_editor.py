@@ -213,6 +213,12 @@ class Editor(unittest.TestCase):
         self.assertEqual(step.call_count, 0)
         self.assertEqual(self.record()["workers"], ["opus", "astra", "Subscriptions"])
 
+    def test_notifications_opens_over_a_config_changed_since_as_it_saves_nothing(self):
+        with patch.object(menu, "_stale", return_value=True), \
+                patch.object(menu.settings_page.notifications_page, "show") as step:
+            self.drive("tab", "tab", *["down"] * 30, "space", "enter")
+        self.assertEqual(step.call_count, 1)
+
     def test_main_screen_lists_values(self):
         _, screen = self.drive()
         self.assertTrue(screen.startswith("agentkit · config "), screen)

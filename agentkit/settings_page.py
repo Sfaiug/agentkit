@@ -329,8 +329,6 @@ def show(cfg):
             here = was if len(was) > len(here) and not on_page else here
             continue
         note, press = "", act in ("space", "enter")
-        if press and menu._stale(cfg):
-            raise menu.Changed
         if act == "back" and (len(was) == 2 or on_page):
             return
         if here == page:
@@ -338,6 +336,8 @@ def show(cfg):
                 clock.forget()
                 notifications_page.show()
             continue
+        if press and menu._stale(cfg):
+            raise menu.Changed
         if act == "back" or not press and len(was) > len(here):       # ↑ off the first row
             here = ("row", key)
         elif press and len(here) == 2 or not press and len(here) > len(was):    # ↓ onto the rows
