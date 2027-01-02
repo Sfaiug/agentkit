@@ -22,8 +22,8 @@ _CFG_MAX = 64 * 1024
 _SETUPTOOLS_PTH = (b"import os; var = 'SETUPTOOLS_USE_DISTUTILS'; "
                    b"enabled = os.environ.get(var, 'local') == 'local'; "
                    b"enabled and __import__('_distutils_hack').add_shim(); \n")
-_MACHO_MAGIC = (b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
-                b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+_MACHO = {b"\xfe\xed\xfa\xce": (">", 28), b"\xce\xfa\xed\xfe": ("<", 28),
+          b"\xfe\xed\xfa\xcf": (">", 32), b"\xcf\xfa\xed\xfe": ("<", 32)}
 
 
 def _need(held):
@@ -76,7 +76,8 @@ def _absent(path):
 
 def _is_binary(head, size):
     """Whether `head` (up to 64 bytes) and `size` match a complete native executable header."""
-    if (head[:4] == b"\x7fELF" and len(head) >= 52 and head[4] in (1, 2) and head[5] in (1, 2)
+    magic = head[:4]
+    if (magic == b"\x7fELF" and len(head) >= 52 and head[4] in (1, 2) and head[5] in (1, 2)
             and head[6] == 1 and len(head) >= (eh := 64 if head[4] == 2 else 52)):
         end, is64 = "<" if head[5] == 1 else ">", head[4] == 2
         e_type = struct.unpack(end + "H", head[16:18])[0]
@@ -84,22 +85,25 @@ def _is_binary(head, size):
         ehs, phent, phnum, shent, shnum = struct.unpack(end + "HHHHH", head[52:62] if is64 else head[40:50])
         return (e_type in (2, 3) and ehs == eh and phent > 0 and phnum > 0 and phoff >= eh
                 and phoff + phent * phnum <= size and (shnum == 0 or (shent > 0 and shoff + shent * shnum <= size)))
-    need = 32 if head[:4] in (b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe") else 28
-    return head[:4] in _MACHO_MAGIC and len(head) >= need and size >= need
+    if magic in _MACHO and len(head) >= (hdr := _MACHO[magic][1]):
+        ftype, ncmds, cmds = struct.unpack(_MACHO[magic][0] + "3I", head[12:24])
+        return ftype == 2 and ncmds > 0 and cmds > 0 and hdr + cmds <= size
+    if magic in (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca") and len(head) >= 28:
+        nfat, off, fsize = struct.unpack((">" if magic == b"\xca\xfe\xba\xbe" else "<") + "I8xII", head[4:24])
+        return nfat > 0 and 8 + 20 * nfat <= off and fsize >= 28 and off + fsize <= size
+    return False
 
 
 def _follow_python(python, real_root):
     cur, external = python, []
     for _ in range(40):
-        info = os.lstat(cur)
-        if not stat.S_ISLNK(info.st_mode):
+        if not stat.S_ISLNK((info := os.lstat(cur)).st_mode):
             real = os.path.realpath(cur, strict=True)
             _need(external and os.path.commonpath([real_root, real]) != real_root)
             return real, info, external
         link = os.readlink(cur)
         cur = link if os.path.isabs(link) else os.path.join(os.path.dirname(cur), link)
-        parent = os.path.realpath(os.path.dirname(cur), strict=True)
-        if os.path.commonpath([real_root, parent]) != real_root:
+        if os.path.commonpath([real_root, parent := os.path.realpath(os.path.dirname(cur), strict=True)]) != real_root:
             external.append(os.path.join(parent, os.path.basename(cur)))
     raise OSError("too many symbolic links")
 
@@ -109,10 +113,8 @@ def _check_setup(root):
     bin_dir, cfg = os.path.join(root, "bin"), os.path.join(root, "pyvenv.cfg")
     _need(stat.S_ISDIR(os.lstat(root).st_mode) and stat.S_ISDIR(os.lstat(bin_dir).st_mode))
     _absent(os.path.join(bin_dir, "pyvenv.cfg"))        # Python reads that first
-    cfg_info = os.lstat(cfg)
-    _need(stat.S_ISREG(cfg_info.st_mode) and cfg_info.st_size <= _CFG_MAX)
-    cfg_fields = _fields(cfg_info)
-    raw = _read(cfg, cfg_fields, _CFG_MAX)
+    _need(stat.S_ISREG((cfg_info := os.lstat(cfg)).st_mode) and cfg_info.st_size <= _CFG_MAX)
+    raw = _read(cfg, cfg_fields := _fields(cfg_info), _CFG_MAX)
     _need(b"\x00" not in raw and not raw.startswith(b"\xef\xbb\xbf"))
     settings = {}
     for line in raw.decode("utf-8").replace("\r", "\n").split("\n"):
@@ -122,24 +124,22 @@ def _check_setup(root):
             _need(sep and key and key not in settings)
             settings[key] = value
     _need(settings.get("include-system-site-packages", "").lower() == "false")
-    ver = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", settings.get("version", ""))
+    ver = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})", settings.get("version", ""))
     _need(ver and (int(ver[1]), int(ver[2])) >= (3, 11))
 
     real_root = os.path.realpath(root, strict=True)
     real, real_info, external = _follow_python(os.path.join(bin_dir, "python"), real_root)
-    nv = re.fullmatch(r"python(?:(\d+)(?:\.(\d+))?[a-z]*)?", os.path.basename(real).lower())
+    nv = re.fullmatch(r"python(?:(\d{1,3})(?:\.(\d{1,3}))?[a-z]*)?", os.path.basename(real).lower())
     _need(nv and (nv[1] is None or int(nv[1]) == int(ver[1])) and (nv[2] is None or int(nv[2]) == int(ver[2])))
-    real_fields = _fields(real_info)
     _need(stat.S_ISREG(real_info.st_mode) and os.access(real, os.X_OK))
-    _need(_is_binary(_read(real, real_fields, 64, whole=False), real_info.st_size))
+    _need(_is_binary(_read(real, real_fields := _fields(real_info), 64, whole=False), real_info.st_size))
     for step in external:
         _absent(step + "._pth")
 
     home = settings.get("home", "")
     _need(os.path.isabs(home) and stat.S_ISDIR(os.stat(home).st_mode))
     real_home = os.path.realpath(home, strict=True)
-    _need(os.path.commonpath([real_root, real_home]) != real_root)
-    _need(any(os.path.samefile(real_home, os.path.dirname(step)) for step in external))
+    _need(os.path.commonpath([real_root, real_home]) != real_root and any(os.path.samefile(real_home, os.path.dirname(s)) for s in external))
     if "executable" in settings:
         _need(os.path.isabs(settings["executable"]) and os.path.realpath(settings["executable"], strict=True) == real)
     return (cfg_fields, hashlib.sha256(raw).digest(), real, real_fields, real_home)
@@ -235,8 +235,7 @@ def stamp(venv):
     """A fingerprint of an ordinary isolated `.venv` at `venv`, or None when unsupported or
     unreadable.  Two equal ones mean the installation held the same both times."""
     try:
-        raw_root = os.fsdecode(venv)
-        root = raw_root.rstrip(os.sep) or raw_root[:1]
+        root = (r := os.fsdecode(venv)).rstrip(os.sep) or r[:1]
         setup = _check_setup(root)
     except (OSError, UnicodeDecodeError):       # anything else, such as a stop, goes on up
         return None

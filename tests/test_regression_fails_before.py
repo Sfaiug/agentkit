@@ -7,6 +7,7 @@ import mmap
 import os
 from pathlib import Path
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1079,8 +1080,7 @@ class RegressionFailsBefore(unittest.TestCase):
                 before = replay_python.contents(venv)
                 change()
                 self.assertNotIn(replay_python.contents(venv), (None, before))
-        raw_root = os.fsencode(venv)
-        before = replay_python.contents(raw_root)
+        before = replay_python.contents(raw_root := os.fsencode(venv))
         (site / "b.py").write_bytes(b"xyz")
         self.assertNotIn(replay_python.contents(raw_root), (None, before))
 
@@ -1184,11 +1184,9 @@ class RegressionFailsBefore(unittest.TestCase):
             pth.write_bytes(bad)
             self.assertIsNone(replay_python.stamp(venv), bad[:32])
         pth.unlink()
-        (self.root / "elsewhere.pth").write_bytes(hook)
-        pth.symlink_to(self.root / "elsewhere.pth")
+        (outside := self.root / "elsewhere.pth").write_bytes(hook)
+        pth.symlink_to(outside)
         self.assertIsNone(replay_python.stamp(venv))
-
-        # A venv created via a symlinked host prefix leads through home to the resolved binary.
         base = Path(sys.executable).resolve()
         (alias := self.root / "prefix/bin" / base.name).parent.mkdir(parents=True)
         alias.symlink_to(base)
@@ -1205,11 +1203,12 @@ class RegressionFailsBefore(unittest.TestCase):
                     (content + "not-a-setting\n").encode(), (content + "= value\n").encode(),
                     b"\xef\xbb\xbf" + content.encode(), content.encode() + b"\x00",
                     content.encode() + b"\xff\n", content.encode() + b"x = " + b"a" * replay_python._CFG_MAX,
-                    *(content.replace(ver_line, f"version = {v}").encode()
-                      for v in ("3.10.14", "unknown", "", "3.99.0"))):
+                    *(content.replace(ver_line, f"version = {v}").encode() for v in (
+                        "3.10.14", "unknown", "", "3.99.0", f"{'9' * 5000}.13.5", f"3.{'9' * 5000}.5", f"3.13.{'9' * 5000}"))):
             cfg.write_bytes(raw)
             self.assertIsNone(replay_python.stamp(venv), raw[:40])
         cfg.write_text(content)
+        self.assertTrue(replay_python.stamp(venv))
         for path in (cfg, venv / "bin", venv):
             saved = path.rename(self.root / "elsewhere")
             path.symlink_to(saved)
@@ -1222,19 +1221,23 @@ class RegressionFailsBefore(unittest.TestCase):
         subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--copies", str(self.root / ".venv-copy")], check=True)
         self.assertIsNone(replay_python.stamp(self.root / ".venv-copy"))
 
-        base = Path(sys.executable).resolve()
-        host_bin, host_bytes = self.root / "host/bin", base.read_bytes()
+        base, host_bin = Path(sys.executable).resolve(), self.root / "host/bin"
+        host_bytes = base.read_bytes()
         host_bin.mkdir(parents=True)
         (host_py := host_bin / base.name).write_bytes(host_bytes)
         host_py.chmod(0o755)
-        sv, _, _ = self.linked_venv(".venv-host", exe=host_py)
+        sv = self.linked_venv(".venv-host", exe=host_py)[0]
         with patch.object(subprocess, "Popen", side_effect=AssertionError("executed")):
             self.assertTrue(replay_python.stamp(sv))
-        for bad_bytes, mode in ((b"", 0o755), (b"#!/bin/sh\nexec python3 \"$@\"\n", 0o755),
-                                (host_bytes[:6], 0o755), (host_bytes[:64], 0o755), (host_bytes, 0o644)):
+        for bad_bytes, mode in (
+                (b"", 0o755), (b"#!/bin/sh\nexec python3 \"$@\"\n", 0o755), (host_bytes[:6], 0o755),
+                (host_bytes[:64], 0o755), (host_bytes, 0o644),
+                (struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 2, 20, 1600, 0, 0).ljust(64, b"\0"), 0o755),
+                (struct.pack(">7I", 0xcafebabe, 1, 0x0100000c, 0, 16384, 32768, 14).ljust(64, b"\0"), 0o755)):
             host_py.write_bytes(bad_bytes)
             host_py.chmod(mode)
             self.assertIsNone(replay_python.stamp(sv))
+        host_py.write_bytes(host_bytes)
         host_py.chmod(0o755)
         (host_bin / f"{base.name}._pth").write_text(".\n")
         self.assertIsNone(replay_python.stamp(sv))
@@ -1245,10 +1248,11 @@ class RegressionFailsBefore(unittest.TestCase):
                          (str(host_py), str(self.root / "other"))):
             scfg.write_text(valid.replace(old, new, 1))
             self.assertIsNone(replay_python.stamp(sv), new)
+        scfg.write_text(valid)
+        self.assertTrue(replay_python.stamp(sv))
         (py := sv / "bin/python").unlink()
         py.symlink_to("/usr/bin/true")
-        scfg.write_text(valid.replace(f"home = {host_bin}", "home = /usr/bin").replace(
-            f"executable = {host_py}", "executable = /usr/bin/true"))
+        scfg.write_text(valid.replace(f"home = {host_bin}", "home = /usr/bin").replace(f"executable = {host_py}", "executable = /usr/bin/true"))
         self.assertIsNone(replay_python.stamp(sv))
         py.unlink()
         py.touch()
@@ -1266,19 +1270,17 @@ class RegressionFailsBefore(unittest.TestCase):
             bad.write_text("/tmp\n")
             self.assertIsNone(replay_python.stamp(venv), bad.name)
             bad.unlink()
-        (site / "sitecustomize").mkdir()
-        self.assertIsNone(replay_python.stamp(venv))
-        (site / "sitecustomize").rmdir()
-        os.mkfifo(site / "pipe")
-        self.assertIsNone(replay_python.stamp(venv))
-        (site / "pipe").unlink()
+        for setup, cleanup in ((lambda: (site / "sitecustomize").mkdir(), lambda: (site / "sitecustomize").rmdir()),
+                               (lambda: os.mkfifo(site / "pipe"), lambda: (site / "pipe").unlink())):
+            setup()
+            self.assertIsNone(replay_python.stamp(venv))
+            cleanup()
         with patch.object(replay_python, "_MAX_ENTRIES", 2):
             self.assertIsNone(replay_python.stamp(venv))
-        orig_lstat = os.lstat
         for fail_path in (f"{(venv / 'bin/python').resolve()}._pth", str(venv / "bin/pyvenv.cfg")):
-            with patch.object(replay_python.os, "lstat",
-                              side_effect=lambda n, *a, _p=fail_path, **kw: (_ for _ in ()).throw(
-                                  OSError(errno.EIO, "I/O", _p)) if os.fspath(n) == _p else orig_lstat(n, *a, **kw)):
+            orig = os.lstat
+            with patch.object(replay_python.os, "lstat", side_effect=lambda n, *a, _p=fail_path, _o=orig, **kw:
+                              (_ for _ in ()).throw(OSError(errno.EIO, "I/O", _p)) if os.fspath(n) == _p else _o(n, *a, **kw)):
                 self.assertIsNone(replay_python.stamp(venv), fail_path)
         for name in ("open", "scandir"):
             with patch.object(replay_python.os, name, side_effect=PermissionError):
