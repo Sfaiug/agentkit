@@ -25,7 +25,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from agentkit import (config, gate, gitcall, helper, history, host, land, landing_history,
-                      orch, prompts, roundloop, suite_times, worker)
+                      orch, prompts, roundloop, suite_times, verification_result, worker)
 from agentkit import record
 from agentkit.run import RUN_CPU_WEIGHT
 from test_red_target import make_loop, make_repos
@@ -1947,6 +1947,58 @@ exit 0'''),
                 rows = db.execute("SELECT exit, timings_complete, split_id FROM checks "
                                   "WHERE kind='tip' AND tree=? ORDER BY rowid", (tree,)).fetchall()
                 self.assertEqual(rows, expected, tree)
+
+    def test_the_newest_whole_pass_is_proof_only_if_its_times_answer_for_its_tests(self):
+        history.start_run(self.run_dir.name, repo=self.root)
+        project, line = "a" * 12, "main"
+        with closing(history._connect()) as db, db:
+            db.execute("UPDATE runs SET suite_repository_id=?", (project,))
+        command = (r""": "$AK_SHARD"; [ -z "$AK_RAN" ] || printf 'a.py\nb.py\n' >"$AK_RAN"; """
+                   r"""[ -f untimed ] || echo 'PASS  a.py (1s)'; [ -f partial ] || [ -f untimed ] """
+                   r"""|| echo 'PASS  b.py (1s)'""")
+        head, tree = "c" * 40, "b" * 40
+
+        def whole(decision, report=None):
+            for name in ("partial", "untimed"):
+                (self.root / name).unlink(missing_ok=True)
+            if report:
+                (self.root / report).touch()
+            base = tree if decision == "behind" else "d" * 40
+            with landing_history.check(self.run_dir, {"waiting_on": {"line": line}},
+                                       {"tree_sha": tree, "head_sha": head}, decision, None,
+                                       shadow=(base, tree, (command,))) as result:
+                ok, text = self.check([gate.Unsharded(command)], heavy=True, checked=(
+                    self.run_dir, None, "tip" if decision == "behind" else "landing", head))
+                self.assertTrue(ok, text)
+                result.outcome, result.marks = "pass", [0]
+
+        def passed(**kw):
+            return verification_result.suite_passed(line, project, command, **kw)
+
+        for first, second in (("check", "behind"), ("behind", "check")):
+            with self.subTest(first=first, second=second):
+                whole(first)
+                self.assertTrue(passed())
+                whole(second, "partial")
+                self.assertFalse(passed())
+                self.assertFalse(passed(split_above=-1))
+                self.assertFalse(passed(before=("waiting", time.time())))
+                whole(first, "untimed")
+                self.assertTrue(passed())
+                whole(second)
+                self.assertTrue(passed())
+        whole("behind", "partial")
+        history.update_run(self.run_dir.name, final_state="pass", finished_at=time.time())
+        self.assertFalse(passed())
+        self.assertTrue(passed(landed=True))    # a tip is no landing: the newest of those is complete
+        with closing(history._connect(readonly=True)) as db:
+            joined, = db.execute("SELECT started_at FROM landing_decisions ORDER BY rowid DESC").fetchone()
+            self.assertEqual(db.execute("SELECT outcome, exit FROM landing_decisions, checks "
+                                        "WHERE checks.rowid=through_check ORDER BY through_check DESC"
+                                        ).fetchone(), ("pass", 0))
+        self.assertTrue(passed(before=("waiting", joined)))
+        whole("check", "partial")
+        self.assertFalse(passed(landed=True))
 
     def test_reading_a_whole_landing_s_reports_is_no_part_of_its_time(self):
         history.start_run(self.run_dir.name, repo=self.root)

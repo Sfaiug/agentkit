@@ -432,6 +432,10 @@ def _connect(*, readonly=False):
     connection.execute(DONE_CHECKS_SCHEMA)
     connection.execute(METER_READINGS_SCHEMA)
     connection.execute(TURN_USAGE_SCHEMA)
+    # Once `checks` has `timings_complete`, `verification_result` reads a line's decisions newest
+    # first, which without this index spends its budget on other lines. So it comes before the column.
+    from . import landing_history
+    landing_history._optional(connection, lambda db: db.execute(landing_history._WINDOW_INDEX))
     for table, migrations in _TABLE_MIGRATIONS:
         have = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
         for name, kind in migrations:
