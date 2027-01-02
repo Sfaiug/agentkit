@@ -210,7 +210,10 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         for name, shell, expected in (("scripts/test.sh", "/usr/bin/env bash", "bash"),
                                       ("test.sh", "/bin/sh", "sh"),
                                       ("tests/run.sh", "/bin/bash", "bash"),
-                                      ("tests/test.sh", "/usr/bin/env sh", "sh")):
+                                      ("tests/test.sh", "/usr/bin/env sh", "sh"),
+                                      ("run_tests.sh", "/bin/sh", "sh"),
+                                      ("scripts/run_tests.sh", "/bin/bash", "bash"),
+                                      ("scripts/run_local_tests.sh", "/usr/bin/env bash", "bash")):
             with self.subTest(path=name):
                 path = self.repo / name
                 path.parent.mkdir(exist_ok=True)
@@ -222,6 +225,7 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                 suite = f"{expected} {name}"
                 self.assertEqual(gitcall.declared(self.repo, "tests"), suite)
                 self.assertEqual(gitcall.declared_suite(self.repo, "main"), suite)
+                self.assertEqual(verification_history.subject(self.repo, self.git("rev-parse", "HEAD"))[2], suite)
                 run.require_project_contract(self.repo)
                 if name == "scripts/test.sh":
                     self.launch("inferred", ["true"])
@@ -2016,7 +2020,9 @@ process.exitCode = 0;
         (self.repo / "tests").mkdir()
         (self.repo / "tests/test.sh").symlink_to("../other/test.sh")
         (self.repo / "tests/run.sh").write_text("\n#!/bin/bash\nexit 1\n")
-        (other / "test.sh").write_text("#!/bin/sh\nexit 1\n")
+        (self.repo / "run_tests.sh").symlink_to("other/test.sh")
+        for name in ("test.sh", "run_tests.sh", "run_local_tests.sh"):
+            (other / name).write_text("#!/bin/sh\nexit 1\n")
         self.git("add", ".")
         self.git("commit", "-qm", "unrelated files")
         (self.repo / "test.sh").write_text("#!/bin/bash\nexit 1\n")
@@ -2043,6 +2049,7 @@ process.exitCode = 0;
         self.commit("---\nhealth: none\n---\n")
         self.assertEqual(gitcall.declared_suite(self.repo), "sh test.sh")
         for path, text in (("scripts/test.sh", "#!/bin/bash\nexit 1\n"),
+                           ("scripts/run_local_tests.sh", "#!/bin/bash\nexit 1\n"),
                            ("package.json", '{"scripts":{"test":"node check.js"}}')):
             other = self.repo / path
             other.parent.mkdir(exist_ok=True)
