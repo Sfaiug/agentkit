@@ -27,6 +27,7 @@ _QUOTED = re.compile(
 )
 _NAME_PATTERN = re.compile(r"[^/]*\.[A-Za-z0-9]{2,}")
 _MODULE_NAME = re.compile(rb"[A-Za-z0-9_][A-Za-z0-9._-]*")
+_ASCII_WORD = re.compile(rb"[A-Za-z0-9_]+")
 _QUOTED_NAME = re.compile(rb"""(['"`])([A-Za-z0-9_][A-Za-z0-9._-]*+)(?=\1)""")
 _ASSIGNMENT = re.compile(rb"(?<![.\w-])([A-Za-z_]\w*+)[ \t]*+=[ \t]*+([A-Za-z_]\w*+)(?![.\w])")
 _ARGUMENT = re.compile(rb"""(?<![\\\w-])(['"`])([.-]*+\w[\w.-]*+)\1(?![\w-])""")
@@ -211,13 +212,14 @@ def _rank(query, hits, lengths):
     return sorted(scores, key=lambda name: (-math.fsum(scores[name]) / (20 + lengths[name]) ** 0.35, name))
 
 
-def _patterns(blob):
+def _patterns(blob, extra=0):
+    limit = MAX_PATTERNS_PER_BLOB + extra
     found = []
     for match in _QUOTED.finditer(blob):
         pat = match[2].decode("ascii")
         if _relative(pat) and pat not in found:
             found.append(pat)
-            if len(found) >= MAX_PATTERNS_PER_BLOB:
+            if len(found) >= limit:
                 break
     return found
 
@@ -231,6 +233,96 @@ def _matches_any(pats, changed, local, remaining):
             if fnmatch.fnmatchcase(target, pat):
                 return True, remaining
     return False, remaining
+
+
+def _collect_paths(items, limit):
+    if isinstance(items, (str, bytes, bytearray)) or not isinstance(items, Iterable):
+        return None
+    raw = list(islice(items, limit + 1))
+    if len(raw) > limit:
+        return None
+    try:
+        if not all(_relative(p) and len(p) <= 4096 and len(_GitPath(p).encode()) <= 4096 for p in raw):
+            return None
+    except UnicodeEncodeError:
+        return None
+    return list(dict.fromkeys(raw))
+
+
+def _changed_tokens(changed):
+    wanted = set()
+    for path in changed:
+        base = posixpath.basename(path)
+        for name in (base, posixpath.splitext(base)[0]):
+            raw = name.encode("ascii", "replace").lower()
+            if _MODULE_NAME.fullmatch(raw):
+                wanted.add(raw)
+    return wanted, {name for name in wanted if _ASCII_WORD.fullmatch(name)}
+
+
+def _names_any(blob, wanted, words):
+    for match in _MODULE_NAME.finditer(blob):
+        token = match[0].lower()
+        if token in wanted:
+            return True
+        if words and (b"." in token or b"-" in token):
+            if any(part[0] in words for part in _ASCII_WORD.finditer(token)):
+                return True
+    return False
+
+
+def affected(checkout, tree, paths, changed):
+    """Regular files in `tree` from `paths` that changed or explicitly name or match `changed`,
+    or None if the tree, inputs or bounded scan cannot be verified."""
+    if (not local_objects._oid(tree)
+            or (path_list := _collect_paths(paths, MAX_TESTS)) is None
+            or (changed_list := _collect_paths(changed, MAX_CHANGED)) is None):
+        return None
+    digest = _empty_tree(tree)
+    empty = digest.hexdigest()
+    path_set, changed_set = set(path_list), set(changed_list)
+    try:
+        with local_objects.reader(checkout, digest.name) as (git, matches_format):
+            if not matches_format():
+                return None
+            if not path_list:
+                return set() if suite_maintenance._blobs(git, empty, tree, []) == {} else None
+            files = _lookup(git, empty, tree, list(map(_GitPath, path_list)))
+            if files.keys() != path_set:
+                return None
+            if not changed_list:
+                return set()
+            matched = path_set & changed_set
+            by_blob = defaultdict(list)
+            for path in path_list:
+                if path not in matched:
+                    by_blob[files[path]].append(path)
+            if not by_blob:
+                return matched
+            if (sizes := _blob_sizes(git, by_blob)) is None:
+                return None
+            wanted, words = _changed_tokens(changed_list)
+            basenames = list(dict.fromkeys(posixpath.basename(p) for p in changed_list))
+            remaining = MAX_COMBINATIONS
+            for oid, blob in _contents(git, sizes, {}):
+                if b"\0" in blob or (wanted and _names_any(blob, wanted, words)):
+                    matched.update(by_blob[oid])
+                    continue
+                if not (pats := _patterns(blob, 1)):
+                    continue
+                if len(pats) > MAX_PATTERNS_PER_BLOB:
+                    matched.update(by_blob[oid])
+                    continue
+                hit, remaining = _matches_any(pats, changed_list, basenames, remaining)
+                if hit is None:
+                    return None
+                if hit:
+                    matched.update(by_blob[oid])
+            return matched
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except (config.Error, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def matches(checkout, tree, times, changed_paths, excluded=()):
