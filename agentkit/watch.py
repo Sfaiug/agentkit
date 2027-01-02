@@ -4134,8 +4134,9 @@ def announce_state(session, cfg=None, look=False, **facts):
         if observed is not None:
             observed.update(session=session, live=dict(facts["live"]))
         went_on = _stamp(previous.get("went_on"))
-        if answer["word"] != "needs you":
+        if answer["word"] != "needs you" and not owner_question(notify.last(name)):
             # `paused` carries no `since`, and a card pass may have seen a dialog the row never did.
+            # A gone seat with a run or wait reads `working` before its standing question, which still stands.
             at = time.time() if facts.get("now") is None else facts["now"]
             seen_on = _stamp(at if was_asking or answer["since"] is None and previous.get("word") != answer["word"]
                              else answer["since"])

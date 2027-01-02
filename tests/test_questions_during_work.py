@@ -245,6 +245,24 @@ class QuestionsDuringWork(Sandbox):
                     self.asks(SECOND)
                 self.assertEqual(len(self.posts), int(older))
                 self.assertEqual(self.carded(), [CARD])
+        # a standing question keeps its minute if its seat exits and reopens while a run or wait goes on
+        for harness, flag, card_while_gone in (("claude", "exited", True), ("codex", "resumable", False), ("claude", "restart", True)):
+            with self.subTest(harness=harness, flag=flag, card_while_gone=card_while_gone):
+                self.setUp()
+                self.harness, live = harness, {"name": SEAT, "attached": False}
+                (config.RUNS / "acme-parser").mkdir(parents=True)
+                record.save_state(config.RUNS / "acme-parser", {"run_id": "acme-parser", "state": "running",
+                                                                "launched_session": SEAT, "started_at": self.now, "finished_at": None})
+                self.asks(FIRST)
+                asked = self.now
+                with self.clock(10), patch.object(orch, "open_seat", return_value=None):
+                    self.assertEqual(watch.announce_state({**live, flag: True}, cfg=self.cfg, look=True,
+                                                          auth_out={}, gh_out={}, token_out={})["word"], "working")
+                    if card_while_gone:
+                        notify.transition(SEAT, now=self.now, seat={**live, flag: True})
+                self.assertEqual(self.looked("prompt", self.fact("at_prompt")), ("needs you", FIRST))
+                self.now = asked
+                self.assertEqual(self.carded(), [CARD])
 
     def test_a_dialog_s_minute_is_its_own_whatever_saw_it_first_or_was_cut_short(self):
         for case in ("same", "next", "paused", "card only", "cut short", "cut short, then answered"):
