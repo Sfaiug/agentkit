@@ -96,6 +96,133 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
             self.assertNotIn("delivery", trees[wait["land"]])
         self.assertEqual(self.line.verdict(3)["after"], {"fix-1": self.line.verdict(1)["land"]})
 
+    def test_a_full_check_outlives_its_pass_where_one_ahead_does_not_land(self):
+        (self.line.rig.path / ".git" / "release").touch()
+        for name in ("flaky", "fixed", "once", "third"):
+            self.line.member({f"{name}.txt": "x"})
+        task = self.line.members[2] / "task.md"
+        task.write_text(task.read_text().replace("\ntrue\n", "\ntrue # once\n"))
+        runs = [member / "run.json" for member in self.line.members]
+        waiting = [run.read_text() for run in runs]
+        self.assertEqual(self.line.land().code, 0)
+        ran = self.line.runs()
+        runs[0].write_text(waiting[0].replace('"waiting"', '"stopped"'))
+        runs[1].write_text(waiting[1].replace('"passed_head_sha": "', '"reviewed_head_sha": "fixed since'))
+        for n in (2, 3):
+            runs[n].write_text(waiting[n])
+        self.assertEqual(self.line.land().code, 0)
+        self.assertTrue(self.line.verdict(4)["behind"])
+        self.assertFalse({"land", "fix"} & {key for n in (2, 3) for key in self.line.verdict(n)})
+        self.assertEqual(self.line.runs(), [*ran, ("alone", "")])     # just the test that was flaky
+        self.line.rig.commit({"AGENTS.md": rules(SUITE)})     # nothing merges ahead of the suite any more
+        runs[3].write_text(waiting[3])
+        self.assertEqual(self.line.land().code, 0)
+        self.assertEqual((self.line.whole(), self.line.verdict(4).get("behind")), (2, None))
+
+    def test_a_full_check_answers_nobody_again_whose_own_delivery_came_back(self):
+        (self.line.rig.path / ".git" / "release").touch()
+        for name in ("leaves", "comes-back", "behind-it"):
+            self.line.member({f"{name}.txt": "x"})
+        runs = [member / "run.json" for member in self.line.members]
+        waiting = [run.read_text() for run in runs]
+        self.assertEqual(self.line.land().code, 0)
+        kept = [(self.line.members[0].parent / self.line.line).with_suffix(end) for end in (".checked", ".green")]
+        waiting[0] = waiting[0].replace('"waiting"', '"stopped"')
+        for again in ([2, 3], [3], []):     # each pass, those ahead left or came back with nobody ahead of them
+            for run, text in zip(runs, waiting):
+                run.write_text(text)
+            self.assertEqual(self.line.land().code, 0)
+            self.assertEqual([n for n in (2, 3) if self.line.verdict(n).get("behind")], again)
+            if again:
+                checked, receipts = (json.loads(path.read_text()) for path in kept)
+                self.assertEqual(receipts["trees"][self.line.verdict(3)["land"]]["at"], checked["at"])
+                self.assertEqual(self.line.whole(), 1)
+        self.assertEqual((self.line.whole(), {"land"} <= self.line.verdict(2).keys()), (2, True))
+
+    def test_a_full_check_outlives_its_pass_where_the_target_failed_it(self):
+        storage = self.line.rig.path / ".git"
+        self.line.rig.commit({"api.txt": "broken\n"})
+        for name in ("first", "last"):
+            self.line.member({f"{name}.txt": "x"})
+        lander = self.home.spawn("run", "--lander", self.line.line, env={"AK_HOST_READINGS": READINGS})
+        self.until(lander, (storage / "tested").exists, "piece 4 started")
+        self.line.rig.commit({"api.txt": None, "mended.txt": "x"})
+        (storage / "release").touch()
+        self.assertEqual(lander.wait(timeout=300), 0, self.home.log("spawn-1.err").read_text())
+        self.assertFalse({"land", "fix"} & {key for n in (1, 2) for key in self.line.verdict(n)})
+        self.assertEqual(self.line.land().code, 0)
+        self.assertTrue(all(self.line.verdict(n)["behind"] for n in (1, 2)))
+        self.assertEqual(self.line.whole(), 1, self.line.runs())
+
+    def test_a_full_check_that_can_answer_nobody_left_makes_way(self):
+        (self.line.rig.path / ".git" / "release").touch()
+        for name in ("fixed", "gone"):
+            self.line.member({f"{name}.txt": "x"})
+        runs = [member / "run.json" for member in self.line.members]
+        waiting = [json.loads(run.read_text()) for run in runs]
+        self.assertEqual(self.line.land().code, 0)
+        checked = (self.line.members[0].parent / self.line.line).with_suffix(".checked")
+        self.assertTrue(checked.exists())
+        for run, state, lost in zip(runs, waiting, ("passed_head_sha", "head_sha")):
+            run.write_text(json.dumps({**state, "review": {**state["review"], lost: "0" * 40}}))
+        self.assertEqual(self.line.land().code, 0)
+        self.assertFalse(checked.exists())
+        self.assertIn("land", self.line.verdict(1))
+
+    def test_a_full_check_over_delivering_prefix_keeps_its_prefix_members(self):
+        (self.line.rig.path / ".git" / "release").touch()
+        for name in ("first", "plain", "once"):
+            self.line.member({f"{name}.txt": "x"})
+        task = self.line.members[2] / "task.md"
+        task.write_text(task.read_text().replace("\ntrue\n", "\ntrue # once\n"))
+        waiting = [(m / "run.json").read_text() for m in self.line.members]
+        self.assertEqual(self.line.land().code, 0)
+        for name in ("fourth", "fifth"):
+            self.line.member({f"{name}.txt": "x"})
+        waiting += [(m / "run.json").read_text() for m in self.line.members[3:]]
+        self.assertEqual(self.line.land().code, 0)
+        self.assertEqual(set(self.line.verdict(5)["after"]), {"fix-1", "fix-2", "fix-3", "fix-4"})
+        waiting[0] = waiting[0].replace('"waiting"', '"stopped"')
+        for member, text in zip(self.line.members, waiting):
+            (member / "run.json").write_text(text)
+        before = self.line.whole()
+        self.assertEqual(self.line.land().code, 0)
+        self.assertEqual([n for n in (2, 3, 4, 5) if self.line.verdict(n).get("behind")], [2, 4, 5])
+        self.assertFalse({"land", "fix"} & self.line.verdict(3).keys())
+        self.assertEqual(self.line.whole(), before)
+
+    def test_a_saved_full_check_never_covers_under_a_cached_red(self):
+        (self.line.rig.path / ".git" / "release").touch()
+        for name in ("first", "second", "third"):
+            self.line.member({f"{name}.txt": "x"})
+        runs = [member / "run.json" for member in self.line.members]
+        waiting = [run.read_text() for run in runs]
+        self.assertEqual(self.line.land().code, 0)
+        receipts = (self.line.members[0].parent / self.line.line).with_suffix(".green")
+        checked = receipts.with_suffix(".checked")
+        proof = checked.read_text()
+        data = json.loads(receipts.read_text())
+        code = next(iter(data["trees"].values()))["code"]
+        runs[0].write_text(waiting[0].replace('"waiting"', '"stopped"'))
+        for n in (1, 2):
+            runs[n].write_text(waiting[n])
+        self.assertEqual(self.line.land().code, 0)
+        rebuilt = self.line.verdict(3)["land"]
+        data = json.loads(receipts.read_text())
+        data["trees"].clear()
+        data["red_stacks"] = {rebuilt: {"at": time.time(), "checks": [SUITE], "code": code,
+                                        "command": SUITE, "piece": "1/4", "tests": ["t/1"],
+                                        "line": "red", "log": str(self.line.members[2] / "x.log")}}
+        receipts.write_text(json.dumps(data))
+        checked.write_text(proof)       # the same pass once more, its top red by now
+        for n in (1, 2):
+            runs[n].write_text(waiting[n])
+        ran = self.line.runs()
+        self.assertEqual(self.line.land().code, 0)
+        self.assertIsNone(self.line.verdict(2).get("behind"))
+        self.assertIn("fix", self.line.verdict(3))
+        self.assertGreater(len(self.line.runs()), len(ran))
+
     def test_a_requeued_member_keeps_its_own_full_pass(self):
         (self.line.rig.path / ".git" / "release").touch()
         self.line.member({"first.txt": "x"})
