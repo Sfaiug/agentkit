@@ -662,7 +662,7 @@ def _save_work(state, wt, current, held):
     source, head = own / "index", own / "HEAD"
     original_head, original = _read_regular(head), _read_regular(source)
     parent = gitcall.git(wt, "rev-parse", "--verify", "HEAD", env=env)
-    if inner := gc.inner_repository(wt, own):
+    if inner := gc.inner_repository(wt, own, gitcall.artifact_paths(artifacts)):
         raise config.Error(inner)
     tmp = Path(held.enter_context(tempfile.TemporaryDirectory(dir=own)))
     prepared = tmp / "staged"
