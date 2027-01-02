@@ -783,13 +783,13 @@ def discover(read, fallback=None, *, mode=None):
     commands = []
     # Even a symlink can configure npm. Git readers give a path's mode, empty if absent, without reading it.
     mode = mode or (lambda path: "100644" if path in read(path) else "")
-    if "package.json" in files and (npm := _npm_test(files["package.json"], mode)):
-        commands.append(npm)
     for path in shell:
         first, _, body = files.get(path, b"").decode(errors="replace").partition("\n")
         match = re.fullmatch(r"#!\s*(?:/(?:usr/)?bin/|/usr/bin/env\s+)(bash|sh)\s*", first)
         if match and "\0" not in body and not all(map(_SHELL_PLACEHOLDER.fullmatch, body.split("\n"))):
             commands.append(f"{match[1]} {path}")
+    if "package.json" in files:
+        commands = _with_npm_test(commands, files["package.json"], mode)
     # The native Node runner cannot collect Python tests. Other scripts may already run both.
     if commands == [NODE_TEST] and (python := _python_suite(files, fallback and (lambda: fallback(native=True)))):
         return f"{NODE_TEST} && {python}"
@@ -1182,19 +1182,23 @@ def _commands(text):
             yield line
 
 
-def _npm_test(raw, mode):
+def _with_npm_test(shells, raw, mode):
+    """These shell commands and the package's test, which replaces the only one if it is that very command."""
     try:
         package = json.loads(raw.decode("utf-8-sig"))
         test = package["scripts"]["test"]
     except (ValueError, KeyError, TypeError, RecursionError):
-        return None
+        return shells
     if not isinstance(test, str) or "\0" in test:
-        return None
+        return shells
     # npm appends arguments to the script. Even a trailing newline can start another command.
-    if (test.strip(" \t") == "node --test" and "workspaces" not in package
+    native = test.strip(" \t") == "node --test"
+    # npm stays the entry point to a shell runner: a pretest may create what it needs.
+    if ((native or shells == [test]) and "workspaces" not in package
             and "config" not in package and not mode(".npmrc")):
-        return NODE_TEST
+        return [NODE_TEST, *shells] if native else ["npm test"]
     # npm init supplies an echo followed by exit 1.
     placeholder = r"(?:(?:echo|printf)\b[^;&|]*(?:(?:&&|;)\s*exit\s+\d+)?|exit\s+\d+|true|false|:);?"
     if any(not re.fullmatch(placeholder, line) for line in _commands(test)):
-        return "npm test"
+        return ["npm test", *shells]
+    return shells
