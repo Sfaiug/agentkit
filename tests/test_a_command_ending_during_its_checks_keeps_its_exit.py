@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import piece_activity, worker
+from agentkit import gitcall, piece_activity, worker
 
 
 class ACommandEndingDuringItsChecksKeepsItsExit(unittest.TestCase):
@@ -84,7 +84,7 @@ class ACommandEndingDuringItsChecksKeepsItsExit(unittest.TestCase):
 
                 with (path.open("ab", buffering=0) as out,
                       patch.object(subprocess.Popen, "wait", reap),
-                      patch.object(worker.gitcall._RUN_CONTEXT, "check", create=True) as check):
+                      patch.object(gitcall._RUN_CONTEXT, "check", create=True) as check):
                     write, out.write = out.write, drain
                     check.monotonic = clock
                     result = worker.limited(cmd, 1, activity=path, output=out, stderr=subprocess.STDOUT,

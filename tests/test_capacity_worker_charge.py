@@ -18,8 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.clock import Clock  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import (  # noqa: E402
-    config, gate, history, host, launch_marker, launch_memory, launch_samples, machine_turn, memory_forecast,
-    orch, record, turns, worker)
+    config, gate, gitcall, history, host, launch_marker, launch_memory, launch_samples, machine_turn,
+    memory_forecast, orch, record, turns, worker)
 
 RUN, PID, NOW = "fix-api", 4242, 10000     # NOW: the sandbox's fixed clock
 MIB = 1 << 20
@@ -117,7 +117,7 @@ class WorkerCharge(Sandbox):
 
         self.getpid.return_value = PID
         env = {worker.RUN_MARKER: str(self.run_dir)}
-        for ctx in (patch.object(worker.gitcall, "run_child_env", return_value=env),
+        for ctx in (patch.object(gitcall, "run_child_env", return_value=env),
                     patch.object(worker, "auth_ok", return_value=(True, "")),
                     patch.object(worker.box, "command", return_value=nullcontext(([], {}, {}))),
                     patch.object(worker, "limited", side_effect=Started)):
