@@ -254,7 +254,7 @@ def _session(peer, caller, machines):
     exit; an ssh gone before it ends ends it, as sshd does."""
     with peer:
         asked, fds, _, _ = socket.recv_fds(peer, 1 << 16, 3)
-        proc = hung = lost = silent = None
+        proc = hung = lost = silent = out = None
         try:     # whatever it asks, its input and outputs are this side's no longer
             while not asked.endswith(b"\n"):     # the rest of its line
                 more = peer.recv(1 << 16)
@@ -277,6 +277,8 @@ def _session(peer, caller, machines):
                 elif how == "silent":
                     hung = True
                     if caller.clock:
+                        # git's SIGTERM leaves ssh alive; its closed stdout pipe reports POLLERR
+                        out = os.dup(fds[1])
                         silent = caller.root / "silent"
                         with caller._faulting:
                             caller._silent += 1
@@ -311,8 +313,15 @@ def _session(peer, caller, machines):
                 os.close(fd)
         if hung:
             try:
-                return peer.recv(1)     # an ssh sends nothing past its line: till it is gone
+                if out is None:
+                    return peer.recv(1)     # an ssh sends nothing past its line: till it is gone
+                poller = select.poll()
+                poller.register(peer, select.POLLIN)
+                poller.register(out, 0)
+                return poller.poll()
             finally:
+                if out is not None:
+                    os.close(out)
                 if silent:
                     with caller._faulting:
                         caller._silent -= 1
