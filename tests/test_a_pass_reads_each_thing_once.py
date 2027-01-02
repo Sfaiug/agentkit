@@ -185,25 +185,31 @@ class APassReadsEachThingOnce(Sandbox):
                                                **fault):
                 self.assertIsNone(ask(name)(), name)
 
-    def test_the_census_is_read_with_no_search_for_garbage_in_it_then_or_later(self):
+    def test_the_census_is_read_with_no_search_for_garbage_and_keeps_none(self):
         searched = []
         saw = lambda phase, _info: searched.append(phase)
         gc.callbacks.append(saw)
-        for undo, *args in ((gc.callbacks.remove, saw), (gc.unfreeze,),
-                            (gc.set_threshold, *gc.get_threshold())):
+        for undo, *args in ((gc.callbacks.remove, saw), (gc.set_threshold, *gc.get_threshold())):
             self.addCleanup(undo, *args)
         gc.set_threshold(10)
-        read = {"much"}
+        rows, read = menu._RunRecords._rows, {"much"}
         garbage = [read]
         garbage.append(garbage)
         read = weakref.ref(read)
-        del garbage
-        census = menu._RunRecords.current(None)
+
+        def meanwhile(_self, db):
+            nonlocal garbage
+            yield from rows(db)
+            del garbage         # as another thread's may come to be, a deleted run's record in it
+
+        with patch.object(menu._RunRecords, "_rows", meanwhile):
+            census = menu._RunRecords.current(None)
         self.addCleanup(census.close)
-        self.assertIsNone(read())       # left out with the census, it would stay for good
         self.assertEqual((len(census.saved), gc.isenabled()), (301, True))
         self.assertLess(len(searched), 30)      # one each few records
-        self.assertGreater(gc.get_freeze_count(), 301)
+        self.assertIn(id(census.saved), map(id, gc.get_objects(generation=2)))     # the oldest
+        gc.collect()
+        self.assertIsNone(read())       # left frozen with the census, it would stay for good
 
     def test_a_raised_answer_is_not_kept(self):
         broken = config.session_path(PAST[9])

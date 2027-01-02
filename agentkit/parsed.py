@@ -198,14 +198,15 @@ class _Refresh(tuple):
 @contextmanager
 def unswept():
     """Read much that stays without Python's collector, which would stop every thread again and
-    again to search it for garbage, and plain data holds none: it is left out of all it does.  So
-    is whatever else the process then holds, so the garbage goes first, in a search still short."""
-    gc.collect()
+    again to search it for garbage, and plain data holds none.  Frozen and let go at once, it is
+    in the generation searched least, with no search on its way there.  Never left frozen: a freeze
+    takes all the process holds, and a cycle another thread is in would then stay for good."""
     gc.disable()
     try:
         yield
-        gc.freeze()
     finally:
+        gc.freeze()
+        gc.unfreeze()
         gc.enable()
 
 
