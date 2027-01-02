@@ -17,6 +17,7 @@ from . import config, host, record
 
 
 POLL = 10    # seconds between scans while the copy won't fit
+MARK = 512   # bytes the next save can add to a run record: `turns.mark_wait`'s mark and new defaults
 UNAVAILABLE = OSError, AttributeError, NotImplementedError, TypeError, OverflowError
 
 # Small files and directories `git clone --mirror` and `_review_index` create on every review
@@ -121,6 +122,18 @@ def _needed(source, inputs, unit, git=None):
     return files + dirs + _git_bytes(measured, unit)
 
 
+def _record_bytes(run_dir, parent, unit):
+    """Room for the whole sibling `record._write_state` writes before it replaces run.json.
+
+    Free room already reflects the old record. Only a regular one known to share the copy's device
+    counts: it is measured by name, so a link is never followed and a pipe never opened."""
+    with suppress(OSError):
+        info = os.lstat(run_dir / "run.json")
+        if stat.S_ISREG(info.st_mode) and info.st_dev == os.stat(parent).st_dev:
+            return _round(info.st_size + MARK, unit)
+    return 0
+
+
 def _claimed(folder, device):
     # Only under the decision lock, where no claim is made or deleted by anyone else.
     beside = total = 0
@@ -184,8 +197,12 @@ def _shortfall(held, parent, price):
 
 def for_copy(source, parent, inputs, log, *, git=None):
     run_dir = parent.parent
-    return _reserve(parent, lambda unit: _needed(source, inputs, unit, git), log,
-                    lambda: record.stop_check(run_dir), run_dir)
+
+    def price(unit):
+        # The record last: a save during the scan may have grown it.
+        return _needed(source, inputs, unit, git) + _record_bytes(run_dir, parent, unit)
+
+    return _reserve(parent, price, log, lambda: record.stop_check(run_dir), run_dir)
 
 
 def for_trees(sizes, log, check_stop):
