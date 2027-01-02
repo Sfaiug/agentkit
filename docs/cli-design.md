@@ -21,7 +21,8 @@ Rows are fixed columns, sized once per draw, split by two-space gutters, never `
 number, first's `■` or blank, name, model, state, count, tasks, line.
 Actions stay at the lit row's right end so rows keep their size (`table.laid`).
 
-Drop columns first. Wrap at words, indent continuations and trim trailing spaces.
+Drop columns first. Wrap at words, indent continuations and trim trailing spaces; a table's row
+stays one line, its columns leaving in turn (`your_runs_page`).
 Keep words, glyphs and sentences whole. Use `terminal.cut`, `terminal.wrap`, `terminal.pad`,
 `terminal.cells`, `terminal.plain`, `terminal.styled`.
 

@@ -17,8 +17,7 @@ from fixtures.akscreen import ENV
 from fixtures.akterm import SERVER, Terminal
 from test_key_a_screen_is_painted import BLACK
 from test_key_models_own_tables import home_of
-from test_key_your_runs_screen import AT_100, AT_40, ORCH_KEYS, TEAMS, body_lines, last_line
-from test_key_your_runs_screen import BOLT_40, FULL_40, NOVA_40
+from test_key_your_runs_screen import AT_100, ORCH_KEYS, TEAMS, body_lines, last_line
 
 SELECTION = tuple(bytes.fromhex(BLACK[2]))      # the highlight at rest, (r, g, b)
 COLOURED = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
@@ -43,7 +42,7 @@ def read(screen):
                 elif code in (38, 48):      # a colour, its numbers after it
                     size = 4 if codes[:1] == [2] else 2
                     back, codes = (tuple(codes[1:size]) if code == 48 else back), codes[size:]
-        shown.append(re.sub(r"\x1b\[[\d;]*m", "", line).rstrip())
+        shown.append(re.sub(r"\x1b\[[\d;]*m", "", line).replace("›", " ", 1).rstrip())
         lit += [shown[-1]] * on
     return shown, lit
 
@@ -81,18 +80,13 @@ class YourRunsHighlight(unittest.TestCase):
     def test_on_a_short_page_the_last_row_shows_the_foot_and_the_first_the_team(self):
         room = 8
         self.open((100, room + 6))
-        rows = [line for line in AT_100 if line.startswith(("●", "○", "■", "□"))]
+        rows = [line for line in AT_100 if set("●○■□") & {*line}]
         self.page(rows[:1], AT_100[:room - 1])
         self.page(rows[-1:], AT_100[1 - room:], *["Down"] * (len(rows) - 1))
         self.page(rows[:1], AT_100[:room - 1], *["Up"] * (len(rows) - 1))
         for height, body in ((8, AT_100[2:4]), (12, AT_100[:5])):
             self.term.resize(100, height)
             self.page(rows[:1], body)
-
-    def test_on_40_cells_every_line_of_the_highlighted_row_is_lit(self):
-        self.open(FULL_40)
-        self.page(NOVA_40, AT_40)
-        self.page(BOLT_40, AT_40, "Down", "Down")      # past nova at low, to Bolt 3 max
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_names_plans_without_a_price import PROVIDERS
-from test_key_models_own_tables import MODELS, NOVA, home_of, used_home
+from test_key_models_own_tables import MODELS, home_of, used_home
 from test_key_one_highlight import click, point
 from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
@@ -74,11 +74,11 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         term = self.open_your_runs((120, 30))
         term.wait(lambda _: read(term.screen(colours=True))[1])
         term.resize(120, 8)
-        nova = next(at for at, line in enumerate(page) if line.startswith("●"))
+        nova = next(at for at, line in enumerate(page) if "●" in line)
         settled(term, page[nova:nova + 1], page[nova - 1:nova + 1], ORCH_KEYS)
         settled(term, crux, opened, KEYS, *["Down"] * 2)
         back = settled(term, crux, opened, KEYS, "Down")
-        crux_open = "□" + crux[0][1:]
+        crux_open = crux[0].replace("■", "□")
         marked = settled(term, [crux_open], [crux_open, ""], KEYS, "Space")
         term.type(click(1, marked.index(crux_open) + 1))
         settled(term, crux, opened, KEYS)
@@ -109,7 +109,7 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         # 24 by 7 wraps the full key line to 3 rows, but the in-use orchestrator's 1-line key line
         # keeps its one body row visible.
         term.resize(24, 7)
-        orch = f"● {NOVA} high"
+        orch = "  ● Ac… high       75%"
         settled(term, [orch], [orch], ORCH_KEYS)
 
         def on(row):
@@ -118,7 +118,7 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
             return lit == [row] and shown[shown.index(row) + 1:][:3] == [
                 "", KEYS[:-len(KEYS_40) - 1], KEYS_40]
         # 40 by 7 and 40 by 6 hold one body line: the first of each of the 5 rows under it
-        named = [line for line in AT_40 if line.startswith(("○", "■", "□"))]
+        named = [line for line in AT_40 if line[2:3] in tuple("○■□")]
         for height, key, rows in ((7, "Down", named), (6, "Up", named[-2::-1])):
             term.resize(40, height)
             for row in rows:

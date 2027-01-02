@@ -13,8 +13,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
-from test_key_your_runs_screen import (HEAD, HEAD_40, KEYS, ORCH_KEYS, body_lines, last_line,
-                                       your_runs_drawn)
+from test_key_your_runs_screen import HEAD, KEYS, ORCH_KEYS, body_lines, last_line, your_runs_drawn
 
 # Distinct hours for each of ledger.HOURS' four parts so a part in the wrong role, or a check or
 # wait in any, changes a time:
@@ -45,7 +44,7 @@ class YourRunsTime(unittest.TestCase):
                         server=SERVER)
         term.open("Your runs")
         shown = lines(term.wait(your_runs_drawn))
-        self.assertTrue(shown[0].startswith(HEAD_40 if size[0] == 40 else HEAD), shown[0])
+        self.assertTrue(shown[0].startswith(HEAD), shown[0])
         self.assertEqual(last_line(shown), ORCH_KEYS)
         return term, body_lines(shown)
 
@@ -85,14 +84,11 @@ class YourRunsTime(unittest.TestCase):
             "   0.6 h         –",
             marked)
 
-    def test_folded_rows_show_the_time_and_in_all_for_zero_live(self):
-        _, body = self.open_your_runs(size=(40, 56))
-        self.assertIn("  time 2.0 h  –", body)
-        self.assertIn("  time 0.8 h  –", body)
-        self.assertEqual(body[-4:], ["□ echo medium",
-                                     "  tasks 20  merged 0%  issues 4.0",
-                                     "  false alarms –  broke later –",
-                                     "  time 12.0 h  – in all"])
+    def test_a_narrower_page_keeps_the_time_and_in_all_for_zero_live(self):
+        _, body = self.open_your_runs(size=(64, 30))
+        self.assertEqual([" ".join(line.split()) for line in body if set("■□") & {*line}], [
+            "■ Bolt 3 max 20 50% 2.0 h –", "□ gale high 20 100% 0.8 h –",
+            "■ Crux 2[ medium 20 50% 1.2 h –", "□ echo medium 20 0% 12.0 h – in all"])
 
 
 if __name__ == "__main__":

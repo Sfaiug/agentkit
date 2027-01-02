@@ -14,9 +14,8 @@ price in all, its price ending ` in all`.
 A model is named as every screen names it at its effort, plain whatever its label holds, by the
 name its runs kept once no longer configured or where its label drawn plain is empty.  All three
 tables print, a history of one role's former model alone too, the names, tasks and merged
-standing under each other; where a table's columns pass the edge every row folds, no column
-headed: its model's line, then each number it shows after its column's name, indented, an
-over-wide pair wrapping onto indented lines, no line passing the edge and no word that fits cut.
+standing under each other; where a table's columns pass the edge each row stays one line, a role's
+own columns, then the bars, the tasks, the time and the money leaving in turn.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_answer.py sets it up, no
 board held and the boards' proxy answering nobody, the tasks and their reviews written into the
@@ -76,19 +75,20 @@ OWN = [f"{TEAM[0]}  {TEAM[1]}", "",
 BARS = {3: "━━━━━━━╸──", 6: "━━━━━─────", 9: "━━━━━─────", 10: "──────────"}
 OWN_WIDE = [f"{line[:38]}  {BARS.get(n, ' ' * 10)}{line[38:]}" if n > 1 and line else line
             for n, line in enumerate(OWN)]
-# On 40 cells every row folds: its model's line, then each number it shows after its column's
-# name, as many to a line as fit
-FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
-          "  tasks 24  merged 75%  missed asks –", "  time –  –",
-          "", "BUILDER", "■ Bolt 3 max",
-          "  tasks 44  merged 52%", "  passed 1st review 36%  reviews 2.1",
-          "  time 1.9 h  –",
-          "", "REVIEWER", "■ Crux 2[ medium",
-          "  tasks 44  merged 52%  issues 2.2",
-          "  false alarms –  broke later 0%", "  time 1.0 h  –",
-          "□ echo medium",
-          "  tasks 30  merged 0%  issues 4.0", "  false alarms –  broke later –",
-          "  time 15.0 h  – in all"]
+AT_40 = """\
+  Your team   44 tasks    52% merged
+  2.9 h of work a merged task
+
+  orchestrates        merged         $
+  ● Acme…     high       75%         –
+
+  builds              merged         $
+  ■ Bolt 3    max        52%         –
+
+  reviews             merged         $
+  ■ Crux 2[   medium     52%         –
+  □ echo      medium      0%  – in all
+""".splitlines()
 
 
 def reviews(run_id, n, live):
@@ -209,31 +209,12 @@ class ModelsOwnTables(unittest.TestCase):
         self.assertEqual([name for name in ("boards.json", "matrix.json")
                           if (state / name).exists()], [])
 
-    def test_on_40_cells_each_number_follows_its_model_s_line_with_its_name(self):
-        self.assertEqual(self.own(40), FOLDED)
-        # narrower, a name too wide wraps at its words, and a line's indent gives way before
-        # its number is parted from its name
-        shown = self.own(22)
-        at = shown.index("ORCHESTRATOR")
-        self.assertEqual(shown[at:at + 4], ["ORCHESTRATOR", "● Acme Nova 7 Plus", "  high",
-                                            "  tasks 24  merged 75%"])
-        at = shown.index("BUILDER")
-        self.assertEqual(shown[at:at + 4], ["BUILDER", "■ Bolt 3 max", "  tasks 44  merged 52%",
-                                            " passed 1st review 36%"])
-
-    def test_an_over_wide_folded_pair_s_second_line_starts_under_its_first(self):
-        shown = self.own(20)
-        at = shown.index("BUILDER")
-        self.assertEqual(shown[at:at + 8], [
-            "BUILDER", "■ Bolt 3 max", "  tasks 44", "  merged 52%",
-            "  passed 1st review", "  36%", "  reviews 2.1", "  time 1.9 h  –"])
-        # a number wider than the screen is cut, its lines kept under its row's: 2**200 h of
-        # building, exactly
+    def test_on_a_phone_each_row_stays_one_line_and_none_passes_the_edge(self):
+        self.assertEqual(self.own(40), AT_40)
+        self.own(22)
         with home_of([("now", 20, 20, {"executor_seconds": 2.0 ** 200 * 3600})]) as home:
-            shown = self.own(40, home)
-        at, hours = shown.index("  time"), f"{2 ** 200}.0"
-        self.assertEqual(shown[at:at + 4],
-                         ["  time", f"  {hours[:38]}", f"  {hours[38:]} h", "  –"])
+            for columns in (40, WIDE):      # nor do 2**200 h of building
+                self.own(columns, home)
 
     def test_hours_a_sum_overflowed_are_unknown_and_below_zero_keep_their_minus(self):
         # a REAL column a sum overflowed holds no number of hours, so neither does any sum of it,
