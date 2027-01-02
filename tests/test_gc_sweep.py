@@ -572,6 +572,114 @@ class GcSweep(Sandbox):
                 self.assertEqual(tracked.read_text(), "later edit\n")
                 self.assertTrue(any("staged work" in line for line in logs), logs)
 
+    def test_settle_keeps_project_cleanup_output_through_repeated_automatic_attempts(self):
+        runs = self.root / "cleanup-runs"
+        self._declare_cleanup(f'echo "$PWD" >> "{runs}"; printf recovered > export.txt')
+        head = self.git(self.repo, "rev-parse", "HEAD")
+        cases = (
+            ("merged-pass", "pass", True, {}),
+            ("not-needed", "not_needed", False, {"verdict": None, "not_needed": "already done"}),
+            ("not-needed-base", "not_needed", False,
+             {"verdict": None, "not_needed": "already done", "delivery_sha": None, "base_sha": head}),
+        )
+        for name, state, merged, extra in cases:
+            with self.subTest(case=name):
+                runs.unlink(missing_ok=True)
+                directory, wt, branch = self.receipt(name, self.repo, state=state,
+                                                     merged=merged, **extra)
+                logs = []
+                worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                export = wt / "export.txt"
+                self.assertTrue((directory / "cleanup.log").is_file())
+                self.assertEqual(runs.read_text().splitlines(), [str(wt)])
+                self.assertEqual(export.read_text(), "recovered")
+                self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+                self.assertTrue(any(f"WARN left worktree {wt}:" in line for line in logs), logs)
+                # Repeated settlement after cleanup.log exists and deferred settlement under
+                # recovery_lock both preserve the output without re-running cleanup.
+                worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                with run_record.recovery_lock(directory):
+                    worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                gc.gc(lambda _: None, automatic=True)
+                self.assertEqual(runs.read_text().splitlines(), [str(wt)])
+                self.assertEqual(export.read_text(), "recovered")
+                self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+                # Explicit owner-directed removal still works as ordered.
+                if merged:
+                    self.gc()
+                    self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+                else:
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(stop.cmd_clean([name]), 0)
+                    self.assertFalse(wt.exists())
+                    self.assertEqual(self.git(self.repo, "show", f"{branch}:export.txt"), "recovered")
+                    self.assertEqual(runs.read_text().splitlines(), [str(wt)])
+
+    def test_settle_keeps_modified_ignored_committed_or_uncertain_cleanup_output(self):
+        (self.repo / ".gitignore").write_text("*.dump\n")
+        self.git(self.repo, "add", ".gitignore")
+        self.git(self.repo, "commit", "-qm", "ignore dumps")
+        cases = (
+            ("modified", "pass", True, "printf changed > tracked", "tracked", "changed"),
+            ("ignored", "not_needed", False, "printf dump > out.dump", "out.dump", "dump"),
+            ("committed", "pass", True,
+             'printf saved > export.txt && git add export.txt && git commit -qm saved',
+             "export.txt", "saved"),
+        )
+        for name, state, merged, cmd, leaf, expected in cases:
+            with self.subTest(case=name):
+                self._declare_cleanup(cmd)
+                directory, wt, branch = self.receipt(name, self.repo, state=state, merged=merged)
+                worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                self.assertTrue((directory / "cleanup.log").is_file())
+                self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+                self.assertEqual((wt / leaf).read_text(), expected)
+                if name == "committed":
+                    self.assertEqual(self.git(self.repo, "show", f"{branch}:export.txt"), "saved")
+        # Uncertainty during post-cleanup verification defers; a clean retry then removes.
+        self._declare_cleanup("true")
+        directory, wt, branch = self.receipt("uncertain", self.repo, state="pass", merged=True)
+        logs, diff = [], gitcall._diff_paths
+
+        def fail_after_cleanup(*args, **kw):
+            if (directory / "cleanup.log").exists():
+                raise config.Error("index unavailable")
+            return diff(*args, **kw)
+
+        with patch.object(gitcall, "_diff_paths", fail_after_cleanup):
+            worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+        self.assertTrue((directory / "cleanup.log").is_file())
+        self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+        self.assertTrue(any("index unavailable" in line for line in logs), logs)
+        worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+        self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+
+    def test_settle_clean_completion_and_disposable_cleanup_still_remove(self):
+        runs = self.root / "clean-runs"
+        self._declare_cleanup(f'echo "$PWD" >> "{runs}"; rm -rf __pycache__ scratch.tmp')
+        self.git(self.repo, "gc", "-q")
+        head = self.git(self.repo, "rev-parse", "HEAD")
+        for name, state, merged, extra, leave_junk in (
+                ("clean-pass", "pass", True, {}, False),
+                ("clean-not-needed", "not_needed", False,
+                 {"verdict": None, "not_needed": "already done", "delivery_sha": None,
+                  "base_sha": head}, False),
+                ("disposable-pass", "pass", True, {}, True)):
+            with self.subTest(case=name):
+                runs.unlink(missing_ok=True)
+                directory, wt, branch = self.receipt(name, self.repo, state=state,
+                                                     merged=merged, **extra)
+                (wt / "__pycache__").mkdir()
+                (wt / "__pycache__" / "mod.pyc").write_bytes(b"pyc")
+                (wt / "scratch.tmp").write_text("temp\n")
+                if leave_junk:
+                    (wt / "other.pyc").write_bytes(b"pyc")
+                worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                self.assertTrue((directory / "cleanup.log").is_file())
+                self.assertEqual(runs.read_text().splitlines(), [str(wt)])
+                self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))
         first, first_wt, first_branch = self.receipt("first", self.repo, dirty=True)
