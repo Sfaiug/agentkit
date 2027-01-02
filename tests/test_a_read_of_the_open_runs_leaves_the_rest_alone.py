@@ -259,6 +259,9 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
             ("bad-start", {"started_at": True}),
             ("another", {"run_id": "valid"}),
             ("unmerged", {"merged": False}),
+            ("merged-1", {"merged": 1}),
+            ("on-target", {"merged": False, "on_target": True, "final_check": {"where": "landing"}}),
+            ("on-target-1", {"merged": False, "on_target": 1}),
             ("landing", {"final_check": {"where": "landing"}}),
             ("target", {"delivery_origin": "acme", "target": "release"}),
             ("origin", {"delivery_origin": "other", "target": "main"}),
@@ -273,7 +276,9 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         def owed():
             return [d.name for d, state in fresh() if behind.for_run(d.name, state)]
 
-        self.assertEqual(owed(), ["saved", "valid"])
+        with patch.object(config, "open_regular", side_effect=OSError):     # settled once listed
+            self.assertEqual(owed(), [])
+        self.assertEqual(owed(), ["on-target", "saved", "valid"])
         row = dict(run="valid", commit=None, at=self.now)
         turn.with_suffix(".behind").write_text(json.dumps([
             "broken", dict(row, at=True), dict(row, commit="bad"), dict(row, proven=0), {"run": "valid"}]))
