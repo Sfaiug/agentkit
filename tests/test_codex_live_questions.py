@@ -807,12 +807,29 @@ class CodexLiveQuestions(Sandbox):
         types(), both("c"), look(6), look(7)
         types(), both("d"), look(7), look(7)
         types(), both("e"), notify.main(["settled"]), both("f"), look(7), look(8)       # taken back, they are news
-        types(), watch.keep_questions(SEAT, [("Which port?", codex.question_id("g", 0))]), notify.answer_typed(log=str)
-        self.now += 70          # asked again at once, though a look finds it only once its turn's end has asked it in the chat
-        watch.turn_ended(SEAT)
+        for call, early in (("g", False), ("h", True)):      # that message read after its turn's end, or before it
+            types(), watch.keep_questions(SEAT, [("Which port?", codex.question_id(call, 0))])
+            if early:
+                notify.answer_typed(log=str)
+            self.now += 70      # asked again at once, though a look finds it only once its turn's end has asked it in the chat
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                self.assertTrue(notify.ask_kept(SEAT))
+            look(8, "worked-on"), look(8, "worked-on")
+
+        def pair(call):
+            watch.keep_questions(SEAT, [(f"Which {it}?", codex.question_id(call, n)) for n, it in enumerate(("port", "host"))])
+        types(), pair("i"), look(8, "queued"), look(9, "queued")
+        for posts, over in ((9, lambda: types(replies=[codex.question_id("i", 0)])),
+                            (10, lambda: notify.main(["settled", "Which port?"]))):
+            over(), look(posts)     # answered or taken back, and asked anew beside the one alerted: nobody was told of it
+            watch.keep_questions(SEAT, [("Which port?", codex.question_id(f"j{posts}", 0))]), look(posts, "queued")
+            types(), pair(f"k{posts}"), look(posts, "queued"), look(posts + 1, "queued")
+        types(), notify.answer_typed(log=str)
+        self.now += 70
         with notify.session_lock(SEAT):
-            self.assertTrue(notify.ask_kept(SEAT))
-        look(8, "worked-on"), look(8, "worked-on")
+            notify._said(SEAT, "needs", "Which port?")      # not at once, and in the chat, before a tick ended the card's alert
+        look(11, "worked-on"), look(12, "worked-on")
         watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
         types(), notify.answer_typed(log=str)
 

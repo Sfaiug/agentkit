@@ -214,9 +214,14 @@ class QuestionsDuringWork(Sandbox):
         self.asks("Which schema for acme?")
         self.assertEqual(len(self.carded()), 9)                 # a login to renew is no question
         config._write_json(watch.state_path(), {})
+        self.assertEqual(typed(FIRST, SECOND), 10)
+        with self.clock(1), self.sees("working", self.fact("working")):
+            self.assertEqual(notify.main(["settled", FIRST]), 0)
+        self.asks(FIRST)            # taken back, and asked anew beside the other, whose alert stands
+        self.assertEqual((len(self.carded()), typed(FIRST, SECOND)), (10, 11))
         self.status = "disabled"
-        self.assertEqual((typed(SECOND), typed(SECOND)), (10, 11))      # nobody was told
-        self.assertEqual(notify.terminal_notice.call_count, 11)
+        self.assertEqual([typed("Which schema for acme?") for _ in "ab"], [12, 13])      # nobody was told
+        self.assertEqual(notify.terminal_notice.call_count, 13)
 
     def test_one_asked_from_outside_waits_its_minute_too(self):
         for harness, legacy, alerts in (("codex", False, [0, 1, 1]), ("codex", True, [0, 1, 1]),
