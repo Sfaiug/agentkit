@@ -144,6 +144,35 @@ if sys.path[0] == "":
     sys.path[0] = os.path.dirname(os.path.realpath(script)) if script else os.getcwd()
 import pytest
 
+def may_hide_cases(node, observed):
+    # A skip leaves no module to inspect. Even a loaded module tells us nothing
+    # about bindings in a branch taken only by the other interpreter.
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        origin = getattr(node, "module", None) or ""
+        if origin.split(".")[0] == "unittest":
+            return True
+        if not observed and isinstance(node, ast.ImportFrom):
+            if node.level or origin not in ("pytest", "__future__"):
+                return True
+        return any(alias.name.split(".")[0] in ("*", "unittest") or alias.asname == "load_tests"
+                   for alias in node.names)
+    # Local bindings inside a function or class are not module attributes.
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if not observed and isinstance(node, ast.ClassDef) and (node.bases or node.keywords or node.decorator_list):
+            return True
+        return node.name == "load_tests"
+    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+        value = node.value
+        if observed:
+            return isinstance(value, (ast.IfExp, ast.BoolOp))
+        if isinstance(value, ast.Call) and ast.unparse(value.func) in ("pytest.importorskip", "importorskip"):
+            return False
+        return value is not None and not isinstance(value, ast.Constant)
+    if isinstance(node, ast.For) or isinstance(node, ast.With) and any(item.optional_vars for item in node.items):
+        return True
+    return any(isinstance(child, (ast.Import, ast.ImportFrom)) or may_hide_cases(child, False)
+               for child in ast.iter_child_nodes(node))
+
 def pytest_only(path, module):
     if module is not None:
         if os.path.abspath(module.__file__) != path or getattr(module, "load_tests", None) is not None:
@@ -152,23 +181,9 @@ def pytest_only(path, module):
             value = getattr(module, name)
             if isinstance(value, type) and issubclass(value, unittest.TestCase):
                 return False
-    # Imports in another branch can expose cases only on the missing interpreter.
-    # Local imports inside a test or helper do not bind module attributes.
     with open(path, "rb") as source:
         tree = ast.parse(source.read())
-    for statement in tree.body:
-        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if statement.name == "load_tests":
-                return False
-            continue
-        for node in ast.walk(statement):
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                origin = getattr(node, "module", None) or ""
-                if node is not statement or origin.split(".")[0] == "unittest":
-                    return False
-                if any(alias.name.split(".")[0] in ("*", "unittest") for alias in node.names):
-                    return False
-    return True
+    return not any(may_hide_cases(statement, module is not None) for statement in tree.body)
 
 class Observation:
     stopped = finished = False

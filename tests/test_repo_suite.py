@@ -1363,12 +1363,19 @@ class Pending(unittest.TestCase):
         source = "from prices import price\ndef test_fee(): assert price(4) == 4\n"
         module.write_text(source)
         optional = module.with_name("test_optional.py")
-        optional.write_text("import pytest\npytest.importorskip('acme_optional')\n")
+        skip = "import pytest\nextra = pytest.importorskip('acme_optional')\n"
+        optional.write_text(skip)
         self.assertTrue(passes(command))
-        optional.unlink()
         (self.repo / "src/legacy.py").write_text(case)
-        module.write_text("from legacy import Charge\n" + source)
-        self.assertFalse(passes(command))
+        imported = "from legacy import Charge\n"
+        # Pytest can skip before or after binding a case, or take the other branch.
+        branch = f"import sys, legacy\nif sys.prefix == {str(unit)!r}:\n    "
+        for body in (imported, imported + "import pytest\npytest.skip('later', allow_module_level=True)\n",
+                     skip + imported, branch + "class Bulk(legacy.Charge): pass\n",
+                     branch + "Bulk = legacy.Charge\n", branch + "def load_tests(*args): raise AssertionError\n"):
+            optional.write_text(body + "def test_extra(): pass\n")
+            self.assertFalse(passes(command), body)
+        optional.unlink()
         conftest = self.repo / "conftest.py"
         conftest.write_text("import os, sys\nif '--collect-only' in sys.argv: os._exit(0)\n")
         module.write_text("def test_fee(): pass\n")
