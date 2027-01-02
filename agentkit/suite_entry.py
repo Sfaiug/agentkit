@@ -158,8 +158,12 @@ def may_hide_cases(node, observed):
                    for alias in node.names)
     # Local bindings inside a function or class are not module attributes.
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        if not observed and isinstance(node, ast.ClassDef) and (node.bases or node.keywords or node.decorator_list):
-            return True
+        if isinstance(node, ast.ClassDef):
+            if not observed and (node.bases or node.keywords or node.decorator_list):
+                return True
+            # The loaded class shows only the base this interpreter chose.
+            if any(isinstance(part, (ast.IfExp, ast.BoolOp)) for base in node.bases for part in ast.walk(base)):
+                return True
         return node.name == "load_tests"
     if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
         value = node.value
