@@ -58,9 +58,9 @@ class OwnRunsNamed(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         shown = [line.split() for line in done.out.splitlines()]
         self.assertEqual(shown[shown.index(HEAD[0]):], [
-            HEAD[0], ["●", "Haiku", "4.5", "1"], [],
-            HEAD[1], ["■", "Haiku", "4.5", "max", "1"], [],
-            HEAD[2], ["■", "Haiku", "4.5", "max", "1"]])
+            HEAD[0], "under 20 tasks Haiku 4.5".split(), [],
+            HEAD[1], "under 20 tasks Haiku 4.5 max".split(), [],
+            HEAD[2], "under 20 tasks Haiku 4.5 max".split()])
 
     def test_a_run_at_an_effort_stays_apart_from_a_name_holding_it(self):
         with Home() as home:

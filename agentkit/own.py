@@ -236,11 +236,11 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # at one, and a row of a few tasks says only how many; a row marked at opening stays, to
         # say what the team now does.  The owner, 8 Dec 2026: "I dont want to dispaly models where
         # we did not collect needed data which we collect now, such as effort."; "If numbers are
-        # not suffiecint I dont want the model and data to be shown."  Such a row still says
-        # its name and its tasks: its mark is what the other tables count by, and a row not
-        # drawn cannot be marked.  Asked on 12 Dec 2026 whether it stays or goes, the owner:
-        # "Keep name and count".
+        # not suffiecint I dont want the model and data to be shown."  The page only names
+        # one so marked (`your_runs_page._foot`): its mark is what the other tables count by.
+        # `all`: its tasks whoever its partners were, a word of the screen's, outside the JSON rows
         rows = {one: {**model_row(one), "in_use": one in in_use, **summed(found),
+                      **({} if all_rows else {"all": total.get(one, 0)}),
                       **(own_work(by_row.get(one, ())) if role == "orchestrator" else {})}
                 for one, found in did.items() if all_rows or one in lead or one in in_use
                 or one[3] is not None and total.get(one, 0) >= FEW}
@@ -317,20 +317,6 @@ def plan_name(cfg, provider, plan):
     return f"{company}{sep}{on}" if on.strip() else company
 
 
-def unpriced(own, cfg, paid):
-    """The sentence naming each plan whose price a line of the tables of `own` lacks in `paid`,
-    once, in the order the page first draws on them, "" where none does."""
-    drawn = [(own["team"], ROLES), *((row, (role,)) for role in ROLES for row in own[role])]
-    plans = dict.fromkeys(
-        plan_name(cfg, provider, plan)
-        for row, roles in drawn if row["tasks"] >= FEW
-        for role in roles
-        for provider, plan in row["usage"][role].plans()
-        if paid["month"].get(provider, {}).get(plan) is None)
-    return (f"no amount: no price in {menu.CURRENCY_NAMES[paid['currency']]} for "
-            f"{', '.join(plans)} (c, Subscriptions)") if plans else ""
-
-
 IN_ALL = "in all"
 
 
@@ -357,7 +343,7 @@ def time_of(counts, roles):
 
 
 class UsageAmounts:
-    """Usage as drawn, keeping only the missing rates of amounts actually shown."""
+    """Usage as drawn, keeping only the rates and prices that amounts actually shown lack."""
 
     # Usage is drawn as money and as a share of one login's week, never as a count of tokens:
     # a million tokens of one model take another share of a week than a million of the next, so
@@ -369,7 +355,7 @@ class UsageAmounts:
 
     def __init__(self, paid):
         self.paid = paid
-        self.missing = set()
+        self.missing, self.unpriced = set(), {}
 
     def marked(self, amount, row, roles):
         """`amount` with the `MARK` where a hundredth or more of the tokens `roles` took have no
@@ -382,17 +368,22 @@ class UsageAmounts:
         self.missing.update(model for part in used for model in part.unrated)
         return amount + self.MARK
 
-    def note(self):
-        """What the `MARK` by an amount drawn says, "" where none was."""
+    def notes(self, cfg):
+        """A sentence each on what the amounts drawn lack: what the `MARK` by one says, and the
+        plans without a price, in the order first drawn on."""
         names = sorted({terminal.plain(config.model_label("", model or "")) or "an unknown model"
                         for model in self.missing})
-        return (f"{self.MARK} Usage leaves out tokens with no rate yet for "
-                f"{', '.join(names)}.") if names else ""
+        plans = dict.fromkeys(plan_name(cfg, *plan) for plan in self.unpriced)
+        return [*[f"{self.MARK} Usage leaves out tokens with no rate yet for {', '.join(names)}."]
+                * bool(names),
+                *[f"no amount: no price in {menu.CURRENCY_NAMES[self.paid['currency']]} for "
+                  f"{', '.join(plans)} (c, Subscriptions)"] * bool(plans)]
 
     def priced(self, row, roles):
-        return [(points, self.paid["month"].get(provider, {}).get(plan))
-                for role in roles
-                for (provider, plan), points in row["usage"][role].plans().items()]
+        plans = [(plan, points, self.paid["month"].get(plan[0], {}).get(plan[1]))
+                 for role in roles for plan, points in row["usage"][role].plans().items()]
+        self.unpriced.update((plan, None) for plan, _, price in plans if price is None)
+        return [plan[1:] for plan in plans]
 
     def spent(self, team):
         """The three roles' price per merged task, or in all (`per_merged`), as the sum of the

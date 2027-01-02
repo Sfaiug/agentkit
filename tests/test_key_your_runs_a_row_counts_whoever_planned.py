@@ -7,6 +7,7 @@ given, at the effort that one was drawn at.
 Black-box: `AK_BIN` in a terminal over a history of two orchestrators with the same builder and
 reviewer and one task that never reached a review, with a dead proxy; fails against /bin/false."""
 
+import re
 import sys
 from pathlib import Path
 import unittest
@@ -63,29 +64,22 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
             counted(term, "Your team: 28 of 44", "○24 ●20 ■44 ■44", "Down", "Space")
 
     def test_unreviewed_assigned_effort_and_seatless_task_stay_accounted_for(self):
-        # One reviewed task under nova, one blocked before review under sage with assigned
-        # reviewer_effort="medium" (matching marked crux medium), and one seatless task
-        # (orchestrator None). Your team and Bolt count all 3, Crux medium counts the 2
-        # reviewed tasks, and neither sage's 1 task nor crux's at no effort recorded has a row.
+        # 20 reviewed under nova, 19 unreviewed under sage (assigned crux medium), 20 seatless:
+        # team and Bolt count 59, Crux medium 40; sage's 19 and crux at no effort have no row.
         teams = [
-            ("nova", 1, 1, {}),
-            ("unreviewed", 1, 0, {"orchestrator": "sage", "reviewer_effort": "medium",
+            ("nova", 20, 20, {}),
+            ("unreviewed", 19, 0, {"orchestrator": "sage", "reviewer_effort": "medium",
                                   "rounds_used": 0, "reviewer_seconds": 0,
                                   "final_state": "blocked", "verdict": None,
                                   "changed_lines": None}),
-            ("seatless", 1, 1, {"orchestrator": None, "orchestrator_effort": None}),
+            ("seatless", 20, 20, {"orchestrator": None, "orchestrator_effort": None}),
         ]
         with home_with(teams) as home:
-            _, shown = self.open_your_runs(home)
-            body = body_lines(shown)
-            self.assertEqual(body[0], "  Your team   3 tasks")
-            rows = {" ".join(line.split()[:-1]): int(line.split()[-1])
-                    for line in body if line[2:3] in [*"●○■□"]}
-            self.assertEqual(rows, {
-                f"● {NOVA} high": 1,
-                "■ Bolt 3 max": 3,
-                "■ Crux 2[ medium": 2,
-            })
+            body = body_lines(self.open_your_runs(home)[1])
+            self.assertTrue(body[0].startswith("  Your team   59 tasks    68% merged"), body[0])
+            rows = {" ".join(m[1].split()): int(m[2])
+                    for line in body if (m := re.match(r"  ([●○■□] .*?)  +(\d+)(?:  |$)", line))}
+            self.assertEqual(rows, {f"● {NOVA} high": 20, "■ Bolt 3 max": 59, "■ Crux 2[ medium": 40})
 
 
 if __name__ == "__main__":

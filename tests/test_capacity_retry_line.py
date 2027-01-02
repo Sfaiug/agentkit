@@ -49,8 +49,8 @@ class CapacityRetryLine(CapacityResumeOwner):
     def test_a_report_goes_on_from_one_look_at_its_worktree(self):
         """A run whose reviewer gave no verdict twice resumes in its worktree while that stands, or may yet once it can be
         looked at again.  One report looks once, as it goes out: gone then, however it moved while its workspace was read
-        or after that look, it ends with the relaunch and its opening names no resume.  A hand-back after it went names
-        no command, the report's last line as published."""
+        or after that look, it ends with the relaunch and its opening names no resume.  A hand-back after it went leaves
+        no command in it: the report's end repeats no resume its opening names."""
         hidden, read, scan, opening = config.WORK / "hidden", "read the result", (gitcall, "links"), (handback, "result_opening")
         (hidden / "saved").mkdir(parents=True)
         for case, worktree, (*where, change), moves in (
@@ -74,7 +74,7 @@ class CapacityRetryLine(CapacityResumeOwner):
                 finally:
                     hidden.chmod(0o700)
                 self.assertEqual(self.said(text), [b"run", os.fsencode(target / "task.md")]) if moves[0] == read else \
-                    self.assertIn(f"\ncontinue: ak run resume {target.name}\n", text)
+                    self.assertNotIn("\ncontinue: ", text)
 
     def test_a_delivered_run_whose_worktree_is_gone_has_no_relaunch(self):
         target = self.receipt("merged", state="pass", verdict="PASS", merged=True, worktree=str(config.WORK / "gone"), round_summaries=[GOOD_ROUND])

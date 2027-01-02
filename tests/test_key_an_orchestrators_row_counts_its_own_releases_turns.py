@@ -23,7 +23,10 @@ class OrchestratorReleases(unittest.TestCase):
                      "started_at": at - 600, "finished_at": at})
                  for harness, model, at, _, _ in releases[:3]]
         none = {"orchestrator_harness": "claude", "orchestrator_model": None}     # claude's pick
-        with home_of([*teams, ("none", 20, 20, none)]) as home:
+        kept = {f"{harness}-{model}": {"harness": harness, "model": model}
+                for harness, model, *_ in releases[:3]}
+        with home_of([*teams, ("none", 20, 20, none)],
+                     kept={**kept, "nova": {"harness": "claude", "model": ""}}) as home:
             with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
                 db.execute(f"CREATE TABLE seat_turns ({TABLES['seat_turns']})")
                 db.execute("CREATE TABLE seat_turn_models (event PRIMARY KEY, harness, model)")

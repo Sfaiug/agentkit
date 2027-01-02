@@ -76,10 +76,10 @@ class YourRunsIsOnePage(unittest.TestCase):
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
         term, title = self.open((40, FULL_40[1] - 3)), HEAD_40
         settled(term, NOVA_40, body=AT_40[:-3], title=title, tail=ORCH_KEYS)
-        shown = settled(term, CRUX_40, *["Down"] * 4, body=AT_40[1:-1], title=title, tail=KEYS_40)
+        shown = settled(term, CRUX_40, *["Down"] * 4, body=AT_40[3:-1], title=title, tail=KEYS_40)
         # where nova at low was, the page ↓ turned has the blank line over `builds`
         term.type("j" + click(1, shown.index(AT_40[6]) + 1))
-        settled(term, ECHO_40, body=AT_40[3:], title=title, tail=KEYS_40)
+        settled(term, ECHO_40, body=AT_40[4:], title=title, tail=KEYS_40)
 
     def test_enter_and_a_click_off_a_rows_mark_then_the_pointer_on_esc_back_light_it_alone(self):
         term = self.open()

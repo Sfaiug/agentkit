@@ -136,6 +136,7 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
 # A different Python or a conftest may be needed just to import a pytest module. Ask that
 # pytest about only the files unittest could not load, without changing make or running tests twice.
 _COLLECT = """import ast, json, os, sys, unittest
+from importlib.machinery import PathFinder
 
 fd, script, pending = sys.argv[1:4]
 pending = set(json.loads(pending))
@@ -154,7 +155,8 @@ def may_hide_cases(node, observed):
         if not observed and isinstance(node, ast.ImportFrom):
             if node.level or origin not in ("pytest", "__future__"):
                 return True
-        return any(alias.name.split(".")[0] in ("*", "unittest") or alias.asname == "load_tests"
+        return any(alias.name.split(".")[0] in ("*", "unittest")
+                   or (alias.asname or alias.name.split(".")[0]) == "load_tests"
                    for alias in node.names)
     # Local bindings inside a function or class are not module attributes.
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -173,6 +175,17 @@ def may_hide_cases(node, observed):
     return any(isinstance(child, (ast.Import, ast.ImportFrom)) or may_hide_cases(child, False)
                for child in ast.iter_child_nodes(node))
 
+def type_checking_imports(previous, statement):
+    if not (isinstance(previous, ast.ImportFrom) and previous.level == 0 and previous.module == "typing"
+            and any(alias.name == "TYPE_CHECKING" and alias.asname is None for alias in previous.names)
+            and all(alias.asname != "TYPE_CHECKING" for alias in previous.names)):
+        return False
+    if not (isinstance(statement, ast.If) and not statement.orelse
+            and isinstance(statement.test, ast.Name) and statement.test.id == "TYPE_CHECKING"):
+        return False
+    return all(isinstance(item, (ast.Import, ast.ImportFrom)) and not may_hide_cases(item, True)
+               for item in statement.body)
+
 def pytest_only(path, module):
     if module is not None:
         if os.path.abspath(module.__file__) != path or getattr(module, "load_tests", None) is not None:
@@ -183,7 +196,34 @@ def pytest_only(path, module):
                 return False
     with open(path, "rb") as source:
         tree = ast.parse(source.read())
-    return not any(may_hide_cases(statement, module is not None) for statement in tree.body)
+    # A loaded class shows only the base this interpreter chose, and a class made in a
+    # function or another class can still become a module attribute.
+    bases = [base for node in ast.walk(tree) if isinstance(node, ast.ClassDef) for base in node.bases]
+    if any(isinstance(part, (ast.IfExp, ast.BoolOp)) for base in bases for part in ast.walk(base)):
+        return False
+    # typing.TYPE_CHECKING is False at runtime unless shadowed or mutated, so an adjacent
+    # import-only guard runs in neither interpreter.
+    shadowed = None
+    previous = None
+    for statement in tree.body:
+        if module is not None and type_checking_imports(previous, statement):
+            if shadowed is None:
+                paths = [os.path.dirname(path), os.path.join(os.getcwd(), "tests"), os.getcwd(),
+                         *(os.path.abspath(entry) for entry in os.getenv("PYTHONPATH", "").split(os.pathsep) if entry)]
+                spec = PathFinder.find_spec("typing", paths)
+                mutated = any(isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING"
+                              and not isinstance(node.ctx, ast.Load)
+                              for node in ast.walk(tree))
+                shadowed = (mutated
+                            or getattr(module, "TYPE_CHECKING", None) is not False
+                            or getattr(sys.modules.get("typing"), "TYPE_CHECKING", None) is not False
+                            or spec is not None and spec.loader is not None)
+            if shadowed:
+                return False
+        elif may_hide_cases(statement, module is not None):
+            return False
+        previous = statement
+    return True
 
 class Observation:
     stopped = finished = False

@@ -122,7 +122,9 @@ class APressThatChangesNothingBlinksNothing(Screens):
         runs = lambda *keys: run(lambda: menu.your_runs_page.show(self.cfg), b"", *keys)[1]
         row_of = lambda screens, text: next(
             at(screen, text)[1] for screen in screens if text in "\n".join(texts(screen)))
-        with patch.object(menu, "blink") as blinked, no_frame_passes():
+        with patch.object(menu, "blink") as blinked, no_frame_passes(), \
+                patch.multiple(menu.your_runs_page.own, FEW=0, figures=lambda *_: ["0"]):
+            # each has a row, though none did a task
             screens = runs(b" ", ESC)
             self.assertEqual(blinked.call_args_list, [])
             # clicking the mark of the orchestrator drawn in use changes nothing and blinks nothing

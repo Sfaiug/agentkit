@@ -69,7 +69,7 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
         screen.leave()
 
     def test_down_takes_the_next_role_even_when_the_wheel_hid_the_current_one(self):
-        for rows, keys, role, cell in ((11, b"", "builds", "■"), (12, DOWN + RIGHT, "reviews", "max")):
+        for rows, keys, role, cell in ((12, b"", "builds", "■"), (12, DOWN + RIGHT, "reviews", "max")):
             with self.subTest(rows=rows):
                 screen = self.screen(rows, WIDE, WIDE)
                 screen.frame()

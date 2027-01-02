@@ -6,7 +6,8 @@ without creating a host worktree, as the rule and command that commit itself sto
 (`verification_history.subject`) declare it.  Its answer counts
 only while the checkout keeps its original entries (`verification_inputs`) and no Git process
 reporting to the box's trace records an error; anything else is unknown, never a pass or a fail,
-and nothing is retried.  `selected_away` alone runs on a suite helper, in the box a piece gets there.
+and nothing is retried.  `compare_partition` alone makes several such runs, to judge a split
+against the unsplit command.  `selected_away` alone runs on a suite helper, in the box a piece gets there.
 """
 
 import codecs
@@ -14,6 +15,7 @@ from functools import partial
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -23,8 +25,8 @@ import subprocess
 import time
 
 from . import (config, delivery_latency, gate, gitcall, helper, landing_history, record,
-               verification_checkout, verification_delta, verification_history, verification_inputs,
-               verification_patterns, verification_result, worker)
+               verification_checkout, verification_coverage, verification_delta, verification_history,
+               verification_inputs, verification_patterns, verification_result, worker)
 
 # Never inherited, beside Git's own: a shell's start-up files and `cd` search, and the controls
 # of whatever suite share the caller runs in (`gate.suite_env`).
@@ -65,6 +67,10 @@ REPORTS = (("AK_RAN", RAN), ("AK_FAILED", "ak-failed"),
 # history. A shallow or partial source lacks some, and a suite reading them fails for the
 # checkout's sake, not its own; a test the suite names failed is its own.
 HISTORY = ["git", "rev-list", "--objects", "--quiet", "HEAD", "--"]
+
+
+class _Spent(config.Error):
+    """A comparison whose time is spent or whose environment changed: nothing more is worth starting."""
 
 
 def check(repo, commit, target, env, *, unsharded=False):
@@ -188,8 +194,73 @@ def piece(repo, commit, target, env, index, total, times, limit):
     "pass" is a clean exit 0 naming tests run and none failed, "fail" a clean other exit naming
     failed tests, each among those run; anything else is "unknown".  It speaks for its share
     alone: only `check` and `all_reported` have kind "whole" and can be credited as the suite."""
-    if not (type(index) is type(total) is int and 1 <= index <= total
-            and 2 <= total <= verification_result.PIECES and type(times) is str
+    digest = _times_sha256(total, times, limit)
+    if digest is None or type(index) is not int or not 1 <= index <= total:
+        return None
+    share = f"{index}/{total}"
+    return _run(repo, commit, target, env, partial(_piece, share, digest), share, limit,
+                frozen_times=times)
+
+
+def compare_partition(repo, commit, target, env, total, times, limit):
+    """`verification_coverage.partition`'s summary, `kind` "split", where shares 1 to `total` of
+    `commit`'s split-capable `tests:` command pass and together name each test exactly once that
+    the same command, passing with AK_SHARD unset, names; None for anything else.
+
+    The unsplit run goes first, then each share once, all on `times` as `piece` reads it and one
+    copy of `env`, which is `check`'s; a box giving its command another environment than the
+    first did, `DROPPED` aside, launches nothing.  `limit` seconds, at most the slowest delivery target as for
+    any background sample, cover everything, checkouts included, and the first answer no later
+    share could mend ends it.  It compares one split on these inputs: never a whole check, nor a
+    receipt to deliver on."""
+    started = time.monotonic()
+    digest = _times_sha256(total, times, limit)
+    if digest is None or limit > max(delivery_latency.TARGETS):
+        return None
+    env, same = dict(env), {}
+
+    def left():
+        if (seconds := started + limit - time.monotonic()) <= 0:
+            raise _Spent("the comparison's time is spent")
+        return seconds
+
+    def ready(inside):
+        # Only the box knows it: it names Go's build cache once the host has one, say.
+        held = sorted((key, value) for key, value in inside.items() if key not in DROPPED)
+        seen = hashlib.sha256(json.dumps(held).encode()).hexdigest()
+        if same.setdefault("environment_sha256", seen) != seen:
+            raise _Spent("the comparison's environment changed")
+        return left()
+
+    reference, pieces, unnamed = None, [], set()
+    try:
+        for index in range(total + 1):
+            share = f"{index}/{total}" if index else None
+            result = _run(repo, commit, target, env, partial(_piece, share, digest), share,
+                          left=left, frozen_times=times, ready=ready)
+            if result is None or result["outcome"] != "pass":
+                return None
+            left()
+            if index:
+                if not unnamed.issuperset(result["ran"]):
+                    return None
+                unnamed.difference_update(result["ran"])
+                pieces.append({**result, **same})
+            else:
+                reference, unnamed = {**result, **same, "total": total}, set(result["ran"])
+            if len(unnamed) < total - index:    # each share still to run has to name a test
+                return None
+        summary = verification_coverage.partition(reference, pieces)
+        left()
+        return summary
+    except _Spent:
+        return None
+
+
+def _times_sha256(total, times, limit):
+    """The SHA-256 of the text `times` as UTF-8, or None where it, the number of shares `total`
+    or the seconds `limit` is out of bounds."""
+    if not (type(total) is int and 2 <= total <= verification_result.PIECES and type(times) is str
             and len(times) <= verification_delta.LIMIT    # before a copy: never more than its bytes
             and record.finite_number(limit) and 0 < limit <= 3600 * record.CEILING_HOURS):
         return None
@@ -197,20 +268,20 @@ def piece(repo, commit, target, env, index, total, times, limit):
         raw = times.encode()
     except UnicodeEncodeError:
         return None
-    if len(raw) > verification_delta.LIMIT:
-        return None
-    share = f"{index}/{total}"
-    return _run(repo, commit, target, env, partial(_piece, share, hashlib.sha256(raw).hexdigest()),
-                share, limit, frozen_times=times)
+    return hashlib.sha256(raw).hexdigest() if len(raw) <= verification_delta.LIMIT else None
 
 
-def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given):
+def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, left=lambda: math.inf, **given):
     """One run of `share`, for `limit` seconds or a background sample's own ceiling, `given`
-    `worker.boxed`'s inputs.  `judge` turns its raw reports, exit code and whether that is no
-    clean ending into its result, or None to decline; without one the run is a whole check."""
+    `worker.boxed`'s inputs.  `left`, asked before each step, answers the seconds a caller's own
+    budget still has, or raises to start nothing more.
+    `judge` turns its raw reports, exit code and whether that is no clean ending into its result,
+    or None to decline; without one the run is a whole check."""
+    left()
     pinned = verification_history.subject(repo, commit)
     if pinned is None or judge and not gate.names_shard(pinned[2]):
         return None
+    left()
     tree, rules, suite = pinned
     env = {key: value for key, value in env.items()
            if not key.startswith("GIT_") and key not in DROPPED} | OWN
@@ -219,7 +290,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
         env["AK_SHARD"] = share
     failed, flaky, absent, used = [], [], [], {}
     with verification_checkout.opened(repo, commit, target) as wd:
-        guard = wd and verification_inputs.freeze(wd)
+        guard = wd and left() and verification_inputs.freeze(wd)
         if not guard:
             return None
         if judge:
@@ -228,7 +299,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
             boxed = partial(worker.boxed, silence=60 * record.SILENCE_MINUTES, env=env, cwd=str(wd),
                             activity=log, output=output, stdin=subprocess.DEVNULL,
                             stderr=subprocess.STDOUT, offline=True, worktree_view=True)
-            ceiling = limit or min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS))
+            ceiling = min(left(), limit or min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS)))
             try:
                 began = time.monotonic()
                 code, _, killed = boxed(
@@ -240,6 +311,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
                     try:
                         loaded = []
                         for _, name in REPORTS:
+                            left()
                             items = _names(git_fd, name)
                             if items is None:
                                 return None
@@ -251,11 +323,11 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
                 # Git process stopped short never delivered could have been tests, so then only a
                 # failure the suite names stands.
                 ended = (gate.ran_to_end(code) and not killed and not flaky and not absent
-                         and guard() and (cut := _cut(wd / TRACE)) is not None
+                         and left() and guard() and left() and (cut := _cut(wd / TRACE)) is not None
                          and (not cut or code and failed))
                 if not judge and ended and code and not failed:
-                    left = began + ceiling - time.monotonic()
-                    ended = left > 0 and not boxed(HISTORY, left)[0]
+                    rest = began + ceiling - time.monotonic()
+                    ended = rest > 0 and not boxed(HISTORY, rest)[0]
             except gitcall.Stopped:
                 raise
             # No box: no bwrap, a command past one argument's size, a folder the box cannot see
@@ -266,6 +338,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
     if not judge:
         return {"kind": "whole", **meta,
                 "outcome": "fail" if ended and code else "pass" if ended and not failed else "unknown"}
+    left()
     result = judge(ran, failed, flaky, absent, code, bool(killed or not ended))
     return None if result is None else {**meta, **result}
 

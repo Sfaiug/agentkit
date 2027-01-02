@@ -22,7 +22,7 @@ from test_key_models_own_tables import MODELS, NOVA, WIDE, home_of
 
 
 def led_by(name):
-    """A team's fields for tasks `name`, a model config.toml no longer holds, orchestrated at
+    """A team's fields for tasks `name`, a model kept beside MODELS, orchestrated at
     high, recording the release its seat's checks record (`with_seat_work`)."""
     return {"orchestrator": name, "orchestrator_effort": "high",
             "orchestrator_harness": "codex", "orchestrator_model": name}
@@ -34,7 +34,8 @@ def with_seat_work(teams, checks):
     def ran(name):
         return MODELS.get(name, {"harness": "codex"})["harness"], name
 
-    home = home_of(teams)
+    home = home_of(teams, kept={name: {"harness": "codex", "model": name}
+                                for name, *_ in teams if name not in MODELS})
     with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
         db.execute(f"CREATE TABLE done_checks ({TABLES['done_checks']}, "
                    "orchestrator_harness, orchestrator_model)")

@@ -309,8 +309,8 @@ def show(cfg):
         under = line if note else [*line, *foot]
         # on the same lines under every table, as far as a page no longer than its screen goes
         tall = max(sum(map(len, each)) for each in drawn.values()) - sum(map(len, drawn[key])) + 1
-        spare = menu.page_room((), terminal.keys(
-            "esc back", space="choose", enter=None, tab=True)) - len(body) - len(line) - len(foot)
+        sized = terminal.keys("esc back", space="choose", enter=None, tab=True, lit=False)
+        spare = menu.page_room((), sized) - sum(map(len, (body, line, foot)))
         body += [""] * max(1, min(tall, spare))
         places.update((len(body) + at, spot) for at, spot in spots.items())
         body += under
@@ -322,7 +322,7 @@ def show(cfg):
             [*(("row", one) for one in ORDER), *(("row", key, value) for value in values), page],
             here, top, note, terminal.keys("esc back", space=None if on_page else "choose",
                                            enter="open" if on_page else None, tab=True),
-            timeout=menu.STIR, clock=clock, flash=flash, going=going)
+            room_keys=sized, timeout=menu.STIR, clock=clock, flash=flash, going=going)
         flash = None
         # the pointer on its way to a row passes other sentences: it brings no table, and leaves a
         # lit row of the one there lit
