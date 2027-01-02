@@ -353,7 +353,8 @@ def prompt(entry):
 def answer(entry):
     """The model's visible words one transcript line holds, or None for its thinking, its tool
     calls, and what `_parts` reads none of."""
-    return _text(_parts(entry) or []) or None
+    if parts := _parts(entry):
+        return _text(parts) or None
 
 
 def _parts(entry):
@@ -463,7 +464,9 @@ def _read(names):
         for entry in entries(names, HOLDING):
             message, kind = entry.get("message"), entry.get("type")
             content = message.get("content") if isinstance(message, dict) else None
-            text = _text(content) if isinstance(content, list) else content
+            text = content
+            if isinstance(content, list) and (entry.get("isCompactSummary") or queue and kind == "user"):
+                text = _text(content)
             if one := turn(entry, prompt, answer):
                 exchange.append(one)
                 kept = one["who"] == "user" and user_message(entry.get("timestamp"), one["text"])
@@ -473,7 +476,7 @@ def _read(names):
                 summary = text, moment(entry.get("timestamp")), len(exchange)
             if kind == "queue-operation" and entry.get("operation") == "enqueue":
                 queue.append((moment(entry.get("timestamp")), entry.get("content")))
-            elif kind in ("queue-operation", "user"):
+            elif queue and kind in ("queue-operation", "user"):
                 gone = text if kind == "user" else entry.get("content")
                 queue = [line for line in queue if line[1] != gone]
             answered += _answered(entry, content, cards)
@@ -486,19 +489,20 @@ def _read(names):
 def _answered(entry, content, cards):
     """The answers that line holds to a card `cards` names, the ids of those asked so far: a blank
     one to a question the owner left."""
-    from . import moment
-    if any(entry.get(key) for key in UNSAID) or not isinstance(content, list):
+    if not isinstance(content, list) or any(entry.get(key) for key in UNSAID):
         return []
     said = []
     try:    # a line of any other shape answers nothing
         parts = [part for part in content if isinstance(part, dict)]
         cards.update(part["id"] for part in parts if part.get("type") == "tool_use"
                      and part.get("name") == "AskUserQuestion")
-        result, at = entry.get("toolUseResult"), moment(entry.get("timestamp"))
-        card = any(part.get("type") == "tool_result" and part.get("tool_use_id") in cards
-                   for part in parts)
-        if not card or at is None:
+        if not cards or not any(part.get("type") == "tool_result" and part.get("tool_use_id") in cards
+                                for part in parts):
             return []
+        from . import moment
+        if (at := moment(entry.get("timestamp"))) is None:
+            return []
+        result = entry.get("toolUseResult")
         picks, notes = result.get("answers", {}), result.get("annotations", {})
         for asked in result["questions"]:
             question = asked["question"]

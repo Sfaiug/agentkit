@@ -213,6 +213,26 @@ class FetchRefRace(unittest.TestCase):
                 self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
                 self.assertEqual((len(attempts), "origin changed" in self.lp.state["merge_note"]), (1, True))
 
+    def test_a_config_written_anew_under_the_same_origin_voids_the_answer_not_the_delivery(self):
+        real, url = gitcall.run_capped, run.git(self.lp.wt, "remote", "get-url", "origin")
+        for since, at, times, to in (
+                ("", "ls-remote", 1, url), ("", "fetch", 1, url), ("", "var", 1, url), ("", "ls-remote", 99, url),
+                ("fetch", "ls-remote", 1, url), ("ls-remote", "var", 1, url), ("ls-remote", "config", 1, url + "2")):
+            ran, wrote, lands = [""], [], not since and times == 1
+            def rewriting(cmd, timeout, **kwargs):
+                if since in ran and at in cmd[3:4] and len(wrote) < times:
+                    wrote.append(at)
+                    run.git(self.lp.wt, "config", f"url.{to}.insteadOf", url)
+                ran.extend(cmd[3:4])
+                if since == ran[-1] and to == url:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                return real(cmd, timeout, **kwargs)
+            with self.subTest(since=since, at=at, times=times, to=to), patch.object(gitcall, "run_capped", rewriting), \
+                    patch.object(gitcall, "time", Clock(lambda _: None)):
+                self.assertEqual((roundloop.integrate(self.lp, "origin/main"), ran.count(since)), (lands, 1))
+                self.assertTrue(wrote and (lands or "origin changed" in self.lp.state["merge_note"]))
+            run.git(self.lp.wt, "config", "--remove-section", f"url.{to}")
+
     def test_a_ref_lock_outlasting_the_git_limit_is_reported_not_retried_forever(self):
         # gitcall's clock moves only by its own pauses and what each fetch takes, never by host
         # load: the first fetch leaves half a second of the limit, the second is stopped at it,

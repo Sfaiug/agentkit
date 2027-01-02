@@ -387,7 +387,7 @@ class TidyRun(unittest.TestCase):
         self.times = {CART: 300, TAX: 200, LOGIN + "::a": 60, LOGIN + "::b": 40}
         for patcher in (patch.object(gate, "time", clock), patch.object(handback, "time", clock),
                         patch.object(host, "cpu_count", return_value=1), patch.object(
-                            suite_times, "handed", side_effect=lambda _: json.dumps(self.times))):
+                            suite_times, "_kept", side_effect=lambda *_: json.dumps(self.times))):
             self.stack.enter_context(patcher)
         self.commit({CART: "cart_total rounded", TAX: "cart_total tax", LOGIN: "session"}, "main")
         run.git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
@@ -574,6 +574,30 @@ class TidyRun(unittest.TestCase):
                 self.assertEqual(done.returncode, code, done.stdout)
                 self.assertIn(said, done.stdout)
                 self.assertNotRegex(done.stdout, r"(?m)^PASS  ")    # kept as no time of the suite's
+
+    def test_neither_side_starts_before_both_sides_files_are_written(self):
+        self.timed_cart(300)
+        self.commit({CART: "90"})
+        write, popen, started = Path.write_text, subprocess.Popen, []
+
+        def start(*args, **kw):
+            if args[0][:2] == ["bash", "-c"]:
+                started.append(kw["cwd"])
+                raise AssertionError("a suite started")
+            return popen(*args, **kw)
+
+        for unwritable in ("here-AK_ONLY", "here-AK_TIMES"):
+            def fail(path, *args, **kw):
+                if path.name == unwritable:
+                    raise OSError("disk full")
+                return write(path, *args, **kw)
+
+            with (self.subTest(unwritable), chdir(self.repo), patch.dict(os.environ),
+                  patch.object(Path, "write_text", fail),
+                  patch.object(subprocess, "Popen", side_effect=start)):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    gate.check_cheaper([CART])
+                self.assertEqual(started, [])
 
 
 if __name__ == "__main__":

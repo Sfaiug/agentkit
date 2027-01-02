@@ -3,7 +3,6 @@
 from collections import Counter
 from contextlib import suppress
 from dataclasses import dataclass, field
-import difflib
 import fcntl
 import json
 import os
@@ -31,14 +30,19 @@ OUTPUT_CAP = 8 * 1024
 ANSWERS = ("uphold", "concede")
 CLOSING = ("done", "blocked", "not-needed")
 RISK_KINDS = ("database", "payments", "access", "none")
+# What a reviewer names here keeps the change waiting for a whole suite.  Asked for stored data "changed
+# for good" and money "spent", reviewers named a kind for eight of one project's first 17 approvals, six
+# of them for a value stored wrong or missing, a wrong alert or an outside bill (2 Jan 2027).
 RISK_QUESTION = (
     "done refused: this repository has real users. Say what a mistake in this change could do to them:\n"
-    '  ak hand-in done database "WHAT"   stored data, or its shape, lost or changed for good\n'
-    '  ak hand-in done payments "WHAT"   money charged, spent or paid out wrongly\n'
-    '  ak hand-in done access "WHAT"     someone let in, shut out, or shown what is not theirs\n'
-    '  ak hand-in done none "WHY"        none of these: what it breaks ends with the release before it\n'
-    "The whole suite passes before anything but none goes live. Judge what the changed lines decide, "
-    "not the words in them; in doubt, name the kind; where two fit, either."
+    '  ak hand-in done database "WHAT"   many stored records, or their tables, changed or deleted at once\n'
+    '  ak hand-in done payments "WHAT"   someone charged, paid or refunded wrongly, or a wrong order placed\n'
+    '  ak hand-in done access "WHAT"     someone let in, shut out, or shown or sent what is not theirs\n'
+    '  ak hand-in done none "WHY"        none of these\n'
+    "The whole suite passes before anything but none goes live; none goes live now, and the suite follows. "
+    "So these are none too: a broken page, a late or wrong message, values stored wrong or not at all from "
+    "now on, and what an outside service costs. Judge what the changed lines decide, not the words in them; "
+    "in doubt, name the kind; where two fit, either."
 )
 
 
@@ -437,9 +441,24 @@ def dispute_finding(site, findings, verb="dispute"):
 
 
 def objection(finding, evidence):
-    """A dispute's evidence and the proof it stands against.  That proof alone names the finding: it stays
-    when a fix moves the line, to another file too, and when a review hands it in again in other words."""
-    return [each.get(key) for each in (finding["evidence"], evidence) for key in ("run", "quote")]
+    """A dispute's evidence, the proof it stands against, and which finding that proved."""
+    return [[each.get(key) for each in (finding["evidence"], evidence) for key in ("run", "quote")],
+            finding["what"], [finding["path"], finding["line"]]]
+
+
+def objected(finding, evidence, before):
+    """Whether one of `before` (`objection`) is this: the same commands about a finding in the same words,
+    wherever a fix moved its line, or at the same line, however a later review puts it.  One proof can show
+    two faults, and what answers one of them says nothing of the other."""
+    commands, what, place = objection(finding, evidence)
+    return any(each[0] == commands and (each[1] == what or each[2] == place) for each in before)
+
+
+def holds(text, other):
+    """Whether `text` has `other` whole, word for word: "exits 12" does not hold "exits 1".  Its first letter
+    is a capital only where it starts a sentence: "Verified: the total is off" holds "The total is off"."""
+    first, rest = re.escape(other[:1]), re.escape(other[1:])
+    return re.search(rf"(?<!\w)(?i:{first}){rest}(?!\w)", text) is not None
 
 
 def may_dispute(role, findings):
@@ -558,7 +577,7 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error(f"`{guard}` makes the command pass whatever the code does, so its replay "
                            "could call a defect fixed, or win a dispute, without testing anything; "
                            "write a command whose exit is the check's")
-    if kind == "dispute" and objection(finding, {"run": command, "quote": flags.get("--quote")}) in turned_down:
+    if kind == "dispute" and objected(finding, {"run": command, "quote": flags.get("--quote")}, turned_down):
         raise config.Error("a review turned that very evidence down against this finding's proof: mend "
                            "it, or dispute it with other evidence")
     if on_line or (kind == "finding" and "--quote" in flags
@@ -571,6 +590,14 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     if "--quote" in flags:
         evidence = {"quote": flags["--quote"]}
     else:
+        from . import gitcall
+        # ak runs it again on the commit alone, where a test only this copy holds fails for want of
+        # itself, with the exit it had here. 20 of 15,683 reviews left anything there (Dec 2026)
+        if reviewing and (own := gitcall.reviewer_edits(root)):
+            names = ", ".join(p if p.isprintable() else repr(p) for p in own[:3])
+            raise config.Error(
+                f"{names} changed in this copy since the review began. ak tries your command on the commit "
+                "alone. Put the copy back, have the command write and remove what it needs, and hand it in again.")
         env = dict(os.environ)
         env.pop(ENV, None)
         env.pop(CONTINUE, None)
@@ -590,11 +617,12 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
                     "output": text}
         if kind == "finding":
             # a fault proven once more, "(clean proof)" behind its words, keeps its first ones, an earlier
-            # review's too, and so counts once (`Review.faults`): of 1,042 pairs on one line from 8 Dec 2026
-            # to 2 Jan 2027, 9 were alike from 0.87 up, each one fault twice, and the rest to 0.69
+            # review's too, and so counts once (`Review.faults`).  One whose words hold another's whole is
+            # that one: so were 6 of 1,059 pairs on one line from 8 Dec 2026 to 2 Jan 2027, each one fault.
+            # Words alike are not enough: "loses its tax" and "loses its discount" are two to mend.
             what = next((row["what"] for row in (*findings, *disputes, *records)
                          if "what" in row and (row["path"], row["line"]) == (name, line)
-                         and difflib.SequenceMatcher(None, row["what"], what, False).ratio() > 0.8), what)
+                         and (holds(what, row["what"]) or holds(row["what"], what))), what)
     row = {"kind": kind, "path": name, "line": line,
            "what": what, "why": why, "evidence": evidence}
     if kind == "follow-up" and "--before" in flags:

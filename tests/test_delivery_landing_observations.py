@@ -710,7 +710,7 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual(json.loads(raw)["base"], target_tree)
 
     def test_forecast_reads_only_a_bounded_regular_timing_file(self):
-        prefix = b'{"base.txt":1}'.ljust(1024)
+        prefix = b'{"base.txt":1,"":{"base.txt":{"another version":1}}}'.ljust(1024)
         path = suite_times._path(gitcall.repository_ids(self.repo)[1])
         tree = run.git(self.repo, "write-tree")
         with patch.object(verification_delta, "LIMIT", len(prefix)):

@@ -945,6 +945,77 @@ class RunStop(Sandbox):
         self.assertEqual(list(directory.iterdir()), [])
         lock.assert_not_called()
 
+    def test_special_receipts_never_block_or_break_links(self):
+        directory = self.root / "special-receipt"
+        directory.mkdir()
+        stored = directory / "stored.json"
+        stored.write_text(json.dumps({"state": "stopped"}))
+        receipt = directory / "run.json"
+        receipt.symlink_to(stored)
+        with self.assertRaises(record.StopRequested):
+            record.stop_check(directory)
+        self.assertTrue(receipt.is_symlink() and receipt.samefile(stored))
+
+        pipe = directory / "pipe"
+        os.mkfifo(pipe)
+        with patch.object(record, "recovery_lock", wraps=record.recovery_lock) as lock:
+            for make in (lambda: os.mkfifo(receipt), lambda: receipt.symlink_to(pipe)):
+                receipt.unlink(missing_ok=True)
+                make()
+                self.assertIsNone(record.stop_check(directory))
+                held = os.open(receipt, os.O_RDWR)
+                try:
+                    self.assertIsNone(record.stop_check(directory))
+                finally:
+                    os.close(held)
+        lock.assert_not_called()
+
+        # Even if swapped after the fast check, the locked open never blocks on a pipe and honors a linked stop.
+        real_lock = record.recovery_lock
+        for kind, swap in (("link", lambda: (receipt.unlink(), receipt.symlink_to(stored))),
+                           ("fifo", lambda: (receipt.unlink(), os.mkfifo(receipt))),
+                           ("link-fifo", lambda: (receipt.unlink(), receipt.symlink_to(pipe)))):
+            receipt.unlink(missing_ok=True)
+            receipt.write_text(json.dumps({"state": "running"}))
+            def swap_at_lock(run_dir, *, _swap=swap, **kw):
+                _swap()
+                return real_lock(run_dir, **kw)
+            with self.subTest(kind=kind), patch.object(record, "recovery_lock", swap_at_lock):
+                if kind == "link":
+                    with self.assertRaises(record.StopRequested):
+                        record.stop_check(directory)
+                    self.assertTrue(receipt.is_symlink() and receipt.samefile(stored))
+                else:
+                    self.assertIsNone(record.stop_check(directory))
+                    self.assertTrue(receipt.is_symlink() if kind == "link-fifo" else receipt.is_fifo())
+
+    def test_job_stop_leaves_a_linked_receipt_and_stops_healthy_siblings(self):
+        job_dir = config.JOBS / "20260101-090000-acme"
+        job_dir.mkdir(parents=True)
+        tasks = []
+        for name in ("20260101-0900-a", "20260101-0900-b"):
+            self.running(name, owner=None, job_id=job_dir.name)
+            tasks.append({"run_id": name, "name": name, "state": "running"})
+        jobs.save_job(job_dir, {"job_id": job_dir.name, "tasks": tasks})
+        link = config.RUNS / "20260101-0900-a/run.json"
+        stored = link.rename(link.with_name("stored.json"))
+        link.symlink_to(stored)
+        with (patch.object(stop, "_stop_processes") as sweep,
+              patch.object(transitions, "history_finish"),
+              patch.object(handback, "redress_seat"),
+              patch.object(handback, "record_result"),
+              patch("agentkit.browser.close_owned")):
+            with self.assertRaisesRegex(config.Error, "cannot read"):
+                stop.cmd_stop(["20260101-0900-a", "--keep"])
+            self.assertTrue(link.is_symlink() and link.samefile(stored))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(stop.cmd_stop([job_dir.name, "--keep"]), 0)
+        self.assertTrue(link.is_symlink() and link.samefile(stored))
+        self.assertEqual(record.read_state(config.RUNS / "20260101-0900-b")["state"], "stopped")
+        self.assertEqual([c.args[0] for c in sweep.call_args_list], ["20260101-0900-b"])
+        self.assertIn("left as it is", out.getvalue())
+
     def test_spawn_boundaries_ask_under_the_stop_lock(self):
         import threading
         run_id = "20260101-0900-stop-gate"

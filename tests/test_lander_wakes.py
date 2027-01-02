@@ -26,20 +26,23 @@ SUITE = "test ! -f broken.txt"
 
 
 class LanderWakes(Sandbox):
-    def setUp(self):
-        super().setUp()
+    def setUp(self, *, directory=REPO, repos=None):
+        super().setUp(directory=directory)
         self.stack.enter_context(patch.object(land, "start_line"))
         self.stack.enter_context(patch.dict(os.environ, {
             "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "AGENTKIT_SESSION": "",
             "AGENTKIT_RUN_DIR": "", "AK_RUN_ROLE": "", "AGENTKIT_DISCORD_WEBHOOK": "off",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
-        self.remote, self.owner, self.wt = make_repos(self.root)
-        (self.owner / "AGENTS.md").write_text(f"---\ntests: {SUITE}\nhealth: none\n---\n")
-        self.commit(self.owner, "declare suite")
-        run.git(self.owner, "push", "origin", "main")
-        run.git(self.wt, "fetch", "origin")
-        run.git(self.wt, "rebase", "origin/main")
+        if repos is None:
+            self.remote, self.owner, self.wt = make_repos(self.root)
+            (self.owner / "AGENTS.md").write_text(f"---\ntests: {SUITE}\nhealth: none\n---\n")
+            self.commit(self.owner, "declare suite")
+            run.git(self.owner, "push", "origin", "main")
+            run.git(self.wt, "fetch", "origin")
+            run.git(self.wt, "rebase", "origin/main")
+        else:
+            self.remote, self.owner, self.wt = repos(self.root)
         self.lp, self.directory, _ = make_loop(config.RUNS, self.wt, spent=3)
         self.lp.state["run_id"] = self.directory.name
         (self.directory / "task.md").write_text(
@@ -555,11 +558,14 @@ class LanderWakes(Sandbox):
                 patch.object(roundloop, "how_to_integrate",
                              wraps=roundloop.how_to_integrate) as how:
             self.assertEqual(run.cmd_resume([self.directory.name]), 0)
-        self.assertEqual(how.call_count, 1 if stuck == "checks" else 2)
+        # a settled conflict is integrated once more as it is asked whether it goes ahead
+        self.assertEqual(how.call_count, 1 if stuck == "checks" else 3)
         state = record.read_state(self.directory)
         self.assertEqual((state["state"], state["verdict"]), ("waiting", "PASS"))
         self.assertEqual(state["waiting_on"]["joined"], wait["joined"])
         self.assertNotIn("fix", state["waiting_on"])
+        # what it waits for now, not the integration its fixers gave up on before
+        self.assertEqual(transitions.delivery(state), f"WAITING: {state['error']}")
         self.assertEqual([entry["round"] for entry in state["round_summaries"]], [1, 2])
         executor_prompts = [text for name, text in self.fixer_inputs if name == "executor"]
         self.assertEqual(len(executor_prompts), 1)

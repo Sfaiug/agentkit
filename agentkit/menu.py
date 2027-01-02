@@ -35,7 +35,7 @@ any name a rename led from, else from its unfinished jobs) while it is not at re
 waiting to land too, whatever its word how many tasks it has in flight (`own_tasks`), `2 tasks`,
 `¶ unsent` where the owner left text unsent, and the line of that progress.
 What the owner left unsent appears below the list (`detail`), and who builds and reviews in two
-fixed lines under the usage (`crew_lines`), never what a seat said nor a task's squares.  Never
+fixed lines under the usage (`crew_lines`), never what a seat said nor where a task stands.  Never
 two state words on a row, never `N running`, and never a time estimate.
 
 `ak orch list` carries, after the word, a tally of the runs that seat launched, read from
@@ -1535,14 +1535,14 @@ def seat_progress(name):
     return (job[0], job[1]) if job else (0, 0)
 
 
-# The three squares of a task in flight: build (its executor, its checks, a fix after review),
+# The three stages of a task in flight: build (its executor, its checks, a fix after review),
 # review, land (the line, the merge, the deploy until it proves itself live).
 STEPS = {"executor": (0, "building"), "fixer": (0, "fixing"), "done-when": (0, "checking changes"),
          "reviewer": (1, "reviewing"), "merge": (2, "merging")}
 
 
 def task_stage(state):
-    """The stage square (0 build, 1 review, 2 land) of an in-flight run.
+    """The stage (0 build, 1 review, 2 land) of an in-flight run.
 
     A real fixer stays at build (`step` executor/fixer, or an own PR waiting on its fixer);
     a `review_pr` with no step yet, a run parked before review, or one waiting on a reviewer
@@ -1856,8 +1856,9 @@ def verdict_task(state, run, now, peers=None, order=None):
     return Task(2, "waiting", run, reason, since, now)
 
 
-def task_projection(state, now=None, run_dir=None):
-    """One Task for the bar and listings, or None when the run is no longer in flight."""
+def task_projection(state, now=None, run_dir=None, full_tests=False):
+    """One Task for the bar and listings, or None when the run is no longer in flight: a live change
+    is finished.  What its full tests do behind it is told with `full_tests` alone, for a listing."""
     from . import gate, watch   # here, not at the top: watch imports this module
     if not isinstance(state, dict):
         return None
@@ -1891,7 +1892,7 @@ def task_projection(state, now=None, run_dir=None):
                 task.machine = f"live, {machine[0]}", *machine[1:]
         return task
 
-    owed = behind.for_run(run, state) if run_dir is not None else None
+    owed = behind.for_run(run, state) if full_tests and run_dir is not None else None
     suite = owed and check_task(check_activity.running_behind(run_dir, state, owed))
     if suite and suite[1] == "moving":
         return after(suite)
@@ -1930,7 +1931,11 @@ def task_projection(state, now=None, run_dir=None):
             return task
         if transitions.exhausted_wait(state) == "window":
             return Task(stage, "spent", run, "usage exhausted", ended, now)
-        return Task(stage, "waiting", run, *_parked_wait(state, now), now)
+        task = Task(stage, "waiting", run, *_parked_wait(state, now), now)
+        # With no login, or no reviewer, it can't run until one is back, as with no usage.
+        task.stuck = (word == "exhausted" or
+                      word == "waiting_login" and not state.get("login_back_at"))
+        return task
     if run_dir is not None and word != "stopped" and watch.awaiting_live(state, now=now):
         try:
             probe = watch.verifying(run_dir, state)
@@ -1963,6 +1968,8 @@ def task_projection(state, now=None, run_dir=None):
 class Task(tuple):
     """Still (stage, activity) for comparisons and unpacking, with the run and its current interval."""
 
+    stuck = False       # it waits because nothing can run it, as a `spent` one (`statusbar.counts`)
+
     def __new__(cls, stage, state, run, reason=None, since=None, now=None):
         task = super().__new__(cls, (stage, state))
         task.run = run
@@ -1991,8 +1998,8 @@ def own_tasks(mine, now=None):
     """Each task in flight among a seat's own runs, as (stage, state), furthest behind first: its
     stage 0, 1 or 2 (`STEPS`), and `moving` while a model or ak works on it, `spent` while every
     model it may go on with is out of usage, `waiting` while it waits -- for a slot, behind an
-    older change, for a login, for its turn in the line, for the suite or the live check.
-    Only outstanding checks keep a merged task in flight."""
+    older change, for a login, for its turn in the line, for its tests or the live check.
+    That check alone keeps a merged task in flight: a live one is gone (the owner, 2 Jan 2027)."""
     now = time.time() if now is None else now
     found = []
     if isinstance(mine, (tuple, list)) and len(mine) > 1:
@@ -2055,25 +2062,6 @@ def tips(line):
         return []
     tip = max(line.rfind(terminal.styled(char, "working")) for char in ("━", "╸"))
     return [len(terminal.ANSI.sub("", line[:tip]))] if tip >= 0 else []
-
-
-def squares(tasks, room=float("inf"), tmux=False, most=None):
-    """`tasks` (`seat_tasks`) drawn in `room` cells, `most` of them at the most: three squares
-    each, two cells apart, the stages it has reached filled -- in working's colour while it
-    moves, out of usage's while it waits for usage, dim while it waits on anything else -- and
-    the rest dim and empty; those not drawn
-    counted, `+3`.  No colour: the shapes alone; no UTF-8: `#--`.  `tmux` draws it as tmux
-    text."""
-    full, empty = "■□" if terminal.utf8() else "#-"
-    kinds = {"moving": "working", "spent": "out of usage", "waiting": "dim"}
-    # a group takes five cells with its gutter, the count of the rest as many as its digits
-    fit = len(tasks[:most])
-    while fit and 5 * fit - 2 + (len(f"  +{len(tasks) - fit}") if fit < len(tasks) else 0) > room:
-        fit -= 1
-    drawn = [_paint(full * (stage + 1), kinds[state], tmux)
-             + _paint(empty * (2 - stage), "dim", tmux) for stage, state in tasks[:fit]]
-    rest = len(tasks) - fit
-    return "  ".join(drawn + ([_paint(f"+{rest}", "dim", tmux)] if rest else []))
 
 
 def stand_in_main(selection, cfg=None):
@@ -2593,11 +2581,6 @@ def stamps(cfg, found, mine, files):
     for (name, entry), stat in files.items():
         own.setdefault(leads.get(name, name), []).append((entry, stat))
     saved = look.once("watch state", watch.load_state)
-    # Children start and exit without touching run.json. Never reuse their seat's row.
-    if owed := behind.pending():
-        for name, runs in mine.items():
-            if any(d.name in owed and behind.for_run(d.name, state) for d, state in runs):
-                own.setdefault(name, []).append(object())
     # a snapshot, not the dict: one changed in place reads as the stamp's own otherwise
     every = (_config_stamp(cfg), saved.get("auth_out"), saved.get("gh_out"),
              saved.get("worker_tokens"))
@@ -2728,10 +2711,13 @@ def progress(word, done, total, back=None):
 
 def last_column(word, done, total, room=8, narrow=False, tmux=False, unsent="", back=None):
     """A seat's own bar puts its line before its count, then `¶ unsent` for a draft.
-    In a narrow bar the line gives way first, then the count."""
+    In a narrow bar the line gives way first, then the count; with no `room` to keep to, its
+    line is `statusbar.LINE` cells whatever stands after it."""
+    from . import statusbar   # here, not at the top: statusbar imports this module
     said, share = progress(word, done, total, back)
     mark = unsent_mark() if unsent else ""
-    left = room - (terminal.cells(mark) + 2 if mark else 0)
+    left = (statusbar.LINE + 1 + terminal.cells(said) if room is None else
+            room - (terminal.cells(mark) + 2 if mark else 0))
     if narrow and mark and terminal.cells(said) > left:
         said, share = "", None
     bar = (_paint(said, word, tmux) if share is None else
@@ -5595,8 +5581,8 @@ LISTS = ("effort", "listed", "login")    # what a row of an open list is
 def page_least(body, places):
     """The lines a page of `body` needs to show any row of it whole between page_said's two, a
     list's under what it hangs from; 0 where no models table is on it.  On fewer the page is a
-    short one: its last line is the counts' alone outside a box, and a row taller than the rest
-    of it keeps its first line at the top (page_shown)."""
+    short one: its last line is the counts' alone, and a row taller than the rest of it keeps its
+    first line at the top (page_shown)."""
     lines = Counter(row for line in places for row in rows_on(places, line))
     listed = any(row[0] in ("model", *LISTS) for row in lines)     # a list may cover every model
     hung = drop_list.hung(body)      # while a list is open, only its one-line rows move under `hung`
@@ -5616,7 +5602,7 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
     rows, never turns it."""
     room = page_room(under, keys, lead)
     short = room < page_least(body, places)
-    room = max(2, room - 1) if short and room > 1 and not terminal.BOX else max(1, room)
+    room = max(2, room - 1) if short and room > 1 else max(1, room)
     # A page too short for every row follows `here` rather than keep its top, which a review of
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
@@ -5678,8 +5664,6 @@ def page_said(body, places, top, room, here=None):
         return {row for line in range(first, end) if line not in but for row in rows_on(places, line)}
     # the keys move in an open list alone, so its rows are all that is counted
     counted = {row for row in rows(0, end) if row[0] in LISTS} or rows(0, end)
-    if terminal.BOX:     # keep the model's name over its marks, without counts
-        counted = set()
     hung = drop_list.hung(body)
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
@@ -5699,7 +5683,7 @@ def page_said(body, places, top, room, here=None):
     nameless = above - {places[line][0] for line in hung}
     said = {line - top: "" for line in range(top, last + short)
             if places.get(line, (None,))[0] in nameless}
-    if short and counted:
+    if short:
         said[room] = up + down
     else:
         said.update({0: up + names[len(up):]} if lead else {})
@@ -5816,6 +5800,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     below = [*under, *said]
     top, room = matrix_page(body, places, here, top, below, sized, lead, keyed)
     shown, visible = page_shown(body, places, here, top, room)
+    if terminal.BOX:        # no line to spare for a short page's counts
+        shown = shown[:max(1, page_room(below, sized))]
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
     first, head, (_, heads, led) = terminal.top(), terminal.OVER, terminal.OVER.drawn()
@@ -5905,8 +5891,11 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
             at = terminal.moved(at, rows, drawn, step, across=across)
     elif act in ("left", "right") and at in rows:
         at = terminal.moved(at, rows, drawn, along=1 if act == "right" else -1)
-    if head.at and at not in meters:        # ↓ gives the page its light back, where it was
-        act, at = None, here
+    if head.at and at not in meters:        # ↓ is onto the page's first line, at its top
+        wheel = key.name.startswith("wheel")
+        top = top if wheel else 0
+        if wheel or any({here, at} <= rows_on(places, line) for line in places):
+            at = here       # the wheel goes on from where the light was, ↓ too on that line
     if step and at != head.at and at in meters and at[0] == "tab":
         at = "tab", head.tab       # from a line above or below: the open one
     was_over, head.at = bool(head.at), at if at in meters else None
@@ -6190,8 +6179,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                    for row, _, part in visible.values())):
                 keys = make_keys(False, apply)
         terminal.rows_are({None: here})     # what the key line's keys act on
+        lit = terminal.OVER.lit()
         column, across = _stands([*terminal.OVER.drawn()[1].values(), *places.values()], boxes,
-                                 shows, here if terminal.OVER.tab else terminal.OVER.lit() or here, column)
+                                 shows, here if terminal.OVER.tab else lit or here, column)
         try:
             was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
@@ -6207,7 +6197,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             opening, = pressed.args
             continue
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
-        here, column, top = _role_lined(places, shows, was, here, column, act, top, first, on_page)
+        here, column, top = _role_lined(places, shows, lit or was, here, column, act, top, first, on_page)
         if act is None:
             here = was if here == drop_list.BESIDE else here    # the pointer off an open list
             hub.drain()               # the warm server's word, if one woke it, taken

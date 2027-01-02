@@ -193,6 +193,23 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.records("finding"), [])
         self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 0)
 
+    def test_two_faults_in_nearly_the_same_words_on_one_line_stay_two(self):
+        history.start_run("gate-fixture")
+        faults = (("the flag loses its tax amount", self.flag_fixed), ("the flag loses its discount amount", self.never),
+                  ("the flag exits 1", f"{self.never} # 1"), ("the flag exits 12", f"{self.never} # 12"))
+        self.assertEqual(self.review(*(finding("api.py:2", *fault) for fault in faults)), "FAIL")
+        self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 4)
+        for what, _ in faults:      # whoever mends them is told each in its own words
+            self.assertIn(f"- api.py:2 - {what} - ", self.lp.findings)
+
+    def test_a_fault_named_again_inside_a_sentence_counts_once(self):
+        history.start_run("gate-fixture")
+        self.assertEqual(self.review(
+            finding("api.py:2", "The flag loses `name`", self.flag_fixed),
+            finding("api.py:2", "Verified: the flag loses `name`", probe('api.flag == "fixed"')),
+            finding("api.py:2", "Verified: the flag loses `Name`", self.never)), "FAIL")
+        self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 2)
+
     def test_a_fault_proven_twice_on_one_line_in_nearly_the_same_words_counts_once(self):
         history.start_run("gate-fixture")
         other = probe('api.flag == "fixed"')
@@ -271,10 +288,11 @@ class BlockingGate(unittest.TestCase):
         self.assertIn("## For the fixer", self.lp.findings)
         self.assertIn("api.py:3", self.lp.findings.split("## For the fixer", 1)[1])
 
-    def test_an_old_fault_a_restored_test_shows_again_is_no_fix_of_the_change(self):
+    def test_an_old_fault_a_restored_test_shows_again_blocks_as_the_reviewed_commits_own_test_passed(self):
         test, unit = self.wt / "test_api.py", "python3 -S -m unittest test_api || exit 7"
         run.git(self.wt, "checkout", "-qb", "tested", self.base)
-        test.write_text("import api, unittest\nclass Extra(unittest.TestCase):\n"
+        # a clock that stands still: a time only base's run prints would be another failure
+        test.write_text("import api, time, unittest\ntime.perf_counter = lambda: 0\nclass Extra(unittest.TestCase):\n"
                         "    def test_even(self): self.assertEqual(api.extra % 2, 0)\n")
         self.commit("Base fails its own test")
         self.lp.state["base_sha"] = run.git(self.wt, "rev-parse", "HEAD")
@@ -284,8 +302,8 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         test.write_text(kept)
         self.write('mode = "fixed"\nflag = "base"\nextra = 1\n', "Fix the mode, restore the test")
-        self.assertEqual(self.review(finding("api.py:3", "extra is odd", unit)), "PASS")
-        self.assertEqual(self.records("follow-up"), [("api.py", 3, "")])
+        self.assertEqual(self.review(finding("api.py:3", "extra is odd", unit)), "FAIL")
+        self.assertIn("reviewed before, so it broke since", self.lp.findings)
 
     def test_an_old_fault_moved_out_of_a_file_a_check_names_is_still_an_old_one(self):
         rules = self.wt / "rules.py"

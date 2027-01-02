@@ -114,12 +114,18 @@ class ModelsOpenOverIt(unittest.TestCase):
         self.click(term, "esc close", 1)
         self.assertEqual(self.efforts(), BUILDS)
 
+    def test_it_counts_the_models_it_has_no_room_for(self):
+        """The owner, 23 Dec 2026: "what if the model selection is too large and does not fit on
+        the screen.  How is that handeled"."""
+        self.boxed(rows=7).wait("  ↓ 1 more")
+
     def test_on_six_rows_it_has_its_new_name_the_model_and_the_question_a_click_answers(self):
         term = self.boxed(40, 6, "seat-01", unnamed=True)
         self.assertEqual(self.home.ak("orch", "rename", "--auto", "seat-01", LONG).code, 0)
         term.keys("Down", "Down", "Down")
         lines = term.wait(lambda screen: LONG + "  esc close" in screen and "› Fable" in screen)
-        self.assertEqual(lines.splitlines()[1:4], ["", "› Fable 5.1", "    orchestrates   ○"])
+        self.assertEqual(lines.splitlines()[1:4],
+                         ["› Fable 5.1", "    orchestrates   ○", "  ↑ 1 more  ↓ 2 more"])
         term.keys("Space")
         lines = term.wait("× Switch").splitlines()
         self.assertEqual(lines[:4], [f"  Move {LONG} to", "  Fable 5.1?", "› ✓ Keep", "  × Switch"])

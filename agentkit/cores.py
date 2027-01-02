@@ -1,4 +1,4 @@
-"""A seat that holds `FLOOR` of a core is told.
+"""A seat that holds `FLOOR` of a core for an hour is told.
 
 ak weighed its runs' use and never a seat's own shell's: from 12 to 17 Nov 2026 a seat waited on
 a log with `read -t 20 < /dev/zero`, which never sleeps, and held a core at normal priority
@@ -23,7 +23,11 @@ from . import front, host, orch, watch
 # 0.07 over a tick's interval and waited for 0.02 more.  A seat's own shell needs no more beside
 # more cores, so no host's size moves it.
 FLOOR = 0.5
-AGAIN = 3600    # seconds before a seat still holding FLOOR is told again
+# Seconds a seat holds FLOOR before it is told, and told again.  What spins or was left behind goes
+# on until its seat ends it, and work on a busy host is over sooner: told at the second tick, seats
+# heard 1,153 first lines from 9 Dec 2026 to 2 Jan 2027, each opening a turn, and a second an hour
+# later 31 times.
+EVERY = 3600
 LINE = ("This seat has held {cores:.1f} CPU cores for {held}{busiest}. A wait belongs in `sleep` "
         "inside a script, or in `ak wait`.")
 
@@ -37,9 +41,9 @@ def _now():
 
 
 def tell(state, log):
-    """Owe each seat whose scope used or waited for FLOOR of a core or more over each of the last
-    two intervals a line saying so, once, and again each AGAIN while it goes on; an interval under
-    starts the count over.  Each scope's reading is kept in `state` for the next tick, and on one
+    """Owe each seat a line for each EVERY seconds its scope used or waited for FLOOR of a core or
+    more, averaged over each interval between two ticks; an interval under starts the count over.
+    Each scope's reading is kept in `state` for the next tick, and on one
     whose last interval was over, `since` it was first held, what it had held by then
     (`since_held`: the line says what it held over that time) and each process's CPU time:
     its busiest is the one that spent most of the next interval, as a shell days old that has
@@ -52,9 +56,9 @@ def tell(state, log):
             continue
         # A reading under `usec` counted used time alone: against one with a lifetime's waiting
         # its interval would be over, so it is no reading.  A scope's waiting unread for one
-        # tick and read at the next does the same once, and its seat may hear a line for
-        # nothing: the owner accepted that (19 Nov 2026), three fixes having failed review on 21
-        # points, each drawing more than the last, for a case only a review built.
+        # tick and read at the next does the same once, and a line its seat earns from then on
+        # says too much: the owner accepted that (19 Nov 2026), three fixes having failed review
+        # on 21 points, each drawing more than the last, for a case only a review built.
         last = _counted(before.get(scope.name) or {})
         seen = state["seat_cores"][scope.name] = {"at": now, "held": held}
         if ("held" not in last or now <= last["at"]
@@ -66,7 +70,7 @@ def tell(state, log):
         seen.update(since=last["since"] if going else last["at"],
                     since_held=last["since_held"] if going else last["held"],
                     told=last.get("told"), ticks=host.cpu_ticks(scope))
-        if going and (seen["told"] is None or now - seen["told"] >= AGAIN):
+        if going and now - (seen["told"] or seen["since"]) >= EVERY:
             seen["told"] = now
             # a start is read in whole ticks, rounded down: one born in the reading's own tick
             # but after it reads as that tick

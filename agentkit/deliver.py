@@ -1454,28 +1454,40 @@ def _pass_covers(lp, turn, verdict, tip):
             or _line_checks(lp, turn, verdict, tip) is not None)
 
 
-def _saved_line_pass(lp, tip, suite, own):
+def _saved_line_pass(lp, tip, suite, own, *, retry=False):
+    """The chosen tests the target changed since the whole suite passed this approval on its line, None
+    without a pass that stands. They run once more first (`_moved_tests_pass`): a busy target changes one
+    within the hour, and while that ended the pass, three green checks landed 1 of 19 (2 Jan 2027).
+    With `retry`, all still there that a failed selection chose: it has no clean go to compare the target's
+    changes with."""
+    from . import verification_selection
     passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
     if not passed or passed != _approval(lp.state):
-        return False
+        return None
     tested = lp.state.get("line_tree")
     if own != suite:
         # A rebase can change what the replacement runs without changing its command.
-        return (tested == lp.state["review"]["tree_sha"] and isinstance(checks, list)
-                and all(cmd in checks for cmd in (suite, own) if cmd))
+        return [] if (tested == lp.state["review"]["tree_sha"] and isinstance(checks, list)
+                      and all(cmd in checks for cmd in (suite, own) if cmd)) else None
     reviewed = lp.state["review"].get("reviewed_head_sha")
-    return not suite or (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
-                         and _added_tests(lp, tip, tested) is not None
-                         and (not ("chosen_times" in lp.state or history.check_passed(lp.run_dir, "chosen", reviewed)
-                                   or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json")))
-                              or _moved_tests(lp, tip, reviewed, None, tested) == []))
+    if not suite:
+        return []
+    if not (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
+            and _added_tests(lp, tip, tested) is not None):
+        return None
+    # Any attempt since time 0 counts: one that failed and left no receipt is unknown, not absent.
+    if not ("chosen_times" in lp.state or verification_selection.before_choice(lp.run_dir, reviewed, 0)
+            or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json"))):
+        return []
+    return _moved_tests(lp, tip, reviewed, suite if retry else None, tested, retry=retry)
 
 
 def _prior_times(lp, reviewed, env):
     """For older reviews, only a record predating the check can excuse an unproven peer."""
     from . import round_tests, suite_times, verification_patterns, verification_selection
 
-    project, raw = suite_times.snapshot(lp.wt, limit=verification_patterns.MAX_CHANGE_BYTES, env=env)
+    project, raw = suite_times.snapshot(lp.wt, limit=verification_patterns.MAX_CHANGE_BYTES, env=env,
+                                        ref=None)
     try:
         written = suite_times._path(project).lstat().st_ctime
     except FileNotFoundError:
@@ -1555,27 +1567,37 @@ def _added_tests(lp, tip, tested, *, chosen=False):
     return required
 
 
-def _moved_tests(lp, tip, reviewed, suite, since=...):
-    """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven."""
+def _moved_tests(lp, tip, reviewed, suite, since=..., *, retry=False):
+    """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven.
+    With `retry`, all still there of a selection that failed on `reviewed`, once anything changed."""
     from . import verification_history, verification_selection
-    required = _added_tests(lp, tip, reviewed, chosen=True) if since is ... else set()
+    required = _added_tests(lp, tip, reviewed, chosen=True) if retry or since is ... else set()
     if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):
         return None
     tree, env = _exact_tree(lp)
     changed = _changes(lp, since, tree, env)
     if required or changed:
-        chosen = verification_selection.whole_files(lp.run_dir, reviewed, suite)
+        chosen = (verification_selection.retry_files if retry else verification_selection.whole_files)(
+            lp.run_dir, reviewed, suite)
         if not chosen or not required <= set(chosen.values()):
             return None
     if not changed:
         return []
     # Behind a case, a link or an old path, any change could be the test's: no reading of its name tells.
-    # That holds on either side: a file in a link's place is not the test the review ran.
+    # That holds on either side: a file in a link's place is not the test the review ran. One the whole check
+    # at `since` no longer had is not asked for: it had passed 37, and one such held back 36 (2 Jan 2027).
     paths = set(chosen.values())
-    if None in paths or any(not all(entries.get(path) in verification_history._REGULAR for path in paths)
-                            for side in (since, tree) for entries in (_tree_entries(lp, side, env, paths),)):
+    if None in paths:
         return None
-    return sorted(name for name, path in chosen.items() if path in changed)
+    before, now = (_tree_entries(lp, side, env, paths) for side in (since, tree))
+    gone = paths - (before.keys() & now.keys())
+    known = paths if retry else gone
+    was = _tree_entries(lp, reviewed, env, known) if known else {}
+    above = {str(up) for path in gone for up in Path(path).parents}     # a link in a folder's place leads on to it
+    if ({*was.values(), *before.values(), *now.values()} - {*verification_history._REGULAR} or known - was.keys()
+            or gone & before.keys() or above and above & _changes(lp, reviewed, tree, env).keys()):
+        return None
+    return sorted(name for name, path in chosen.items() if path in now and (retry or path in changed))
 
 
 def _moved_tests_pass(lp, tip, suite, tests, *, run):
@@ -1587,51 +1609,68 @@ def _moved_tests_pass(lp, tip, suite, tests, *, run):
     # A change let in by a go stays bound to it, even where a newer tip took the test's edit back.
     if not tests and goes.keys().isdisjoint((here, f"{wait.get('tip')} {wait.get('land')}")):
         return True
+    # The target moved on from the go that let it in. The next one runs outside the lock too, if it asks
+    # all that one did: a test whose edit was taken back can still fail on the newer tip.
+    before = goes.get(f"{wait.get('tip')} {wait.get('land')}", ())[1:]
+    if tests and not run and wait.get("behind") and here not in goes and {*before} <= {*tests}:
+        raise _Reintegrate(f"the chosen tests to run again have not run on {tip[:12]}", tip)
     if run and tests and here not in goes:
-        from . import gate, suite_times
         goes = lp.state["moved_tests"] = {**goes, here: []}
         lp.write()
-        seen, missing, flaky = [], [], []
+        limit = 3600 * run_record.CEILING_HOURS if lp.done_when_limit is None else lp.done_when_limit
         with roundloop._ahead(lp), roundloop.replay_checkout(lp, base=head) as checkout:
             scratch = landing._scratch_env(checkout)
             refs = gitcall.git_bytes(checkout, "show-ref", "--head", env=scratch)
             if refs.partition("\n")[0] == f"{head} HEAD":
-                # `night` also turns a green exit red where the runner named any test as failed.
-                ok, _ = gate.run_done_when(
-                    [suite], checkout, lp.run_dir / f"moved-tests-{head[:12]}.log", set(), lp.done_when_limit,
-                    lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
-                    checked=(lp.run_dir, lp.rnd, "chosen-moved", head), shard="1/1", only=tests,
-                    seen=seen, missing=missing, flaky=flaky, night=True, retry_commands=False)
+                ok, *_ = roundloop._run_chosen_groups(
+                    lp, suite, tests, (lp.run_dir, lp.rnd, "chosen-moved", head),
+                    lp.run_dir / f"moved-tests-{head[:12]}.log", time.monotonic() + limit,
+                    fill=(), moved=checkout)
                 # A test can read files, the index or HEAD. The go could write the checkout's `.git`, so
                 # the run's own compares the first two, and HEAD and refs stand only where none changed.
                 exact, env = _exact_tree(lp)
                 env.update(GIT_WORK_TREE=str(checkout), GIT_INDEX_FILE=str(checkout / ".git/index"))
-                if (ok and not missing and not flaky and suite_times.selected_ran(tests, seen)
-                        and exact == tree and landing._clean_checkout(checkout, env)
+                if (ok is True and exact == tree and landing._clean_checkout(checkout, env)
                         and gitcall.git_bytes(checkout, "show-ref", "--head", env=scratch) == refs):
                     goes[here] = [head, *tests]
                     lp.write()
     tested, *ran = goes.get(here) or [None]
     passed = ran == tests and history.check_passed(lp.run_dir, "chosen-moved", tested, command=suite)
     if run:
-        lp.log(f"--- merge: chosen tests the target changed ({' '.join(tests)}) on "
+        lp.log(f"--- merge: chosen tests run again ({' '.join(tests)}) on "
                f"{head[:12]}: {'passed' if passed else 'unproven; the whole suite decides'}")
     return passed
 
 
-def _merges_ahead(lp, tip, line, *, checked=False, run=False):
-    """Whether the review's checks let it merge ahead of the suite on `tip`. With `run`, the chosen
-    tests the target changed since run first (`_moved_tests_pass`).
-
-    The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
-    real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
-    from . import verification_result
-
+def ahead_users(lp, tip):
+    """The target's users where its health contract and release kit allow merging ahead."""
     def grep(stamp):
         code, error = gitcall.git_out(lp.wt, "grep", "-qFi", stamp, tip, "--")
         if error or code not in (0, 1):
             raise config.Error("cannot read the target's release stamps")
         return code == 0
+
+    try:
+        users = worker.users_declared(lp.wt, tip)
+        if users not in ("real", "none") or _missing_health(lp, tip):
+            return None
+        # A host running the old release kit would never take these merges.
+        if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
+            return None
+        return users
+    except gitcall.Stopped:
+        raise
+    except (config.Error, OSError, ValueError):
+        return None
+
+
+def _merges_ahead(lp, tip, line, *, checked=False, run=False):
+    """Whether the review's checks let it merge ahead of the suite on `tip`. With `run`, the chosen
+    tests it asks for again run first (`_moved_tests_pass`).
+
+    The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
+    real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
+    from . import verification_result
 
     def tests(ref):
         # declared_suite can borrow the checkout's tests line for a target without
@@ -1639,11 +1678,7 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
         return gitcall.declared_at(lp.wt, ref, "tests") or None
 
     try:
-        users = worker.users_declared(lp.wt, tip)
-        if users not in ("real", "none") or _missing_health(lp, tip):
-            return False, ""
-        # A host running the old release kit would never take these merges.
-        if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
+        if not (users := ahead_users(lp, tip)):
             return False, ""
         suite = tests(tip)
         own = tests(lp.state["review"]["tree_sha"])
@@ -1653,17 +1688,18 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
             # branch changed it, rejoin_line keeps its place for the new tree.
             if own != suite and own != tests(lp.base_sha):
                 return False, ""
-        elif not _saved_line_pass(lp, tip, suite, own):
+        elif (moved := _saved_line_pass(lp, tip, suite, own)) is None:
             if users == "real" and (reason := _risk(lp)):
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
             if own != suite:
                 return False, ""
             # The probe head can predate a conflict fix, and HEAD can be a later rebase.
             reviewed = lp.state["review"].get("reviewed_head_sha")
-            if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
-                              and verification_result.suite_passed(
-                                  line, history.suite_repository(lp.state.get("repo")), suite)
-                              and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None):
+            if (suite and (moved := _saved_line_pass(lp, tip, suite, own, retry=True)) is None
+                    and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
+                             and verification_result.suite_passed(
+                                 line, history.suite_repository(lp.state.get("repo")), suite)
+                             and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None)):
                 return False, ""
         # Only the line runs task # once checks.
         return (all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))
@@ -1696,10 +1732,10 @@ def join_line(lp, upstream, deliver):
 
 
 def _join_line(lp, upstream, deliver):
-    tip, target, again = None, None, 0
+    tip, target, joined, again = None, None, None, 0
     while True:
         resuming = bool((lp.state.get("waiting_on") or {}).get("line"))
-        if not resuming and not _join(lp, upstream, tip):
+        if not resuming and not _join(lp, upstream, tip, joined):
             return False
         try:
             return land_from_line(lp, upstream, deliver, resuming=resuming)
@@ -1724,11 +1760,12 @@ def _join_line(lp, upstream, deliver):
                 if again:
                     _wait_out(lp, turns.transient_delay(again))
                 continue
-            lp.state.pop("waiting_on")
+            joined = lp.state.pop("waiting_on").get("joined")     # kept as in `rejoin_line`
+            lp.state.update(merge_note=None, error=None)     # of the attempt that ends here
             lp.write()
 
 
-def _join(lp, upstream, tip):
+def _join(lp, upstream, tip, joined=None):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
@@ -1749,7 +1786,7 @@ def _join(lp, upstream, tip):
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
     tip = lp.state.get("target_sha") or upstream
-    wait = {"line": line, "joined": time.time()}
+    wait = {"line": line, "joined": joined or time.time()}
     ahead, reason = _merges_ahead(lp, tip, line, run=True)
     if ahead:
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
@@ -1819,7 +1856,8 @@ def rejoin_line(lp, upstream, reason, *, checked_turn=None):
         return False
     turn = checked_turn or turn_path(lp, upstream)
     wait = lp.state["waiting_on"]
-    if wait.get("behind"):
+    # A red required check ended the early delivery: its repair waits for the whole check.
+    if wait.get("behind") and "fix" not in wait:
         raise _Reintegrate(reason)
     back = ("fix" in wait and landing_count(wait["fix"]) == "landing_reds"
             and lp.state.get("landing_reds", 0) > 1)
@@ -1989,7 +2027,17 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 if "rewrite" in wait:
                     _finish_rewrite(lp, interrupted=True)
                     lp.write()
-                if (not wait.get("behind")
+                if wait.get("behind") and wait.get("tested"):
+                    # The whole suite ran before a culprit left. Even on the same tip this
+                    # delivery owes the suite and must qualify on the saved check's tree.
+                    kept = _line_checks(lp, turn, wait, tip)
+                    if (not kept or kept.get("line_tree") != wait["tested"]
+                            or not roundloop.current_review(lp) or not _predecessors_landed(wait)):
+                        wait.pop("behind")
+                        return rejoin_line(lp, upstream, "the stack's check no longer covers this change",
+                                           checked_turn=turn)
+                    lp.state.update(kept, line_pass=_approval(lp.state), line_head=lp.state["review"]["head_sha"])
+                elif (not wait.get("behind")
                         and _merges_ahead(lp, tip, turn.name,
                                           checked=(kept := _line_checks(lp, turn, wait, tip)) is not None)[0]
                         and roundloop.current_review(lp) and _predecessors_landed(wait)):
@@ -2107,7 +2155,9 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
         how = "conflicted with the target" if count == "landing_conflicts" else "failed"
         return roundloop.note(lp, f"landing {how} four times: {failure['line']}; see {failure['log']}",
                     failed=True)
-    if not roundloop.integrate(lp, upstream):
+    base = lp.state.get("base_sha")
+    settled = roundloop.integrate(lp, upstream)
+    if not settled:
         if lp.state.get("merge_failed"):
             raise config.Error(lp.state["merge_note"])
         lp.state["state"] = "running"
@@ -2120,12 +2170,19 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 and not roundloop.fix_after_failed_review(lp, upstream, how)):
             lp.state.pop("waiting_on", None)
             return roundloop.note(lp, f"done-when or review after the {how} of {upstream} did not pass")
+        # A review can pass the work as it was before a conflict its fixers gave up on: then the
+        # base stands still. It moves where the branch took the target in, be it in a later round.
+        settled = lp.state.get("base_sha") != base
     if not lp.state["waiting_on"].get("fixed"):
         text = Path(failure["log"]).read_text(errors="replace")
         if not roundloop.fix_final_check(lp, upstream, text):
             lp.state.pop("waiting_on", None)
             lp.write()
             return False
+    if settled and not lp.state.get("landing_reds"):
+        # Only conflicts, settled and reviewed: an approval like any other, which no check found red.
+        # Sent back to the line, 45 such changes waited 249 hours (27 Dec 2026 to 2 Jan 2027).
+        raise _Reintegrate("its conflict is settled and passed review")
     return rejoin_line(lp, upstream, "landing fixes passed review")
 
 

@@ -1,11 +1,12 @@
 """A merge made ahead of the whole suite (`behind` beside its `land`) is proven behind it.
 
-It lands on whatever tree its clean rebase gives, and the target's whole suite runs on its tip
-when no member waits or, once overdue, in turns with ordinary members.  Offline: real Git
-and suites in an acme sandbox, with fake wakes, repair launches and GitHub.
+It lands on whatever tree its clean rebase gives; a passed whole check of waiting members proves
+what its target held, and the target's whole suite runs on its tip when no member waits.
+Offline: real Git and suites in an acme sandbox, with fake wakes, repair launches and GitHub.
 """
 
 from contextlib import closing, contextmanager, redirect_stdout
+from functools import partial
 import io
 import json
 import os
@@ -23,13 +24,16 @@ import test_lander_red_main as red_main
 from fixtures.landing import proven
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (activity, bar_tasks, behind, config, deliver, done_check, gate, gitcall, handback, helper, history, host,
-                      land, landing_history, menu, open_runs, orch, parsed, record, run, status, statusbar,
-                      suite_times, terminal, turns, verification_result, watch, worker)
+from agentkit import (activity, bar_tasks, behind, config, deliver, delivery_latency, done_check, gate, gitcall,
+                      handback, helper, history, host, land, landing_history, menu, orch, parsed, record, run, status,
+                      statusbar, suite_times, terminal, turns, verification_result, watch, worker)
 
 START = land.start_line     # the fixture fakes it
 SUITE = red_main.SUITE
 SPLIT = NAMING.replace("2/*) tests=$(ls test_*.sh)", "1/*) tests=test_tax.sh;; 2/*) tests=test_other.sh")
+
+listed = partial(menu.task_projection, full_tests=True)      # as `ak run status` asks
+told = lambda runs: [task for d, state in runs if (task := listed(state, run_dir=d))]
 
 
 class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
@@ -128,28 +132,57 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         owed = behind.owed(self.turn)
         return [merge["run"] for merge in land._unproven(self.turn, owed, self.repo, self.base, print)]
 
-    def test_a_passed_stack_proves_the_merges_before_it_once_its_last_member_has_landed(self):
+    def test_a_passed_stack_proves_the_merges_its_target_held(self):
         self.merge("fix-a")
-        stack = [self.member(f"member-{n}", joined=n, **{f"{n}.txt": "x\n"}) for n in (2, 3)]
-        with patch.object(gate, "whole_checks_that_fit", return_value=1):   # one check covers both
-            land.check_line(self.turn)
-        self.land(stack[0])
-        self.assertEqual(self.unproven(), ["fix-a"])    # its tree was only covered
-        self.land(stack[1])
-        self.late()
         self.merge("fix-b")
-        self.member("later", joined=4, **{"later.txt": "x\n"})
-        self.assertEqual(self.led(), "later")
+        owe = behind.owe
+        with patch.object(behind, "owe", side_effect=lambda turn, _tip, name: owe(turn, None, name)):
+            self.merge("unread")
+        stack = [self.member(f"member-{n}", joined=n, **{f"{n}.txt": "x\n"}) for n in (1, 2)]
+        overdue = behind.owed(self.turn)[0]["at"] + land.BATCH
+        check = self.gate_run
+
+        def merging(*args, **kw):
+            self.merge("fix-c")
+            return check(*args, **kw)
+
+        with (patch.object(land.time, "time", return_value=overdue),
+              patch.object(gate, "whole_checks_that_fit", return_value=1),
+              patch.object(self, "gate_run", merging)):
+            land.check_line(self.turn)
+        self.assertEqual([(kw["checked"][0].name, kw["checked"][2]) for _, _, kw in self.checks],
+                         [("member-2", "landing")])
+        self.assertTrue(all("land" in self.wait(member) for member in stack))
+        self.assertEqual(self.unproven(), ["fix-c"])
+        self.assertEqual(set(behind.pending()), {"fix-c"})
+        self.assertEqual([m["run"] for m in behind.owed(self.turn) if m.get("proven")],
+                         ["fix-a", "fix-b", "unread"])
+        self.assertNotIn("yielded", land.passes(self.turn))
+        for member in stack:
+            with record.record(member) as state:
+                state["state"] = "stopped"
+        self.member("member-3", joined=3, **{"3.txt": "x\n"})
+        land.check_line(self.turn)
+        self.assertEqual((len(self.checks), self.owed()), (2, []))
+
+    def test_a_target_commit_whose_own_tree_passed_proves_earlier_merges_even_after_code_changes(self):
+        self.merge("fix-a")
+        first, second = self.merge("member-2"), self.merge("member-3")
+        first_tree = run.git(self.repo, "rev-parse", "HEAD~1^{tree}")
+        second_tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        land.note(self.turn, [first_tree], "earlier", checks=[SUITE], tested=second_tree)
+        self.assertEqual(self.unproven(), ["fix-a", first.name, second.name])   # only covered
+        land.note(self.turn, [second_tree], "earlier", checks=[SUITE])
+        self.merge("fix-b")
+        self.assertEqual(self.unproven(), ["fix-b"])
         with patch.object(land, "_code", return_value="d" * 40):    # ak updates: no evidence answers
             self.assertEqual(self.unproven(), ["fix-b"])
 
     def test_the_oldest_merges_own_commit_that_passed_proves_it(self):
         self.merge("fix-a")
         land.note(self.turn, [run.git(self.repo, "rev-parse", "HEAD^{tree}")], "earlier", checks=[SUITE])
-        self.late()
         self.merge("fix-b")
-        self.member("later", joined=2, **{"later.txt": "x\n"})
-        self.assertEqual((self.led(), self.unproven()), ("later", ["fix-b"]))
+        self.assertEqual(self.unproven(), ["fix-b"])
 
     def test_a_proven_merges_run_still_carries_the_check_and_the_repair_of_a_later_one(self):
         self.merge("fix-a", **{"test_tax.sh": "true\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
@@ -206,11 +239,18 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
     def test_a_member_to_check_goes_first_and_the_newest_run_left_carries_the_tips_check(self):
         self.merge("fix-a")
-        shutil.rmtree(self.merge("fix-b"))
         waiting = self.member("fix-c", joined=2, **{"c.txt": "c\n"})
-        land.check_line(self.turn)
+        check = self.gate_run
+
+        def merging(*args, **kw):
+            shutil.rmtree(self.merge("fix-b"))
+            return check(*args, **kw)
+
+        with patch.object(self, "gate_run", merging):
+            land.check_line(self.turn)
         self.assertIn("land", record.read_state(waiting)["waiting_on"])
-        self.assertEqual((len(self.checks), self.owed()), (1, ["fix-a", "fix-b"]))
+        self.assertEqual((len(self.checks), self.owed(), self.unproven()),
+                         (1, ["fix-a", "fix-b"], ["fix-b"]))
         land.check_line(self.turn)
         self.assertEqual((self.checks[1][2]["checked"][0].name, self.owed()), ("fix-a", []))
 
@@ -234,7 +274,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
         def waiting(age):
             expected = "waiting", f"live, waiting for full tests {age}"
-            self.assertEqual(list(statusbar._details(bar_tasks.read("seat"))), [expected])
+            self.assertEqual(bar_tasks.read("seat"), [])
             self.assertEqual(status._activity(first, state), expected)
 
         with patch.object(time, "time", return_value=original["at"] + 4300) as now:
@@ -251,7 +291,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             self.assertIn("suite_hold", land.passes(self.turn))
             self.assertEqual(behind.owed(self.turn), [dict(original, failed_at=failed)])
             waiting("1m")
-            with self.inspecting(lambda: self.moving(lambda: bar_tasks.read("seat"))):
+            with self.inspecting(lambda: self.moving(lambda: told([(first, state)]))):
                 land.check_line(self.turn)
             self.assertEqual(len(self.checks), 2)
             waiting("<1m")
@@ -263,7 +303,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         at = original["at"]
         for bad in (True, "wrong", [], float("nan"), float("inf"), at - 1, at + 301):
             self.turn.with_suffix(".behind").write_text(json.dumps([dict(original, failed_at=bad)]))
-            task = menu.task_projection(record.read_state(first), run_dir=first, now=at + 300)
+            task = listed(record.read_state(first), run_dir=first, now=at + 300)
             self.assertEqual((task.reason, task.since), ("live, waiting for full tests", at))
 
     def test_a_failed_attempt_cannot_mark_proven_settled_or_replaced_receipts(self):
@@ -842,25 +882,25 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             now.return_value += 61
             land.check_line(self.turn)
             self.assertEqual(scratch.call_count, 0)
-            self.assertEqual(list(statusbar._details(bar_tasks.read("seat"))),
-                             [("waiting", "1-2 live, waiting for test capacity 1m")])
+            self.assertEqual([task.reason for task in told((d, record.read_state(d)) for d in (first, last))],
+                             ["live, waiting for test capacity"] * 2)
             state = record.read_state(first)
             limit = time.strftime("%H:%M", time.localtime(since + 300))
             self.assertEqual(status._activity(first, state),
                              ("waiting", f"live, waiting for test capacity 1m · hold ends by {limit}"))
             for change in (dict(pid=9999), dict(merge_sha="a" * 40), dict(finished_at=1)):
-                self.assertEqual(menu.task_projection(state | change, run_dir=first).reason,
+                self.assertEqual(listed(state | change, run_dir=first).reason,
                                  "live, waiting for full tests")
             late = self._done_merge("late")
-            self.assertEqual(menu.task_projection(record.read_state(late), run_dir=late).reason,
+            self.assertEqual(listed(record.read_state(late), run_dir=late).reason,
                              "live, waiting for full tests")
             behind.prove(self.turn, [last.name])
-            self.assertIsNone(menu.task_projection(record.read_state(last), run_dir=last))
-            expired = menu.task_projection(state, run_dir=first, now=since + 300)
+            self.assertIsNone(listed(record.read_state(last), run_dir=last))
+            expired = listed(state, run_dir=first, now=since + 300)
             self.assertEqual(expired.reason, "live, waiting for full tests")
 
             def queued(*_args, **_kw):
-                self.assertEqual(menu.task_projection(state, run_dir=first).reason,
+                self.assertEqual(listed(state, run_dir=first).reason,
                                  "live, waiting for full tests")
                 raise InterruptedError
 
@@ -869,14 +909,6 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 land.check_line(self.turn)
             self.assertEqual(scratch.call_count, 1)
 
-    def overdue(self, **files):
-        self.merge("fix-a", **files)
-        self.late()
-
-    def late(self):
-        late = behind.owed(self.turn)[0]["at"] + land.BATCH
-        self.stack.enter_context(patch.object(land.time, "time", side_effect=lambda: late))
-
     def led(self):
         """What the next pass checks first: a run's name, or `tip`."""
         before = len(self.checks)
@@ -884,110 +916,165 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         directory, _, kind, _ = self.checks[before][2]["checked"]
         return "tip" if kind == "tip" else directory.name
 
-    def rejoin(self, directory, **marks):
-        with record.record(directory) as state:
-            state["waiting_on"] = {"line": self.turn.name, "joined": 2}
-            state.update(marks)
-        self.advance(**{"moved.txt": f"{len(self.checks)}\n"})
-
-    def defer_tip(self):
-        with patch.object(land, "_waits_for_company", return_value=True) as wait:
-            land.check_line(self.turn)
-        self.assertEqual(wait.call_args.args[2][0][0].name, "fix-a")
-        self.assertEqual(self.owed(), ["fix-a"])
-
-    def test_a_saved_pass_gets_its_verdict_before_an_overdue_tip(self):
-        self.overdue()
-        waiting = self.member("fix-b", joined=2, **{"b.txt": "b\n"})
-        with (patch.object(land.time, "time", return_value=land.time.time() - 1),
-              patch.object(record, "record", side_effect=KeyboardInterrupt)):
-            self.assertRaises(KeyboardInterrupt, land.check_line, self.turn)
-        self.assertNotIn("land", self.wait(waiting))
+    def test_over_narrowed_kept_and_suiteless_checks_prove_no_owed_merges(self):
+        self.over_named_red()
+        aside = self.member("aside", 1, **{"aside.txt": "ok\n"})
         land.check_line(self.turn)
-        self.assertIn("land", self.wait(waiting))
-        self.assertEqual((len(self.checks), self.owed()), (1, ["fix-a"]))
+        self.assertEqual((self.wait(aside).get("over"), self.unproven()), (["t_tax"], ["earlier"]))
+        with record.record(aside) as state:
+            state["state"] = "stopped"
+        mending = self.member("mending", 2, **{"mending.txt": "ok\n"})
+        run.git(self.repo, "checkout", record.read_state(mending)["branch"])
+        run.git(self.repo, "rm", "broken.txt")
+        self.commit("mend beside repair")
+        with record.record(mending) as state:
+            state["review"]["head_sha"] = run.git(self.repo, "rev-parse", "HEAD")
+        run.git(self.repo, "checkout", "main")
+        land.check_line(self.turn)
+        self.assertEqual(("land" in self.wait(mending), self.unproven()), (True, ["earlier"]))
+        with record.record(mending) as state:
+            state["state"] = "stopped"
+        repair = self.prepared[0][0]
+        red_main.RedMain.ready_repair(self, repair)
+        land.check_line(self.turn)
+        self.assertEqual(("land" in self.wait(repair), self.owed()), (True, []))
+        self.land(repair)
 
-    def test_a_saved_red_published_before_the_tip_cannot_answer_a_rejoining_member(self):
-        self.overdue(**{"AGENTS.md": f"---\ntests: {NAMED}\n---\n"})
+        # Narrowed pass proves nothing until the whole check passes.
         proven(self.repo, self.turn.name, NAMED)
-        self.member("fix-b", joined=2, **{"b.txt": "b\n"})
-        blamed = self.member("fix-c", joined=3, **{"broken.txt": "c\n"})
-        self.member("fix-d", joined=4, **{"d.txt": "d\n"})
-        with (patch.object(land.time, "time", return_value=land.time.time() - 1),
-              patch.object(gate, "whole_checks_that_fit", return_value=3),
-              patch.object(land, "_check_tests", side_effect=KeyboardInterrupt)):
+        self.merge("owed-narrow")
+        good = self.member("good", 3, **{"good.txt": "ok\n"})
+        self.member("bad", 4, **{"broken.txt": "bad\n"})
+        whole, narrowed = land._check_tree, land._check_tests
+        calls, narrow_passes = 0, 0
+
+        def stop_second(*args, **kw):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise KeyboardInterrupt
+            return whole(*args, **kw)
+
+        def count_narrow(*args, **kw):
+            nonlocal narrow_passes
+            answer = narrowed(*args, **kw)
+            if "land" in answer:
+                narrow_passes += 1
+            return answer
+
+        with (patch.object(gate, "whole_checks_that_fit", return_value=1),
+              patch.object(land, "_check_tree", side_effect=stop_second),
+              patch.object(land, "_check_tests", side_effect=count_narrow)):
             self.assertRaises(KeyboardInterrupt, land.check_line, self.turn)
+        self.assertGreater(narrow_passes, 0)
+        self.assertEqual(self.unproven(), ["owed-narrow"])
         land.check_line(self.turn)
-        self.assertIn("fix", self.wait(blamed))
-        self.assertEqual((self.owed(), land._trees(self.turn, "red_stacks")[1]), ([], {}))
+        self.assertEqual(("land" in self.wait(good), self.owed()), (True, []))
+        self.land(good)
 
-    def test_a_tip_killed_mid_pass_keeps_its_debt_and_the_displaced_members_turn(self):
-        self.overdue()
-        waiting = self.member("fix-b", joined=2, **{"b.txt": "b\n"})
-        keep = land._keep_passes
-        with (patch.object(land, "_keep_passes",
-                           side_effect=lambda turn, data: "started" in data and keep(turn, data)),
-              patch.object(land, "_check", side_effect=KeyboardInterrupt)):
-            self.assertRaises(KeyboardInterrupt, land.check_line, self.turn)
-        self.assertEqual(self.owed(), ["fix-a"])
-        repair = self.member("fix-tax", joined=3, **{"tax.txt": "tax\n"})
-        with record.record(repair) as state:
-            state.update(first=True, repair={"flaky": 1}, followup={"run": "fix-a"})
-        self.assertEqual(self.led(), "fix-tax")     # a killed pass halves the batch
-        self.assertNotIn("land", self.wait(waiting))
-        with record.record(repair) as state:
+        # Kept check (cached evidence) proves nothing.
+        self.merge("owed-kept")
+        cached = self.member("cached", 5, **{"cached.txt": "ok\n"})
+        tree = run.git(self.repo, "rev-parse", f"{record.read_state(cached)['branch']}^{{tree}}")
+        land.note(self.turn, [tree], "earlier", checks=["true", NAMED])
+        before = len(self.checks)
+        land.check_line(self.turn)
+        self.assertEqual((len(self.checks), "land" in self.wait(cached), self.unproven()),
+                         (before, True, ["owed-kept"]))
+        with record.record(cached) as state:
             state["state"] = "stopped"
-        self.assertEqual(self.led(), "fix-b")
-        self.assertIn("land", self.wait(waiting))
-        self.rejoin(waiting)
-        with patch.object(self, "gate_run", return_value=(False, "cut off")):
-            self.assertEqual(self.led(), "tip")
-        self.assertEqual(self.owed(), ["fix-a"])
-        self.assertNotIn("land", self.wait(waiting))
-        self.rejoin(waiting)
-        self.assertEqual(self.led(), "fix-b")
 
-    def test_a_member_held_for_company_keeps_its_turn(self):
-        self.overdue()
-        self.member("fix-b", joined=land.time.time(), **{"b.txt": "b\n"})
-        self.defer_tip()
-        with patch.object(land, "_waits_for_company", return_value=True):
+        # A check in which the target's `tests:` command did not run proves nothing.
+        partial = self.member("partial", 6, **{"partial.txt": "ok\n"})
+        with patch.object(land, "_landing_checks", return_value=("true",)):
             land.check_line(self.turn)
-        self.assertEqual(self.checks, [])
-        self.assertEqual(self.led(), "fix-b")
+        self.assertEqual(("land" in self.wait(partial), self.unproven()), (True, ["owed-kept"]))
+        with record.record(partial) as state:
+            state["state"] = "stopped"
+        self.advance(**{"AGENTS.md": "---\n---\n"})
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        adder = self.member("adder", 7, **{"AGENTS.md": "---\ntests: true\n---\n"})
+        land.check_line(self.turn)
+        self.assertEqual(("land" in self.wait(adder), self.unproven()), (True, ["owed-kept"]))
 
-    def test_a_flaky_repair_still_leads_on_repeat_as_do_first_and_install_work(self):
-        self.overdue()
-        repair = self.member("fix-tax", joined=2, **{"tax.txt": "tax\n"})
-        for marks in ({"first": True, "repair": {"flaky": 1}, "followup": {"run": "fix-a"}},
-                      {}, {"repair": None}):
-            self.rejoin(repair, **marks)
-            self.assertEqual(self.led(), "fix-tax")
-        self.rejoin(repair, first=False)
-        with patch.object(land.update, "first_place", return_value=True):
-            self.assertEqual(self.led(), "fix-tax")
-        self.rejoin(repair)
-        self.assertEqual(self.led(), "tip")
+    def test_a_stack_waits_for_company_from_the_oldest_unproven_merge_owed(self):
+        with patch.object(time, "time", return_value=1000) as now:
+            self.merge("fix-a")
+            land.note(self.turn, [run.git(self.repo, "rev-parse", "HEAD^{tree}")], "earlier", checks=[SUITE])
+            now.return_value = 1100
+            self.merge("fix-b")
+            waiting = self.member("fix-c", joined=1250, **{"c.txt": "c\n"})
+            with (patch.dict(os.environ, {"AK_MAX_RUNS": "4"}),
+                  patch.object(gate, "fits_whole", return_value=False),
+                  patch.object(gate, "green_seconds", return_value=100)):
+                now.return_value = 1399
+                for _ in range(2):      # initial hold and _recheck_hold
+                    land.check_line(self.turn)
+                    self.assertEqual((self.checks, land.passes(self.turn)["suite_hold"]["ends"]),
+                                     ([], 1400))
+                now.return_value = 1400
+                land.check_line(self.turn)
+        self.assertEqual((len(self.checks), "land" in self.wait(waiting), self.owed()), (1, True, []))
+        self.land(waiting)
+        with patch.object(time, "time", return_value=2100) as now:
+            self.merge("fix-d")
+            earlier = self.member("fix-e", joined=2000, **{"e.txt": "e\n"})
+            with (patch.dict(os.environ, {"AK_MAX_RUNS": "4"}),
+                  patch.object(gate, "fits_whole", return_value=False),
+                  patch.object(gate, "green_seconds", return_value=100)):
+                now.return_value = 2299
+                land.check_line(self.turn)
+                self.assertEqual((len(self.checks), land.passes(self.turn)["suite_hold"]["ends"]),
+                                 (1, 2300))
+                now.return_value = 2300
+                land.check_line(self.turn)
+        self.assertEqual((len(self.checks), "land" in self.wait(earlier), self.owed()), (2, True, []))
 
-    def test_a_member_that_cannot_stack_on_another_keeps_its_turn(self):
-        self.overdue()
-        waiting = self.member("fix-b", joined=3, **{"same.txt": "mine\n"})
-        self.defer_tip()
-        earlier = self.member("fix-c", joined=2, **{"same.txt": "theirs\n"})
-        self.assertEqual(self.led(), "fix-c")
+    def test_a_red_target_still_gets_its_repair_from_a_stack_and_a_mending_member_proves_it(self):
+        self.merge("fix-a", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        proven(self.repo, self.turn.name, NAMING)
+        waiting = self.member("fix-b", joined=2, **{"b.txt": "b\n"})
+        overdue = behind.owed(self.turn)[0]["at"] + land.BATCH
+        with (patch.object(land.time, "time", return_value=overdue),
+              patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(land, "_blame_tip")):
+            land.check_line(self.turn)
+        self.assertEqual((self.checks[0][2]["checked"][0].name, self.checks[0][2]["checked"][2]),
+                         ("fix-b", "landing"))
         self.assertTrue(land.unchecked(self.wait(waiting)))
-        with record.record(earlier) as state:
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a"]))
+        with record.record(waiting) as state:
             state["state"] = "stopped"
-        self.assertEqual(self.led(), "fix-b")
+        self.advance(**{"test_tax.sh": "true\n"})
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        self.merge("fix-c", **{"test_tax.sh": "exit 1\n"})
+        mender = self.member("mender", joined=3, **{"test_tax.sh": "true\n"})
+        with patch.object(gate, "derived_heavy_limit", return_value=2):
+            land.check_line(self.turn)
+        self.assertEqual(("land" in self.wait(mender), self.owed()), (True, []))
 
-    def test_a_replacement_does_not_inherit_the_departed_members_turn(self):
-        self.overdue()
-        old = self.member("fix-b", joined=2, **{"b.txt": "b\n"})
-        self.defer_tip()
-        with record.record(old) as state:
-            state["state"] = "stopped"
-        self.member("fix-c", joined=3, **{"c.txt": "c\n"})
-        self.assertEqual((self.led(), self.owed(), self.led()), ("tip", [], "fix-c"))
+    def test_a_stopped_member_cannot_prove_the_target_it_never_lands_on(self):
+        self.merge("broken", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        # The same tree, but different checks: only the last member's stack runs.
+        first = self.member("first", 1, **{"test_tax.sh": "true\n"})
+        mender = self.member("mender", 2, **{"test_tax.sh": "true\n"})
+        self.once(mender, "test -f test_tax.sh")
+        check = self.gate_run
+
+        def stop(*args, **kw):
+            with record.record(mender) as state:
+                state["state"] = "stopped"
+            return check(*args, **kw)
+
+        with patch.object(self, "gate_run", stop), patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+        self.assertEqual([kw["checked"][0] for _, _, kw in self.checks], [mender])
+        self.assertIn("land", self.wait(first))
+        self.assertNotIn("land", self.wait(mender))
+        self.assertEqual(self.owed(), ["broken"])
+        with patch.object(gate, "derived_heavy_limit", return_value=2), patch.object(land, "_blame_tip"):
+            land.check_line(self.turn)
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["broken"]))
 
     def test_an_unsplit_comparison_cannot_clear_or_replace_the_targets_split_red(self):
         suite = 'flag=price; [ -z "$AK_SHARD" ] || flag=broken; ' + NAMED.replace("broken.txt", "$flag.txt")
@@ -998,11 +1085,19 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         land._excuse(self.turn, ["t_tax"], suite)
         self.assertNotIn("excused", self.wait(price)["fix"])
         self.assertEqual(self.wait(price)["fix"]["failed"], ["t_tax"])
+        self.assertEqual((land.red_tests(self.turn, tree), self.owed()), (["t_tax"], ["earlier"]))
+        aside = self.member("aside", 3, **{"aside.txt": "ok"})
+        land.check_line(self.turn)
+        self.assertEqual(("land" in self.wait(aside), "over" in self.wait(aside)), (True, False))
+        self.assertEqual(self.checks[-1][2]["known"], {})
+        self.assertEqual((land.red_tests(self.turn, tree), self.owed()), (["t_tax"], []))
+        with record.record(aside) as state:
+            state["state"] = "stopped"
         red_main.RedMain.ready_repair(self, self.prepared[0][0])
         later = self.member("later", 101, **{"price.txt": "bad"})
         land.check_line(self.turn)
         self.assertIn(self.prepared[0][0].name, self.wait(later)["after"])
-        self.assertEqual((land.red_tests(self.turn, tree), self.owed()), (["t_tax"], ["earlier"]))
+        self.assertEqual((land.red_tests(self.turn, tree), self.owed()), (["t_tax"], []))
 
     def test_an_owed_split_cannot_settle_an_unsplit_failure(self):
         self.merge("earlier", **{"AGENTS.md": '---\ntests: test -n "$AK_SHARD"\n---\n'})
@@ -1012,46 +1107,6 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         shutil.rmtree(docs)
         with patch.object(turns, "transient_delay", return_value=0):
             self.assertEqual((self.led(), self.owed()), ("tip", ["earlier"]))
-
-    def test_a_narrowing_takes_the_turn_of_only_the_members_it_checks(self):
-        self.overdue(**{"AGENTS.md": f"---\ntests: {NAMED}\n---\n"})
-        proven(self.repo, self.turn.name, NAMED)
-        self.member("fix-b", joined=3, **{"b.txt": "b\n"})
-        self.defer_tip()
-        waiting = land.passes(self.turn)
-        urgent = self.member("urgent", joined=2, **{"fast.txt": "f\n"})
-        with record.record(urgent) as state:
-            state["first"] = True
-        self.member("fix-c", joined=4, **{"broken.txt": "c\n"})
-        with patch.object(gate, "derived_heavy_limit", return_value=1):
-            with patch.object(land, "_first_holding", side_effect=KeyboardInterrupt):
-                self.assertRaises(KeyboardInterrupt, land.check_line, self.turn)
-            for ran in (0, 1):     # the red kept, only its narrowing runs
-                land._keep_passes(self.turn, waiting)
-                with (patch.object(land, "_first_holding", return_value=ran),
-                      patch.object(land, "_check_tests", side_effect=KeyboardInterrupt)):
-                    self.assertRaises(KeyboardInterrupt, land.check_line, self.turn)
-                self.assertEqual("yielded" in land.passes(self.turn), ran == 0)
-
-    def test_a_conflict_verdict_without_a_check_is_a_members_turn(self):
-        self.overdue()
-        waiting = self.member("fix-b", joined=2, **{"same.txt": "mine\n"})
-        self.defer_tip()
-        self.advance(**{"same.txt": "theirs\n"})
-        land.check_line(self.turn)
-        self.assertTrue(self.wait(waiting)["fix"]["conflict"])
-        self.assertNotIn("yielded", land.passes(self.turn))
-        self.member("fix-c", joined=3, **{"c.txt": "c\n"})
-        self.assertEqual((self.led(), self.owed()), ("tip", []))
-
-    def test_a_batch_cut_short_delivers_before_the_overdue_tip_is_checked(self):
-        self.overdue()
-        head = self.member("head", joined=2, **{"head.txt": "h\n"})
-        with record.record(head) as state:
-            state["waiting_on"].update(land="1" * 40, tested="2" * 40)
-        self.member("fix-b", joined=3, **{"b.txt": "b\n"})
-        land.check_line(self.turn)
-        self.assertEqual((self.checks, self.owed()), ([], ["fix-a"]))
 
     def test_a_failed_behind_split_walks_the_consistently_quicker_confirmed_piece_after_repair(self):
         suite = NAMING.replace("2/*) tests=$(ls test_*.sh)",
@@ -1237,7 +1292,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
         return patch.object(worker, "boxed", boxed)
 
-    def test_behind_suite_lights_only_its_merges_across_menu_bar_and_later_arrival(self):
+    def test_full_tests_show_in_the_run_list_alone_once_a_change_is_live(self):
         self.stack.enter_context(patch.object(watch, "start_live_probe"))
         self.stack.enter_context(patch.object(menu, "_SEAT_RECORDS", None))
         self.addCleanup(lambda: menu._SEAT_RECORDS and menu._SEAT_RECORDS.close())
@@ -1258,14 +1313,13 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             return {t.run: tuple(t) for t in infos[0]["tasks"]}
 
         with patch.object(parsed, "FRESH", 0), patch.object(os, "scandir", side_effect=PermissionError):
-            self.assertEqual(menu.own_tasks([(one, record.read_state(one))]), [])
+            self.assertEqual(told([(one, record.read_state(one))]), [])
         for read in (menu.seat_tasks, bar_tasks.read):
             with (patch.object(activity, "current", wraps=activity.current) as scans,
                   patch.object(behind, "_read_pending", wraps=behind._read_pending) as reads):
-                self.assertEqual({t.run: tuple(t) for t in read("seat")},
-                                 {"one": waiting, "deploy": waiting, "two": waiting})
-                self.assertEqual(reads.call_count, 1)
-                self.assertEqual({c.args[0] for c in scans.call_args_list}, {one, deploy, two})
+                self.assertEqual({t.run: tuple(t) for t in read("seat")}, {"deploy": waiting})
+                self.assertEqual(reads.call_count, 0)
+                self.assertEqual({c.args[0] for c in scans.call_args_list}, {deploy})
 
         def deploying():
             state = record.read_state(deploy)
@@ -1273,31 +1327,30 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                                   finished_at=state["finished_at"], interrupted_at=None)
 
         with deploying():
-            self.assertEqual(tasks()["deploy"], moving)
-        self.assertEqual(tasks()["deploy"], waiting)
+            self.assertEqual(menu.seat_tasks("seat"), [moving])
+        self.assertEqual(tasks(), {"deploy": waiting})
 
         def inspect():
-            self.moving(lambda: menu.seat_tasks("seat"), 3)
-            self.assertEqual(tasks(), {"one": moving, "two": moving, "deploy": moving})
+            self.moving(lambda: told((d, record.read_state(d)) for d in ds), 3)
             ds.append(self._done_merge("late"))
-            self.assertEqual(tasks(), {"one": moving, "two": moving, "deploy": moving, "late": waiting})
+            self.assertEqual(tasks(), {"deploy": waiting})
             with patch.object(host, "frozen_cgroup", return_value="/held"):
-                paused = menu.own_tasks([(d, record.read_state(d)) for d in ds])
+                paused = told((d, record.read_state(d)) for d in ds)
                 self.assertEqual({t.run: (tuple(t), t.reason) for t in paused}, {
                     "one": (waiting, "live, tests suspended"), "two": (waiting, "live, tests suspended"),
                     "deploy": (waiting, "waiting for deployment"),
                     "late": (waiting, "live, waiting for full tests")})
                 with deploying():
-                    self.assertEqual(tasks()["deploy"], moving)
+                    self.assertEqual(menu.seat_tasks("seat"), [moving])
             current = record.read_state(one)
             for bad in ({"merge_sha": "b" * 40}, {"delivery_sha": "b" * 40}, {"pid": 9999}, {"finished_at": 1}):
-                self.assertEqual(menu.task_projection(current | bad, run_dir=one), waiting)
+                self.assertEqual(listed(current | bad, run_dir=one), waiting)
             for other in ({"started_at": current["finished_at"] + 1}, {"delivery_origin": str(self.remote), "target": "release"}):
-                self.assertIsNone(menu.task_projection(current | other, run_dir=one))
+                self.assertIsNone(listed(current | other, run_dir=one))
             with patch.object(statusbar, "_write") as write:
                 statusbar.redress(session, {"word": "idle"})
-            self.assertEqual(write.call_args.kwargs["task_text"][0],
-                             menu.squares([moving] * 3 + [waiting], tmux=True))
+            self.assertEqual(write.call_args.kwargs["task_text"],
+                             statusbar._task_text([waiting]))
             with (patch.object(terminal, "content_width", return_value=120),
                   patch.object(status, "_reap", side_effect=lambda _, s: s)):
                 for args in ([], ["--why"], ["--plain"]):
@@ -1316,7 +1369,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             land.check_line(self.turn)
         self.assertEqual(self.checks[0][2]["checked"][0], config.RUNS / "already")
         self.assertEqual([(d / "run.json").read_bytes() for d in ds[:-1]], saved)
-        self.assertEqual(tasks(), {"deploy": waiting, "late": waiting})
+        self.assertEqual(tasks(), {"deploy": waiting})
         with patch.object(terminal, "content_width", return_value=120), redirect_stdout(io.StringIO()) as out:
             self.assertEqual(status.cmd_status([]), 0)
         after = [terminal.plain(line) for line in out.getvalue().splitlines()]
@@ -1324,18 +1377,6 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             self.assertIn("done", next(line for line in after if line.startswith(name + " ")))
         for name in ("deploy", "late"):
             self.assertIn("waiting", next(line for line in after if line.startswith(name + " ")))
-        os.utime(ds[-1] / "run.json", (1, 1))
-        reader = open_runs.Reader()
-        with patch.object(parsed, "FRESH", 0):
-            with patch.object(config, "open_regular", side_effect=OSError):
-                reader.read(menu.attended, lambda *_: None)
-            reader.due = float("inf")
-            reader.read(menu.attended, lambda *_: None)
-            self.assertIn(ds[-1], dict(reader.split[2]))
-            behind.settle(self.turn, ["late"])
-            reader.read(menu.attended, lambda *_: None)
-            self.assertNotIn(ds[-1], reader.open)
-            self.assertEqual(tasks(), {"deploy": waiting})
 
     def test_a_live_change_says_so_beside_two_machines_of_one_name(self):
         runs = [(d, record.read_state(d)) for d in map(self._done_merge, ("one", "two"))]
@@ -1343,8 +1384,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         with patch.object(checks, "_machine", return_value=("mini", None)):
             found = [checks._Check("running tests", 1, place) for place in (None, "acme")]
         with patch.object(checks, "running_behind", side_effect=found):
-            self.assertEqual([t.reason for t in menu.own_tasks(runs)],
-                             ["live, running tests on mini", "live, running tests on acme"])
+            shown = status._status_activities(runs, time.time(), None, config.load(), False, ())
+        self.assertEqual([shown[d][1].rsplit(" ", 1)[0] for d, _ in runs],
+                         ["live, running tests on mini", "live, running tests on acme"])
 
     def test_behind_shards_retries_failure_isolation_and_defensive_evidence(self):
         live = self._done_merge("live")
@@ -1361,9 +1403,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         late = config.RUNS / "late"
 
         def inspect():
-            tasks = self.moving(lambda: menu.own_tasks(members), 3)
+            tasks = self.moving(lambda: told(members), 3)
             reaped = dict(members[0][1], state="interrupted", interrupted_at=time.time())
-            self.moving(lambda: menu.own_tasks([(one, reaped)]))
+            self.moving(lambda: told([(one, reaped)]))
             seen.add(tuple(t.reason.split(" on ")[0] for t in tasks))
             if tasks[0].reason.startswith("isolating") and not late.exists():
                 self._done_merge("late")
@@ -1376,27 +1418,144 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             land.check_line(self.turn)
             self.assertEqual(behind.owed(self.turn)[:-1],
                              [dict(row, failed_at=now.return_value) for row in original])
-            self.assertEqual(menu.task_projection(record.read_state(late), run_dir=late).reason,
+            self.assertEqual(listed(record.read_state(late), run_dir=late).reason,
                              "live, waiting for full tests")
-            self.assertEqual([t.reason for t in menu.own_tasks(members[1:])],
+            self.assertEqual([t.reason for t in told(members[1:])],
                              ["waiting for full tests", "live, waiting for full tests"])
         self.assertEqual(seen, {(word, word, f"live, {word}") for word in
                                 ("running tests", "retrying tests", "isolating a failure")})
         waiting = [(2, "waiting")] * 3
-        self.assertEqual(menu.own_tasks(members), waiting)
+        self.assertEqual(told(members), waiting)
         with activity.scope(two, "behind", attempt="bad", children="bad"):
-            self.assertEqual(menu.own_tasks(members), waiting)
+            self.assertEqual(told(members), waiting)
         bad = deliver.merge_lock_path("acme", "main").with_suffix(".behind")
         bad.write_text("{not-json")
-        self.assertEqual(menu.own_tasks(members), waiting)
+        self.assertEqual(told(members), waiting)
         bad.unlink()
         self.turn.with_suffix(".behind").write_text(json.dumps([{"run": "two", "at": True, "commit": None}, "bad"]))
-        self.assertEqual(menu.own_tasks(members[1:]), [])
+        self.assertEqual(told(members[1:]), [])
         self.turn.with_suffix(".behind").unlink()
         self.advance(**{"test_tax.sh": "true\n"})
         behind.owe(self.turn, self.base, "one")
         with patch.object(activity, "progress", side_effect=MemoryError):
             land.check_line(self.turn)
+        self.assertEqual(self.owed(), [])
+
+    def _whole_pass(self, suite, seconds=1, name="green", *, line=None, repo=None, decision="check"):
+        prior = self.turn.parent / name
+        prior.mkdir(exist_ok=True)
+        project = repo or self.repo
+        history.start_run(prior.name, repo=project)
+        state = {"repo": str(project), "waiting_on": {"line": line or self.turn.name}}
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        identity = {"head_sha": self.base, "tree_sha": tree}
+        kind = "tip" if decision == "behind" else "landing"
+        with landing_history.check(prior, state, identity, decision, None,
+                                   shadow=(tree, tree, (suite,))) as result:
+            with history.check((prior, None, kind, self.base), suite, time.time()) as check:
+                check.update(exit=0)
+            result.outcome, result.marks = "pass", [0]
+            result.evidence = ([], [], [[0]])
+        with closing(history._connect()) as db, db:
+            db.execute("UPDATE landing_decisions SET started_at=started_at-? WHERE run_id=?",
+                       (seconds + 1, prior.name))
+            db.execute("UPDATE checks SET requested_at=requested_at-?, started_at=finished_at-? "
+                       "WHERE run_id=? AND command=?", (seconds + 1, seconds, prior.name, suite))
+
+    def _tip_rows(self, run_id):
+        with closing(history._connect(readonly=True)) as db:
+            return db.execute("SELECT command, exit FROM checks WHERE run_id=? AND kind='tip' ORDER BY rowid",
+                              (run_id,)).fetchall()
+
+    def test_a_short_whole_pass_keeps_the_tip_unsplit_through_retry_restart_and_repair(self):
+        suite = '[ -z "$AK_SHARD" ] || exit 0; ' + NAMED.replace("[ -f broken.txt ]", '! grep -qx 100 price.txt')
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n", "price.txt": "100\n"})
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        times = self.root / "times.log"
+        times.write_text("PASS  t_fine (999s)\n")
+        suite_times.keep(self.repo, times)
+        proven(self.repo, self.turn.name, suite)
+        self._whole_pass(suite, seconds=90)
+        history.start_run("price", repo=self.repo)
+        self.merge("price", **{"price.txt": "99\n"})
+        history.update_run("price", merge_sha=self.base)
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        now = [time.time()]
+        with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(delivery_latency, "TARGETS", (300, 90)),
+              patch.object(land.time, "time", side_effect=lambda: now[0]),
+              patch.object(verification_result, "suite_pass", wraps=verification_result.suite_pass) as reader):
+            land.check_line(self.turn)
+            self.assertEqual(reader.call_count, 1)
+            self.assertEqual(self._tip_rows("price"), [(suite, 1)] * 2)
+            self.assertEqual(self.owed(), ["price"])
+            self.assertTrue(land._red(self.turn, tree)[1]["probe"]["whole"])
+            land._code.cache_clear()    # retry across a process restart keeps the unsplit strategy
+            for step in range(1, len(turns.TRANSIENT_BACKOFF) + 1):
+                now[0] += turns.transient_delay(step) + 1
+                land.check_line(self.turn)
+            self.assertEqual(reader.call_count, 1)
+            self.assertEqual(len(self.prepared), 1)
+            self.assertEqual(self.owed(), ["price"])
+            self.assertEqual(self._tip_rows("price"), [(suite, 1)] * (2 * (len(turns.TRANSIENT_BACKOFF) + 1)))
+            history.start_run("repair-price", repo=self.repo)
+            self.merge("repair-price", **{"price.txt": "100\n"})
+            history.update_run("repair-price", merge_sha=self.base)
+            land.check_line(self.turn)
+            self.assertEqual(reader.call_count, 2)
+        self.assertEqual(self._tip_rows("repair-price"), [(suite, 0)])
+        self.assertEqual(self.owed(), [])
+        self.assertEqual(land.passed(self.turn, run.git(self.repo, "rev-parse", "HEAD^{tree}"))["unsplit"], [suite])
+
+    def test_a_tip_splits_without_matching_short_whole_proof_before_the_oldest_debt(self):
+        suite = '[ -z "$AK_SHARD" ] || exit 0; ' + NAMED
+        other = self.root / "other-repo"
+        run.git(self.root, "init", str(other))
+        run.git(other, "-c", "user.name=acme", "-c", "user.email=acme@localhost", "commit", "--allow-empty", "-m", "init")
+        for case in ("unproven", "split", "long", "other-line", "other-command", "other-repo", "after-debt"):
+            with self.subTest(case):
+                self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n", "case.txt": f"{case}\n"})
+                self.base = run.git(self.repo, "rev-parse", "HEAD")
+                history.path().unlink(missing_ok=True)
+                self.turn.with_suffix(".green").unlink(missing_ok=True)
+                if case == "split":
+                    proven(self.repo, self.turn.name, suite)
+                elif case == "long":
+                    self._whole_pass(suite, seconds=min(delivery_latency.TARGETS) + 1, name=f"g-{case}")
+                elif case == "other-line":
+                    self._whole_pass(suite, seconds=1, name=f"g-{case}", line="other")
+                elif case == "other-command":
+                    self._whole_pass(suite + " # other", seconds=1, name=f"g-{case}")
+                elif case == "other-repo":
+                    self._whole_pass(suite, seconds=1, name=f"g-{case}", repo=other)
+                name = f"price-{case}"
+                history.start_run(name, repo=self.repo)
+                self.merge(name, **{"broken.txt": "bad\n"})
+                history.update_run(name, merge_sha=self.base)
+                if case == "after-debt":
+                    self._whole_pass(suite, seconds=1, name=f"g-{case}")
+                with patch.object(gate, "derived_heavy_limit", return_value=2):
+                    land.check_line(self.turn)
+                rows = self._tip_rows(name)
+                self.assertEqual(sorted(rows), [(f"AK_SHARD={k}/2 {suite}", 0) for k in (1, 2)])
+                self.assertEqual(self.owed(), [])
+
+    def test_a_paused_split_red_keeps_its_split_strategy_despite_a_short_whole_pass(self):
+        suite = '[ -z "$AK_SHARD" ] || exit 0; ' + NAMED
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        self._whole_pass(suite, seconds=1)
+        history.start_run("price", repo=self.repo)
+        self.merge("price", **{"broken.txt": "bad\n"})
+        history.update_run("price", merge_sha=self.base)
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        land.note(self.turn, [], "price", red={tree: {
+            "probe": {"command": suite, "piece": "", "check": f"{suite}  # once", "sha": self.base, "text": "fail"},
+            "at": 0, "probes": 1}})
+        with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(turns, "transient_delay", return_value=0)):
+            land.check_line(self.turn)
+        self.assertEqual(sorted(self._tip_rows("price")), [(f"AK_SHARD={k}/2 {suite}", 0) for k in (1, 2)])
         self.assertEqual(self.owed(), [])
 
 

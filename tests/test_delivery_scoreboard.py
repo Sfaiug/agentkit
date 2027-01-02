@@ -1,8 +1,6 @@
 """The board shows the owner's delivery targets of 15 Dec 2026 (median approval to live within a
-minute, 95 percent within five) as `delivery_latency.measure` reads them: each change once, in
-the week of its first timed approval, from one snapshot of history as it stands, with every
-deadline's real count, unfinished changes missing it; beside it, each done intent's first
-message to its last change live, so work moved before an approval still shows.
+minute, 95 percent within five). One snapshot times each change from its first approval and
+from its first handoff, each in its own week. Only approvals have targets.
 
 Offline: a sandbox HOME with its own history database, git answering nothing.
 """
@@ -30,6 +28,7 @@ CURRENT = ("6 changes approved, 3 live: median 1m, p90 2m, p95 2m, worst 2m; 3 u
            f"10m; in 1m: 2 of 4 live; in 5m: 3 of 4 live; {TARGET}")
 BEFORE = ("3 changes approved, 2 live: median 4m, p90 9m, p95 9m, worst 9m; 1 unfinished, oldest "
           f"7d; in 1m: 1 of 3 live; in 5m: 1 of 3 live; {TARGET}")
+TIMING = "Timed from first checks or PR receipt, including the wait before approval"
 
 
 class DeliveryScoreboard(unittest.TestCase):
@@ -48,9 +47,13 @@ class DeliveryScoreboard(unittest.TestCase):
             stack.enter_context(patch.object(target, name, value))
 
     def attempt(self, run_id, started, approved=(), *, live=None, state="pass", change=None, verdict="PASS",
-                prove=True):
-        finished = max(approved) + 1 if live is not None and approved else started + 1
-        history.start_run(run_id, repo="acme", started_at=started, change=change)
+                prove=True, kind="task", checks=None):
+        finished = max(approved, default=checks or started) + 1
+        history.start_run(run_id, repo="acme", started_at=started, change=change, kind=kind)
+        if checks is not None:
+            history.open_step(run_id, "executor", started)
+            history.open_step(run_id, "done-when", checks)
+            history.close_step(run_id, checks + 1)
         history.update_run(run_id, final_state=state, finished_at=finished,
                            merge_sha=MERGE if live is not None and prove else None, live_at=live)
         for at in approved:
@@ -115,6 +118,35 @@ class DeliveryScoreboard(unittest.TestCase):
             f"1 changes approved, 0 live; 1 unfinished, oldest <1m; in 1m: none due yet; in 5m: none due yet; "
             f"{TARGET}", "no timed approval"))
 
+    def test_first_handoff_keeps_the_wait_and_repair_in_its_own_week(self):
+        self.attempt("api", NOW - 900, [NOW - 180], live=NOW - 120, checks=NOW - 420)
+        self.attempt("docs", NOW - 480, [NOW - 150], live=NOW - 120, kind="PR")
+        self.attempt("cache", NOW - 720, state="stopped", kind="seat PR")
+        self.attempt("ui", NOW - WEEK - 900, state="fail", checks=NOW - WEEK - 600)
+        self.attempt("repair", NOW - WEEK, [NOW - WEEK + 270], live=NOW - WEEK + 300,
+                     checks=NOW - WEEK + 60, change="ui")
+        latency = scoreboard.delivery_latency
+        with patch.object(latency, "weeks", wraps=latency.weeks) as weeks:
+            board = scoreboard.compute(NOW)
+        weeks.assert_called_once()
+        self.assertEqual(board["delivery"][0]["latencies"], [30, 30, 60])
+        current, previous = board["handoff"]
+        self.assertEqual((current["latencies"], current["unfinished"]), ([300, 360], [720]))
+        self.assertEqual((previous["latencies"], previous["unfinished"]), ([900], []))
+        for width in (100, 40):
+            self.assertEqual(self.board(width)["code to live"], (
+                f"2 of 3 live, median 5m, p90 6m, p95 6m, worst 6m. 1 unfinished, oldest 12m. {TIMING}",
+                f"1 of 1 live, median 15m, p90 15m, p95 15m, worst 15m. {TIMING}"))
+
+    def test_handoffs_without_review_history_distinguish_unfinished_from_empty(self):
+        self.attempt("api", NOW - 120, kind="PR", state="stopped")
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("DROP TABLE reviews")
+        cells = self.board(40)
+        self.assertEqual(cells["delivery"], ("not recorded", "not recorded"))
+        self.assertEqual(cells["code to live"], (
+            f"0 of 1 live. 1 unfinished, oldest 2m. {TIMING}", "no timed handoff"))
+
     def test_an_older_schema_gives_no_measurement_and_is_never_written_even_migrated_meanwhile(self):
         config.HOME.mkdir(parents=True)
         with closing(sqlite3.connect(history.path())) as db, db:
@@ -122,8 +154,10 @@ class DeliveryScoreboard(unittest.TestCase):
             db.execute("CREATE TABLE reviews (run_id TEXT, review_id TEXT)")
             db.execute("INSERT INTO runs VALUES ('fix-api', ?, 'pass', ?, NULL)", (NOW - 120, NOW - 60))
         before = history.path().read_bytes()        # no write-ahead log yet: any write changes the file
-        self.assertEqual(scoreboard.compute(NOW)["delivery"], [None, None])
-        self.assertEqual(self.board(40)["delivery"], ("not recorded", "not recorded"))
+        board, cells = scoreboard.compute(NOW), self.board(40)
+        for key, label in (("delivery", "delivery"), ("handoff", "code to live")):
+            self.assertEqual(board[key], [None, None])
+            self.assertEqual(cells[label], ("not recorded", "not recorded"))
         self.assertEqual(history.path().read_bytes(), before)
         with closing(sqlite3.connect(history.path())) as db:
             db.execute("PRAGMA journal_mode=WAL")       # as history's: a migration never waits on a read
@@ -140,7 +174,9 @@ class DeliveryScoreboard(unittest.TestCase):
         with patch.object(scoreboard.delivery_latency, "measure", migrating):
             self.assertEqual(scoreboard.compute(NOW)["delivery"], [None, None])
         # the next board's: the migrated schema reads the approval, and keeps the bare receipt unfinished
-        found = scoreboard.compute(NOW)["delivery"][0]
+        board = scoreboard.compute(NOW)
+        self.assertEqual(board["handoff"], [None, None])
+        found = board["delivery"][0]
         self.assertEqual((found["latencies"], found["unfinished"], found["deadlines"][60]),
                          ([], [90], {"mature": 1, "live": 0}))
 

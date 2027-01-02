@@ -21,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
-from agentkit import config, gate, gitcall, record, worker
+from agentkit import config, gate, gitcall, helper, record, worker
 
 ROOM = {"cpus": 4, "load": 0, "free_mb": 820,
         "slice_cpu_quota": 4, "slice_cpu_used": 0,
@@ -51,18 +51,24 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         stack.enter_context(patch.multiple(gitcall, main_checkout=lambda repo: repo,
                                            repository_ids=lambda repo, **_kw: ("acme", "acme")))
 
-    def suite(self, piece, *, ran_on_only=None, count=2, **kw):
-        """The suite in `count` pieces, `piece(shard, only, failed)` giving each attempt's exit;
+    def suite(self, piece, *, ran_on_only=None, count=2, passes={}, wavers=(), **kw):
+        """The suite in `count` pieces, `piece(shard, only, failed)` giving each attempt's exit
+        and `passes` the files a whole piece reports as passed, `wavers` what a runner saw waver;
         an attempt that runs only named tests sees `AK_SHARD=1/1`."""
         calls = []
 
-        def boxed(cmd, limit, env, output, only=None, failed=None, ran=None, **_kw):
+        def boxed(cmd, limit, env, output, only=None, failed=None, ran=None, flaky=None, **_kw):
             calls.append((env["AK_SHARD"], only))
+            if flaky is not None:
+                flaky.extend(test for test in wavers if test in (only or ()))
             output.write(b"named tests\n" if only else f"piece {env['AK_SHARD']}\n".encode())
+            output.write("".join(f"PASS  {test} (1.0s)\n" for test in passes.get(env["AK_SHARD"], ())).encode())
             code = piece(env["AK_SHARD"], only, failed)
             if only is not None and ran is not None:
                 ran.extend(only if ran_on_only is None else ran_on_only)
-            return code, "", False
+            if silent := code == worker.TIMEOUT and "silence" in kw:
+                _kw["on_timeout"]("silence", 1)
+            return code, "", silent
 
         with (patch.object(worker, "boxed", side_effect=boxed),
               patch.object(gate, "derived_heavy_limit", return_value=count)):
@@ -120,6 +126,88 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 self.assertEqual(needs_before in text, note == needs_before)
                 self.assertEqual(passed_alone in text, note == passed_alone)
                 self.assertIn("flaky: ", text)     # its failing output kept either way
+
+    def test_what_no_piece_passed_stands_in_for_the_whole_replay_of_a_flakes_piece(self):
+        unseen, culprit, one, two = files = [f"tests/test_{name}.py" for name in ("unseen", "culprit", "one", "two")]
+        (self.root / "tests").mkdir()
+        for path in ("tests/test_acme.py", *files):
+            (self.root / path).touch()
+        flake, rest = NAMED[:1], [*NAMED, unseen]       # `NAMED[1]` passed, in the flake's file
+        seen, gone = {one: 30, two: 30}, {"tests/test_gone.py": 9}
+        owed = {**dict.fromkeys(rest, 3), culprit: 3, **gone, **seen}
+        for label, change, stands in (
+                ("all of it passes", {}, True),
+                ("another piece is red for good", {"culprit": [f"{culprit}::test_x"]}, True),
+                ("its runner saw one of it waver", {"wavers": [unseen]}, True),
+                ("one of it fails", {"fails": [unseen]}, False),
+                ("one of it is not named as run", {"ran_on_only": rest[:-1]}, False),
+                ("the failed test did not run alone", {"ran_on_only": []}, False),
+                ("the piece names no failed test", {"flake": []}, False),
+                ("another piece is ended by a signal", {"ends": 139}, False),
+                ("another piece is stopped for silence", {"ends": worker.TIMEOUT}, False),
+                ("the flake's file is on no record", {"owed": {"tests/test_acme.py": None, unseen: 3, **seen}}, False),
+                ("the flake is new in its file", {
+                    "owed": {test: took for test, took in owed.items() if test not in flake},
+                    "asks": [NAMED[1], unseen, *flake]}, True),
+                ("it costs more than a piece", {"owed": {**owed, unseen: 60}}, False),
+                ("nobody says what the tree owes", {"owed": None}, False)):
+            with self.subTest(label):
+                how = {"culprit": [], "fails": [], "wavers": [], "ends": 0, "asks": rest, "flake": flake, "owed": owed, "ran_on_only": None, **change}
+                first, ends, flaky, confirmed = iter([1]), iter([how["ends"]]), [], {}
+
+                def piece(shard, only, failed):
+                    if shard == "2/4" and (ended := next(ends, 0)):
+                        failed.extend(how["flake"])
+                        return ended
+                    wavers = shard == "1/4" and next(first, 0)
+                    failed.extend(how["flake"] if wavers else
+                                  how["culprit"] if shard == "2/4" or only == how["culprit"] else
+                                  how["fails"] if only == how["asks"] else [])
+                    return int(bool(wavers or failed))
+
+                code, text, killed, retries = self.suite(
+                    piece, count=4, silence=60, timed={}, flaky=flaky, confirmed=confirmed, finish_all=True,
+                    passes={"1/4": NAMED[1:], "2/4": [] if how["culprit"] else [culprit], "3/4": [one], "4/4": [two]},
+                    ran_on_only=how["ran_on_only"], wavers=how["wavers"], owed=how["owed"] and (lambda: how["owed"]))
+                self.assertEqual((code, killed), (int(bool(how["culprit"])), False), text)
+                self.assertEqual(("1/4", None) in retries, not stands, retries)
+                self.assertEqual(("1/1", how["asks"]) in retries,
+                                 stands or bool(how["fails"] or how["ran_on_only"]), retries)
+                self.assertEqual("its whole replay was omitted" in text, stands)
+                # nothing that failed nowhere
+                self.assertEqual(flaky, [] if how["ran_on_only"] == [] else how["flake"] + how["wavers"])
+                self.assertEqual(confirmed, {"2/4": how["culprit"]} if how["culprit"] else {})
+
+    def test_a_helpers_piece_red_again_here_owes_the_files_of_its_latest_failures(self):
+        early, late, beside = tests = [f"tests/test_{name}" for name in ("one.py::a", "two.py::a", "two.py::b")]
+        (self.root / "tests").mkdir()
+        for test in tests:
+            (self.root / test.partition("::")[0]).touch()
+        away = helper.Away("vm", "key", "acme", "img", 2, 1, 256, 2, "", "", "")
+        goes = []
+
+        def limited(cmd, *_args, output, **_kw):
+            output.write(f"PASS  {beside} (1.0s)\n".encode() if cmd[0] == "2/4" else b"")
+            return int(cmd[0] == "1/4"), "", False
+
+        def boxed(*_args, only, ran, failed, **_kw):
+            goes.append(only)
+            ran.extend(only or ())
+            red = len(goes) in (2, 3)    # the extra go, then the whole piece
+            failed.extend([late] if red else [])
+            return int(red), "", False
+
+        with (patch.object(worker, "boxed", boxed), patch.object(worker, "limited", limited),
+              patch.object(helper, "start", return_value=(away, "")), patch.object(helper, "finish"),
+              patch.object(helper, "piece", lambda _away, shard, _cmd: [shard]),
+              patch.object(helper, "report_names", lambda _away, shard, keys: {
+                  key: [early] if key == "failed" and shard == "1/4" else [] for key in keys}),
+              patch.object(gate, "derived_heavy_limit", return_value=4)):
+            code, text, _ = gate.run_suite(
+                SUITE, 30, cwd=self.root, activity=self.run_dir / "live.log", output=BytesIO(),
+                run_dir=self.run_dir, timed={}, confirmed={}, finish_all=True,
+                owed=lambda: {early: 1, late: 1, beside: 1, "tests/test_gone.py": 9})
+        self.assertEqual((code, goes), (0, [[early], [early, late], None, [late], tests]), text)
 
     def test_narrowed_go_without_the_selected_test_in_ran_does_not_claim_it_passed_alone(self):
         parent = NAMED[0].split("::")[0]
@@ -344,6 +432,93 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     self.assertCountEqual(tests, second + third)
                 else:
                     self.assertEqual(asked, [])
+
+    def test_only_a_flake_of_a_tips_first_go_apart_from_every_failure_keeps_replays_omitted(self):
+        extra, red = ["extra.py"], ["a/tax.py::test_vat"]
+        both = {"1/4": ["load.py"], "2/4": ["price.py"]}
+        cases = [    # what 4/4 names as flaky and as run, what else holds, whether 1/4 stays unrun
+            ("apart", extra, extra, {}, True),
+            ("apart, decomposed UTF-8", ["cafe\u0301.py"], ["cafe\u0301.py"], {}, True),
+            ("its cases ran too", extra, ["extra.py", "extra.py::test_one"], {}, True),
+            ("dotted alike", ["./extra.py"], ["./extra.py"], {}, True),
+            ("not run", extra, ["other.py"], {}, False),
+            ("only a case ran", extra, ["extra.py::test_one"], {}, False),
+            ("run twice", extra, extra * 2, {}, False),
+            ("run under two spellings", extra, ["extra.py", "./extra.py"], {}, False),
+            ("run under two cases", extra, ["extra.py", "Extra.py"], {}, False),
+            ("run under two normalizations", ["caf\xe9.py"], ["caf\xe9.py", "cafe\u0301.py"], {}, False),
+            ("witnessed under another case", extra, ["Extra.py"], {}, False),
+            ("witnessed under another normalization", ["caf\xe9.py"], ["cafe\u0301.py"], {}, False),
+            ("a case ran under another case", extra, ["extra.py", "Extra.py::test_one"], {}, False),
+            ("one of two not run", [*extra, "other.py"], extra, {}, False),
+            ("a case", ["extra.py::test_one"], ["extra.py::test_one"], {}, False),
+            ("malformed", ["extra\udcff.py"], ["extra\udcff.py"], {}, False),
+            ("no one path", ["a/../extra.py"], ["a/../extra.py"], {}, False),
+            ("a confirmed case's file", ["a/tax.py"], ["a/tax.py"], {}, False),
+            ("a confirmed case's file, other case", ["A/Tax.py"], ["A/Tax.py"], {}, False),
+            ("the same, spelled apart", ["./a//tax.py"], ["./a//tax.py"], {}, False),
+            ("one that passed alone", ["load.py"], ["load.py"], {}, False),
+            ("one that passed alone, other case", ["Load.py"], ["Load.py"], {}, False),
+            ("a confirmed failure, other normalization", ["cafe\u0301.py"], ["cafe\u0301.py"],
+             {"2/4": ["caf\xe9.py"]}, False),
+            ("one that passed alone, other normalization", ["cafe\u0301.py"], ["cafe\u0301.py"],
+             {"1/4": ["caf\xe9.py"]}, False),
+            ("a failure of no one path", extra, extra, {"2/4": ["b/../price.py"]}, False),
+            ("one confirmed", extra, extra, {"2/4": []}, False),
+            ("named by a repeat", [], extra, {"alone": extra}, False),
+            ("landing", extra, extra, {"kind": "landing"}, False),
+            ("ran unread", extra, None, {}, False),
+            ("flaky unread", None, extra, {}, False),
+        ]
+        # There every first go is on the helper, and `finish_all` confirms both reds here.
+        away = helper.Away("vm", "key", "acme", "img", 2, 1, 256, 2, "", "", "")
+        for on_helper in (False, True):
+            for label, flakes, witnessed, how, spared in cases:
+                if None in (flakes, witnessed) and not on_helper:
+                    continue
+                how = {**both, "kind": "tip", "alone": [], **how}
+                fails = {"1/4": how["1/4"], "2/4": how["2/4"], "3/4": red, "4/4": []}
+                flaky, confirmed, goes = [], {}, []
+
+                def first(shard):
+                    last = shard == "4/4"
+                    return {"ran": witnessed if last else fails[shard], "failed": fails[shard],
+                            "flaky": flakes if last else [], "absent": []}
+
+                def boxed(*_args, env, only, **into):
+                    shard = env["AK_SHARD"]
+                    goes.append(only or shard)
+                    names = first(shard) if not only else {
+                        "ran": only, "failed": [] if only == fails["1/4"] else only,
+                        "flaky": how["alone"] if only == fails["1/4"] else []}
+                    for key in ("ran", "failed", "flaky"):
+                        into[key].extend(names[key])
+                    return int(bool(names["failed"])), "", False
+
+                def limited(cmd, *_args, **_kw):
+                    goes.append(cmd[0])
+                    return int(bool(fails[cmd[0]])), "", False
+
+                with (self.subTest(label, on_helper=on_helper),
+                      patch.object(worker, "boxed", boxed), patch.object(worker, "limited", limited),
+                      patch.object(helper, "start", return_value=(away if on_helper else None, "")),
+                      patch.object(helper, "finish"),
+                      patch.object(helper, "piece", lambda _away, shard, _cmd: [shard]),
+                      patch.object(helper, "report_names",
+                                   lambda _away, shard, keys: {key: first(shard)[key] for key in keys}),
+                      patch.object(gate, "derived_heavy_limit", return_value=4)):
+                    code, text, killed = gate.run_suite(
+                        SUITE, 30, cwd=self.root, activity=self.run_dir / "live.log",
+                        output=BytesIO(), run_dir=self.run_dir, blamed=how["kind"] == "landing",
+                        checked=(self.run_dir, None, how["kind"], "a" * 40), flaky=flaky,
+                        confirmed=confirmed, finish_all=on_helper,
+                        spare_replay=lambda tests: lambda: None)
+                    self.assertEqual((code, killed), (1, False), text)
+                    self.assertEqual(confirmed, {share: fails[share] for share in ("2/4", "3/4")
+                                                 if fails[share]})
+                    self.assertEqual("whole replay was omitted" in text, spared)
+                    self.assertEqual(goes.count("1/4"), 1 if spared else 2)
+                    self.assertLessEqual({*(flakes or []), *how["alone"], *fails["1/4"]}, set(flaky))
 
     def test_a_limit_or_stop_met_while_the_records_are_read_omits_nothing(self):
         def piece(shard, only, failed):

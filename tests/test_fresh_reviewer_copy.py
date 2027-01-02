@@ -1,6 +1,6 @@
 """An interrupted file copy leaves no partial working file in a review checkout."""
 
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 import errno
 import json
 import os
@@ -10,13 +10,18 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, host, record, review_space
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agentkit import config, gitcall, host, record, review_space, turns
+from fixtures.akbin import boxable
+
+RO_BOX = ("bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc")
 
 SANDBOX = f"{gitcall.SANDBOX_PREFIX}fixture"
 COPY = """import os, sys
@@ -120,7 +125,8 @@ class FreshReviewerCopy(unittest.TestCase):
 
         # Two tracked files and two independent copies of a sparse file, each rounded up.
         room(10 * unit, 6 * unit - 0.25)
-        with patch.object(host, "disk_use", wraps=host.disk_use) as disk, \
+        with patch.object(gitcall, "_review_git_inputs", return_value=None), \
+                patch.object(host, "disk_use", wraps=host.disk_use) as disk, \
                 patch.object(os, "statvfs", return_value=SimpleNamespace(f_frsize=unit)) as fs, \
                 patch.object(gitcall, "clone_borrowing", wraps=gitcall.clone_borrowing) as clone, \
                 patch.object(review_space, "time") as clock:
@@ -138,7 +144,8 @@ class FreshReviewerCopy(unittest.TestCase):
     def test_unknown_allocation_unit_still_waits_for_logical_bytes(self):
         repo = self.make_repo()
         size = sum((repo / name).stat().st_size for name in ("work.txt", "bin/tool.sh"))
-        with patch.object(os, "statvfs", side_effect=[OSError, SimpleNamespace(f_frsize=None)]), \
+        with patch.object(gitcall, "_review_git_inputs", return_value=None), \
+                patch.object(os, "statvfs", side_effect=[OSError, SimpleNamespace(f_frsize=None)]), \
                 patch.object(host, "disk_use", side_effect=[(0, (size - 1) / 1024**2),
                                                            (0, size / 1024**2)]), \
                 patch.object(review_space, "time") as clock, \
@@ -146,9 +153,237 @@ class FreshReviewerCopy(unittest.TestCase):
             clock.sleep.assert_called_once()
             self.assertEqual(work(copy), work(repo))
 
+    def wait_then_clone(self, src, initial_room, on_wait, check=lambda _ready, _reserved: None):
+        seen, events, start = {}, [], gitcall.clone_borrowing
+
+        def clone(*args, **kwargs):
+            seen["reserved"] = self.reserved()
+            events.append("clone")
+            return start(*args, **kwargs)
+
+        def pause(delay):
+            self.assertGreater(delay, 0)
+            self.assertFalse((self.round / "review-checkout").exists())
+            with config.seat_file_lock(config.STATE / "review-space.lock", wait=False) as free:
+                self.assertTrue(free)
+            events.append("wait")
+            self.assertLess(len(events), 2)
+            on_wait()
+
+        self.room(initial_room)
+        with patch.object(review_space, "time", SimpleNamespace(sleep=pause)), \
+                patch.object(gitcall, "clone_borrowing", clone):
+            with gitcall.reviewer_checkout(src, self.round / "reviewer", self.logs.append) as ready:
+                check(ready, seen["reserved"])
+        self.assertEqual(events, ["wait", "clone"])
+
+    def test_wait_reserves_private_git_metadata_and_working_dirs_not_borrowed_objects(self):
+        repo = self.make_repo()
+        mib = 1024**2
+        with (repo / "payload").open("wb") as file:
+            file.truncate(6 * mib)
+        with (repo / ".git/objects/unrelated").open("wb") as file:
+            file.truncate(64 * mib)
+        exclude = repo / ".git/info/exclude"
+        exclude.write_bytes(b"")
+        # Ignored, the payload costs its working file alone.
+        (repo / ".gitignore").write_text("payload\n")
+
+        # Even with an empty exclude file, Git's own files exceed 32 KiB above the 6 MiB payload.
+        self.wait_then_clone(
+            repo, 6 + 32768 / mib, lambda: self.room(32),
+            lambda ready, _r: self.assertEqual(
+                ((ready / "payload").stat().st_size, (ready / ".git/info/exclude").read_bytes()),
+                (6 * mib, b"")))
+
+        # Recompute metadata before a fresh admission: shrinking exclude lets a 7 MiB ceiling pass.
+        exclude.write_bytes(b"# ignored comment\n" * (2 * mib // 18))
+        self.wait_then_clone(
+            repo, 7, lambda: exclude.write_bytes(b""),
+            lambda ready, _r: self.assertEqual((ready / ".git/info/exclude").read_bytes(), b""))
+
+        # Working-tree directory entries and unknown-unit metadata fallback each trigger a wait.
+        (repo / "payload").unlink()
+        for idx in range(64):
+            (repo / "dirs" / f"d{idx}").mkdir(parents=True)
+        with patch.object(os, "statvfs", return_value=SimpleNamespace(f_frsize=65536)):
+            self.wait_then_clone(repo, 2, lambda: self.room(32))
+
+        exclude.write_bytes(b"# ignored comment\n" * (2 * mib // 18))
+        with patch.object(os, "statvfs", side_effect=OSError):
+            self.wait_then_clone(
+                repo, 1, lambda: self.room(32),
+                lambda ready, _r: self.assertEqual((ready / ".git/info/exclude").read_bytes(),
+                                                   exclude.read_bytes()))
+
+    def test_first_snapshot_reserves_only_what_git_stores_anew(self):
+        repo, mib, git = self.make_repo(), 1024**2, gitcall.git
+        (repo / ".git/info/exclude").write_text("cache\n")
+        folder = repo / "data\nset"
+        folder.mkdir()
+        data, cache = folder / os.fsdecode(b"new\xff"), repo / "cache"
+        data.write_bytes(os.urandom(mib))
+        cache.write_bytes(os.urandom(mib))
+        (repo / "data.link").symlink_to(cache)
+        nested = repo / "nested"
+        git(self.root, "clone", "-q", str(repo), str(nested))
+        (nested / "big").write_bytes(os.urandom(mib))
+
+        def price():
+            """Bytes reserved, never under what the ready copy takes."""
+            held, step, index = [], gitcall.reviewer_changes, (repo / ".git/index").read_bytes()
+
+            def snapshot(*args):
+                held.append(self.reserved())
+                return step(*args)
+
+            with patch.object(gitcall, "reviewer_changes", snapshot), \
+                    gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+                used = sum(p.lstat().st_blocks * 512 for p in (copy, *copy.rglob("*")))
+            self.assertLessEqual(used, held[0])
+            self.assertEqual((repo / ".git/index").read_bytes(), index)
+            return held[0]
+
+        self.room(100)
+        untracked = price()
+        git(repo, "add", "--", data.relative_to(repo), "data.link", "work.txt")
+        git(repo, "commit", "-q", "-m", "data")
+        clean = price()
+        # One new blob: not the cache, the link's target or the nested repository's files.
+        self.assertTrue(mib < untracked - clean < 1.5 * mib, (untracked, clean))
+        # Touched is not changed, and telling so leaves the source's index as it was.
+        os.utime(data, (1, 1))
+        self.assertEqual(price(), clean)
+        data.write_bytes(os.urandom(mib))
+        self.assertGreater(price(), clean + mib)
+        # The snapshot starts from HEAD, where no index flag hides the edit.
+        git(repo, "update-index", "--assume-unchanged", "--", data.relative_to(repo))
+        self.assertGreater(price(), clean + mib)
+        git(repo, "update-index", "--no-assume-unchanged", "--", data.relative_to(repo))
+        git(repo, "commit", "-qam", "edited")
+        self.assertLess(price(), clean + mib / 2)
+
+        # Many small files: each has an object, and its directory and index entries.
+        for number in range(600):
+            (folder / f"{number:04d}").write_text(f"{number}\n")
+        price()
+        # Each staged folder has a tree besides the one of its files as they are now.
+        for number in range(600):
+            (folder / f"d{number}").mkdir()
+            (folder / f"d{number}/file").write_text(f"staged {number}\n")
+        git(repo, "add", "--", folder.relative_to(repo))
+        for number in range(600):
+            (folder / f"d{number}/file").write_text(f"edited {number}\n")
+        price()
+        # None is staged once committed, also where a file has the name of the commit compared with.
+        git(repo, "commit", "-qam", "folders")
+        committed = price()
+        (repo / "HEAD").write_text("head\n")
+        git(repo, "add", "HEAD")
+        git(repo, "commit", "-q", "-m", "HEAD")
+        self.assertLess(price(), committed + mib)
+        shutil.rmtree(folder)
+        price()
+
+        # What Git can't tell counts as changed: a failed listing, or ignore rules the copy lacks.
+        listing = gitcall._listing
+
+        def fails(wt, *args, **kwargs):
+            if "status" in args:
+                raise config.Error("unreadable")
+            return listing(wt, *args, **kwargs)
+
+        with patch.object(gitcall, "_listing", fails):
+            self.assertGreater(price(), clean + mib)
+        (repo / ".git/info/exclude").write_text("")
+        (self.root / "ignore").write_text("cache\n")
+        git(repo, "config", "core.excludesFile", str(self.root / "ignore"))
+        self.assertGreater(price(), clean + mib)
+
+    def test_linked_worktree_reserves_shared_and_own_git_metadata_without_siblings(self):
+        repo = self.make_repo()
+        mib = 1024**2
+        linked, sibling = self.root / "acme-linked", self.root / "acme-sibling"
+        gitcall.git(repo, "worktree", "add", "-q", "-b", "ak/linked", str(linked))
+        gitcall.git(repo, "worktree", "add", "-q", "-b", "ak/sibling", str(sibling))
+        self.assertTrue((linked / ".git").is_file())
+        head = gitcall.git(repo, "rev-parse", "HEAD")
+        blob = gitcall.git(linked, "rev-parse", "HEAD:work.txt")
+        # Grow linked's own index (~500 KiB -> ~1 MiB for transient + private indexes).
+        entries = "".join(f"100644 {blob}\tstaged/f{n:05d}\n" for n in range(6000))
+        gitcall.git(linked, "update-index", "--index-info", data=entries)
+        gitcall.git(linked, "update-ref", "refs/worktree/private", head)
+        # Borrowed objects, main index and sibling worktree must never be charged.
+        for path, size in ((repo / ".git/objects/unrelated", 64),
+                           (repo / ".git/worktrees" / sibling.name / "index", 32),
+                           (repo / ".git/index", 32)):
+            with path.open("wb") as file:
+                file.truncate(size * mib)
+        exclude = repo / ".git/info/exclude"
+        exclude.write_bytes(b"")
+
+        self.wait_then_clone(linked, 0.8, lambda: self.room(8),
+                             lambda ready, _r: self.assertEqual(work(ready), work(linked)))
+        (repo / ".git/packed-refs").write_text(
+            "# pack-refs with: peeled fully-peeled sorted \n"
+            + "".join(f"{head} refs/heads/r{n:05d}\n" for n in range(15000)))
+        exclude.write_bytes(b"# shared exclude\n" * (mib // 17))
+        self.wait_then_clone(
+            linked, 2, lambda: self.room(8),
+            lambda ready, _r: self.assertEqual(
+                ((ready / ".git/info/exclude").read_bytes(), work(ready)),
+                (exclude.read_bytes(), work(linked))))
+
+    def test_compressed_index_and_reftable_sources_reserve_expanded_copy_sizes(self):
+        repo = self.make_repo()
+        blob = gitcall.git(repo, "rev-parse", "HEAD:work.txt")
+        entries = "".join(
+            f"100644 {blob}\tservices/billing/src/main/java/com/acme/billing/Handler{n:05d}.java\n"
+            for n in range(6000))
+        gitcall.git(repo, "update-index", "--index-info", data=entries)
+        gitcall.git(repo, "commit", "-q", "-m", "many")
+        for mode, cmd in (("v4", ("update-index", "--index-version", "4")),
+                          ("split", ("update-index", "--split-index")),
+                          ("sparse", ("sparse-checkout", "set", "--cone", "--sparse-index", "bin"))):
+            with self.subTest(mode=mode):
+                gitcall.git(repo, *cmd)
+                self.wait_then_clone(
+                    repo, 0.5, lambda: self.room(32),
+                    lambda ready, res: self.assertGreaterEqual(
+                        res, 3 * (ready / ".git/index").stat().st_blocks * 512))
+
+        rt = self.root / "reftable-acme"
+        rt.mkdir()
+        gitcall.git(rt, "init", "-q", "--ref-format=reftable", "-b", "ak/fix-api")
+        (rt / "work.txt").write_text("x\n")
+        gitcall.git(rt, "add", ".")
+        gitcall.git(rt, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                    "commit", "-q", "-m", "init")
+        head = gitcall.git(rt, "rev-parse", "HEAD")
+        gitcall.git(rt, "update-ref", "--stdin",
+                    data="".join(f"create refs/heads/r{n:05d} {head}\n" for n in range(15000)))
+        gitcall.git(rt, "pack-refs", "--all")
+        self.wait_then_clone(
+            rt, 0.75, lambda: self.room(32),
+            lambda ready, res: self.assertGreaterEqual(
+                res, (ready / ".git/packed-refs").stat().st_blocks * 512))
+
     def room(self, disk, *backing):
         os.environ["AK_HOST_READINGS"] = json.dumps(dict(
             disk_used_mb=100, disk_free_mb=disk, virtiofs_free_mb=backing))
+
+    def reserved(self):
+        return sum(int(p.name.split("-")[1]) for p in (config.STATE / "review-space").iterdir())
+
+    def save_record(self, size):
+        """A running run's record of exactly `size` bytes, as `record._write_state` lays it out."""
+        state = dict(state="running", pid=os.getpid(), silence_minutes=record.SILENCE_MINUTES,
+                     ceiling_hours=record.CEILING_HOURS, summary="")
+        state["summary"] = "x" * (size - len(json.dumps(state, indent=2)))
+        receipt = self.root / "run.json"
+        receipt.write_text(json.dumps(state, indent=2))
+        self.assertEqual(receipt.stat().st_size, size)
+        return receipt
 
     def copy(self, size, wait=None, parent=None):
         """`for_copy` of `size` MiB, which fails the test if it waits without a `wait`. Each step
@@ -212,6 +447,48 @@ class FreshReviewerCopy(unittest.TestCase):
         with self.copy(10):
             pass
 
+    def test_a_review_holds_its_bytes_through_its_first_snapshot_only(self):
+        repo, git = self.make_repo(), gitcall.git
+        before = work(repo, exact=True)
+        self.room(20)
+
+        def step(name):
+            held = review_space._claimed(config.STATE / "review-space", self.round.stat().st_dev)[0]
+            events.append((name, held > 0))
+            if name == failing:
+                raise ZeroDivisionError
+
+        def prepare(copy):
+            (copy / "work.txt").write_text("prepared\n")
+            step("prepare")
+
+        def watch(wt, *args, **kwargs):
+            if "add" in args:
+                step("snapshot")
+            return git(wt, *args, **kwargs)
+
+        ready = [("prepare", True), ("snapshot", True)]
+        for failing, expected in (("prepare", ready[:1]), ("snapshot", ready),
+                                  ("model", [*ready, ("model", False), ("snapshot", False)]),
+                                  (None, [*ready, ("model", False), ("snapshot", False)])):
+            with self.subTest(failing=failing), patch.object(gitcall, "git", watch):
+                events = []
+                with self.assertRaises(ZeroDivisionError) if failing else nullcontext(), \
+                        gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append,
+                                                  prepare) as copy:
+                    (copy / "work.txt").write_text("private change\n")
+                    step("model")
+                self.assertEqual(events, expected)
+                failing = None
+                step("ended")
+                self.assertEqual(events[-1], ("ended", False))
+                saved = self.round / "reviewer-changes.patch"
+                self.assertEqual(os.listdir(self.round), [saved.name] if len(expected) > 2 else [])
+                if saved.exists():
+                    self.assertIn("-prepared\n+private change\n", saved.read_text())
+                    saved.unlink()
+                self.assertEqual(work(repo, exact=True), before)
+
     def test_copies_on_two_devices_share_only_a_backing_volume(self):
         other, stat_path = self.root / "other", os.stat
 
@@ -229,6 +506,117 @@ class FreshReviewerCopy(unittest.TestCase):
         with self.copy(6), self.copy(6, lambda _delay: self.room(10, 12), other):
             self.assertEqual(len(self.logs), 1)
             self.assertIn(f"{5 * 1024**2} bytes free", self.logs[0])
+
+    def test_a_copy_leaves_room_to_replace_its_run_record_as_it_grows(self):
+        mib, unit, waits = 1024**2, 4096, []
+        self.enterContext(patch.object(os, "statvfs", return_value=SimpleNamespace(f_frsize=unit)))
+        receipt = self.save_record(2 * mib)
+        self.room(8 + unit / mib)
+        with self.copy(6):
+            self.assertEqual(self.reserved(), 8 * mib + unit)
+            # The next save may be the first to carry a wait's mark.
+            turns.mark_wait(self.root, review_space.POLL, "review space")
+            self.assertGreater(receipt.stat().st_size, 2 * mib)
+            self.assertLessEqual(6 * mib + receipt.stat().st_size, self.reserved())
+
+        def wait(delay):
+            waits.append(delay)
+            if len(waits) == 1:     # enough for the record as it was, not as it is now
+                self.save_record(3 * mib)
+                self.room(8.5)
+            else:
+                self.assertEqual(len(waits), 2)
+                self.room(9 + 2 * unit / mib)
+
+        self.room(8)
+        with self.copy(6, wait):
+            self.assertEqual(len(waits), 2)
+            self.assertLessEqual(6 * mib + receipt.stat().st_size, self.reserved())
+        self.assertEqual(len(self.logs), 1)
+
+        # Copies side by side each keep their own.
+        self.save_record(2 * mib)
+        self.room(10)
+        with self.copy(3), self.copy(3, lambda _delay: self.room(10.5)):
+            self.assertEqual(len(self.logs), 2)
+            self.assertGreater(self.reserved(), 10 * mib)
+
+    def test_a_run_record_that_grows_while_the_decision_waits_its_turn_is_counted(self):
+        mib, lock = 1024**2, config.seat_file_lock
+        receipt = self.save_record(1024)
+
+        def queued(path, wait=True):
+            if wait and path.name == "review-space.lock" and receipt.stat().st_size < mib:
+                self.save_record(2 * mib)
+            return lock(path, wait)
+
+        self.room(7)
+        with patch.object(config, "seat_file_lock", queued), \
+                self.copy(6, lambda _delay: self.room(9)):
+            self.assertEqual(len(self.logs), 1)
+            self.assertLessEqual(6 * mib + receipt.stat().st_size, self.reserved())
+
+    def test_only_a_regular_run_record_on_the_copys_device_takes_room(self):
+        receipt, other, stat_path = self.save_record(2 * 1024**2), self.root / "other", os.stat
+
+        def devices(path, *args, **kwargs):
+            return SimpleNamespace(st_dev=7) if path == other else stat_path(path, *args, **kwargs)
+
+        self.room(6)
+        with patch.object(os, "stat", devices), self.copy(6, parent=other):
+            pass
+        kept = receipt.rename(self.root / "kept.json")
+        for make in (lambda: None, lambda: receipt.symlink_to(kept), lambda: os.mkfifo(receipt)):
+            make()
+            before = receipt.lstat() if os.path.lexists(receipt) else None
+            with self.subTest(before=before), self.copy(6):
+                self.assertEqual(self.reserved(), 6 * 1024**2)
+            self.assertEqual(os.path.lexists(receipt), before is not None)
+            receipt.unlink(missing_ok=True)
+
+    def test_waiting_for_copy_space_leaves_special_run_records_alone(self):
+        record.save_state(self.root, dict(state="running", pid=os.getpid(), summary="in progress"))
+        receipt = self.root / "run.json"
+        stored = receipt.rename(self.root / "stored.json")
+        before = stored.read_bytes()
+        receipt.symlink_to(stored)
+        waits = []
+
+        def free(delay):
+            waits.append(delay)
+            self.room(12)
+
+        self.room(4)
+        with self.copy(6, free):
+            self.assertTrue(receipt.is_symlink())
+            self.assertTrue(receipt.samefile(stored))
+            self.assertEqual(stored.read_bytes(), before)
+            self.assertEqual(self.reserved(), 6 * 1024**2)
+        self.assertEqual(len(waits), 1)
+
+        receipt.unlink()
+        os.mkfifo(receipt)
+        for held_writer in (False, True):
+            with self.subTest(held_writer=held_writer):
+                fd = os.open(receipt, os.O_RDWR) if held_writer else None
+                try:
+                    self.room(4)
+                    with self.copy(6, free):
+                        self.assertTrue(stat.S_ISFIFO(receipt.lstat().st_mode))
+                finally:
+                    if fd is not None:
+                        os.close(fd)
+        self.assertEqual(len(waits), 3)
+
+        # A restored symlink to a stopped receipt stops the wait and stays a link.
+        receipt.unlink()
+        stored.write_text(json.dumps(dict(state="stopped", run_id=self.root.name, verdict="STOPPED")))
+        receipt.symlink_to(stored)
+        self.room(4)
+        with self.assertRaises(record.StopRequested):
+            with self.copy(6, free):
+                self.fail("stopped copy started")
+        self.assertTrue(receipt.is_symlink() and receipt.samefile(stored))
 
     def test_a_copy_that_ends_during_a_decision_is_still_counted(self):
         self.room(10)
@@ -445,6 +833,68 @@ class FreshReviewerCopy(unittest.TestCase):
         self.assertEqual((os.listdir(self.round), work(repo, exact=True)),
                          (["reviewer-changes.patch"], before))
 
+    def test_a_reviewers_edits_are_what_its_copy_did_not_begin_with(self):
+        repo = self.make_repo()
+        gitcall.git(repo, "clone", "-q", ".", "inner")
+        (repo / "inner/build.out").write_text("made by a suite\n")
+        (repo / "work.txt").write_text("draft\n")
+        settings = self.root / "gitconfig"      # git then takes what it once read for unchanged
+        settings.write_text("[core]\n\tignoreStat = true\n")
+        with patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(settings)), \
+                gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            self.assertEqual(gitcall.reviewer_edits(copy), [])      # no link, nested repository or its output
+            (copy / ".git/info/exclude").write_text("*.log\n")
+            (copy / "suite.log").write_text("made by a suite\n")
+            gitcall.git(copy, "add", "-f", "suite.log")
+            (copy / "inner/build.out").unlink()
+            (copy / "bin/tool.sh").unlink()
+            gitcall.git(copy, "restore", "bin/tool.sh")
+            self.assertEqual(gitcall.reviewer_edits(copy), [])
+            (copy / "rel.link").unlink()
+            gitcall.git(copy, "update-index", "--skip-worktree", "work.txt")
+            for name in ("work.txt", "note.txt"):
+                (copy / name).write_text("round one edit\n")
+            self.assertEqual(gitcall.reviewer_edits(copy), ["rel.link", "work.txt", "note.txt"])
+            gitcall.git(copy, "add", "note.txt")
+            gitcall.git(copy, "-c", "user.name=Reviewer", "-c", "user.email=reviewer@example.invalid",
+                        "commit", "-qm", "Keep a draft")
+            self.assertEqual(gitcall.reviewer_edits(copy), ["rel.link", "work.txt", "note.txt"])
+            (copy / "work.txt").write_text("draft\n")
+            (copy / "note.txt").unlink()
+            (copy / "rel.link").symlink_to(os.readlink(repo / "rel.link"))
+            self.assertEqual(gitcall.reviewer_edits(copy), [])
+
+    def test_an_empty_first_look_still_detects_a_new_file(self):
+        repo = self.make_repo()
+        gitcall.git(repo, "rm", "-qr", ".")
+        (repo / "rel.link").unlink()
+        with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            self.assertEqual(gitcall.reviewer_edits(copy), [])
+            (copy / "probe.py").touch()
+            self.assertEqual(gitcall.reviewer_edits(copy), ["probe.py"])
+
+    def test_the_box_can_hide_the_repository_the_copy_borrows_from(self):
+        repo = self.make_repo()
+        (repo / ".gitattributes").write_text("*.bat text eol=crlf\n")
+        (repo / "run.bat").write_bytes(b"echo one\n")
+        os.utime(repo / "run.bat", (1_700_000_000,) * 2)
+        gitcall.git(repo, "add", ".gitattributes", "run.bat")
+        gitcall.git(repo, "commit", "-qm", "Add a script")
+        with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            script = copy / "run.bat"
+            script.write_bytes(b"echo two\n")
+            gitcall.git(copy, "restore", "run.bat")
+            self.assertEqual(script.read_bytes(), b"echo one\r\n")
+            hidden = repo.rename(self.root / "hidden")
+            try:
+                self.assertEqual(gitcall.reviewer_edits(copy), [])
+                script.write_bytes(b"echo two\n")
+                self.assertEqual(gitcall.reviewer_edits(copy), ["run.bat"])
+                script.write_bytes(b"echo one\n")
+                self.assertEqual(gitcall.reviewer_edits(copy), [])
+            finally:
+                hidden.rename(repo)
+
     def test_partial_cleanup_handles_transient_and_permanent_unlink_errors(self):
         repo = self.make_repo()
         (repo / "build").mkdir()
@@ -603,6 +1053,136 @@ class FreshReviewerCopy(unittest.TestCase):
                                                    self.logs.append, self.fail) as got:
                         self.assertEqual(got, ws.resolve())
                     self.assertFalse((self.round / "plain-out" / "review-checkout").exists())
+
+    @unittest.skipUnless(boxable(RO_BOX), "no bwrap for read-only source mount")
+    def test_readonly_source_borrows_clean_blobs_and_captures_edits(self):
+        src = self.make_repo()
+        for n in range(12):
+            (src / f"tracked-{n}").write_bytes(os.urandom(4096))
+        (src / ".agents").mkdir()
+        (src / "AGENTS.md").write_text("AGENTS text\n")
+        (src / "CLAUDE.md").write_text("CLAUDE text\n")
+        (src / ".agents/rule.md").write_text("rule text\n")
+        (src / "clock-ahead.txt").write_text("clock-ahead text\n")
+        (src / "dirty.txt").write_text("base\n")
+        (src / "masked.md").write_text("branch rules\n")
+        (src / "secret.txt").write_text("secret\n")
+        ahead = time.time() + 3600
+        os.utime(src / "clock-ahead.txt", (ahead, ahead))
+        for args in (("add", "."), ("commit", "-qm", "files"), ("repack", "-qad")):
+            gitcall.git(src, *args)
+        os.utime(src / "clock-ahead.txt", (ahead, ahead))
+
+        child = """import os, sys
+from pathlib import Path
+from agentkit import gitcall
+src, root, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+head = gitcall.git(src, "rev-parse", "HEAD")
+out, logs = root / "round-1" / "reviewer", []
+def blobs(ready):
+    return [gitcall.git(ready, "cat-file", "blob", x.parent.name + x.name)
+            for x in (ready / ".git/objects").glob("??/*")
+            if gitcall.git(ready, "cat-file", "-t", x.parent.name + x.name) == "blob"]
+def prepare(copy):
+    assert gitcall.base_rules(copy, ["AGENTS.md", "CLAUDE.md", ".agents"], head) == []
+    if mode == "dirty":
+        (copy / "masked.md").write_text("base rules\\n")
+        if os.geteuid() != 0:
+            (copy / "secret.txt").chmod(0)
+def edit_same_size(path, text):
+    st = path.stat()
+    raw = text.encode()
+    assert len(raw) == st.st_size
+    with path.open("r+b") as file:
+        file.write(raw)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+with gitcall.reviewer_checkout(src, out, logs.append, prepare) as ready:
+    found = sorted(blobs(ready))
+    assert gitcall.git(ready, "diff", "--cached", "--name-only") == ("work.txt" if mode == "dirty" else "")
+    assert (ready / "tracked-0").read_bytes() == (src / "tracked-0").read_bytes()
+    if mode == "clean":
+        assert not found, found
+        (ready / "work.txt").write_text("private change\\n")
+        edit_same_size(ready / "AGENTS.md", "AGENTS edit\\n")
+        edit_same_size(ready / "clock-ahead.txt", "clock-ahead edit\\n")
+    else:
+        assert found == ["already dirty", "base rules", "untracked"], found
+        if os.geteuid() != 0:
+            assert any("WARN" in line and "secret.txt" in line for line in logs), logs
+            (ready / "secret.txt").chmod(0o644)
+        (ready / "work.txt").write_text("private change\\n")
+        (ready / "dirty.txt").write_text("reviewer dirty\\n")
+        (ready / "masked.md").write_text("reviewer rules\\n")
+        (ready / "untracked.txt").write_text("reviewer untracked\\n")
+        (ready / "staged.txt").write_text("reviewer staged\\n")
+        gitcall.git(ready, "add", "staged.txt")
+saved = (out.parent / "reviewer-changes.patch").read_text()
+expected = ["+private change", "+AGENTS edit", "+clock-ahead edit"] if mode == "clean" else [
+    "+private change", "-already dirty", "+reviewer dirty", "-base rules",
+    "+reviewer rules", "-untracked", "+reviewer untracked", "+reviewer staged",
+    *(["secret.txt"] if os.geteuid() != 0 else []),
+]
+for text in expected:
+    assert text in saved, (text, saved)
+assert "CLAUDE.md" not in saved and ".agents/rule.md" not in saved, saved
+"""
+
+        def run_ro(mode):
+            root = self.root / f"writable-{mode}"
+            root.mkdir()
+            done = subprocess.run([
+                *RO_BOX, "--bind", str(root), str(root), "--setenv", "HOME", str(root),
+                "--setenv", "TMPDIR", str(root), "--setenv", "PYTHONPATH", str(REPO),
+                "--setenv", "GIT_CONFIG_GLOBAL", os.devnull, "--setenv", "GIT_CONFIG_NOSYSTEM", "1",
+                sys.executable, "-B", "-c", child, str(src), str(root), mode,
+            ], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+        run_ro("clean")
+        self.assertEqual((src / "work.txt").read_text(), "ordinary work\n")
+        (src / "work.txt").write_text("staged work\n")
+        gitcall.git(src, "add", "work.txt")
+        (src / "work.txt").write_text("ordinary work\n")
+        (src / "dirty.txt").write_text("already dirty\n")
+        (src / "untracked.txt").write_text("untracked\n")
+        run_ro("dirty")
+        self.assertEqual((src / "dirty.txt").read_text(), "already dirty\n")
+
+    def test_refresh_honors_cancellation_and_keeps_staged_changes(self):
+        repo = self.make_repo()
+        (repo / "work.txt").write_text("staged v1\n")
+        gitcall.git(repo, "add", "work.txt")
+        (repo / "work.txt").write_text("ordinary work\n")
+        (repo / "staged.txt").write_text("staged new\n")
+        gitcall.git(repo, "add", "staged.txt")
+        (repo / "staged.txt").write_text("worktree new\n")
+        before_index = (repo / ".git/index").read_bytes()
+        expected_cached = gitcall.git(repo, "diff", "--cached", "--raw", "--full-index", "-z",
+                                      decode=bytes)
+
+        real_tool = gitcall.tool_run
+
+        def stop_refresh(cmd, *args, **kwargs):
+            if "update-index" in cmd and "--refresh" in cmd:
+                return None, "", "killed"
+            return real_tool(cmd, *args, **kwargs)
+
+        with patch.object(gitcall, "tool_run", stop_refresh), \
+                self.assertRaises(gitcall.Stopped):
+            with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append):
+                self.fail("cancelled review started")
+        self.assertEqual((repo / ".git/index").read_bytes(), before_index)
+        self.assertEqual(os.listdir(self.round), [])
+
+        with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            self.assertEqual(gitcall.git(copy, "diff", "--cached", "--raw", "--full-index", "-z",
+                                         decode=bytes), expected_cached)
+            (copy / "work.txt").write_text("reviewer edit\n")
+            gitcall.git(copy, "reset", "-q", "HEAD", "--", "work.txt")
+        saved = (self.round / "reviewer-changes.patch").read_text()
+        self.assertIn("+reviewer edit", saved)
+        self.assertIn("-staged v1", saved)
+        self.assertEqual((repo / ".git/index").read_bytes(), before_index)
 
 
 if __name__ == "__main__":

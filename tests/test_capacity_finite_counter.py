@@ -259,8 +259,9 @@ class FiniteCpuCounter(unittest.TestCase):
             (100, {s: (0, 0) for s in scopes}),
             (280, {quiet_big: (0, BIG), quiet_nan: (0, "nan"), quiet_inf: (0, "inf"),
                    bad_stat: (BIG, 0), quiet_ok: (10_000_000, 0), busy_ok: (81_000_000, 27_000_000)}),
-            (460, {quiet_big: (0, BIG), quiet_nan: (0, "nan"), quiet_inf: (0, "inf"),
-                   bad_stat: ("inf", 0), quiet_ok: (20_000_000, 0), busy_ok: (162_000_000, 54_000_000)}),
+            (3_880, {quiet_big: (0, BIG), quiet_nan: (0, "nan"), quiet_inf: (0, "inf"),
+                     bad_stat: ("inf", 0), quiet_ok: (20_000_000, 0),
+                     busy_ok: (1_701_000_000, 567_000_000)}),
         ]
         with patch.dict(os.environ, {"AK_CORES_CLOCK": str(clock)}), \
                 patch.object(front, "scopes", return_value=scopes), \
@@ -297,10 +298,10 @@ class FiniteCpuCounter(unittest.TestCase):
                 patch.object(watch, "owe_line",
                              side_effect=lambda name, _run, _payload: span_owed.append(name)):
             for tick, bad_usage in enumerate((-(10 ** 308), 0, 10 ** 308)):
-                clock.write_text(f"{100 + 180 * tick}\n")
+                clock.write_text(f"{100 + 3_600 * tick}\n")
                 write_stat(bad_stat, bad_usage)
                 (bad_stat / "cpu.pressure").unlink(missing_ok=True)
-                write_stat(busy_ok, tick * 180_000_000)
+                write_stat(busy_ok, tick * 3_600_000_000)
                 (busy_ok / "cpu.pressure").unlink(missing_ok=True)
                 cores.tell(span_state, lambda _line: None)
         self.assertIn("acme-busy", span_owed)
@@ -308,8 +309,8 @@ class FiniteCpuCounter(unittest.TestCase):
     def test_a_nonfinite_reading_an_older_watcher_saved_starts_a_fresh_measurement(self):
         seats, clock = self.root / "seats", self.root / "cores-clock"
         steady = seats / "agentkit-seat-acme-steady-0000aaaa.scope"
-        saved = {"at": 280, "held": 0, "since": 100, "since_held": 0, "told": None, "ticks": {}}
-        told = dict(saved, told=280)
+        saved = {"at": 3_880, "held": 0, "since": 100, "since_held": 0, "told": None, "ticks": {}}
+        told = dict(saved, told=3_880)
         legacy = seats / "agentkit-seat-acme-legacy-0000bbbb.scope"
         scopes = {steady: "acme-steady", legacy: "acme-legacy"}
         readings = {steady.name: saved, legacy.name: dict(told)}
@@ -321,7 +322,7 @@ class FiniteCpuCounter(unittest.TestCase):
         for scope in scopes:
             write_stat(scope, 100_000_000)
             write_pressure(scope / "cpu.pressure")
-        clock.write_text("460\n")
+        clock.write_text("4060\n")
         owed = []
         with patch.dict(os.environ, {"AK_CORES_CLOCK": str(clock)}), \
                 patch.object(watch, "state_path", return_value=self.root / "watch.json"), \
@@ -339,11 +340,11 @@ class FiniteCpuCounter(unittest.TestCase):
         for scope, name in scopes.items():
             seen = state["seat_cores"][scope.name]
             if name in ("acme-at", "acme-held"):
-                self.assertEqual(seen, {"at": 460, "held": 100_000_000.0}, scope.name)
+                self.assertEqual(seen, {"at": 4_060, "held": 100_000_000.0}, scope.name)
             elif name != "acme-steady":
                 # a streak saved before 18 Nov 2026 keeps the line it earned
                 self.assertEqual((seen["since"], seen["since_held"], seen["told"]),
-                                 (280, 0, 280 if name == "acme-legacy" else None), scope.name)
+                                 (3_880, 0, 3_880 if name == "acme-legacy" else None), scope.name)
 
 
 if __name__ == "__main__":

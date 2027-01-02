@@ -95,8 +95,16 @@ def parses():
             return original(path, mode, *args, **kwargs)
         return opening
 
+    def watching_regular(original):
+        def reading(path, *args, **kwargs):
+            if os.path.basename(path) == "run.json":
+                names.append(os.path.basename(os.path.dirname(path)))
+            return original(path, *args, **kwargs)
+        return reading
+
     with patch.object(Path, "open", watching(Path.open)), \
-            patch.object(run_record, "open", watching(getattr(run_record, "open", open)), create=True):
+            patch.object(run_record, "open", watching(getattr(run_record, "open", open)), create=True), \
+            patch.object(run_record, "_read_regular", watching_regular(run_record._read_regular)):
         yield names
 
 

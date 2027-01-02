@@ -219,57 +219,26 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
         write(directory, ago=ago, **{"launched_session": "acme", **extra})
         return directory
 
-    def test_a_missed_receipt_reopens_just_its_merges_on_the_next_read(self):
-        turn = deliver.merge_lock_path("acme", "origin/main")
-        one = self.case("one", merged=True, delivery_origin="acme", target="main", live_at=self.now)
-        two = self.case("two", on_target=True, final_check={"where": "landing"})
-        late = self.case("late", merged=False)
-        self.case("unrelated", merged=True)
-        behind.owe(turn, "a" * 40, "one")
-        behind.owe(turn, None, "two")
-        behind.owe(turn, None, "late")
-        path = turn.with_suffix(".behind")
-        saved = path.read_bytes()
+    def test_a_merge_owed_its_full_tests_rests_with_the_others(self):
+        owed = self.case("owed", merged=True, delivery_origin="acme", target="main", live_at=self.now)
+        behind.owe(deliver.merge_lock_path("acme", "origin/main"), "a" * 40, "owed")
+        self.assertTrue(behind.for_run("owed", record.read_state(owed)))
         reader = open_runs.Reader()
-
-        def scan():
-            reader.read(menu.attended, lambda *_: None)
-            return [d for d, _ in reader.split[2]]
-
-        with patch.object(config, "open_regular", side_effect=OSError) as failed:
-            self.assertEqual(scan(), [])
-        failed.assert_called_once_with(path, nofollow=True)
-        self.case("late", merged=True)
-        with (patch.object(os, "scandir", side_effect=AssertionError),
-              patch.object(config, "open_regular", wraps=config.open_regular) as opened,
-              patch.object(record, "read_state", wraps=record.read_state) as reads):
-            self.assertEqual(scan(), [late, one, two])
-        opened.assert_called_once_with(path, nofollow=True)
-        self.assertCountEqual([c.args[0] for c in reads.call_args_list], [late, one, two])
-        self.assertEqual([d.name for d, _ in reader.split[1]], ["unrelated"])
-        self.assertEqual(path.read_bytes(), saved)
-        behind.prove(turn, ["one", "late"])
-        scan()
-        self.assertEqual(reader.open, {two})
-        behind.settle(turn, ["two"])
-        scan()
-        self.assertFalse(reader.open)
-        with later():
-            self.assertEqual(scan(), [])
+        with patch.object(behind, "pending", side_effect=AssertionError):
+            for _ in range(2):      # the full read, then one of the open runs
+                reader.read(menu.attended, lambda *_: None)
+                self.assertEqual([d for d, _ in reader.split[1]], [owed])
 
     def test_repaired_delivery_flags_reach_the_records_returned_by_both_reads(self):
-        turn = deliver.merge_lock_path("acme", "origin/main")
         flags = ("merged", "on_target")
         for flag in flags:
-            self.case(flag, **{flag: 1})
-            behind.owe(turn, None, flag)
+            self.case(flag, ago=60, **{flag: 1})
         incremental, full = open_runs.Reader(), open_runs.Reader()
         for reader in (incremental, full):
             reader.read(menu.attended, lambda *_: None)
-            self.assertEqual(reader.split[2], [])
 
         for flag in flags:
-            self.case(flag, **{flag: True})
+            self.case(flag, ago=60, **{flag: True})
         full.due = 0
         for reader in (incremental, full):
             shown = dict(reader.read(menu.attended, lambda *_: None))
@@ -277,9 +246,8 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
             for directory, state in reader.split[2]:
                 self.assertIs(shown[directory], state)
                 self.assertIs(state[directory.name], True)
-                self.assertTrue(behind.for_run(directory.name, state))
 
-    def test_only_a_matching_unproven_receipt_keeps_an_old_merge_open(self):
+    def test_only_a_matching_unproven_receipt_owes_a_merge_its_full_tests(self):
         turn = deliver.merge_lock_path("acme", "origin/main")
         release = deliver.merge_lock_path("acme", "origin/release")
         for name, fields in (
@@ -291,6 +259,9 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
             ("bad-start", {"started_at": True}),
             ("another", {"run_id": "valid"}),
             ("unmerged", {"merged": False}),
+            ("merged-1", {"merged": 1}),
+            ("on-target", {"merged": False, "on_target": True, "final_check": {"where": "landing"}}),
+            ("on-target-1", {"merged": False, "on_target": 1}),
             ("landing", {"final_check": {"where": "landing"}}),
             ("target", {"delivery_origin": "acme", "target": "release"}),
             ("origin", {"delivery_origin": "other", "target": "main"}),
@@ -301,21 +272,20 @@ class UnchangedWaitAndRetryOpenRuns(Sandbox):
             behind.owe(turn, None, name)
         behind.prove(turn, ["proven"])
         deliver.merge_lock_path("other", "origin/main").with_suffix(".behind").write_text("{")
-        reader = open_runs.Reader()
-        reader.read(menu.attended, lambda *_: None)
-        self.assertEqual([d.name for d, _ in reader.split[2]], ["saved", "valid"])
-        rest = reader.split[1]
-        reader.read(menu.attended, lambda *_: None)
-        self.assertIs(reader.split[1], rest)
 
+        def owed():
+            return [d.name for d, state in fresh() if behind.for_run(d.name, state)]
+
+        with patch.object(config, "open_regular", side_effect=OSError):     # settled once listed
+            self.assertEqual(owed(), [])
+        self.assertEqual(owed(), ["on-target", "saved", "valid"])
         row = dict(run="valid", commit=None, at=self.now)
         turn.with_suffix(".behind").write_text(json.dumps([
             "broken", dict(row, at=True), dict(row, commit="bad"), dict(row, proven=0), {"run": "valid"}]))
-        reader.read(menu.attended, lambda *_: None)
-        self.assertFalse(reader.open)
+        self.assertEqual(owed(), [])
         for stop in (record.StopRequested, gitcall.Stopped):
             with patch.object(config, "open_regular", side_effect=stop), self.assertRaises(stop):
-                reader.read(menu.attended, lambda *_: None)
+                owed()
 
     def test_unchanged_health_and_retry_stay_open_beside_damaged_and_settled_records(self):
         config.session_path("old-acme").write_text(json.dumps({"renamed": "acme"}))

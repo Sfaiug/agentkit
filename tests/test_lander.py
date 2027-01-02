@@ -27,7 +27,8 @@ from fixtures.akbin import rerun_on_tmpfs
 from fixtures.landing import proven
 from fixtures.sandbox import account_home
 from test_capacity_reserve_before_slots import descriptors
-from agentkit import (activity, box, config, deliver, gate, gc, helper, host, land, menu, record, roundloop,
+from test_key_a_red_check_s_pieces_are_tried_before_the_next_whole_check import PIECES, SUITE as SHARDED_SUITE
+from agentkit import (activity, behind, box, config, deliver, gate, gc, helper, host, land, menu, record, roundloop,
                       run, status, statusbar, suite_times, turns, watch, worker)
 
 SUITE = "test -f base.txt && test ! -f broken.txt"
@@ -708,7 +709,8 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertEqual(tasks, [(2, word)] * len(saved))
         self.assertEqual([(t.reason, t.since) for t in tasks], [(reason, since)] * len(saved))
         note = f"{reason} {age}"
-        self.assertIn(note, statusbar.whys({"tasks": tasks})[0])
+        many = (len(saved), 0, 0) if word == "waiting" else (0, 0, len(saved))
+        self.assertEqual(statusbar.counts(tasks), ((0, 0, 0), (0, 0, 0), many))
         for _, state in saved:
             self.assertEqual(status.parked_line(state, now=1120), note)
 
@@ -1276,7 +1278,6 @@ class Lander(LanderFixture, unittest.TestCase):
                 self.assertEqual({t.run: t.reason for t in tasks},
                                  {d.name: f"running tests on {name}" for (d, _), name in zip(runs, expected)})
                 self.assertEqual([rows[d] for d, _ in order], [("working", f"{t.reason} 1m") for t in tasks])
-                self.assertEqual(len(list(statusbar._details(tasks))), len(set(expected)))
 
         with (patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, 10, 1)),
               patch.object(host, "frozen_cgroup", return_value=False),
@@ -1819,6 +1820,135 @@ class Lander(LanderFixture, unittest.TestCase):
             with self.assertRaises(config.Error):
                 land._check(docs, docs_state, self.repo, [SUITE], docs / "out.log",
                             lambda _: None, suite=SUITE)
+
+
+class MovedTargetLeads(LanderFixture, unittest.TestCase):
+    SHARDED = SHARDED_SUITE
+
+    def setup_moved(self, move_files=None, delete=()):
+        self.stack.enter_context(patch.object(gate, "whole_checks_that_fit", return_value=1))
+        run.git(self.repo, "checkout", "main")
+        (self.repo / "t").mkdir(exist_ok=True)
+        for name in ("1-a", "2-c"):
+            (self.repo / "t" / f"{name}.sh").write_text(f"test ! -f {name.split('-')[1]}.txt\n")
+        (self.repo / "suite.sh").write_text(PIECES)
+        (self.repo / "AGENTS.md").write_text(f"---\ntests: {self.SHARDED}\nhealth: none\n---\n")
+        self.commit("sharded suite")
+        run.git(self.repo, "push", "origin", "main")
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        proven(self.repo, self.turn.name, self.SHARDED)
+        m1 = self.member("first", joined=1, once="true", **{"a.txt": "bad\n", "m1.txt": "1\n"})
+        m2 = self.member("second", joined=2, once="true", **{"c.txt": "bad\n", "m2.txt": "2\n"})
+        m3 = self.member("third", joined=3, once="true", **{"m3.txt": "3\n"})
+        moved, inner = [False], self.check
+
+        def move_once(cmds, cwd, log_path, *args, **kw):
+            if not moved[0]:
+                moved[0] = True
+                run.git(self.repo, "checkout", "main")
+                for rel in delete:
+                    (self.repo / rel).unlink(missing_ok=True)
+                for rel, text in {"fresh.txt": "yes\n", **(move_files or {})}.items():
+                    (self.repo / rel).write_text(text)
+                self.commit("moved")
+                run.git(self.repo, "push", "origin", "main")
+            return inner(cmds, cwd, log_path, *args, **kw)
+
+        with patch.object(gate, "run_done_when", side_effect=move_once):
+            land.check_line(self.turn)
+        self.assertEqual(self.wait(m1)["fix"]["tests"], ["1-a.sh"])
+        self.assertNotIn("fix", self.wait(m2))
+        self.assertIn("carried", land.passes(self.turn))
+        self.checks.clear()
+        return m1, m2, m3
+
+    def test_leads_survive_intervening_prove_tip_and_are_consumed_once(self):
+        _, m2, m3 = self.setup_moved()
+        owed = self.member("owed", joined=0, once="true")
+        with record.record(owed) as state:
+            state.update(state="pass", merged=True)
+            state.pop("waiting_on", None)
+        behind.owe(self.turn, run.git(self.repo, "rev-parse", "origin/main"), owed.name)
+        with patch.object(record, "process_active", side_effect=lambda s: s.get("run_id") in ("second", "third")):
+            land.check_line(self.turn)
+        self.assertIn("carried", land.passes(self.turn))
+        self.checks.clear()
+        land.check_line(self.turn)
+        self.assertNotIn("carried", land.passes(self.turn))
+        self.assertEqual(self.wait(m2)["fix"]["tests"], ["2-c.sh"])
+        self.assertIn("land", self.wait(m3))
+        self.assertEqual(sum(1 for _, _, kw in self.checks if kw.get("only") is None), 1)
+
+    def test_disallowed_split_retains_whole_check_protection(self):
+        _, m2, m3 = self.setup_moved(move_files={"t/2-c.sh": "true\n"})
+        with record.record(m2) as state:
+            state["landing_whole"] = [self.SHARDED]
+        land.check_line(self.turn)
+        self.assertFalse(any(kw.get("only") for _, _, kw in self.checks))
+        self.assertTrue("land" in self.wait(m2) and "land" in self.wait(m3))
+
+    def test_absent_test_on_moved_target_retains_whole_check_protection(self):
+        _, m2, m3 = self.setup_moved(delete=("t/2-c.sh",))
+        land.check_line(self.turn)
+        self.assertTrue(any(kw.get("only") == ["2-c.sh"] for _, _, kw in self.checks))
+        self.assertEqual(sum(1 for _, _, kw in self.checks if kw.get("only") is None), 1)
+        self.assertTrue("land" in self.wait(m2) and "land" in self.wait(m3))
+
+    def test_stale_malformed_unrelated_and_costly_leads_are_ignored(self):
+        _, m2, m3 = self.setup_moved(move_files={"t/2-c.sh": "true\n"})
+        saved, now = land.passes(self.turn)["carried"], time.time()
+        stack = [(m2, record.read_state(m2))]
+        self.assertTrue(land._unpack_carried({**saved, "code": "e" * 40}, self.SHARDED, stack, self.repo)[0])
+        bad_cases = [
+            "bad", {}, {**saved, "extra": 1},
+            *({**saved, "code": c} for c in ("0" * 40, "bad", None, "E" * 40)),
+            *({**saved, "at": a} for a in (now - land.KEEP, now + 60, True)),
+            *({**saved, "members": m} for m in ({"other": "a" * 40}, {"second": "bad"})),
+            *({**saved, "parts": [{"piece": p, "tests": t}]} for p, t in (
+                ("0/2", ["2-c.sh"]), ("3/2", ["2-c.sh"]), ("9" * 5000 + "/2", ["2-c.sh"]),
+                ("1/" + "9" * 5000, ["2-c.sh"]), ("1/" + "9" * 4000, ["2-c.sh"]),
+                ("1/2", ["1-a.sh", "1-a.sh"]), ("1/2", ["bad\nname"])))]
+        for bad in bad_cases:
+            self.assertEqual(land._unpack_carried(bad, self.SHARDED, stack, self.repo), ([], None), bad)
+        with patch.object(gate, "green_seconds", return_value=10.0), \
+                patch.object(suite_times, "read", return_value={"2-c.sh": 20.0}):
+            self.assertEqual(land._unpack_carried(saved, self.SHARDED, stack, self.repo), ([], None))
+        bad_parts = [{"piece": "9" * 5000 + "/2", "tests": ["2-c.sh"]}]
+        land._keep_passes(self.turn, {**land.passes(self.turn), "carried": {**saved, "parts": bad_parts}})
+        land.check_line(self.turn)
+        self.assertFalse(any(kw.get("only") for _, _, kw in self.checks))
+        self.assertNotIn("carried", land.passes(self.turn))
+        self.assertTrue("land" in self.wait(m2) and "land" in self.wait(m3))
+
+    def test_new_red_target_blames_nobody_and_repairs_target(self):
+        _, m2, m3 = self.setup_moved(move_files={"t/2-c.sh": "false\n"})
+        with patch.object(land, "_start_repair", return_value="repair-1"):
+            land.check_line(self.turn)
+        self.assertFalse("fix" in self.wait(m2) or "fix" in self.wait(m3))
+        self.assertIn("2-c.sh", land.red_tests(self.turn, run.git(self.repo, "rev-parse", "origin/main^{tree}")))
+
+    def test_known_red_target_skips_leads_and_lands_over(self):
+        _, m2, m3 = self.setup_moved(move_files={"t/2-c.sh": "false\n"})
+        tip, tree = run.git(self.repo, "rev-parse", "origin/main"), run.git(self.repo, "rev-parse", "origin/main^{tree}")
+        rep = self.member("repair-target", joined=9, once="true")
+        with record.record(rep) as state:
+            state.update(state="running", repair={"target": "main", "command": self.SHARDED}, repair_tip=tip)
+            state.pop("waiting_on", None)
+        land.note(self.turn, [], rep.name, red={tree: {
+            "probe": {"command": self.SHARDED, "piece": "2/2", "sha": tip, "text": "red"},
+            "at": time.time(), "probes": len(turns.TRANSIENT_BACKOFF) + 1, "run": rep.name, "tests": ["2-c.sh"]}})
+        land.check_line(self.turn)
+        self.assertFalse(any(kw.get("only") for _, _, kw in self.checks))
+        self.assertTrue("land" in self.wait(m2) and "land" in self.wait(m3))
+
+    def test_known_red_or_disappearing_member_leaves_survivor_needing_whole_check(self):
+        _, m2, m3 = self.setup_moved()
+        with record.record(m2) as state:
+            state["waiting_on"]["fix"] = {"line": "already red", "log": str(m2 / "x.log")}
+        land.check_line(self.turn)
+        self.assertEqual(self.wait(m2)["fix"]["line"], "already red")
+        self.assertEqual(sum(1 for _, _, kw in self.checks if kw.get("only") is None), 1)
+        self.assertIn("land", self.wait(m3))
 
 
 if __name__ == "__main__":

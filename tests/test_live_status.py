@@ -84,7 +84,7 @@ def looks(home):
     return found
 
 
-NO_PLAN = "   ──────────────────────── no plan yet"     # a working seat's line with no plan yet
+NO_PLAN = "   ───────────────────────── no plan yet"     # a working seat's line with no plan yet
 
 
 class LiveStatus(unittest.TestCase):
@@ -577,7 +577,7 @@ class LiveStatus(unittest.TestCase):
                 self.assertEqual(top, statusbar.lines(
                     "herdr", info["word"],
                     menu.last_column(info["word"], *info["bar"],
-                                     statusbar.CELLS, tmux=True))[0])
+                                     statusbar.BARS[0], tmux=True))[0])
                 self.assertEqual(self.options["set-titles-string"], f"herdr · {word}")
 
     def test_line_two_is_whole_and_each_client_cuts_it(self):

@@ -21,6 +21,12 @@ git init -q --bare ${default:+-b "$default"} /in/origin.git &&
 # Each uncommitted path goes, a directory in its way too, then comes back as the checkout has it.
 while IFS= read -r -d '' path; do rm -rf -- "$path"; done </in/paths
 [ ! -d /in/dirty ] || cp -a /in/dirty/. . || fail "the uncommitted paths did not apply"
+# Take the reviewer's first look here, with this clone's files and index.
+if [ -f /in/first-look ]; then
+  read -r first </in/first-look
+  cp .git/index "$first" && GIT_INDEX_FILE="$first" git -c core.ignoreStat=false add -A ||
+    rm -f "$first"
+fi
 while IFS= read -r -d '' pair; do export "$pair"; done </in/env
 export PATH="/harness:$ak/bin:$PATH"
 # A harness's login shell (`bash -lc`) starts over from /etc/profile's PATH, and reads this after

@@ -756,7 +756,7 @@ def mark_wait(run_dir, delay, reason="retry", *, during=None):
     """Return the sleep context, the saved wait's launching seat and whether it renewed the same wait."""
     wait = None
     try:
-        if (run_dir / "run.json").is_file():
+        if stat.S_ISREG(os.lstat(run_dir / "run.json").st_mode):
             with run_record.record(run_dir) as state:
                 if state.get("state") != "running" or state.get("pid", os.getpid()) != os.getpid():
                     return None, None, False

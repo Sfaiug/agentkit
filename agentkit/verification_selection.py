@@ -4,7 +4,8 @@
 `compare_omissions` uses measured runs with a recorded trial to count the test seconds and
 alert files a shorter review would leave out. Both read existing evidence on demand.
 `whole_files` tells delivery which files one review's selection ran whole (`deliver._merges_ahead`).
-`retry_files` recovers a complete failed selection's proposal for a fresh retry, never a pass.
+`retry_evidence` recovers a complete failed selection's proposal and the exact names its clean groups
+ran, never a pass; `retry_files` is that proposal alone.
 Naming a file cannot prove a test would catch a failure or whose change caused it.
 A run without a proven proposal stays unknown, never a miss.
 """
@@ -249,20 +250,30 @@ def before_choice(run_dir, head, written):
 
 
 def whole_files(run_dir, head, command):
-    """{runner name: Git path or None} of what `command` (or any command, when None) ran on `head`,
-    empty unless a single clean go ran exactly the tests its receipt names, timed or not."""
-    run = Path(run_dir).name
+    """{runner name: Git path or None} of what `command` ran on `head`, empty unless a single clean go
+    ran exactly the tests its receipt names, timed or not. Without a `command`, a single clean go for
+    the receipt's command may leave `selected_times` NULL where a later whole check stands behind it."""
     try:
+        run = Path(run_dir).name
+        if not run or run in (".", "..") or not landing_history._oid(head):
+            return {}
         with _snapshot() as db:
             # A second round on this head has a receipt of its own, so neither speaks for the head.
             (number,), = db.execute(
                 "SELECT DISTINCT round FROM checks INDEXED BY checks_run_id "
-                "WHERE run_id=? AND kind='chosen' AND tree=?", (run, head))
-            saved, written = _saved(run_dir, number, head)
-            if command is not None and _sha256(command) != saved["command_fingerprint"]:
+                "WHERE run_id=? AND kind='chosen' AND tree=? LIMIT 2", (run, head))
+            if type(number) is not int or number < 1:
                 return {}
-            match = command.__eq__ if command is not None else lambda c: isinstance(c, str) and _sha256(c) == saved["command_fingerprint"]
-            times = _measured(db, run, saved, match, written, time.time())
+            saved, written = _saved(run_dir, number, head)
+            if command is None:
+                fingerprint = saved["command_fingerprint"]
+                match = lambda c: type(c) is str and _sha256(c) == fingerprint
+            elif type(command) is not str or _sha256(command) != saved["command_fingerprint"]:
+                return {}
+            else:
+                match = command.__eq__
+            times = _measured(db, run, saved, match, written, time.time(),
+                              allow_missing=command is None)
         # A label holding `::` or `#` can be one case of a file, never proof of a whole one.
         return {name: path if round_tests._whole_file(path := verification_patterns._DOT.sub("", name))
                 else None for name in times or ()}
@@ -274,71 +285,83 @@ def whole_files(run_dir, head, command):
 
 
 def retry_files(run_dir, head, command):
-    """{runner name: Git path} of a complete failed selection's proposal for `command` on `head`,
-    empty on uncertainty. Names what to run again, never what passed."""
+    """The proposal of `retry_evidence` alone: what to run again, never what passed."""
+    return retry_evidence(run_dir, head, command)[0]
+
+
+def retry_evidence(run_dir, head, command):
+    """({runner name: Git path}, frozenset of runner names): a complete failed selection's proposal for
+    `command` on `head`, and those of its names, spelled as proposed, that its clean groups recorded,
+    timed or not. Both empty on uncertainty. A clean group without a record names none. Neither is a
+    passing selection, and the names speak for `head` alone, never for a tree it is merged into."""
     from . import gate
 
+    nothing = {}, frozenset()
     if type(command) is not str or not command.strip() or not landing_history._oid(head):
-        return {}
+        return nothing
     try:
         run = Path(run_dir).name
         if not run or run in (".", ".."):
-            return {}
+            return nothing
         with _snapshot() as db:
             # A second round on this head has a receipt of its own, so neither speaks for the head.
             (number,), = db.execute(
                 "SELECT DISTINCT round FROM checks INDEXED BY checks_run_id "
                 "WHERE run_id=? AND kind='chosen' AND tree=? LIMIT 2", (run, head))
             if type(number) is not int or number < 1:
-                return {}
+                return nothing
             saved, written = _saved(run_dir, number, head)
             if saved["command_fingerprint"] != _sha256(command) or not (files := _retry_proposal(saved["tests"])):
-                return {}
+                return nothing
             rows = db.execute(
                 "SELECT command, split_id, rerun, exit, narrow, requested_at, started_at, finished_at, "
                 "selected_times " + _CHOSEN + "ORDER BY rowid LIMIT ?",
                 (run, number, head, CHECKS + 1)).fetchall()
         if not rows or len(rows) > CHECKS:
-            return {}
-        now, primary, narrowed, timed = time.time(), {}, set(), set()
-        packed, expanded, unmeasured = RECEIPT, RECEIPT, 0
+            return nothing
+        now, primary, narrowed, recorded = time.time(), {}, set(), set()
+        packed, expanded, unmeasured, repeated = RECEIPT, RECEIPT, 0, False
         for index, (cmd, split, rerun, code, narrow, requested, started, finished, blob) in enumerate(rows):
             if (cmd != command or not all(type(v) is int for v in (rerun, code, narrow))
                     or rerun != int(index > 0) or narrow not in (0, 1) or not gate.ran_to_end(code)):
-                return {}
-            if narrow:
+                return nothing
+            # A failed one-test group reruns as a full go (`narrow=0`), not a narrowed one.
+            if narrow or split in primary:
                 if (blob is not None or code == 0 or split not in primary or split in narrowed
                         or primary[split][0] == 0
                         or not batch_replay._in_order(primary[split][1], requested, started, finished, now)):
-                    return {}
+                    return nothing
                 narrowed.add(split)
-            elif split in primary or not batch_replay._in_order(written, requested, started, finished, now):
-                return {}
+                repeated = repeated or not narrow
+            elif not batch_replay._in_order(written, requested, started, finished, now):
+                return nothing
             else:
                 if code != 0 or blob is None:
                     if code != 0 and blob is not None:
-                        return {}
+                        return nothing
                     unmeasured += 1
                 else:
                     if type(blob) is not bytes or len(blob) > packed:
-                        return {}
+                        return nothing
                     packed -= len(blob)
                     group, size = _group_times(blob, expanded)
                     expanded -= size
-                    if not group.keys() <= files.keys() or not timed.isdisjoint(group):
-                        return {}
-                    timed.update(group)
+                    if not group.keys() <= files.keys() or not recorded.isdisjoint(group):
+                        return nothing
+                    recorded.update(group)
                 primary[split] = (code, finished)
+        missing = len(files) - len(recorded)
         if (not history.complete_chosen_groups(primary)
                 or not any(code != 0 for code, _ in primary.values())
-                or len(files) - len(timed) < unmeasured):
-            return {}
-        return files
+                or missing < unmeasured
+                or (repeated and (len(primary) < 2 or missing != 1))):
+            return nothing
+        return files, frozenset(recorded)
     except (gitcall.Stopped, record.StopRequested):
         raise
     # Whatever cannot be read as such a failed selection proves nothing.
     except Exception:
-        return {}
+        return nothing
 
 
 def _retry_proposal(tests):
@@ -437,11 +460,20 @@ def _sha256(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _measured(db, run, saved, matches, written, ended):
+def _measured(db, run, saved, matches, written, ended, *, allow_missing=False):
     """Consume each proposed label exactly once, before folding cases into files. One that ran
-    without a time is None."""
-    names, times = {test["name"] for test in saved["tests"]}, {}
-    if not names or len(names) != len(saved["tests"]):
+    without a time is None. With `allow_missing`, SQL NULL `selected_times` on a clean green
+    group leaves its remaining proposed labels unmeasured once the whole go checks out."""
+    tests = saved["tests"]
+    if type(tests) is not list:
+        return None
+    names, times = set(), {}
+    for test in tests:
+        name = test["name"] if type(test) is dict else None
+        if type(name) is not str or not re.fullmatch(r"[^\s\0\ufffd]+", name) or name in names:
+            return None
+        names.add(name)
+    if not names:
         return None
     # Filtering on success or time here could hide a second attempt.
     rows = db.execute(
@@ -449,25 +481,36 @@ def _measured(db, run, saved, matches, written, ended):
         "selected_times " + _CHOSEN + "LIMIT ?", (run, saved["round"], saved["head_sha"], CHECKS + 1))
     splits = set()
     packed = expanded = RECEIPT
+    unmeasured = 0
     for command, split, rerun, code, narrow, requested, started, finished, blob in rows:
         if (len(splits) == CHECKS or split in splits or not matches(command)
                 or any(type(value) is not int or value != 0 for value in (code, narrow))
                 or type(rerun) is not int or rerun not in (0, 1)
-                or not batch_replay._in_order(written, requested, started, finished, ended)
-                or type(blob) is not bytes or len(blob) > packed):
+                or not batch_replay._in_order(written, requested, started, finished, ended)):
             return None
         splits.add(split)
+        if blob is None:
+            if not allow_missing:
+                return None
+            unmeasured += 1
+            continue
+        if type(blob) is not bytes or len(blob) > packed:
+            return None
         packed -= len(blob)
         group, size = _group_times(blob, expanded)
         expanded -= size
         if not group.keys() <= names - times.keys():
             return None
         times.update(group)
-    if times.keys() != names:
+    if len(splits) == 1 and rerun or not history.complete_chosen_groups(splits):
         return None
-    if len(splits) == 1 and rerun:
+    if unmeasured:
+        if len(names) - len(times) < unmeasured:
+            return None
+        times.update(dict.fromkeys(names - times.keys()))
+    elif times.keys() != names:
         return None
-    return times if history.complete_chosen_groups(splits) else None
+    return times
 
 
 def _group_times(blob, remaining):

@@ -31,7 +31,8 @@ from pathlib import Path
 
 from . import (beside_review, change_rules, check_activity, config, delivery_latency, gitcall, hand_in,
                handback, harness, history, notify, piece_activity, prompts, record as run_record,
-               round_tests, staffing, suite_times, task as taskfile, transitions, turns, worker)
+               replay_python, round_tests, staffing, suite_times, task as taskfile, transitions, turns,
+               worker)
 
 
 BLOCKED_SAME = ("the same checks fail the same way after a fix round: "
@@ -432,6 +433,27 @@ def own_checks(lp):
     return [cmd for cmd in lp.every if not gate.names_shard(cmd)]
 
 
+_PROJECT_PYTHON = re.compile(
+    r'(?P<cd>\(cd \w[\w.-]*(?:/\w[\w.-]*)* && )?'
+    r'(?:PYTHONPATH=\.{1,2} )?'
+    r'"\$\(git rev-parse --path-format=absolute --git-common-dir\)/\.\./\.venv/bin/python"'
+    r'(?: [\w./:@%+=,-]+)*(?(cd)\))')
+
+
+def _replay_venv(wt, cmds, base, head):
+    """Only direct calls by every own check may use the main tree's untracked Python."""
+    if not all(map(_PROJECT_PYTHON.fullmatch, cmds)):
+        return None
+    common = gitcall.common_dir(wt)
+    if (common.name != ".git" or gitcall.git_dir(wt).parent != common / "worktrees"
+            or not gitcall.registered_checkout(common.parent)):
+        return None
+    if any(gitcall.git(wt, "ls-tree", "--full-tree", rev, "--", ".venv", env=gitcall.EXACT_PATHS)
+           for rev in (base, head)):
+        return None
+    return common.parent / ".venv"
+
+
 def fails_on_base(lp, head=None):
     """Why no check of the task's own was shown to fail on the old code, or "" once one was:
     a check that finishes failing on base with the branch's tests laid over, and passes on base
@@ -441,7 +463,7 @@ def fails_on_base(lp, head=None):
     it can and records why when it cannot, as no path tells every project's tests from its
     code -- Go's testdata, Django's tests.py, Rust's tests inside a code file.  Each replay
     runs alike -- one runner, the gate's environment, one order, the suite left out -- in a
-    checkout of its own made from git alone (`replay_checkout`), so only the branch's files
+    checkout of its own (`replay_checkout`), so only the branch's files
     between them can turn a check: whatever else sets a replay apart, from the round's own
     gate or from a real commit, sets both apart, and what one replay's checks write reaches
     neither the other nor the run's checkout.  What goes over base is the branch's
@@ -463,11 +485,14 @@ def fails_on_base(lp, head=None):
     tests = prompts.changed_test_paths(lp, head, named=False)
     if len(tests) == len(changed):
         return "the branch changes nothing but tests"
+    venv = _replay_venv(lp.wt, cmds, base, head)
+    stamp = venv and replay_python.stamp(venv)
+    moved = "the project's Python environment changed or could no longer be verified during the base proof"
 
     def replay(paths, log_name, selected=cmds, stop_after=None):
         """Each check's exit as the gate's runner saw it, in order."""
         log_path = lp.run_dir / log_name
-        with replay_checkout(lp, head, paths) as checkout:
+        with replay_checkout(lp, head, paths, venv if stamp else None) as checkout:
             marks = []
             _, text = gate.run_done_when(selected, checkout, log_path, set(), lp.done_when_limit,
                                          lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
@@ -479,6 +504,8 @@ def fails_on_base(lp, head=None):
 
     lp.log(f"--- base proof: the task's own checks on {base[:12]}")
     on_base = replay(tests, "base.log")
+    if stamp and replay_python.stamp(venv) != stamp:
+        return moved
     if all(code == 0 for code in on_base):
         return (f"every check passes on base {base[:12]} with the branch's tests laid over: none "
                 "shows the change, or its test lives where ak does not look for one")
@@ -499,9 +526,13 @@ def fails_on_base(lp, head=None):
     lp.log(f"--- base proof: {which} with {head[:12]}'s changes{until}")
     on_head = replay(changed, "head.log", control,
                      stop_after=(lambda i, code: proves(on_base[i], code)) if normal else None)
+    if stamp and replay_python.stamp(venv) != stamp:
+        return moved
     if any(map(proves, on_base, on_head)):
         return ""
     if any(after != 0 for after in on_head):
+        if stamp:
+            return "a check fails even with the branch's changes and the project's Python environment"
         return ("a check fails in a checkout made from git alone even with the branch's changes: "
                 "it needs what git does not hold, such as an installed dependency")
     unfinished = [command for command, code in zip(cmds, on_base) if code != 0]
@@ -509,17 +540,23 @@ def fails_on_base(lp, head=None):
 
 
 @contextmanager
-def replay_checkout(lp, head=None, paths=(), *, base=None):
-    """A checkout of its own for one replay of the base proof, made from git alone and removed
+def replay_checkout(lp, head=None, paths=(), venv=None, *, base=None):
+    """A checkout of its own for one replay of the base proof, made from git and removed
     after with whatever its checks started: a clone sharing the run's objects, at base with
     `paths` of `head` laid over, committed the same way for every replay (one author, base's
     date, one message, no hooks or signature, no git author of the host's needed).  It has
-    its own config and refs, nothing the run's checkout holds outside git reaches it, and
+    its own config and refs, only an explicitly requested Python beside it, and
     nothing its checks write there reaches another replay or the run's checkout.
     With `head=None`, yields `base` (default `lp.base_sha`) detached with no overlay."""
     with run_record.scratch(lp.run_dir) as tmp:
         checkout = Path(tmp) / "checkout"
-        gitcall.clone_borrowing(lp.wt, checkout, "--no-checkout")
+        how = ["--no-checkout"]
+        if venv:
+            # The check finds .venv beside the Git directory without adding it to the
+            # checkout's files or giving the box write access to the installation.
+            (Path(tmp) / ".venv").symlink_to(venv)
+            how.append(f"--separate-git-dir={tmp}/.git")
+        gitcall.clone_borrowing(lp.wt, checkout, *how)
         try:
             gitcall.git(checkout, "checkout", "--quiet", "--detach", lp.base_sha if base is None else base)
             if head is None:
@@ -920,11 +957,13 @@ def _target_reds(lp, command, tests, base, deadline, log_fn):
             setattr(ctx, a, saved[a]) if a in saved else (delattr(ctx, a) if hasattr(ctx, a) else None)
 
 
-def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill, primary=True):
-    """Run `tests` dealt into groups on `lp.wt` inside `deadline`, returning
+def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill, primary=True,
+                       moved=None):
+    """Run `tests` dealt into groups on `moved` (or `lp.wt`) inside `deadline`, returning
     `(ok, text, red_decidings, confirmed_tests, deadline)`."""
     from . import gate, helper, host, machines
     quick = getattr(lp, "quick", None)
+    check = quick or getattr(gitcall._RUN_CONTEXT, "check", None)
     clock = quick.monotonic if quick else time.monotonic
     def stop_check():
         run_record.stop_check(lp.run_dir)
@@ -933,22 +972,41 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
 
     stop_check()
     budget = max(0.0, deadline - clock())
+    if moved and (not tests or len(set(tests)) != len(tests)):
+        return False, "", [], [], clock() + budget
     snapshot = quick.snapshot if quick else check_activity.worker_state(lp.run_dir)
     timing = suite_times.snapshot(lp.wt)
     times = timing[1]
     cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
     mem, setup = gate.chosen_cost(cost_path, mem)
     cost = cpus, mem
-    initial = helper.places(*cost, lp.wt)
+    initial = 0 if moved else helper.places(*cost, lp.wt)
     deadline = clock() + budget
-    groups = _deal_chosen(tests, suite_times.read(times), host.cpu_count(), setup)
+    groups = _deal_chosen(tests, suite_times.estimates(timing), host.cpu_count(), setup)
+    deadlines = [deadline] * len(groups)
+
+    def run_moved(index, path, group_checked, log_target):
+        seen, missing, flaky = [], [], []
+        # `night` also turns a green exit red where the runner named any test as failed.
+        with gate._record(snapshot=timing):
+            ok, text = gate.run_done_when(
+                [command], moved, path, None, max(0.0, deadlines[index] - clock()), log_target,
+                silence=lp.turn_limit, run_dir=lp.run_dir, checked=group_checked, shard="1/1",
+                only=groups[index], seen=seen, missing=missing, flaky=flaky, night=True,
+                retry_commands=False, snapshot=snapshot)
+        return (ok is True and not missing and not flaky
+                and suite_times.selected_ran(groups[index], seen)), text
+
+    if moved and len(groups) == 1:
+        ok, text = run_moved(0, log_path, checked, lp.log)
+        return ok, text, [], [], deadline
+
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, fill=fill,
                   blamed=True, snapshot=snapshot)
     confirmed_dicts, decidings = [{} for _ in groups], [{} for _ in groups]
-    deadlines = [deadline] * len(groups)
 
     # Read artifacts only around the whole set: siblings can have temporary files in flight.
-    with gate.checkout_artifacts(lp.wt, lp.artifacts):
+    with nullcontext() if moved else gate.checkout_artifacts(lp.wt, lp.artifacts):
         checkout = gitcall.integration.get()
         token = secrets.token_hex(12)
         parent = getattr(gitcall._RUN_CONTEXT, "state", {})
@@ -963,8 +1021,9 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
         log_fn = safe_log if lp.log is not None else None
         logs = [log_path.parent / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
         # why each group is not there, and those that ran there once: here decides them
-        reasons, ran_there = ["no place on a suite helper"] * len(groups), set()
-        measure = [primary and checked is not None and checked[2] == "chosen"] * len(groups)
+        reasons = ["moved check runs locally" if moved else "no place on a suite helper"] * len(groups)
+        ran_there = set()
+        measure = [not moved and primary and checked is not None and checked[2] == "chosen"] * len(groups)
         # since when each group is not waiting here, and what broke on a helper (`helper.start`)
         gone, prepared = {}, {}
         def try_away(index, ask, group_checked, say, spare=None):
@@ -1035,9 +1094,11 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             if ask:
                 return try_away(index, ask, group_checked, say, spare)
             say(f"runs here: {reasons[index]}")
-            # Only local boxes yield their CPU and pause their clocks during review.
-            if quick:
-                gitcall._RUN_CONTEXT.check = quick
+            # Only local boxes yield their CPU and pause their clocks during review (or run ahead on delivery).
+            if check:
+                gitcall._RUN_CONTEXT.check = check
+            if moved:
+                return run_moved(index, logs[index], group_checked, log_fn)
             with gate._record(snapshot=timing):
                 result = gate.run_done_when(
                     [command], lp.wt, logs[index], None, max(0.0, deadlines[index] - clock()), log_fn,
@@ -1092,12 +1153,12 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         if not promotion and not here:
                             # A past peak can exceed today's cap. Let one group make progress.
                             fits = True
-                        elif quick:
+                        elif check:
                             # As for held pieces, a poll can pass before a start shows in live use.
                             starting = sum(at > now - gate.GATE_POLL for at in here.values())
                             placed = not promotion or gate.places(*cost) > starting
-                            fits = (placed or gate.idle_piece_fits(*cost, starting, quick.group)) and gate._piece_fits(
-                                cpus, mem * (1 + starting), None, waited=not promotion, group=quick.group,
+                            fits = (placed or gate.idle_piece_fits(*cost, starting, check.group)) and gate._piece_fits(
+                                cpus, mem * (1 + starting), None, waited=not promotion, group=check.group,
                                 strict=not placed)
                         else:
                             fits = gate._piece_fits(*cost, None)
@@ -1105,8 +1166,8 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             if due:
                                 next_fit = time.monotonic() + gate.GATE_POLL
                             spare_wake = False
-                            if initial:
-                                break    # already asked for every place offered on this pass
+                            if initial or moved:
+                                break    # already asked for every place offered on this pass, or kept local
                             # A helper full as the review began has room minutes later: asked only
                             # once, 16 of 23 reviews passed before these had ended (29 Dec 2026).
                             index = next((i for i in pending
@@ -1165,7 +1226,10 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             text = "\n\n".join(part for _, part in results if part)
             if primary and not quick:
                 log_path.write_text(text)
-    ok = False if any(g is False for g, _ in results) else None if all(g is None for g, _ in results) else True
+    if moved:
+        ok = bool(results) and all(g is True for g, _ in results)
+    else:
+        ok = False if any(g is False for g, _ in results) else None if all(g is None for g, _ in results) else True
     reds = [dec for (g, _), dec in zip(results, decidings) if g is False]
     seen = [t for (g, _), item in zip(results, confirmed_dicts) if g is False
             for names in item.get(command, {}).values() for t in names]
@@ -2016,6 +2080,8 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
                                 "verdict": verdict, "returncode": 0, "done_when": ok,
                                 **validation, **_reviewed_head(lp, head if ok else None)})
         lp.state.pop("review_pending", None)
+        if ok:
+            lp.state.pop("findings_by", None)
         transitions.drop_error_retry(lp.state, episode=True)
         lp.log(f"no review: checks {'passed' if ok else 'FAILED'}")
         lp.save()
@@ -2094,7 +2160,6 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
     earlier = prompts.earlier_findings(lp.state)
-    findings_by = lp.state.pop("findings_by", None)
     # who could not finish this round's review, and whether another reviewer took it over
     # (`staffing.replace_reviewer`), kept across parks as `since` is: none is asked again in
     # this round, and a new round starts with nobody failed or handed
@@ -2340,7 +2405,9 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     # Only a new decision on a dispute gets this preference. Keep the ordinary pick's
     # lab and usage exclusions, even when they leave only the previous reviewer.
     # A harness default leaves the model that issued the verdict unknown.
-    if (record and not pending and not attempt and not pinned and handed_disputes
+    # Kept until the next verdict replaces or drops it, so a retry of a run stopped mid-review still knows who raised them.
+    findings_by = lp.state.get("findings_by")     # an earlier attempt's too (`prompts.inherited_findings`)
+    if (record and not pending and not attempt and not pinned and disputes.disputes
             and config.model_id(findings_by)
             and findings_by == staffing.model_identity(config.model(lp.cfg, lp.reviewer))):
         # Don't probe every harness if no other marked model could take the work.
@@ -2645,6 +2712,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     if verdict == "FAIL":
         # A fixer clears the review and a handover can change who holds the role.
         lp.state["findings_by"] = staffing.model_identity(reviewed)
+    else:
+        lp.state.pop("findings_by", None)
     reviewed_head = _reviewed_head(lp, None if checkout_changed else validation.get("head_sha"))
     lp.state["review"] = {"executor": lp.executor, "executor_provider": exec_provider,
                           "reviewer": lp.reviewer, "reviewer_provider": review_provider,

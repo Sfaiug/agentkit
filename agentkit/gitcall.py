@@ -37,9 +37,12 @@ from . import (config, guard, host, record as run_record, retention, review_spac
                suite_entry, task as taskfile, worker)
 
 
-# what a test run, a build or an editor drops next to the work, and no reviewer should ever see
+# what a test run or a build drops next to the work: no commit takes it and cleanup may remove it
 JUNK = ("__pycache__/", "*.pyc", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/",
-        "node_modules/", ".DS_Store", "*.swp")
+        "node_modules/", ".DS_Store")
+# what git hides; being hidden is no leave to remove: an editor's recovery file can be the only
+# copy of a draft
+EXCLUDED = (*JUNK, "*.swp")
 
 
 # what the suites leave inside the checkout when a test is killed mid-way: every sandbox
@@ -947,9 +950,13 @@ def dirty_paths(wt, env=None, check=False, *, rev="HEAD"):
     # The parent records only the gitlink. Build output inside a submodule must not mark
     # that link as a gate artifact and hide a later change to its commit.
     tracked = _diff_paths(wt, rev, check=check, env=env, ignore_submodules="dirty")
+    return tracked + _untracked_paths(wt, env, check)
+
+
+def _untracked_paths(wt, env, check):
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env)
-    return tracked + [p for p in untracked.split("\0") if p]
+    return [p for p in untracked.split("\0") if p]
 
 
 def nested_holds(entry, paths):
@@ -1093,6 +1100,61 @@ def base_rules(checkout, names, commit):
     return differing
 
 
+def _review_git_inputs(wt, env):
+    """Git inputs that size a private review copy, excluding borrowed objects and other worktrees."""
+    common = common_dir(wt, env=env)
+    index = _git_dir(wt, "--path-format=absolute", "--git-path", "index", env=env)
+    read_env = {**env, **LOCAL_OBJECTS}
+
+    def read(*args):
+        code, out, err = tool_run(["git", "-C", str(wt), *args], env=read_env, decode=bytes)
+        if stopped(code, err):
+            raise Stopped(shown(f"git {' '.join(args)} stopped in {wt}: {diagnostic(err.strip(), read_env)}"))
+        return out if code == 0 else None
+
+    index_listing = read("ls-files", "-z")
+    refs_listing = read("for-each-ref", "--format=%(objectname) %(refname)")
+    oid_hex = len(refs_listing.partition(b" ")[0]) if refs_listing else 0
+    if oid_hex in (40, 64):
+        oid_bytes = oid_hex // 2
+    else:
+        oid_bytes = 32 if git(wt, "rev-parse", "--show-object-format", check=False, env=env) == "sha256" else 20
+    return review_space.GitInputs(
+        index=index,
+        index_listing=index_listing or b"",
+        refs_listing=refs_listing,
+        packed_refs=common / "packed-refs",
+        oid_bytes=oid_bytes,
+        exclude=common / "info" / "exclude",
+        alternates=common / "objects" / "info" / "alternates",
+        dirty=_snapshot_paths(wt, read_env),
+        staged=read("diff-index", "--cached", "--name-only", "-z", "--ignore-submodules=dirty", "HEAD",
+                    "--"),
+    )
+
+
+def _snapshot_paths(wt, env):
+    """Every path, as bytes, the copy's first snapshot can store anew, or None where Git can't tell:
+    that snapshot starts from HEAD, so an index flag that hides an edit here hides nothing there."""
+    env = {**env, "GIT_OPTIONAL_LOCKS": "0"}
+    # The copy lacks this repository's own config, so a file ignored only through it is added there.
+    scope = git(wt, "config", "--show-scope", "--get", "core.excludesFile", check=False, env=env)
+    if scope.startswith(("local\t", "worktree\t")):
+        return None
+    try:
+        # Not `dirty_paths`: its `git diff` rewrites the source's index even with optional locks off.
+        listed = _listing(wt, "-c", "advice.sparseIndexExpanded=false", "status", "--porcelain", "-z",
+                          "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty",
+                          check=True, env=env)
+        paths = [entry[3:] for entry in listed.split("\0") if entry]
+        paths += [path for tag, _, path in index_entries(wt, env) if tag.islower() or tag == "S"]
+    except Stopped:
+        raise
+    except config.Error:    # an unreadable directory, say, which the copy skips with a warning
+        return None
+    return {os.fsencode(path) for path in paths}
+
+
 @contextmanager
 def _review_index(out_dir):
     """Keep disposable indexes collectible if the reviewer dies before its cleanup runs."""
@@ -1202,7 +1264,11 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
         with _review_index(out_dir) as index:
             with suppress(FileNotFoundError):
                 shutil.copyfile(source, index)
-            tree = git(wt, "write-tree", env={**source_env, "GIT_INDEX_FILE": str(index)})
+            # The source can be read-only: the staged tree goes where the copy keeps its objects.
+            # Git still runs in the source, where a split index has its shared half.
+            objects = _git_dir(checkout, "--path-format=absolute", "--git-path", "objects", env=copy_env)
+            tree = git(wt, "write-tree", env={**source_env, "GIT_INDEX_FILE": str(index),
+                                              "GIT_OBJECT_DIRECTORY": str(objects)})
         git(checkout, "read-tree", tree, env=copy_env)
         copy_files(wt, checkout)
         for key in ("user.name", "user.email"):
@@ -1216,17 +1282,42 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
 
     remove_checkout()
     try:
-        with review_space.for_copy(wt, checkout.parent, inputs, log):
-            make_copy()
-        if log_allocation:
-            size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"
-            with suppress(OSError):     # The copy is complete even if its measurement cannot be logged.
-                log(f"review inputs: {size}")
-        prepare(checkout)
-        with reviewer_changes(checkout, out_dir, log):
+        with ExitStack() as review:
+            # Preparing and the first snapshot write to the copy too; the review itself holds no room.
+            with review_space.for_copy(wt, checkout.parent, inputs, log,
+                                       git=lambda: _review_git_inputs(wt, source_env)):
+                make_copy()
+                if log_allocation:
+                    size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"
+                    with suppress(OSError):     # The copy is complete even if its measurement cannot be logged.
+                        log(f"review inputs: {size}")
+                prepare(checkout)
+                review.enter_context(reviewer_changes(checkout, out_dir, log))
             yield checkout
     finally:
         remove_checkout()
+
+
+FIRST_LOOK = ".git/first-look"      # the index of a reviewer's copy as its turn began
+
+
+def reviewer_edits(wt):
+    """The `dirty_paths` of a reviewer's copy against its first look, none where none was kept.
+    What git ignores is no edit: tests write such files, as 21 of 34 kept copies of one app show
+    (Jan 2027), and a reviewer runs tests."""
+    first = Path(wt, FIRST_LOOK).absolute()
+    if not first.exists():
+        return []
+    env = {**_worktree_env(wt), "GIT_INDEX_FILE": str(first)}
+    # The box can hide the borrowed objects a tree diff needs. Compare index entries instead:
+    # add applies Git's line endings even when restore changed a file's size.
+    with tempfile.TemporaryDirectory(dir=first.parent) as tmp:
+        index = shutil.copyfile(first, Path(tmp) / "index")
+        current = {**env, "GIT_INDEX_FILE": str(index)}
+        git(wt, "-c", "core.ignoreStat=false", "add", "-u", env=current)
+        now = {path: entry for _, entry, path in index_entries(wt, current)}
+    changed = [path for _, entry, path in index_entries(wt, env) if now.get(path) != entry]
+    return changed + _untracked_paths(wt, env, check=True)
 
 
 @contextmanager
@@ -1241,11 +1332,13 @@ def reviewer_changes(wt, out_dir, log):
     with _review_index(out_dir) as path:
         index = {**env, "GIT_INDEX_FILE": str(path)}
         git(wt, "read-tree", head, env=index)
+        # Refresh stat info so clean tracked files reuse borrowed objects even on a read-only source.
+        git(wt, "update-index", "-q", "--refresh", check=False, env=index)
         skipped = []
 
         def snapshot():
             try:
-                git(wt, "add", "--ignore-errors", "-A", "--", ".", env=index)
+                git(wt, "-c", "core.ignoreStat=false", "add", "--ignore-errors", "-A", "--", ".", env=index)
             except Stopped:
                 raise
             except config.Error as exc:
@@ -1253,7 +1346,28 @@ def reviewer_changes(wt, out_dir, log):
                 log(f"WARN skipped unreadable reviewer paths: {exc}")
             return git(wt, "write-tree", env=index)
 
-        tree = snapshot()
+        # Date the private index past every file for the first snapshot so unchanged files
+        # restored or dated at/ahead of this clock reuse borrowed objects, then restore its
+        # mtime so later same-size edits are still checked.
+        try:
+            orig = path.stat()
+        except OSError:
+            orig = None
+        if orig is not None:
+            for stamp in (0xFFFFFFFF * 10**9 + 999_999_999, 0x7FFFFFFF * 10**9 + 999_999_999):
+                try:
+                    os.utime(path, ns=(orig.st_atime_ns, stamp))
+                    break
+                except (OSError, OverflowError):
+                    pass
+        try:
+            tree = snapshot()
+        finally:
+            if orig is not None:
+                with suppress(OSError):
+                    os.utime(path, ns=(orig.st_atime_ns, orig.st_mtime_ns))
+        if not skipped:
+            shutil.copyfile(path, Path(wt, FIRST_LOOK))
         try:
             yield
         finally:
@@ -2027,7 +2141,7 @@ def exclude_junk(wt, log):
         # Git splits exclude rules on LF only and trims one CR per line; text mode's universal
         # newlines turn a lone CR into LF, dropping the separator and misreading embedded CRs.
         lines = {line.removesuffix(b"\r") for line in raw.split(b"\n")}
-        missing = [pat for pat in JUNK if pat.encode() not in lines]
+        missing = [pat for pat in EXCLUDED if pat.encode() not in lines]
         if not missing:
             return
         # Only create `info/` inside an existing git directory, never `.git` itself if it vanished.

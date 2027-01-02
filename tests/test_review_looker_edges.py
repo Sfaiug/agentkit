@@ -220,13 +220,19 @@ class BarTasks(Sandbox):
             for expected, spec in enumerate((
                 ("acme", 1, "waiting", "r1", "waiting to land", 9900),
                 ("acme", 1, "moving", "r1", "waiting to land", 9900),
-                ("acme", 1, "moving", "r1", "running tests", 9900),
-                ("acme", 1, "moving", "r1", "running tests", 9800),
+                ("acme", 1, "spent", "r1", "usage exhausted", 9900),
+                ("acme", 0, "moving", "r1", "building", 9800),
                 ("beta", 1, "moving", "r1", "running tests", 9800), None,
             ), 4):
                 current = row(*spec) if spec else {}
                 bars.stir(listener)
                 settle(expected)
+                if expected == 5:       # reason or wait age alone never redraws
+                    for same in (("acme", 1, "moving", "r1", "running tests", 9900),
+                                 ("acme", 1, "moving", "r1", "running tests", 9800)):
+                        current = row(*same)
+                        bars.stir(listener)
+                        self.assertIsNone(bars.checking)
             lock.write_text("")
             os.utime(lock, ns=(100, 200))
             bars.stir(listener)
@@ -287,7 +293,7 @@ class TaskBar(unittest.TestCase):
                 time.sleep(0.05)
 
         def shown(label):
-            wait(lambda: (label in opt("@ak_why_all")) if label else ("■" not in opt("@ak_why_all")))
+            wait(lambda: (label in opt("@ak_why_all")) if label else (not opt("@ak_why_all").strip()))
 
         seat.audit("""
 import time
@@ -316,7 +322,8 @@ time.time = lambda: clock() + (7200 if os.path.exists("expired") else 2400 if os
         seat.home.write(path, landing)
         looker_pid = seat.warm()
         seat.prompt()
-        shown("waiting to land")
+        grey, blue = "bg=#868d97] 1 ", "bg=#4da3ff] 1 "
+        shown(grey)
         before_forks, top = seat.forks(looker_pid)[0], opt("@ak_top")
         seat.home.write(seat.runs / "bad/run.json", dict(landing, launched_session="bad\0name"))
         seat.home.write(seat.runs / "broken/run.json", dict(state="pass", launched_session=events.NAME,
@@ -324,18 +331,16 @@ time.time = lambda: clock() + (7200 if os.path.exists("expired") else 2400 if os
         with check_activity.prepare([(run_dir, landing)]):
             with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as child:
                 check_activity.on_child.get()(child.pid)
-                shown("running tests")
-            shown("waiting to land")
+                shown(blue)
+            shown(grey)
         self.assertEqual(opt("@ak_top"), top)
         seat.home.write(path, dict(run_id=run_dir.name, launched_session=events.NAME, state="pass",
                         merged=True, merge_sha=sha, repo=str(seat.home.root),
                         health={"command": "true"}, finished_at=ended), ago=5400)
-        shown("waiting for health 1h")
         with activity.scope(run_dir, "health", pid=None, merge_sha=sha, finished_at=ended, interrupted_at=None):
-            shown("checking health")
-        shown("waiting for health 1h")
-        (seat.state / "older").touch()
-        shown("waiting for health 2h")
+            shown(blue)
+            (seat.state / "older").touch()
+        shown(grey)
         wait(lambda: (seat.state / "confirmed").exists())
         reconciles = len((seat.state / "reconciles").read_text())
         wait(lambda: (seat.state / "wakes").exists() and len((seat.state / "wakes").read_text()) >= 3)
@@ -343,7 +348,7 @@ time.time = lambda: clock() + (7200 if os.path.exists("expired") else 2400 if os
         self.assertEqual(seat.home.tmux("set-option", "-t", target, "@ak_told", "", ";",
                          "set-option", "-t", target, "@ak_why_all", "checking health").code, 0)
         (seat.state / "statusbar.lock").touch()
-        shown("waiting for health 2h")
+        shown(grey)
         (seat.state / "expired").touch()
         shown(None)
         self.assertTrue((seat.state / "missed").exists())

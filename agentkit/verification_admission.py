@@ -276,7 +276,7 @@ def compare(repo, row, wall, cpu):
         with _spare(repo, row, None, price) as slot:
             if slot:
                 env, _, tip, target = slot
-                times = suite_times.handed(repo, limit=verification_delta.LIMIT)
+                times = suite_times.handed(repo, limit=verification_delta.LIMIT, ref=tip)
                 remaining = float(wall) - (time.monotonic() - started)
                 if remaining > 0:
                     return verification_worker.compare_partition(repo, tip, target, env, shares, times, remaining)

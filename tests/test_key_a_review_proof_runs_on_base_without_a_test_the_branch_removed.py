@@ -1,4 +1,5 @@
-"""A review's proof runs with the branch's tests laid over, a test the branch removed left out.
+"""A review's proof that cannot start on base's own files runs there with the branch's tests laid
+over, a test the branch removed left out.
 
 Black-box through AK_BIN, akbin, gitrig and fakeadapter: the branch removes one test base holds
 and changes another.  The second round's reviewer hands in a finding outside the fix delta, so
@@ -17,8 +18,8 @@ from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
 from fixtures.gitrig import Rig
 
-# it fails on every commit, so it never blocks; it says so only where the overlay is right
-PROOF = "test ! -e tests/test_old.py && grep -qx branch tests/test_kept.py && echo laid over; false"
+# it cannot start on base's own tests, and fails with the branch's, so it never blocks
+PROOF = "test ! -e tests/test_old.py && grep -qx branch tests/test_kept.py || exit 127; echo laid over; false"
 
 
 class ReviewProofWithoutARemovedTest(unittest.TestCase):
@@ -57,7 +58,7 @@ class ReviewProofWithoutARemovedTest(unittest.TestCase):
                           for row in self.state["round_summaries"]], [("FAIL", 1), ("PASS", 0)])
 
     def test_the_proof_ran_on_base_without_the_removed_test_and_with_the_changed_one(self):
-        for name, commit in (("base", self.rig.head()), ("since", None)):
+        for name, commit in (("base2", self.rig.head()), ("since", None)):
             with self.subTest(name=name):
                 lines = (self.run_dir / f"round-2/proof-1-{name}.log").read_text().splitlines()
                 if commit:

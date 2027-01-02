@@ -220,6 +220,23 @@ class OwnerWords(unittest.TestCase):
         self.assertEqual(self.messages(), [{"at": 20, "text": "Earlier\nwords"},
                                           {"at": 30, "text": text}])
 
+    def test_a_claude_card_needs_only_its_own_result_time(self):
+        def result(at, call):
+            return prompt(at, [{"type": "tool_result", "tool_use_id": call}],
+                          toolUseResult={"questions": [{"question": "Which layout?"}],
+                                         "answers": {"Which layout?": "Tabbed"}})
+
+        self.append(result(10, "card"),
+                    {"type": "assistant", "timestamp": stamp(20), "message": {"content": [
+                        {"type": "tool_use", "id": "card", "name": "AskUserQuestion"}]}},
+                    result(30, "other"), result(40, "card"))
+        record = self.record()
+        with patch.object(harness, "moment", wraps=harness.moment) as read:
+            answers = claude.answers(record, record["cwd"], "thread")
+        self.assertEqual(answers, [{"at": 40, "question": "Which layout?", "answer": "Tabbed",
+                                    "choices": []}])
+        read.assert_called_once_with(stamp(40))
+
     def test_claude_s_transcript_is_read_for_them_past_what_tools_returned(self):
         returned = json.dumps({"type": "tool_result", "content": "ok"}, separators=(",", ":"))
         self.append(prompt(20, "Add a retry button."), prompt(30, f"What does {returned} mean?"),
