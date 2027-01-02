@@ -21,7 +21,8 @@ class UnrecordedRelease(unittest.TestCase):
         # model, half of them on a harness that picked one
         work = ([(60, 0, release)] * 20 + [(600, 3, ("claude", None))] * 15
                 + [(600, 3, (None, None))] * 15)
-        with home_of(teams) as home:
+        kept = {"nova-7": {"harness": release[0], "model": release[1]}}
+        with home_of(teams, kept=kept) as home:
             with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
                 db.execute(f"CREATE TABLE seat_turns ({TABLES['seat_turns']})")
                 db.execute("CREATE TABLE seat_turn_models (event PRIMARY KEY, harness, model)")

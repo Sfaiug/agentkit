@@ -160,7 +160,7 @@ def main(argv):
     as_json = "--json" in flags
     mine = own.by_role(own_teams, marked, worked, cfg, now, all_rows=as_json)
     if not as_json:
-        print("\n".join(your_runs_page.laid(mine, cfg, paid, terminal.layout_width())[0][1:]))
+        print("\n".join(your_runs_page.laid(mine, cfg, paid, terminal.layout_width())[0]))
         return 0
     sys.stdout.write(dumped({
         # `name @ effort`, the name alone for no effort, a name's own @ doubled so that a

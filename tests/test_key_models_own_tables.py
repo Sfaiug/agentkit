@@ -2,7 +2,7 @@
 It asks no board and needs none held.  On top, in two lines, what the team now merged and what a
 merged task took, in all and by role; then each role's rows, those in use marked: tasks, a bar and
 the share merged, the role's own numbers, a dash where too few, and the time and price of that
-role alone a merged task, ` in all` where none merged.  A row of under 20 tasks shows those alone.
+role alone a merged task, ` in all` where none merged.  A model of under 20 is only named.
 A model is named as every screen names it at its effort, plain whatever its label holds, by the
 name its runs kept once no longer configured or where its label drawn plain is empty.  All three
 tables print, a history of one role's former model alone too, what they share at one place;
@@ -38,8 +38,10 @@ MODELS = {"nova": {"harness": "claude", "label": "Acme Nova 7 Plus"},
           "crux": {"harness": "codex", "model": "crux-2", "effort": "medium",
                    "label": "\x1b[1mCrux 2\x1b["},
           "echo": {"harness": "codex", "label": "\x1b[2m"}}
+# ... and gale, kept too, by the model id its runs recorded, its label as echo's
+KEPT = {**MODELS, "gale": {"harness": "codex", "model": "gale", "label": "\x1b[2m"}}
 # (name, tasks, of them live, the team): the team now's; the same with nova's effort not
-# recorded; gale, no longer configured, building; and echo reviewing.  Each task is one run of
+# recorded; gale building; and echo reviewing.  Each task is one run of
 # 2.75 hours, one of them waiting.
 TEAMS = [("now", 24, 18, {}), ("unrecorded", 20, 5, {"orchestrator_effort": None}),
          ("gale", 19, 10, {"executor": "gale", "executor_effort": "high"}),
@@ -85,12 +87,13 @@ def reviews(run_id, n, live):
         (run_id, 2, "medium", "FAIL", 1), (run_id, 3, "medium", "FAIL", 1)])]
 
 
-def home_of(teams, reviewed=reviews, findings=None):
-    """A Home of MODELS, the team now [defaults], whose history holds `teams`' tasks, each
-    reviewed as `reviewed` reviews it, and `findings` (history's)."""
+def home_of(teams, reviewed=reviews, findings=None, kept=None):
+    """A Home of KEPT and `kept`, its entries by name too, the team now [defaults], whose history
+    holds `teams`' tasks, each reviewed as `reviewed` reviews it, and `findings` (history's)."""
     home = Home()
     fakeadapter.install(home, claude="pass", codex="pass")
-    akconfig.write(home, MODELS, orchestrator="nova", workers=["bolt"], reviewers=["crux"])
+    akconfig.write(home, {**KEPT, **MODELS, **(kept or {})},
+                   orchestrator="nova", workers=["bolt"], reviewers=["crux"])
     runs = [run(f"fix-{name}-{n}", n / 24, **fields, **({} if n < live else FAILED))
             for name, tasks, live, fields in teams for n in range(tasks)]
     history(home, runs, [review for name, tasks, live, _ in teams for n in range(tasks)
@@ -223,13 +226,14 @@ class ModelsOwnTables(unittest.TestCase):
 
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):
         with home_of(TEAMS[2:3]) as home:
+            akconfig.write(home, MODELS, orchestrator="nova", workers=["bolt"], reviewers=["crux"])
             shown = self.own(WIDE, home)
-        self.assertEqual([" ".join(line.split()) for line in shown if line][::2], [
-            "Your team no tasks yet", f"● {NOVA} high 0", "■ Bolt 3 max 0", "■ Crux 2[ medium 0"])
+        self.assertEqual([" ".join(line.split()) for line in shown if line][::2],
+                         ["Your team no tasks yet", *(f"under 20 tasks {o}" for o in (f"{NOVA} high", "Bolt 3 max", "Crux 2[ medium"))])
 
     def test_no_marked_reviewer_counts_tasks_with_and_without_review(self):
-        with home_of([("alone", 1, 1, {"reviewer": None, "rounds_used": 0, "reviewer_seconds": 0}),
-                      ("reviewed", 1, 1, {})],
+        alone = {"reviewer": None, "rounds_used": 0, "reviewer_seconds": 0}
+        with home_of([("alone", 19, 19, alone), ("reviewed", 1, 1, {})],
                      lambda run_id, *_: [] if run_id.startswith("fix-alone-") else
                      [(run_id, 1, "medium")]) as home:
             self.assertEqual(self.own(WIDE, home)[0], "  Your team   1 task")
@@ -238,8 +242,7 @@ class ModelsOwnTables(unittest.TestCase):
             path.write_text(path.read_text().replace("[defaults]\n",
                                                      "[defaults]\nreviewers = []\n"))
             shown = self.own(WIDE, home)
-        self.assertEqual([" ".join(line.split()) for line in shown if line][:5:2], [
-            "Your team 2 tasks", f"● {NOVA} high 2", "■ Bolt 3 max 2"])
+        self.assertEqual([re.split("(?<= 20) ", " ".join(l.split()))[0] for l in shown if l][:6:2], ["Your team 20", f"● {NOVA} high 20", "■ Bolt 3 max 20"])
 
     def test_a_builder_s_two_priced_plans_read_their_money_summed(self):
         # bolt: (12 points * $200 + 4 * $500) / 20 tasks / 100 * 12 / 52, and 16 / 20 points

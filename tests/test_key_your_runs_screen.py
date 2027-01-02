@@ -10,6 +10,7 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
@@ -17,7 +18,7 @@ import test_key_a_seats_own_changes_take_their_share_of_its_usage as owned
 from test_key_models_json_week_meters import DAY, HOUR, THEN
 from test_key_models_json_counts_tasks_by_team import history, run
 import test_key_models_own_tables as tables
-from test_key_models_own_tables import AT_40 as OWN_40, home_of, used_home
+from test_key_models_own_tables import AT_40 as OWN_40, KEPT, home_of, used_home
 from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ in the team or not   esc back"
@@ -49,7 +50,7 @@ AT_40 = [*OWN_40[:2], "", *OWN_40[2:5], "  ○ Acme…     low        25%       
          *OWN_40[5:8], "  □ gale      high       50%         –", *OWN_40[8:]]
 NOVA_40, BOLT_40, CRUX_40, ECHO_40 = (AT_40[n:n + 1] for n in (5, 9, 13, 14))
 KEYS_40 = "  esc back"      # the last of the two lines KEYS takes there
-FULL_40 = (40, len(AT_40) + 9)      # the tabs take two
+FULL_40 = (40, len(AT_40) + 8)      # the tabs take two
 
 
 def body_lines(shown):
@@ -102,7 +103,7 @@ class YourRunsScreen(unittest.TestCase):
         state = self.home.path / ".agentkit/state"
         self.assertEqual([n for n in ("boards.json", "matrix.json") if (state / n).exists()], [])
         # from its top, and on a page of one line the first orchestrator's, the highlighted row
-        for rows, want, body in ((12, lambda s: "Your team" in s and "esc back" in s and "reviews " not in s, AT_100[:5]),
+        for rows, want, body in ((12, lambda s: "Your team" in s and "esc back" in s and "reviews " not in s, AT_100[:6]),
                                  (6, lambda s: s.startswith(HEAD) and "esc back" in s and "Your team" not in s, AT_100[3:4])):
             term.resize(100, rows)
             part = lines(term.wait(want))
@@ -175,6 +176,63 @@ class TablesUnderEachOther(unittest.TestCase):
         tops = self.laid(100, "tasks", "merged", "reviews", "time", "$", bars=True)
         self.assertEqual(len({end(t, h) for t, h in zip(
             tops, ("missed asks", "reviews", "broke later"))}), 1)
+
+
+class OlderModels(unittest.TestCase):
+    """nova at low did 20 tasks, all reviewed by echo, which is not marked; hale and dale built 20
+    each and are on `c` no longer; echo is marked to build, gale to review, and neither ever did."""
+    def setUp(self):
+        built = OWN_TEAMS[2][3]
+        self.home = home_of([OWN_TEAMS[0], *((n, 20, 10, {**built, "executor": n}) for n in ("dale", "hale")),
+                             ("dale-low", 20, 10, {**built, "executor": "dale", "executor_effort": "low"}),
+                             ("low", 20, 5, {"orchestrator_effort": "low", "reviewer": "echo"})])
+        self.addCleanup(self.home.close)
+        akconfig.write(self.home, KEPT, orchestrator="nova", workers=["bolt", "echo"], reviewers=["crux", "gale"])
+
+    def under(self, width):
+        """What `ak models` says under the rows that build."""
+        shown = self.home.ak("models", env={**ENV, "COLUMNS": str(width)}).out
+        self.assertNotRegex(shown, "hale|dale")
+        return shown.partition("■ Bolt")[2].partition("\n  reviews")[0].splitlines()[1:]
+
+    def test_the_older_and_those_of_few_tasks_stand_in_one_line_where_they_fit(self):
+        few = "under 20 tasks  echo high"
+        self.assertEqual((self.under(64), self.under(40)), ([f"    + 2 older   {few}"], ["    + 2 older", f"    {few}"]))
+
+    def test_those_of_few_tasks_are_told_apart_by_release_and_say_none_beside_an_effort(self):
+        nova = {day: {"harness": "codex", "model": f"nova-3-202612{day}"} for day in ("01", "02")}
+        akconfig.write(self.home, {**KEPT, **nova, "mimo": {"harness": "opencode", "model": "mimo-2"}},
+                       orchestrator="nova", workers=["bolt", *nova, "mimo"], reviewers=["crux"],
+                       extra='[defaults.role_choices.executor]\nmimo = ["none", "high"]')
+        self.assertEqual(self.under(100), ["    + 2 older   under 20 tasks  Nova 3 high   Nova 3 high   Mimo 2 none, high"])
+
+    def test_the_light_on_a_meter_takes_no_line_of_the_page(self):
+        self.home.metered("anthropic", "openai")
+        term = Terminal(self.home, size=(40, 20), env=ENV)
+        term.open("Your runs")
+        shown = body_lines(lines(term.wait("+ older models")))
+        term.keys("Up")
+        self.assertEqual(body_lines(lines(term.wait("⏎ open"))), shown)
+
+    def test_plus_enter_and_a_click_show_the_older_ones_and_fold_them_again(self):
+        config = self.home.path / ".agentkit/config.toml"
+        written, term = config.read_bytes(), Terminal(self.home, size=(100, 30), env=ENV)
+        term.open("Your runs")
+        folded, shown = (lambda s: "+ 2 older " in s and "hale" not in s,
+                         lambda s: "− older " in s and "□ hale" in s and s.count("□ dale") == 2)
+        click = lambda text: next("".join(f"\x1b[<0;{line.index(text) + 1};{n}{end}" for end in "Mm")
+                                  for n, line in enumerate(lines(term.screen()), 1) if text in line)
+        term.wait(folded)
+        for press, want in (("+", shown), ("+", folded), ("+ 2 older", shown), ("− older", folded), ("+ older models", shown),
+                            ("hale", lambda s: "■ hale" in s and "□ dale" in s and "Marked together" in s),
+                            ("+", lambda s: "■ hale" in s and "dale" not in s and "+ 1 older " in s),
+                            ("hale", lambda s: folded(s) and "\n›   + 2 older " in s and "␣" not in s)):
+            term.type(press if press == "+" else click(press))
+            term.wait(want)
+        for keys, want in ((("Enter",), shown), (["Down"] * 9, "›   under 20 tasks  gale high"), (("Enter", "Up"), "› □ echo")):
+            term.keys(*keys)
+            last = term.wait(want)
+        self.assertTrue(shown(last) and config.read_bytes() == written)
 
 
 class EndsWithItsTables(owned.WeekMeters):

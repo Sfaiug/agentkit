@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import MODELS, home_of
+from test_key_models_own_tables import KEPT, home_of
 from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, counted, last_line
 
@@ -66,7 +66,7 @@ class YourRunsSpaceMarks(Opened):
         # no builder marked constrains nothing: nova and crux count gale's 20 tasks beside bolt's
         counted(self.term, "Marked together: 33 of 64", "●44 ○20 □44 □20 ■64 □30", "Space")
 
-    def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
+    def test_another_builder_is_marked_at_its_rows_effort(self):
         self.open()
         rested(self.term, AT_100[8:9], AT_100, *["Down"] * 3)
         # gale's 20 tasks at high, 10 live, join the team's beside bolt's
@@ -88,7 +88,7 @@ class YourRunsSpaceMarks(Opened):
     def test_a_model_held_at_no_effort_opens_unmarked_and_space_marks_it(self):
         # nova at a blank effort opens unmarked, its rows at high and low there, and Space marks
         # the one at low
-        akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""}},
+        akconfig.write(self.home, {**KEPT, "nova": {**KEPT["nova"], "effort": ""}},
                        orchestrator="nova", workers=["bolt"], reviewers=["crux"])
         opened = [*AT_100[:3], "  ○" + HIGH, *AT_100[4:]]
         self.open(opened)
@@ -98,9 +98,9 @@ class YourRunsSpaceMarks(Opened):
 
 def held_at_no_effort(home):
     """`home`'s config.toml holding nova, bolt and crux, the team now, at a blank effort."""
-    akconfig.write(home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""},
-                          "bolt": {**MODELS["bolt"], "exec_effort": ""},
-                          "crux": {**MODELS["crux"], "review_effort": ""}},
+    akconfig.write(home, {**KEPT, "nova": {**KEPT["nova"], "effort": ""},
+                          "bolt": {**KEPT["bolt"], "exec_effort": ""},
+                          "crux": {**KEPT["crux"], "review_effort": ""}},
                    orchestrator="nova", workers=["bolt"], reviewers=["crux"])
 
 

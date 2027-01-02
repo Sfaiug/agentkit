@@ -101,7 +101,7 @@ class YourRunsMergedBar(unittest.TestCase):
         bars = [bar_of(row(shown, name)[0]) for name in ("Bolt 3 max", "Crux 2[ medium")]
         self.assertEqual([plain(cells) for _, cells in bars], [HALF] * 2)
         self.assertEqual(bars[0][0], bars[1][0])
-        self.assertEqual(row(shown, f"{NOVA} high")[1], ["0"])
+        self.assertIn(f"› under 20 tasks {NOVA} high", [" ".join(plain(line).split()) for line in shown])
 
 
 if __name__ == "__main__":

@@ -19,7 +19,6 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_json_counts_tasks_by_team import history, run
-from test_key_your_runs_screen import your_runs_drawn
 
 MODELS = {"lead": {"harness": "claude", "model": "lead-1"},
           "builder": {"harness": "codex", "model": "nova-3", "effort": "max"},
@@ -53,10 +52,12 @@ class YourRunsARowIsAModel(unittest.TestCase):
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.open("Your runs")
-        shown = lines(term.wait(your_runs_drawn))
-        self.assertTrue(shown[5].startswith("  Your team   35 tasks    100% merged"), shown[5])
+        term.wait("+ 1 older")         # nova-2, which `c` keeps no more
+        term.type("+")
+        shown = lines(term.wait(lambda s: "esc back" in s and "− older" in s))
+        self.assertTrue(shown[4].startswith("  Your team   35 tasks    100% merged"), shown[4])
         self.assertEqual(builders(shown), [["■", "Nova", "3", "max", "35"],
-                                           ["□", "Nova", "2", "max", "20"]])
+                                           ["□", "Nova", "2", "max", "20"], ["−", "older"]])
         # Space on Nova 2 max, the second row under the orchestrator's, counts its tasks too
         term.keys("Down", "Down", "Space")
         term.wait(lambda s: "■ Nova 2 max" in s and "together   55 tasks    100% merged" in s)

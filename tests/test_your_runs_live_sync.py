@@ -5,6 +5,7 @@ the highlight on its model, nothing written; a new kept count is read with marks
 kept, typed prices show at once, and moves or history writes recount nothing.  In-process."""
 
 import os
+import re
 from pathlib import Path
 import socket
 import sys
@@ -27,10 +28,13 @@ class YourRunsLiveSync(Sandbox):
         self.ours.setblocking(False)
         self.addCleanup(self.theirs.close)
         self.frames, self.wakes, self.counts = [], [], []
+        self.teams = [{**sample_count(self.cfg)[2][0], **dict.fromkeys(("orchestrator", "executor", "reviewer"), {
+            **{k: self.cfg["models"][n][k] for k in ("harness", "model")}, "name": n, "effort": "xhigh", "reviewed": True})}
+            for n in ("fable", "opus", "astra")]
 
     def counted(self, _cfg, with_own=False):
-        self.counts.append([])
-        return None, None, {}, self.counts[-1], {}, []
+        self.counts.append(self.teams)
+        return None, None, {}, self.teams, {}, []
 
     def opened(self, *steps):
         """The page read off `steps`, each what read_key answers, Esc after."""
@@ -74,14 +78,14 @@ class YourRunsLiveSync(Sandbox):
         marked = path.read_text()
         path.write_text(before)
         # astra unmarked here as a builder; then config.toml will not read; then fable marked in it
-        self.opened(lambda: DOWN, lambda: DOWN, lambda: SPACE,
+        self.opened(*[lambda: DOWN] * 4, lambda: SPACE,
                     self.woken(lambda: path.write_text("[")),
                     self.woken(lambda: path.write_text(marked)))
-        self.assertEqual([(self.table(frame, "builds"), self.table(frame, "reviews"))
-                          for frame in self.frames[-2:]], [
-            ("■ Opus 5.5 xhigh 0, > □ 6 Astra xhigh 0", "■ Opus 5.5 xhigh 0, ■ 6 Astra xhigh 0"),
-            ("■ Fable 5.1 xhigh 0, ■ Opus 5.5 xhigh 0, > □ 6 Astra xhigh 0",
-             "■ Fable 5.1 xhigh 0, ■ Opus 5.5 xhigh 0, ■ 6 Astra xhigh 0")])
+        fable, opus, astra = "Fable 5.1 xhigh", "Opus 5.5 xhigh", "6 Astra xhigh"
+        rows = lambda f, h: re.findall(r"(?:> )?[●○■□] .*? xhigh \d+", self.table(f, h))
+        self.assertEqual([[rows(f, h) for h in ("builds", "reviews")] for f in self.frames[-2:]], [
+            [[f"■ {opus} 20", f"> □ {astra} 20", f"□ {fable} 0"], [f"■ {opus} 20", f"■ {astra} 0", f"□ {fable} 0"]],
+            [[f"■ {fable} 20", f"■ {opus} 20", f"> □ {astra} 20"], [f"■ {fable} 20", f"■ {opus} 20", f"■ {astra} 0"]]])
         self.assertEqual(path.read_text(), marked)
         self.assertIs(self.wakes[0], self.ours)
         self.assertEqual(len(self.counts), 1)
@@ -94,8 +98,9 @@ class YourRunsLiveSync(Sandbox):
             path.write_text(f"{text}\n[defaults.role_choices]\norchestrator = {{ {', '.join(pool)} }}\n")
         held(pool)
         self.opened(self.woken(lambda: held(pool[::-1])))
-        self.assertEqual([self.table(frame, "orchestrates") for frame in self.frames], [
-            "> ● Opus 5.5 xhigh 0, ● 6 Astra xhigh 0", "● 6 Astra xhigh 0, > ● Opus 5.5 xhigh 0"])
+        self.assertEqual([re.findall(r"(?:> )?[●○] .*? xhigh \d+", self.table(f, "orchestrates")) for f in self.frames], [
+            ["> ● Opus 5.5 xhigh 20", "● 6 Astra xhigh 20", "○ Fable 5.1 xhigh 0"],
+            ["● 6 Astra xhigh 20", "> ● Opus 5.5 xhigh 20", "○ Fable 5.1 xhigh 0"]])
 
     def test_unmarking_the_builder_hides_the_usage_note_without_moving_the_tables(self):
         kept_count.write(*sample_count(self.cfg)[1:])
@@ -110,15 +115,15 @@ class YourRunsLiveSync(Sandbox):
         kept_count.write(plans, teams, worked)
         path, wal = config.HOME / config.CONFIG_NAME, Path(f"{history.path()}-wal")
         priced = path.read_text() + f"\n[money.paid.USD.{provider}]\npro = 260\n"
-        self.opened(lambda: DOWN, lambda: DOWN, lambda: SPACE,
+        self.opened(lambda: DOWN, lambda: SPACE,
                     self.woken(lambda: (config.runs_moved_path().touch(), wal.write_bytes(b"run"))),
                     self.woken(lambda: path.write_text(priced)),
                     self.woken(lambda: kept_count.write(*sample_count(self.cfg, 25, 100)[1:])),
                     self.woken(lambda: kept_count.path().write_text("{bad")))
         self.assertEqual((len(self.counts), hasattr(menu, "runs_mark")), (0, False))
-        self.assertIn("$3.00", self.table(self.frames[5], "builds"))
+        self.assertIn("$3.00", self.table(self.frames[4], "builds"))
         for frame in self.frames[-2:]:
-            self.assertTrue(all(w in self.table(frame, "builds") for w in ("25", "$2.40", "> □ 6 Astra xhigh")))
+            self.assertTrue(all(w in self.table(frame, "builds") for w in ("25", "$2.40", "> □ Opus 5.5 xhigh")))
 
 
 if __name__ == "__main__":

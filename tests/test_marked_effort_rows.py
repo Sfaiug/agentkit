@@ -94,7 +94,7 @@ reviewer = { acme = ["high"] }
         with patch.dict(os.environ, {"COLUMNS": "160", "LINES": "40"}), \
                 patch.object(kept_count, "read", side_effect=[count, *[(None, None)] * 9]), \
                 patch.object(menu, "_reread", return_value=self.cfg), \
-                patch.object(menu, "blink"), \
+                patch.object(menu, "blink"), patch.object(own, "FEW", 1), \
                 patch.object(menu, "moving", read), patch.object(terminal, "read_key", read), \
                 patch.object(terminal, "on_screen", return_value=[]), \
                 patch.object(terminal, "frame", return_value={}) as frame, \
@@ -116,8 +116,7 @@ reviewer = { acme = ["high"] }
         done = self.home.ak("models", env={**ENV, "COLUMNS": "120"})
         self.assertEqual(done.code, 0, done.err)
         self.assertEqual([" ".join(line.split()) for line in done.out.splitlines() if "Acme " in line],
-                         ["● Acme high 1", "● Acme xhigh 1",
-                          "■ Acme high 1", "■ Acme xhigh 1", "■ Acme high 2"])
+                         [*["under 20 tasks Acme high, xhigh"] * 2, "under 20 tasks Acme high"])
         done = self.home.ak("models", "--json", env=ENV)
         self.assertEqual(done.code, 0, done.err)
         report = json.loads(done.out)["own"]
