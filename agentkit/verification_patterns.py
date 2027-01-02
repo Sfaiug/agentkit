@@ -264,7 +264,7 @@ def _changed_tokens(changed):
 def _names_any(blob, wanted, words):
     for match in _FILENAME_TOKEN.finditer(blob):
         token = match[0].lower()
-        if token in wanted:
+        if token in wanted or (token.startswith(b".") and token.lstrip(b".") in wanted):
             return True
         if words and (b"." in token or b"-" in token):
             if any(part[0] in words for part in _ASCII_WORD.finditer(token)):

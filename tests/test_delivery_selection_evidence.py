@@ -1058,7 +1058,8 @@ class SelectionEvidence(Selection):
             "t/8.sh": 'echo ".*"; echo "*.c"; echo "../src/*.tsv"',
             "t/9.sh": "my_floor floor2 1floor a self.gitignore gitignore\n",
             "t/dot1.sh": "cat .gitignore", "t/dot2.sh": "cat src/.eslintrc.json",
-            "t/dot3.sh": "cat .ESLINTRC",
+            "t/dot3.sh": "cat .ESLINTRC", "t/dot4.js": 'page.locator(".card-header")',
+            "t/dot5.sh": "grep -F ...tax-rules.tsv out",
             "t/bin.sh": "plain\0bytes",
             "t/sat.sh": " ".join(f'"p{i}_*.txt"' for i in range(4)),
             "t/fit.sh": '"p0_*.txt" "p0_*.txt" "p1_*.txt" "p2_*.txt"',
@@ -1069,7 +1070,9 @@ class SelectionEvidence(Selection):
         names = set(paths)
         with patch.object(v, "MAX_PATTERNS_PER_BLOB", 3):
             self.assertEqual(v.affected(self.wt, tree, names, {"src/tax-rules.tsv", "lib/tax_rules.py"}),
-                             {"t/1.sh", "t/2.sh", "t/4.sh", "t/5.sh", "t/6.sh", "t/bin.sh", "t/sat.sh"})
+                             {"t/1.sh", "t/2.sh", "t/4.sh", "t/5.sh", "t/6.sh", "t/dot5.sh", "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {"web/card-header.css"}),
+                             {"t/dot4.js", "t/bin.sh", "t/sat.sh"})
             self.assertEqual(v.affected(self.wt, tree, names, {"readme.md"}), {"t/bin.sh", "t/sat.sh"})
             self.assertEqual(v.affected(self.wt, tree, names, {"note"}), {"t/3.sh", "t/bin.sh", "t/sat.sh"})
             self.assertEqual(v.affected(self.wt, tree, names, {"src/a.b.py", "src/io.py"}),
