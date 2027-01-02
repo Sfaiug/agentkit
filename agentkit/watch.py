@@ -1280,6 +1280,7 @@ def screen(harness):
              # the keys that skip a question waiting there, to it, skip, back, and what tmux has to find as it
              # sends them (`put_away`)
              "queue_skip": tuple(block.get("queue_skip") or ()), "queue_shut": block.get("queue_shut"),
+             "queue_open": block.get("queue_open"),
              "folded": _pattern(block.get("folded"), path),
              "scrolled": _pattern(block.get("scrolled"), path),
              # the top rule of a ruled composer scrolled past its height, opening it in place of
@@ -8508,16 +8509,17 @@ def put_away(name, unasked, taken=None):
     one asked since: it is there before its card is (`keep_questions`), and waits for the record's
     lock while the keys go.
 
-    One that is open stays, as its owner may be halfway to an answer.  They can open it at any
-    moment, or answer it, so tmux itself looks as it sends (`queue_shut`), and whether it would
-    hand the keys on to other panes."""
+    One that is open goes too where all go, but not one they have typed in, who may be halfway to an
+    answer.  Where some stay, an open queue is left alone: a key of theirs on its way there changes which
+    card the next one meets.  They can open it at any moment, type or answer, so tmux itself looks as it
+    sends (`queue_shut`, `queue_open`), and whether it would hand the keys on to other panes."""
     gone = [taken is None or q["text"] in taken for q in questions.unskipped(name, questions_kept(unasked)) if q["id"]]
     if not any(gone):
         return
     harness = seat_model(config.load(), name)[0]
     block = screen(harness) if harness else {}
     server = os.environ.get(orch.SOCKET_ENV, orch.home_socket())   # empty names the owner's server
-    if not server or not block.get("queue_skip") or not block.get("queue_shut"):
+    if not server or not block.get("queue_skip"):
         return
     pane = orch.running_pane(name, server)
     if not pane:
@@ -8525,8 +8527,11 @@ def put_away(name, unasked, taken=None):
     seat = {"name": name, "pane": pane}
     text = pane_text(seat)
     _, rule, evidence = screen_state(harness, text)
-    drawn = notify.shut_count(evidence) if rule == notify.QUEUED_RULE else 0
-    if not (0 < drawn <= len(gone) if taken is None else drawn == len(gone)) or side_chat(harness, text):
+    drawn = rule == notify.QUEUED_RULE and notify._visible_queued(text, evidence) or 0
+    opened = not notify.shut_count(evidence)
+    ready = block.get("queue_open" if opened else "queue_shut")
+    if (not ready or opened and not all(gone) or side_chat(harness, text)
+            or not (0 < drawn <= len(gone) if taken is None else drawn == len(gone))):
         return
     there, skip, back = block["queue_skip"]
     if all(gone):
@@ -8539,8 +8544,8 @@ def put_away(name, unasked, taken=None):
         record = seat_read(name)        # one that cannot be read may hold a new one
         now, before = ({(q["id"], q.get("at"), q["text"]) for q in questions_kept(held)} for held in (record.get("unasked"), unasked))
         if record and now <= before and pane_unread(seat) is False:
-            orch.tmux_out("if-shell", "-F", "-t", pane, f"#{{?#{{pane_synchronized}},0,{block['queue_shut']}}}",
-                          " ".join(("send-keys -t", pane, *send)), socket=server)
+            orch.tmux_out("if-shell", "-F", "-t", pane, f"#{{?#{{pane_synchronized}},0,{ready}}}",
+                          " ".join(("send-keys -t", pane, *send[opened:])), socket=server)
 
 
 def settle_account(cfg, session, log, records=None):
