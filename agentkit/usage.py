@@ -438,6 +438,10 @@ def _kept(cached, fresh, now):
     kept["fetched_at"] = _taken(cached)
     out = {**fresh, **kept, "probe_error": fresh.get("error"), "probe_failed_at": now,
            "stale_since": now if since is None else since}
+    # Kept through every failure after it: a balance last shown hides the windows too.
+    balance = (credits_left(_display_balance(cached))
+               or _refresh_failed(cached) and "probed_credits" in cached)
+    out.pop("probed_credits", None)
     if "credits_at" in fresh and "credits" in fresh:
         out.pop("credits_at", None)
         out["probed_credits"] = {
@@ -445,8 +449,7 @@ def _kept(cached, fresh, now):
             **({"currency": fresh["currency"]} if "currency" in fresh else {}),
             "at": fresh["credits_at"],
         }
-    elif "credits" in out:
-        out.pop("credits_at", None)
+    elif balance:
         out["probed_credits"] = None
     fresh_at = _number(fresh.get("logged_out_at"))
     if fresh.get("logged_in") is False:
@@ -2048,12 +2051,14 @@ def _refresh_failed(row):
 
 def _windows_hidden(row, now):
     """Whether what was read before a failed refresh is shown no more: at once where the login is
-    signed out, its plan over, or it has a balance, which only a refresh can confirm, else when
-    they have failed for AS_OF_AFTER.  One that timed out then moves no row of any page."""
+    signed out, its plan over, or it has a balance, which only a refresh can confirm, or this one
+    answered with a balance alone (`probed_credits`, of `_kept`), else when they have failed for
+    AS_OF_AFTER.  One that timed out then moves no row of any page."""
     since = _number(row.get("stale_since"))
     return _refresh_failed(row) and bool(
         not row.get("probe_error") or row.get("logged_in") is False or row.get("expired")
-        or credits_left(row) or since is None or not 0 <= now - since <= AS_OF_AFTER)
+        or credits_left(row) or "probed_credits" in row
+        or since is None or not 0 <= now - since <= AS_OF_AFTER)
 
 
 def read_since(prov, at):

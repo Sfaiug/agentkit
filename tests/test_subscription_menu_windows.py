@@ -309,6 +309,26 @@ class SubscriptionMenuWindows(SubscriptionProbe):
             self.assertEqual(self.view(NOW + 181)[::2], ("—  no reading yet", "Acme no reading yet"))
             self.assertNotIn("credits", self.rendered(usage._cached_provider("acme"), NOW + 181))
 
+    def test_a_balance_read_alone_hides_the_week_before_it_and_so_does_its_failed_refresh(self):
+        for before in ({}, {"credits": 0}):
+            for alone, said in ((42, "$42 credits left"), (0, "—  no reading yet")):
+                with self.subTest(before=before, alone=alone):
+                    row = self.ask([self.meter("weekly_all", 100)], NOW, **before)
+                    row = self.roundtrip(usage._kept(
+                        row, self.ask([], NOW + 60, credits=alone, currency="USD"), NOW + 60))
+                    view = usage.display_reading(row, NOW + 60)
+                    self.assertEqual((view["meters"], usage._taken(view), self.view(NOW + 60)[0]),
+                                     ([], NOW + 60, said))
+                    # A turn's week beside it shows, and goes with a balance nothing confirms.
+                    usage.record_turn_meters(
+                        self.cfg, "acme", [self.meter("weekly_all", 100)], now=NOW + 120)
+                    row = usage._cached_provider("acme")
+                    for at in NOW + 180, NOW + 240:
+                        row = self.roundtrip(usage._kept(
+                            row, self.ask([], at, error="unknown: HTTP 429"), at))
+                        self.assertRegex(self.view(at)[0],
+                                         "^—  no reading yet" if alone else "^empty until ")
+
 
 if __name__ == "__main__":
     unittest.main()
