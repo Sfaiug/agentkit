@@ -1852,6 +1852,70 @@ exit 0'''),
         self.assertFalse(self.check([fast, slow, red])[0])
         self.assertEqual(suite_times.read(suite_times.handed(self.root))["test_setup.py"], 15.0)
 
+    def test_a_whole_landing_keeps_whether_its_times_answer_for_each_test_it_ran(self):
+        history.start_run(self.run_dir.name, repo=self.root)
+        (self.root / "ran").write_text("a.py\n")
+        a, b = r"PASS  a.py (0.1s)\n", r"PASS  b.py (0.2s)\n"
+        ran = "printf '{}' >\"$AK_RAN\"".format
+        one, both, long = ran(r"a.py\n"), ran(r"a.py\r\nb.py\n"), "x" * 5000
+        cases = [
+            (both, a + b, 1), (ran(r"a.py\na.py::case\n"), r"PASS  a.py (0.0s)\n", 1),
+            (both, fr"caf\351\n{long}\nPASS  {long}\n" + a + b + long, 1),
+            # A test without a time, a time without a test, and a test named or timed twice.
+            (both, a, 0), (one, a + b, 0), (ran(r"a.py\na.py\n"), a, 0), (one, a + a, 0),
+            (both, a + b + r"PASS  b.py (0.3s)\n", 0), (ran(r"a.py::x\n"), a, 0),
+            # Times the record would not keep, or cut short.
+            (one, r"PASS  a.py (0.1s)\r\n", 0), (one, "PASS  a.py (0.1s)", 0),
+            (one, r"PASS  a.py (fast)\n", 0), (one, a + "PASS  a.py (", 0),
+            (ran(long), fr"PASS  {long} (1s)\n", 0), (one, f"PASS  a.py ({'9' * 400}s)\\n", 0),
+            # No report to read, none of which holds up or fails the check.
+            (":", a, 0), ('ln -s "$PWD/ran" "$AK_RAN"', a, 0), ('mkfifo "$AK_RAN"', a, 0),
+            (one + '; chmod 0 "$AK_RAN"', a + b, 0), (ran(r"a\377.py\n"), r"PASS  a\377.py (1s)\n", 0),
+            (both, "ok", None), (":", fr"caf\351\nPASS  caf\351.py\nPASS  check ok\n{long}\n", None),
+            (":", fr"PASS  {long}\nPASS  {long} ok\n{long}", None)]
+        # One log holds them all, so each is read from where its own output starts.
+        commands = [gate.Unsharded(f"[ -z \"${{AK_SHARD+x}}\" ] || exit 3; {report}; printf '{said}'")
+                    for report, said, _ in cases]
+        ok, text = self.check(commands, checked=(self.run_dir, None, "landing", "a" * 40))
+        self.assertTrue(ok, text)
+        unasked = f"[ -z \"${{AK_RAN+x}}\" ] || exit 3; printf '{a}'"
+        for kind, command, code in (
+                ("landing", unasked, 0), ("landing", unasked + " # AK_SHARD", 3),
+                ("tip", unasked + " # AK_SHARD", 0), ("done-when", unasked + " # AK_SHARD", 0)):
+            self.assertEqual(self.check([gate.Unsharded(command)], retry_commands=False,
+                                        checked=(self.run_dir, None, kind, "b" * 40))[0], not code)
+        with closing(history._connect(readonly=True)) as db:
+            rows = db.execute("SELECT exit, timings_complete FROM checks ORDER BY rowid").fetchall()
+        for (report, said, kept), row in zip(cases, rows):
+            with self.subTest(report=report[:60], said=said[:60]):
+                self.assertEqual(row, (0, kept))
+        self.assertEqual(rows[len(cases):], [(0, None), (3, None), (0, None), (0, None)])
+
+    def test_reading_a_whole_landing_s_reports_is_no_part_of_its_time(self):
+        history.start_run(self.run_dir.name, repo=self.root)
+        command = gate.Unsharded('echo a.py >"$AK_RAN"; echo "PASS  a.py (1s)" # AK_SHARD')
+        late, took, wall, monotonic = [0], {}, time.time, time.monotonic
+
+        def slow(read):
+            def reading(*args, **kwargs):
+                late[0] += 10_000
+                return read(*args, **kwargs)
+            return reading
+
+        with patch.object(time, "time", lambda: wall() + late[0]), \
+                patch.object(time, "monotonic", lambda: monotonic() + late[0]), \
+                patch.object(worker, "names", slow(worker.names)), \
+                patch.object(suite_times, "timings_complete", slow(suite_times.timings_complete)):
+            ok, text = self.check([command], took=took,
+                                  checked=(self.run_dir, None, "landing", "a" * 40))
+        self.assertTrue(ok, text)
+        self.assertGreaterEqual(late[0], 20_000)
+        with closing(history._connect(readonly=True)) as db:
+            (kept, seconds), = db.execute("SELECT timings_complete, finished_at - started_at FROM checks")
+        self.assertEqual(kept, 1)
+        self.assertLess(seconds, 10_000)
+        self.assertLess(took[command][0], 10_000)
+
 
 if __name__ == "__main__":
     unittest.main()

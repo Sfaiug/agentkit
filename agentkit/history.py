@@ -144,7 +144,9 @@ PHASE_MIGRATIONS = (("wait_kind", "TEXT"),)
 # across worktrees and a split_id only within one invocation. A helper's CPU seconds and peak MiB
 # cover the piece's whole cgroup, checkout included, and arrive only when its tree is removed.
 # `early_failures` keeps a speculative named tip repeat's unique sorted test digests as JSON, or
-# NULL for any other check or unclear outcome.
+# NULL for any other check or unclear outcome. `timings_complete` says of a passing landing of a
+# suite that can run in pieces, run whole, whether its times are one for each test it ran
+# (`suite_times.timings_complete`), NULL where it printed none and for any other check.
 CHECKS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS checks (
     run_id TEXT,
@@ -164,7 +166,7 @@ CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "IN
                     ("prepare_seconds", "REAL"), ("repository_id", "TEXT"), ("split_id", "TEXT"),
                     ("box_cpu_seconds", "REAL"), ("helper_cpu_seconds", "REAL"),
                     ("helper_peak_mb", "INTEGER"), ("selected_times", "BLOB"),
-                    ("early_failures", "TEXT"))
+                    ("early_failures", "TEXT"), ("timings_complete", "INTEGER"))
 _SHARD_TIMES = "command GLOB 'AK_SHARD=*' AND finished_at>=started_at"
 
 # One row per test a suite named as confirmed red or flaky, once its retries end.
@@ -1036,7 +1038,7 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
     returns -- killed, interrupted, its process gone -- keeps one: the caller sets in the dict
     this yields the `exit` it returned and, for a command reaped here, what it used
     (`box.reaped`, and `box_cpu_seconds` for a supervised box), and its end is written however
-    the block ends.
+    the block ends, at `finished_at` where the caller read its reports after that.
     `checked` is its `(run directory, round, kind, tree)`, optional `split_id` last (written on insert), None for a check that leaves none,
     `place` this host unless named, and `narrow` true for a narrowed re-run that hands back to
     the whole set if it passes (so `check_passed` never reads it as a pass of the whole check).
@@ -1080,13 +1082,14 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
                             guard()
                     if not row:
                         return
-                finished = time.time()
+                finished = ended.get("finished_at") or time.time()
                 saved = connection.execute(
                     "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
-                    "repository_id=?, split_id=?, box_cpu_seconds=?, selected_times=?, "
-                    "early_failures=?, finished_at=? WHERE rowid=?",
+                    "repository_id=?, split_id=?, box_cpu_seconds=?, timings_complete=?, "
+                    "selected_times=?, early_failures=?, finished_at=? WHERE rowid=?",
                     (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
-                                      "repository_id", "split_id", "box_cpu_seconds")),
+                                      "repository_id", "split_id", "box_cpu_seconds",
+                                      "timings_complete")),
                      selected_times, early_failures, finished, row))
                 if saved.rowcount:
                     return row, started, finished, *identity

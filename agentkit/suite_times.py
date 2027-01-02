@@ -307,6 +307,30 @@ def selected(path, names, offset=0):
         return None
 
 
+def timings_complete(log, ran, offset=0):
+    """Whether the times a whole command printed are one for each test it named in AK_RAN (`ran`,
+    with repeats), None where it printed none. Each line TIMED matches must end and be a time
+    `reported` keeps: a test timed twice, or in a line too long to keep, is in doubt."""
+    kept, timed, line = reported(log, offset), 0, ""
+    try:
+        with open(log, "rb") as lines:
+            lines.seek(offset)
+            while part := lines.readline(LINE):
+                line = (line + part.decode(errors="surrogateescape"))[:2 * LINE]
+                if part.endswith(b"\n"):
+                    timed += bool(TIMED.match(line))
+                    line = ""
+                elif re.fullmatch(r"PASS  \S+", line):
+                    line = "PASS  x"    # its name goes on, longer than memory holds
+    except OSError:
+        return False
+    cut = TIMED.match(line)
+    if not (timed or cut):
+        return None
+    return (not cut and timed == len(kept) and max(kept.values()) < math.inf
+            and selected_ran(kept, ran))
+
+
 def inventory(paths):
     """Single measurements, shared labels' counts and costs, total seconds and piece count
     from a clean split's separate logs, or None if the evidence is incomplete."""
