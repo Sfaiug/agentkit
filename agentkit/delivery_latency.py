@@ -1,4 +1,5 @@
-"""Time each change once from its first handoff or first review approval to verified live.
+"""Time each change once to verified live.  `from_handoff` starts at the first handoff
+and `measure` starts at the first review approval.
 
 Both clocks follow a change (`runs.change`, else the run's own id) across all attempts and
 heads to the first passing attempt verified live at or after the start.  Without proof by
