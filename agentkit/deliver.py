@@ -1437,7 +1437,6 @@ def _line_checks(lp, turn, verdict, tip):
 
 
 def _saved_line_pass(lp, tip, suite, own):
-    from . import verification_selection
     passed, checks, wait = lp.state.get("line_pass"), lp.state.get("line_checks"), lp.state.get("waiting_on") or {}
     if (not passed or passed != _approval(lp.state) or lp.state.get("moved_tests", {}).keys()
             & {f"{tip} {lp.state['review']['tree_sha']}", f"{wait.get('tip')} {wait.get('land')}"}):
@@ -1447,14 +1446,12 @@ def _saved_line_pass(lp, tip, suite, own):
         # A rebase can change what the replacement runs without changing its command.
         return (tested == lp.state["review"]["tree_sha"] and isinstance(checks, list)
                 and all(cmd in checks for cmd in (suite, own) if cmd))
-    if not suite:
-        return True
     reviewed = lp.state["review"].get("reviewed_head_sha")
-    selected = (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
-                or (prompts.commit_sha(reviewed)
-                    and verification_selection.has_receipt(lp.run_dir, reviewed, suite)))
-    return (isinstance(checks, list) and suite in checks and _added_tests(lp, tip, tested) is not None
-            and (not selected or _moved_tests(lp, tip, reviewed, suite, tested) == []))
+    return not suite or (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
+                         and _added_tests(lp, tip, tested) is not None
+                         and (not ("chosen_times" in lp.state or history.check_passed(lp.run_dir, "chosen", reviewed)
+                                   or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json")))
+                              or _moved_tests(lp, tip, reviewed, None, tested) == []))
 
 
 def _prior_times(lp, reviewed, env):
@@ -1576,8 +1573,7 @@ def _moved_tests_pass(lp, tip, suite, tests, *, run):
         return True
     if run and tests and here not in goes:
         from . import gate, suite_times
-        goes[here] = []
-        lp.state["moved_tests"] = goes
+        goes = lp.state["moved_tests"] = {**goes, here: []}
         lp.write()
         seen, missing, flaky = [], [], []
         with roundloop._ahead(lp), roundloop.replay_checkout(lp, base=head) as checkout:
@@ -1654,9 +1650,8 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
                               and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None):
                 return False, ""
         # Only the line runs task # once checks.
-        if not all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)):
-            return False, ""
-        return moved is None or _moved_tests_pass(lp, tip, suite, moved, run=run), ""
+        return (all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))
+                and (moved is None or _moved_tests_pass(lp, tip, suite, moved, run=run))), ""
     except (config.Error, OSError, ValueError):
         return False, ""
 

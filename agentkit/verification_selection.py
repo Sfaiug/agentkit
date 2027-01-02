@@ -248,9 +248,8 @@ def before_choice(run_dir, head, written):
 
 
 def whole_files(run_dir, head, command):
-    """{the runner's name: the file, as Git spells it, or None for what may be less than one} of all
-    that the review's selection of `command` on `head` ran.
-    Empty unless a single clean go timed exactly the tests its receipt names."""
+    """{runner name: Git path or None} of what `command` (or any command, when None) ran on `head`,
+    empty unless a single clean go timed exactly the tests its receipt names."""
     run = Path(run_dir).name
     try:
         with _snapshot() as db:
@@ -259,9 +258,10 @@ def whole_files(run_dir, head, command):
                 "SELECT DISTINCT round FROM checks INDEXED BY checks_run_id "
                 "WHERE run_id=? AND kind='chosen' AND tree=?", (run, head))
             saved, written = _saved(run_dir, number, head)
-            if _sha256(command) != saved["command_fingerprint"]:
+            if command is not None and _sha256(command) != saved["command_fingerprint"]:
                 return {}
-            times = _measured(db, run, saved, command.__eq__, written, time.time())
+            match = command.__eq__ if command is not None else lambda c: isinstance(c, str) and _sha256(c) == saved["command_fingerprint"]
+            times = _measured(db, run, saved, match, written, time.time())
         # A label holding `::` or `#` can be one case of a file, never proof of a whole one.
         return {name: path if round_tests._whole_file(path := verification_patterns._DOT.sub("", name))
                 else None for name in times or ()}
@@ -270,20 +270,6 @@ def whole_files(run_dir, head, command):
     # Whatever cannot be read as such a receipt proves nothing.
     except Exception:
         return {}
-
-
-def has_receipt(run_dir, head, command):
-    """Whether `run_dir` holds a selection receipt for `head` and `command`, or one unreadable as another."""
-    for path in Path(run_dir).glob(f"round-*/selection-{head}.json"):
-        try:
-            saved, _ = _saved(run_dir, int(path.parent.name.removeprefix("round-")), head)
-            if _sha256(command) == saved["command_fingerprint"]:
-                return True
-        except (gitcall.Stopped, record.StopRequested):
-            raise
-        except Exception:
-            return True
-    return False
 
 
 def _saved(run_dir, number, head):

@@ -121,8 +121,7 @@ class JoinBench(unittest.TestCase):
             check.update({"exit": 0, "selected": dict.fromkeys(tests, 1), **go})
         return receipt
 
-    def passed(self, users="none", kit="", once="true", body="", chosen="true", suite="true",
-               warm="true", **files):
+    def passed(self, users="none", kit="", once="true", body="", chosen="true", suite="true", warm="true", **files):
         _, self.owner, wt = step.make_repos(self.root)
         (self.owner / "AGENTS.md").write_text(contract(suite, users=users) + body)
         (self.owner / "release.py").write_text(kit)
@@ -447,7 +446,6 @@ class Join(JoinBench):
         self.assertIn("false", (lp.wt / "test_release.sh").read_text())
 
     def chose_limit(self, price, **extra):
-        """Approved at `price`, after its review ran t/limit.sh (98 or more), by two names, and t/ok.sh."""
         lp = self.passed(suite=HANDED, warm=HANDED, kit=RUNNER, once="", chosen=None, price=price, **extra)
         (self.owner / "t").mkdir()
         (self.owner / "t/ok.sh").write_text("true\n")
@@ -463,22 +461,20 @@ class Join(JoinBench):
         if push:
             self.advance()
 
-    def drop_moved(self):
+    def drop_checks(self, kind="chosen-moved"):
         with closing(history._connect()) as db, db:
-            db.execute("DELETE FROM checks WHERE kind='chosen-moved'")
+            db.execute("DELETE FROM checks WHERE kind=?", (kind,))
 
     @contextmanager
     def goes(self, lp, effect=step.REAL_DONE_WHEN):
         """The goes of changed chosen tests on the real runner, never under the merge lock."""
         go, others = Mock(side_effect=effect), gate.run_done_when
-
         def check(*args, **kwargs):
             if kwargs["checked"][2] != "chosen-moved":
                 return others(*args, **kwargs)
             with (config.RUNS / deliver.turn_path(lp, lp.upstream).name).open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return go(*args, **kwargs)
-
         with patch.object(gate, "run_done_when", check):
             yield go
 
@@ -491,8 +487,7 @@ class Join(JoinBench):
         self.assertEqual(go.call_args.kwargs["only"], ["./t/limit.sh", "t/limit.sh"])   # a test can read $0
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
         with closing(history._connect(readonly=True)) as db:
-            rows = list(db.execute("SELECT kind, tree, exit FROM checks WHERE command=? AND run_id=? AND kind<>'chosen'",
-                                   (HANDED, lp.run_dir.name)))
+            rows = list(db.execute("SELECT kind, tree, exit FROM checks WHERE command=? AND run_id=? AND kind<>'chosen'", (HANDED, lp.run_dir.name)))
         self.assertEqual(rows, [("chosen-moved", run.git(lp.wt, "rev-parse", "HEAD"), 0)])
 
     def test_a_changed_chosen_test_gets_one_go_on_each_combined_commit(self):
@@ -515,26 +510,27 @@ class Join(JoinBench):
         lp = self.chose_limit("101")
         self.limit(100, push=True)
         with self.goes(lp) as go:
-            with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), \
-                    self.assertRaises(KeyboardInterrupt):
+            with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
                 deliver.join_line(lp, lp.upstream, self.fail)
             lp.state = record.read_state(lp.run_dir)
             with self.assertRaises(KeyboardInterrupt):      # resumed, it delivers on the pass it has
                 deliver.join_line(lp, lp.upstream, Mock(side_effect=KeyboardInterrupt))
             joined, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
-            # The same files, as a test can still count commits; then the test as the review ran it.
-            for least in (100, 98):
+            # Same files (even with an older full pass), as history can change; then restored to review's text.
+            for least, prior in ((100, False), (100, True), (98, False)):
                 self.limit(least)
                 run.git(self.owner, "commit", "--allow-empty", "-am", "release")
                 run.git(self.owner, "push", "origin", "main")
                 lp.state = json.loads(joined)
+                if prior:
+                    lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED], line_tree=lp.state["review"]["tree_sha"])
                 run.git(lp.wt, "reset", "--hard", head)
                 self.parked(lp)
             go.assert_called_once()
         lp.state.pop("waiting_on")
         self.limit(101, push=True)
         lock = deliver.merge_lock
-        with self.goes(lp) as go, patch.object(deliver, "merge_lock", lambda *a: (self.drop_moved(), lock(*a))[1]):
+        with self.goes(lp) as go, patch.object(deliver, "merge_lock", lambda *a: (self.drop_checks(), lock(*a))[1]):
             self.parked(lp)
         go.assert_called_once()
 
@@ -543,54 +539,32 @@ class Join(JoinBench):
         self.parked(lp)
         tree = lp.state["review"]["tree_sha"]
         lp.state["waiting_on"].update(land=tree, after={})
-        land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=[HANDED])
+        land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=[HANDED, "sh ./release.py"])
         saved, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
         with self.goes(lp) as go:
             (self.owner / "other").write_text("unrelated\n")
             self.advance()
             self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
-            lp.state = json.loads(saved)
-            run.git(lp.wt, "reset", "--hard", head)
             self.limit(100, push=True)
-            self.parked(lp)
-            lp.state = json.loads(saved)
-            run.git(lp.wt, "reset", "--hard", head)
-            with closing(history._connect()) as db, db:
-                db.execute("DELETE FROM checks WHERE kind='chosen'")
-            self.parked(lp)
+            for act in (lambda: None, lambda: lp.state["review"].pop("reviewed_head_sha"),
+                        lambda: ((self.owner / "AGENTS.md").write_text(contract("sh ./release.py", users="real")), self.advance()),
+                        lambda: self.drop_checks("chosen"),
+                        lambda: (self.receipt.unlink(), lp.state.update(chosen_times={lp.state["review"]["reviewed_head_sha"]: {}}))):
+                lp.state = json.loads(saved)
+                run.git(lp.wt, "reset", "--hard", head)
+                act()
+                self.parked(lp)
         go.assert_not_called()
-
-    def test_a_saved_full_pass_cannot_override_a_moved_test_pass_on_another_move(self):
-        lp = self.chose_limit("99")
-        self.limit(99)
-        self.integrate_target(lp)
-        lp.state["review"].update(gitcall.commit_identity(lp.wt))
-        lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED],
-                        line_tree=lp.state["review"]["tree_sha"])
-        self.limit(97, push=True)
-        lock = deliver.merge_lock
-
-        def move(*args):
-            self.limit(99)
-            (self.owner / "other").write_text("restored\n")
-            self.advance()
-            return lock(*args)
-
-        with patch.object(deliver, "merge_lock", move), self.goes(lp) as go:
-            self.parked(lp)
-        go.assert_called_once()
 
     def test_a_changed_chosen_test_needs_a_report_that_agrees(self):
         lp = self.chose_limit("101")
         for text, ahead in (("true", True), ("true  # custom", True), ('echo ./t/limit.sh >>"$AK_FLAKY"', False),
-                            ('echo t/ok.sh >>"$AK_FAILED"', False), (': >"$AK_RAN"', False),
-                            ('echo t/gone.sh >>"$AK_NOT_THERE"', False), ("echo edited >>base.txt", False),
-                            ("git update-index --force-remove base.txt", False), ("git branch build-snapshot", False),
+                            ('echo t/ok.sh >>"$AK_FAILED"', False), (': >"$AK_RAN"', False), ('echo t/gone.sh >>"$AK_NOT_THERE"', False),
+                            ("echo edited >>base.txt", False), ("git update-index --force-remove base.txt", False),
+                            ("git branch build-snapshot", False), ("git symbolic-ref HEAD refs/heads/unborn", False),
                             ("git update-index --skip-worktree base.txt && echo edited >>base.txt", False),
                             ("git -c user.name=a -c user.email=a commit -qm moved --allow-empty", False),
-                            ("git symbolic-ref HEAD refs/heads/unborn", False),
-                            ("git replace -f HEAD:base.txt HEAD:price", False),
-                            ("git replace -f HEAD:base.txt HEAD:price  # custom", False),
+                            ("git replace -f HEAD:base.txt HEAD:price", False), ("git replace -f HEAD:base.txt HEAD:price  # custom", False),
                             ("git config filter.a.clean 'git show HEAD:base.txt' && echo edited >>base.txt && "
                              "echo 'base.txt filter=a' >.git/info/attributes", False), ("true  # unrecorded", False)):
             if "unrecorded" in text:
@@ -602,7 +576,7 @@ class Join(JoinBench):
             env = {"GIT_REPLACE_REF_BASE": "refs/custom/"} if "custom" in text else {}
             with patch.dict(os.environ, env), self.goes(lp) as go:
                 self.assertEqual(self.decided(lp, run=True), ahead, text)
-                self.drop_moved()
+                self.drop_checks()
                 self.assertFalse(self.decided(lp, run=True), text)
             go.assert_called_once()
 
@@ -613,22 +587,17 @@ class Join(JoinBench):
             (self.owner / "t" / name).write_text("true\n")
         (self.owner / "t/link.sh").symlink_to("ok.sh")
         self.integrate_target(lp)
-
-        def moved(path, *tests, edit=lambda p: p.write_text((p.read_text() if p.exists() else "") + "# more\n"),
-                  again=False, **go):
+        def moved(path, *tests, edit=lambda p: p.write_text((p.read_text() if p.exists() else "") + "# more\n"), again=False, **go):
             self.assertTrue(self.ahead(lp, *tests, **go))
             if again:
                 self.chosen(lp, tests=tests)
             edit(self.owner / path)
             self.integrate_target(lp)
             return self.decided(lp, run=True)
-
         self.assertTrue(moved("other", "t/ok.sh"))
-        for args, kw in ((("t/foo#1.py", "t/ok.sh", "t/foo#1.py::limit"), {}), (("t/ok.sh", "t/link.sh"), {}),
-                         (("t/link.sh", "t/link.sh"), {"edit": lambda p: (p.unlink(), p.write_text("true\n"))}),
-                         (("other.py", "t/gone.sh"), {}), (("t/ok.sh", "t/ok.sh"), {"selected": None}),
-                         (("t/old.sh", "t/old.sh"), {"edit": lambda p: p.rename(p.with_name("new.sh"))}),
-                         (("t/new.sh", "t/new.sh"), {"again": True})):
+        for args, kw in ((("t/foo#1.py", "t/ok.sh", "t/foo#1.py::limit"), {}), (("t/ok.sh", "t/link.sh"), {}), (("other.py", "t/gone.sh"), {}),
+                         (("t/link.sh", "t/link.sh"), {"edit": lambda p: (p.unlink(), p.write_text("true\n"))}), (("t/ok.sh", "t/ok.sh"), {"selected": None}),
+                         (("t/old.sh", "t/old.sh"), {"edit": lambda p: p.rename(p.with_name("new.sh"))}), (("t/new.sh", "t/new.sh"), {"again": True})):
             self.assertFalse(moved(*args, **kw), args)
         with patch.object(deliver, "_tree_entries", side_effect=ValueError("unreadable")):
             self.assertFalse(moved("other", "t/ok.sh"))
