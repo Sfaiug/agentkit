@@ -338,7 +338,7 @@ class LiveMenu(Sandbox):
         # numbers or blaming the login.
         self.cache(self.providers(meta={"meters": [self.meter("weekly", 10)], "error": None,
                                         "probe_error": "unknown: HTTP 429 from api.example",
-                                        "stale_since": NOW - 60}))
+                                        "stale_since": NOW - 3600}))
         self.assertEqual(said(self.cfg)["Muse"].split(), ["—", "no", "reading", "yet"])
         self.assertEqual(terminal.plain(menu.usage_detail(self.cfg, 3)), "Muse no reading yet")
 

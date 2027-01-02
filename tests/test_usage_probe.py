@@ -296,12 +296,15 @@ meter = "weekly_three"
         self.assertEqual(prov["stale_since"], NOW + usage.PROBE_EVERY)
         self.assertIn("429", prov["probe_error"])
         self.assertIsNone(prov["error"])         # the refusal is not the reading's own error
-        # The menu hides the retained bar and wears neither the refusal nor an age.
+        # The menu soon hides the retained bar and wears neither the refusal nor an age.
+        self.assertRegex(self.row(), r"60% left · resets \w+ \d\d:\d\d$")
+        # `ak usage` says nothing about the refusal under its table either, before or after.
+        said = lambda: usage.render(self.cfg, usage.collect(self.cfg), ["one", "two"])
+        self.assertNotIn("rate limited", said())
+        self.now[0] += usage.AS_OF_AFTER + 1
         self.assertEqual(self.row().split(), ["—", "no", "reading", "yet"])
         self.assertEqual(self.detail(), "Alpha no reading yet")
-        # `ak usage` says nothing about the refusal under its table either.
-        rendered = usage.render(self.cfg, usage.collect(self.cfg), ["one", "two"])
-        self.assertNotIn("rate limited", rendered)
+        self.assertNotIn("rate limited", said())
         # A 5xx and a timeout are the other way a probe is refused, and say nothing either.
         for error in ("unknown: HTTP 503 from api.example/usage",
                       "unknown: fake.sh usage timed out after 30s"):
@@ -317,6 +320,7 @@ meter = "weekly_three"
         # The line that started this: a 429 whose text mentions a token. Nothing asks `auth`,
         # because the endpoint answered, and the row never reads `no login`.
         self.refused()
+        self.now[0] += usage.AS_OF_AFTER + 1
         self.assertEqual(self.asked("auth"), [])
         self.assertEqual(self.row().split(), ["—", "no", "reading", "yet"])
         self.assertEqual(self.detail(), "Alpha no reading yet")

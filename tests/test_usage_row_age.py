@@ -85,7 +85,7 @@ class UsageRowAge(Sandbox):
             self.assertRegex(self.row(), r"60% left · resets \w+ \d\d:\d\d$")
 
     def test_a_refusal_says_nothing_fresh_or_old(self):
-        for taken in (NOW - 60, OLD):
+        for taken in (NOW - 1801, OLD):
             for error in ("unknown: HTTP 429 from api.acme.example/usage",
                           "unknown: HTTP 503 from api.acme.example/usage"):
                 prov = {"meters": [self.meter()], "fetched_at": taken, "probe_error": error,
@@ -94,7 +94,10 @@ class UsageRowAge(Sandbox):
                 self.assertEqual(self.row().split(), ["Acme", "—", "no", "reading", "yet"])
                 self.assertEqual(terminal.plain(menu.usage_detail(
                     self.cfg, number(self.cfg, "Acme"))), "Acme no reading yet")
-                self.assertNotRegex(self.rendered(prov), "rate limited|unavailable")
+                shown = {**prov, "stale_since": NOW - 60, "windows_hidden": False}
+                self.assertEqual(len(usage.display_reading(shown, NOW)["meters"]), 1)
+                for row in prov, shown:
+                    self.assertNotRegex(self.rendered(row), "rate limited|unavailable")
         # A fault keeps its note beside the age: the adapter's own line, and when taken.
         prov = {"meters": [self.meter()], "fetched_at": OLD, "error": "unknown: offline"}
         self.cache(prov)

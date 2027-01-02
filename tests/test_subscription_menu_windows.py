@@ -36,12 +36,12 @@ class SubscriptionMenuWindows(SubscriptionProbe):
         self.assertEqual((cell, "10% left" in grid, "Alpha 70% left" in detail),
                          ("10% left", True, True))
 
-        # HTTP 429 keeps scheduling data on disk but hides weekly bars and scoped notes.
+        # HTTP 429 keeps scheduling data on disk but soon hides weekly bars and scoped notes.
         failed = self.roundtrip(usage._kept(
             first, self.ask([], NOW + 60, error="unknown: HTTP 429 from api.acme.test"), NOW + 60))
         self.assertEqual([m["used"] for m in failed["meters"]], [90, 30])
         self.assertIsNone(usage.provider_budget(failed, NOW + 60)[1])
-        cell, grid, detail = self.view(NOW + 60)
+        cell, grid, detail = self.view(NOW + 1900)
         self.assertEqual((cell, "10% left" in grid, detail),
                          ("—  no reading yet", False, "Acme no reading yet"))
 
@@ -200,7 +200,7 @@ class SubscriptionMenuWindows(SubscriptionProbe):
         usage._patch("acme", usage._kept(first, self.ask([], NOW + 60, error="HTTP 429"), NOW + 60),
                      "default")
         usage._patch("acme", self.ask([self.meter("weekly_all", 25)], NOW + 60), "second")
-        self.assertEqual(self.view(NOW + 60, "Acme I")[0], "—  no reading yet")
+        self.assertEqual(self.view(NOW + 1900, "Acme I")[0], "—  no reading yet")
         self.assertEqual(self.view(NOW + 60, "Acme II")[0], "75% left")
 
     def test_session_detail_shows_only_measured_windows(self):
@@ -217,15 +217,16 @@ class SubscriptionMenuWindows(SubscriptionProbe):
             fresh, self.ask([], NOW + 60, error="unknown: HTTP 401", auth_ok=(False, "expired")),
             NOW + 60)
         spent_week = usage._kept(fresh, self.ask([dict(week, used=100)], NOW + 60), NOW + 60)
-        for case, row, want_cell in (("429", failed, "—  no reading yet"),
-                                     ("logout", logged_out, "—  no login"),
-                                     ("spent week only", spent_week, "empty until ")):
+        for case, row, at, want_cell in (
+                ("429", failed, NOW + 1900, "—  no reading yet"),
+                ("logout", logged_out, NOW + 95, "—  no login"),
+                ("spent week only", spent_week, NOW + 95, "empty until ")):
             with self.subTest(case=case):
                 saved = self.roundtrip(row)
                 snap = copy.deepcopy(saved)
-                self.assertIsNone(menu.session_window(saved, NOW + 95))
+                self.assertIsNone(menu.session_window(saved, at))
                 self.assertEqual(saved, snap)
-                cell, _, detail = self.view(NOW + 95)
+                cell, _, detail = self.view(at)
                 self.assertTrue(cell.startswith(want_cell), (case, cell))
                 self.assertNotIn("5h ", detail)
 
@@ -308,6 +309,30 @@ class SubscriptionMenuWindows(SubscriptionProbe):
                 usage.mark_exhausted(self.cfg, "acme", words="oauth_not_allowed_for_organization")
             self.assertEqual(self.view(NOW + 181)[::2], ("—  no reading yet", "Acme no reading yet"))
             self.assertNotIn("credits", self.rendered(usage._cached_provider("acme"), NOW + 181))
+
+    def test_a_balance_read_alone_hides_the_week_before_it_and_so_does_its_failed_refresh(self):
+        for before in {}, {"credits": 0}, {"credits": 17, "currency": "USD"}:
+            for alone, said in ((42, "$42 credits left"), (0, "—  no reading yet")):
+                with self.subTest(before=before, alone=alone):
+                    row = self.ask([self.meter("weekly_all", 100)], NOW, **before)
+                    row = self.roundtrip(usage._kept(
+                        row, self.ask([], NOW + 60, credits=alone, currency="USD"), NOW + 60))
+                    view = usage.display_reading(row, NOW + 60)
+                    self.assertEqual((view["meters"], usage._taken(view), self.view(NOW + 60)[0]),
+                                     ([], NOW + 60, said))
+                    # So does such a row of an ak that kept no `windows_hidden`.
+                    del row["windows_hidden"]
+                    self.assertEqual(usage.display_reading(row, NOW + 60), {
+                        k: v for k, v in view.items() if k != "windows_hidden"})
+                    # A turn's week beside it shows, and goes with a balance nothing confirms.
+                    usage.record_turn_meters(
+                        self.cfg, "acme", [self.meter("weekly_all", 100)], now=NOW + 120)
+                    row = usage._cached_provider("acme")
+                    for at in NOW + 180, NOW + 240:
+                        row = self.roundtrip(usage._kept(
+                            row, self.ask([], at, error="unknown: HTTP 429"), at))
+                        self.assertRegex(self.view(at)[0],
+                                         "^—  no reading yet" if alone else "^empty until ")
 
 
 if __name__ == "__main__":

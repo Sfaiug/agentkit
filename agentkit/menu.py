@@ -4290,7 +4290,7 @@ def reading(cfg, name, prov, now):
             return week, False, readable, usage.as_of(view, now), credits, True
         raw_weekly = [m for m in raw
                       if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]
-        hidden = usage._windows_hidden(view)
+        hidden = usage._windows_hidden(prov, now)
         live = [] if hidden else [m for m in raw if not (isinstance(m, dict) and m.get("retained"))]
         weekly = [m for m in live
                   if not isinstance(m, dict) or m.get("window_secs") != usage.SESSION_SECS]

@@ -90,6 +90,22 @@ class UnreadableSubscriptionGrid(Sandbox):
                 self.cache({"openai": usage._without_past(answer, NOW + 61, "the cache")})
                 self.assertRegex(terminal.ANSI.sub("", self.draw()), r"ChatGPT +— ")
 
+    def test_a_first_answer_with_only_a_malformed_window_draws_no_cell(self):
+        self.cache({"openai": usage._kept({}, {"meters": [], "error": "unknown: codex.sh reported "
+                    "a meter without a name and a numeric used%"}, NOW)})
+        self.assertNotIn("ChatGPT", self.draw())
+
+    def test_a_cell_outlasts_failed_refreshes_for_half_an_hour_but_never_its_plan(self):
+        for over in False, True:
+            failed = lambda had, now, **said: usage._kept(had, {
+                "meters": [], "error": "unknown: timed out", **said}, now)
+            self.cache({"openai": failed(failed(week(20), NOW, expired=over), NOW + 600)})
+            for at, shown in (1800, not over), (1801, False):
+                with self.subTest(over=over, at=at), patch.object(
+                        menu.time, "time", return_value=NOW + at):
+                    self.assertEqual([shown] * 2, ["ChatGPT" in self.draw() and "80% left" in self.draw(),
+                                                   bool(menu.config_meters(self.cfg)[0])])
+
     def test_none_left_has_no_grid_and_no_gap(self):
         self.cache({"anthropic": {"accounts": {"default": {}, "second": {}, "third": {}}},
                     "openai": {"meters": [], "none": True, "none_reason": "no meter"}})
