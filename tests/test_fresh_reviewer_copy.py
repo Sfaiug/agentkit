@@ -476,6 +476,15 @@ class FreshReviewerCopy(unittest.TestCase):
             (copy / "rel.link").symlink_to(os.readlink(repo / "rel.link"))
             self.assertEqual(gitcall.reviewer_edits(copy), [])
 
+    def test_an_empty_first_look_still_detects_a_new_file(self):
+        repo = self.make_repo()
+        gitcall.git(repo, "rm", "-qr", ".")
+        (repo / "rel.link").unlink()
+        with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            self.assertEqual(gitcall.reviewer_edits(copy), [])
+            (copy / "probe.py").touch()
+            self.assertEqual(gitcall.reviewer_edits(copy), ["probe.py"])
+
     def test_the_box_can_hide_the_repository_the_copy_borrows_from(self):
         repo = self.make_repo()
         (repo / ".gitattributes").write_text("*.bat text eol=crlf\n")

@@ -1249,7 +1249,7 @@ def reviewer_edits(wt):
     with tempfile.TemporaryDirectory(dir=first.parent) as tmp:
         index = shutil.copyfile(first, Path(tmp) / "index")
         current = {**env, "GIT_INDEX_FILE": str(index)}
-        git(wt, "-c", "core.ignoreStat=false", "add", "-u", "--", ".", env=current)
+        git(wt, "-c", "core.ignoreStat=false", "add", "-u", env=current)
         now = {path: entry for _, entry, path in index_entries(wt, current)}
     changed = [path for _, entry, path in index_entries(wt, env) if now.get(path) != entry]
     return changed + _untracked_paths(wt, env, check=True)
