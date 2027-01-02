@@ -529,11 +529,62 @@ class Join(JoinBench):
                 self.assertEqual(go.call_count, again, least)
         lp.state, lock = json.loads(joined), deliver.merge_lock
         run.git(lp.wt, "reset", "--hard", head)
-        lp.state.pop("waiting_on")
-        self.limit(96, push=True)
-        with self.goes(lp) as go, patch.object(deliver, "merge_lock", lambda *a: (self.drop_checks(), lock(*a))[1]):
-            self.parked(lp)         # a go no longer on record proves nothing
+        # Its suite dropped, a target still owes the chosen test it changed; a go no longer on record proves nothing.
+        for least, act in ((95, lambda: (self.limit(102), (self.owner / "AGENTS.md").write_text(contract("none", users="none")), self.advance())),
+                           (96, self.drop_checks)):
+            if least == 96:
+                (self.owner / "AGENTS.md").write_text(contract(HANDED, users="none"))
+            lp.state.pop("waiting_on")
+            self.limit(least, push=True)
+            with self.goes(lp) as go, patch.object(deliver, "merge_lock", lambda *a, f=act: (f(), lock(*a))[1]):
+                self.parked(lp)
+            go.assert_called_once()
+
+    def went(self, lp, go):
+        """One more go lets `lp` in, stopped before its delivery."""
+        go.reset_mock()
+        with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, self.fail)
         go.assert_called_once()
+        lp.state.pop("waiting_on")
+
+    def test_only_the_last_go_of_a_chosen_test_on_the_approved_work_proves_it(self):
+        lp = self.chose_limit("101")
+        reads = 'test "$(cat price)" -ge "$(cat least)"\n'
+        with self.goes(lp) as go:
+            for least, text in ((100, reads), (102, "true\n")):
+                (self.owner / "least").write_text(str(least))
+                (self.owner / "t/limit.sh").write_text(text)
+                self.advance()
+                self.went(lp, go)
+            (self.owner / "t/limit.sh").write_text(reads)
+            self.advance()
+            go.reset_mock()
+            self.parked(lp)         # the text its first go passed fails by now
+            go.assert_called_once()
+
+        self.doCleanups()
+        self.setUp()
+        lp = self.chose_limit("101")
+        self.limit(100, push=True)
+        with self.goes(lp) as go:
+            self.went(lp, go)
+            self.limit(98)
+            (self.owner / "price").write_text("98")
+            self.advance()
+
+            def resolve(*_args):
+                (lp.wt / "price").write_text("99")
+                run.git(lp.wt, "add", "price")
+                run.git(lp.wt, "-c", "core.editor=true", "rebase", "--continue")
+                self.chosen(lp, HANDED, ["./t/limit.sh", "t/limit.sh", "t/ok.sh"])
+                return "## Summary\nResolved price"
+            with patch.object(roundloop, "execute", side_effect=resolve), self.assertRaises(KeyboardInterrupt):
+                deliver.join_line(lp, lp.upstream, Mock(side_effect=KeyboardInterrupt))
+            self.limit(100, push=True)
+            go.reset_mock()
+            self.parked(lp)         # the fixed work never passed it
+            go.assert_called_once()
 
     def test_a_saved_full_pass_covers_a_selected_test_only_until_it_changes(self):
         lp = self.chose_limit("99", users="real", billing="99")
@@ -556,6 +607,21 @@ class Join(JoinBench):
                 act()
                 self.parked(lp)
         go.assert_not_called()
+
+    def test_a_go_before_a_full_pass_cannot_extend_it(self):
+        lp = self.chose_limit("101")
+        lp.state["review"]["risk"] = {"kind": "payments", "why": "changes prices"}
+        self.limit(100, push=True)
+        with self.goes(lp) as go:
+            self.went(lp, go)
+            (self.owner / "AGENTS.md").write_text(contract("LEAST=102 " + HANDED, users="real"))
+            self.limit(99, push=True)
+            self.parked(lp)
+            tree = lp.state["review"]["tree_sha"]
+            lp.state["waiting_on"].update(land=tree, after={})
+            land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=["LEAST=102 " + HANDED])
+            self.limit(100, push=True)
+            self.parked(lp)
 
     def test_a_changed_chosen_test_needs_a_report_that_agrees(self):
         lp = self.chose_limit("101")

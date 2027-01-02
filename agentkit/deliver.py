@@ -1464,11 +1464,14 @@ def _saved_line_pass(lp, tip, suite, own):
         return (tested == lp.state["review"]["tree_sha"] and isinstance(checks, list)
                 and all(cmd in checks for cmd in (suite, own) if cmd))
     reviewed = lp.state["review"].get("reviewed_head_sha")
-    return not suite or (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
-                         and _added_tests(lp, tip, tested) is not None
-                         and (not ("chosen_times" in lp.state or history.check_passed(lp.run_dir, "chosen", reviewed)
-                                   or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json")))
-                              or _moved_tests(lp, tip, reviewed, None, tested) == []))
+    # A target that drops its suite cannot drop the chosen tests it changed (`_merges_ahead`).
+    if not suite:
+        return not _goes(lp)
+    return (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
+            and _added_tests(lp, tip, tested) is not None
+            and (not ("chosen_times" in lp.state or history.check_passed(lp.run_dir, "chosen", reviewed)
+                      or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json")))
+                 or _moved_tests(lp, tip, reviewed, None, tested) == {}))
 
 
 def _prior_times(lp, reviewed, env):
@@ -1556,8 +1559,7 @@ def _added_tests(lp, tip, tested, *, chosen=False):
 
 
 def _moved_tests(lp, tip, reviewed, suite, since=...):
-    """Runner names of chosen test files changed since `since` (default `reviewed`) and since a go of their
-    own passed (`_moved_tests_pass`), or None if unproven."""
+    """{runner name: path} of chosen test files changed since `since` (default `reviewed`), or None if unproven."""
     from . import verification_history, verification_selection
     required = _added_tests(lp, tip, reviewed, chosen=True) if since is ... else set()
     if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):
@@ -1569,38 +1571,48 @@ def _moved_tests(lp, tip, reviewed, suite, since=...):
         if not chosen or not required <= set(chosen.values()):
             return None
     if not changed:
-        return []
+        return {}
     # Behind a case, a link or an old path, any change could be the test's: no reading of its name tells.
     # That holds on either side: a file in a link's place is not the test the review ran.
     paths = set(chosen.values())
     if None in paths or any(not all(entries.get(path) in verification_history._REGULAR for path in paths)
                             for side in (since, tree) for entries in (_tree_entries(lp, side, env, paths),)):
         return None
-    return _unproven(lp, chosen, changed, suite, tree, env)
+    return {name: path for name, path in chosen.items() if path in changed}
 
 
-def _unproven(lp, chosen, changed, suite, tree, env):
-    """The names in `chosen` whose file is in `changed` and no go of their own proved since."""
-    moved = {name for name, path in chosen.items() if path in changed}
-    # A go proves its tests on its commit, as the review proved the others on its own.
-    for head, *names in filter(None, lp.state.get("moved_tests", {}).values()):
-        if moved.intersection(names) and history.check_passed(lp.run_dir, "chosen-moved", head, command=suite):
-            later = _changes(lp, head, tree, env)
-            moved.difference_update(name for name in names if chosen.get(name) not in later)
-    return sorted(moved)
+def _goes(lp):
+    """This review's goes of changed chosen tests, oldest first: {target and tree: [passed head or None, *names]}.
+    A later review approves other work, which an earlier go never ran."""
+    return lp.state.get("moved_tests", {}).get(lp.state["review"].get("reviewed_head_sha"), {})
+
+
+def _unproven(lp, moved, suite):
+    """The names in `moved` whose file changed again since their last go, or that did not pass it."""
+    # A go proves its tests on its commit, as the review proved the others on its own. Only the last one
+    # counts: what made a test change in between can fail its older text.
+    last = {name: head for head, *names in _goes(lp).values() for name in names if name in moved}
+    if not last:
+        return sorted(moved)
+    tree, env = _exact_tree(lp)
+    later = {head: _changes(lp, head, tree, env) for head in set(last.values())
+             if head and history.check_passed(lp.run_dir, "chosen-moved", head, command=suite)}
+    return sorted(name for name, path in moved.items()
+                  if (head := last.get(name)) not in later or path in later[head])
 
 
 def _moved_tests_pass(lp, tip, suite, tests, *, run):
     """Whether `tests`, unproven so far, pass on `tip` in its one pre-lock go (`run`). Recorded before
     starting so a failure or cut-off leaves the candidate to the whole suite; keyed by `tip` and `tree`
     (amended delivery changes HEAD)."""
-    if not tests or not run:
+    if not (tests and suite and run):
         return not tests
     head, tree = (lp.state["review"][key] for key in ("head_sha", "tree_sha"))
-    goes, here = lp.state.get("moved_tests", {}), f"{tip} {tree}"
+    goes, here = _goes(lp), f"{tip} {tree}"
     if here not in goes:
         from . import gate, suite_times
-        goes = lp.state["moved_tests"] = {**goes, here: []}
+        goes = {**goes, here: [None, *tests]}
+        lp.state["moved_tests"] = {lp.state["review"]["reviewed_head_sha"]: goes}
         lp.write()
         seen, missing, flaky = [], [], []
         with roundloop._ahead(lp), roundloop.replay_checkout(lp, base=head) as checkout:
@@ -1656,7 +1668,7 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
             return False, ""
         suite = tests(tip)
         own = tests(lp.state["review"]["tree_sha"])
-        moved = None
+        moved = {}
         if checked:
             # Before integration the tip alone may have changed its suite. If the
             # branch changed it, rejoin_line keeps its place for the new tree.
@@ -1671,12 +1683,14 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
             reviewed = lp.state["review"].get("reviewed_head_sha")
             if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
                               and verification_result.suite_passed(
-                                  line, history.suite_repository(lp.state.get("repo")), suite)
-                              and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None):
+                                  line, history.suite_repository(lp.state.get("repo")), suite)):
+                return False, ""
+            # One let in by a go stays bound to its chosen tests where the target then drops its suite.
+            if (suite or _goes(lp)) and (moved := _moved_tests(lp, tip, reviewed, suite)) is None:
                 return False, ""
         # Only the line runs task # once checks.
         return (all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))
-                and (checked or _moved_tests_pass(lp, tip, suite, moved or [], run=run))), ""
+                and (checked or _moved_tests_pass(lp, tip, suite, _unproven(lp, moved, suite), run=run))), ""
     except (config.Error, OSError, ValueError):
         return False, ""
 
