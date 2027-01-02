@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import stat
 import tempfile
 import threading
 import time
@@ -124,26 +123,6 @@ def _retired(folder, name):
     return f".{folder}.{name}"
 
 
-def _move(fd, source, target, *, restoring=False):
-    try:
-        return retention.rename_noreplace(fd, source, target)
-    except OSError as exc:
-        if exc.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
-            raise
-
-    # Hard links keep a second restore safe. Directories cannot be linked, so
-    # check for an occupied name first and let rename refuse a nonempty one.
-    if restoring and not stat.S_ISDIR(os.lstat(source, dir_fd=fd).st_mode):
-        os.link(source, target, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
-        os.unlink(source, dir_fd=fd)
-        return
-    try:
-        os.lstat(target, dir_fd=fd)
-    except FileNotFoundError:
-        return os.replace(source, target, src_dir_fd=fd, dst_dir_fd=fd)
-    raise FileExistsError(target)
-
-
 def _remove_entry(fd, name, private, expected, remove):
     try:
         current = os.lstat(name, dir_fd=fd)
@@ -156,7 +135,7 @@ def _remove_entry(fd, name, private, expected, remove):
     # we actually moved, leaving the public name free for the next restore.
     removed = False
     try:
-        _move(fd, name, private)
+        retention.claim_move(fd, name, private)
         claimed = os.lstat(private, dir_fd=fd)
         if not os.path.samestat(claimed, expected):
             return False
@@ -168,7 +147,7 @@ def _remove_entry(fd, name, private, expected, remove):
     finally:
         if not removed:    # a stop can arrive as the claim returns
             with suppress(*_ERRORS):    # a second restore wins, and a stop must survive
-                _move(fd, private, name, restoring=True)
+                retention.claim_move(fd, private, name, restoring=True)
         # A duplicate can keep the lock after unmap. Hide only our own leftover
         # report, without writing through hard links or needing another descriptor.
         if not removed and name in _PUBLISHED:
