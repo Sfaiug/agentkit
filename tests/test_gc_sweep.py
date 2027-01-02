@@ -703,6 +703,123 @@ class GcSweep(Sandbox):
                 self.assertTrue((directory / "cleanup.log").is_file() and runs.read_text().splitlines() == [str(wt)])
                 self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
 
+    def test_settle_without_project_cleanup_keeps_local_work_and_removes_clean(self):
+        sub = ("-c", "protocol.file.allow=always", "submodule")
+        self.git(self.repo, *sub, "add", "-q", str(self.other), "config")
+        self.git(self.repo, "commit", "-qm", "add submodule")
+        (self.repo / ".git/info/exclude").write_text("notes.csv\n")
+        head = self.git(self.repo, "rev-parse", "HEAD")
+        redundant = {"state": "not_needed", "merged": False, "verdict": None,
+                     "not_needed": "fixed", "delivery_sha": None, "base_sha": head}
+        with patch.object(browser, "close_owned"):
+            for kind in ("untracked", "ignored", "modified", "deleted", "staged", "staged-delete",
+                         "commit", "detached", "switched", "assume-edit", "assume-del", "skip-edit",
+                         "skip-del", "ita-assume", "sub-init", "sub-deinit", "junk-link", "index-lock"):
+                extra = redundant if kind in ("ignored", "deleted", "staged-delete", "skip-edit", "sub-deinit") else {}
+                with self.subTest(kept=kind):
+                    directory, wt, branch = self.receipt(f"noclean-{kind}", self.repo, **extra)
+                    admin = self.repo / ".git/worktrees" / wt.name
+                    if kind == "untracked":
+                        (wt / "draft.txt").write_text("draft\n")
+                    elif kind == "ignored":
+                        (wt / "notes.csv").write_text("private\n")
+                    elif kind == "modified":
+                        (wt / "tracked").write_text("edited\n")
+                    elif kind == "deleted":
+                        (wt / "tracked").unlink()
+                    elif kind == "staged":
+                        (wt / "tracked").write_text("staged\n")
+                        self.git(wt, "add", "tracked")
+                    elif kind == "staged-delete":
+                        self.git(wt, "rm", "-q", "tracked")
+                    elif kind == "commit":
+                        (wt / "tracked").write_text("local\n")
+                        self.git(wt, "add", "tracked")
+                        self.git(wt, "commit", "-qm", "local only")
+                    elif kind == "detached":
+                        self.git(wt, "checkout", "-q", "--detach", "HEAD")
+                    elif kind == "switched":
+                        self.git(wt, "switch", "-qc", "ak/other-work")
+                    elif kind in ("assume-edit", "assume-del", "skip-edit", "skip-del"):
+                        flag = "--assume-unchanged" if kind.startswith("assume") else "--skip-worktree"
+                        self.git(wt, "update-index", flag, "tracked")
+                        if kind.endswith("-del"):
+                            (wt / "tracked").unlink()
+                        else:
+                            (wt / "tracked").write_text("hidden\n")
+                    elif kind == "ita-assume":
+                        (wt / "empty.txt").write_bytes(b"")
+                        self.git(wt, "add", "-N", "empty.txt")
+                        self.git(wt, "update-index", "--assume-unchanged", "empty.txt")
+                        (wt / "empty.txt").unlink()
+                    elif kind in ("sub-init", "sub-deinit"):
+                        self.git(wt, *sub, "update", "-q", "--init")
+                        if kind == "sub-deinit":
+                            self.git(wt, *sub, "deinit", "-f", "--all")
+                    elif kind == "junk-link":
+                        (wt / "node_modules").symlink_to(self.root)
+                    elif kind == "index-lock":
+                        (admin / "index.lock").touch()
+                    tip_before = self.git(self.repo, "rev-parse", branch)
+                    logs = []
+                    for _ in range(2):
+                        worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                    with run_record.recovery_lock(directory):
+                        worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                    self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch), logs)
+                    self.assertEqual(self.git(self.repo, "rev-parse", branch), tip_before)
+                    self.assertTrue(any(f"WARN left worktree {wt}:" in line for line in logs), logs)
+                    self.assertFalse((directory / "cleanup.log").exists())
+            # Proof must not rewrite split-index files even when a tracked file's mtime changed.
+            directory, wt, branch = self.receipt("split-kept", self.repo)
+            self.git(wt, "update-index", "--split-index")
+            self.git(wt, "config", "splitIndex.maxPercentChange", "0")
+            self.git(wt, "config", "splitIndex.sharedIndexExpire", "now")
+            (wt / "notes.csv").write_text("keep\n")
+            os.utime(wt / "tracked", (1_000_000_005, 1_000_000_005))
+            admin = self.repo / ".git/worktrees" / wt.name
+            idx_before = {p.name: p.read_bytes() for p in admin.iterdir() if "index" in p.name}
+            worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+            self.assertTrue(wt.is_dir())
+            self.assertEqual({p.name: p.read_bytes() for p in admin.iterdir() if "index" in p.name}, idx_before)
+            # Proof failure defers, then a clean retry removes; disposable caches & uninit submodules remove.
+            for kind, extra in (("clean-merged", {}), ("clean-redundant", redundant),
+                                ("caches", {}), ("clean-assume", {})):
+                with self.subTest(clean=kind):
+                    directory, wt, branch = self.receipt(f"noclean-{kind}", self.repo, **extra)
+                    if kind == "caches":
+                        for rel in ("__pycache__/mod.pyc", "other.pyc", ".pytest_cache/lastfailed",
+                                    "node_modules/pkg/index.js"):
+                            (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+                            (wt / rel).write_bytes(b"cache")
+                    elif kind == "clean-assume":
+                        self.git(wt, "update-index", "--assume-unchanged", "tracked")
+                    if kind == "clean-merged":
+                        logs = []
+                        with patch.object(gitcall, "_diff_paths", side_effect=config.Error("index unreadable")):
+                            worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                        self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+                        self.assertTrue(any("index unreadable" in line for line in logs), logs)
+                    with run_record.recovery_lock(directory):
+                        worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                    self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+            # Missing checkout, explicit stop, and failed-run saving keep their existing behaviour.
+            directory, wt, branch = self.receipt("missing-noclean", self.repo)
+            shutil.rmtree(wt)
+            worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+            self.assertFalse(self.branch_exists(self.repo, branch))
+            directory, wt, branch = self.receipt("stopped-noclean", self.repo, state="running", merged=False)
+            (wt / "notes.csv").write_text("discard on explicit stop\n")
+            with patch.object(stop, "_stop_processes"), patch.object(stop.transitions, "history_finish"):
+                stop.end(directory, keep=False, why="stopped")
+            self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+            directory, wt, branch = self.receipt("failed-noclean", self.repo, state="fail",
+                                                 merged=False, verdict="FAIL", handed_back=True)
+            (wt / "draft.txt").write_text("saved\n")
+            worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+            self.assertFalse(wt.exists())
+            self.assertEqual(self.git(self.repo, "show", f"{branch}:draft.txt"), "saved")
+
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))
         first, first_wt, first_branch = self.receipt("first", self.repo, dirty=True)
