@@ -15,7 +15,7 @@ import sys
 import time
 import unittest
 from contextlib import ExitStack
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, history, look, notify, orch, record, watch
@@ -821,6 +821,145 @@ class CodexLiveQuestions(Sandbox):
             notify._said(SEAT, "needs", "Which option 3?")      # the same again, in the chat and not on a card
         self.now += 1
         look(3, "worked-on"), look(4, "worked-on")
+        self.status = "delivered"
+        types(), ask(0), look(4), look(5)
+        for again in "ab":      # left open and asked again at once, in the same words: they were told of it
+            types(), watch.keep_questions(SEAT, [("Which option 0?", codex.question_id(again, 0))])
+            look(5), look(5), look(5)
+        ask(1), look(5, "queued"), look(5, "queued")        # one that joins it waits until it is over, as ever
+        types(replies=[codex.question_id("b", 0)]), look(5), look(6)
+
+        def both(call):         # one on a card, and one by command, which reads what was typed before it (`notify.shaped`)
+            watch.keep_questions(SEAT, [("Which port?", codex.question_id(call, 0))])
+            notify.answer_written(SEAT)
+            with notify.session_lock(SEAT):
+                notify._said(SEAT, "needs", "Which host?")
+        types(), both("c"), look(6), look(7)
+        types(), both("d"), look(7), look(7)
+        types(), both("e"), notify.main(["settled"]), both("f"), look(7), look(8)       # taken back, they are news
+
+        def ends():
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                self.assertTrue(notify.ask_kept(SEAT))
+        for call, early in (("g", False), ("h", True)):      # that message read after its turn's end, or before it
+            types(), watch.keep_questions(SEAT, [("Which port?", codex.question_id(call, 0))])
+            if early:
+                notify.answer_typed(log=str)
+            self.now += 70      # asked again at once, though a look finds it only once its turn's end has asked it in the chat
+            ends()
+            look(8, "worked-on"), look(8, "worked-on")
+
+        def pair(call):
+            watch.keep_questions(SEAT, [(f"Which {it}?", codex.question_id(call, n)) for n, it in enumerate(("port", "host"))])
+        types(), pair("i"), look(8, "queued"), look(9, "queued")
+        for posts, over in ((9, lambda: types(replies=[codex.question_id("i", 0)])),
+                            (10, lambda: notify.main(["settled", "Which port?"]))):
+            over()      # answered or taken back, and asked anew beside the one alerted: nobody was told of it
+            watch.keep_questions(SEAT, [("Which port?", codex.question_id(f"j{posts}", 0))]), look(posts, "queued")
+            types(), pair(f"k{posts}"), look(posts, "queued"), look(posts + 1, "queued")
+        types(), notify.answer_typed(log=str)
+        self.now += 70
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Which port?")      # not at once, and in the chat, before a tick ended the card's alert
+        look(11, "worked-on"), look(12, "worked-on")
+
+        def port(call):
+            watch.keep_questions(SEAT, [("Which port?", codex.question_id(call, 0))])
+        types(), port("l"), look(12), look(12)
+        types(), self.looked("worked-on", advance=5), port("m"), look(12), look(12)     # off the screen before that message is read
+        types(), notify.answer_typed(log=str)
+        self.now += 70
+        port("n"), types(), port("o"), look(12), look(13)       # the one before it was not at once, and no alert told of it
+        watch.seat_write(SEAT, unasked=None)
+        types(), pair("p"), look(13, "queued"), look(14, "queued")
+        watch.seat_write(SEAT, unasked=watch._kept(watch.questions_kept(watch.seat_read(SEAT)["unasked"])[1:]))
+        look(14), port("q"), look(14, "queued")     # gone without a word, and asked anew beside the other
+        types(), pair("r"), look(14, "queued"), look(15, "queued")
+        types(), port("s"), self.looked("worked-on", advance=1)     # both on record, and off the screen, before that message is read
+        notify.answer_typed(log=str), watch.keep_questions(SEAT, [("Which host?", codex.question_id("t", 0))])
+        self.looked("queued", advance=1), self.looked("worked-on", advance=1), ends(), look(15, "worked-on"), look(15, "worked-on")
+        types(), notify.answer_typed(log=str)
+        watch.seat_write(SEAT, unasked=watch._kept([{"text": "Which port?", "id": codex.question_id("u", 0)}]))
+        ends(), look(16, "worked-on"), look(16, "worked-on")        # nobody can say when it was asked
+        config._write_json(config.notify_path(SEAT), {k: v for k, v in notify.last(SEAT).items() if k not in (
+            "asked_at", "question_times", "card_times")})
+        types(), port("v"), look(16), look(17)      # nor when that one was, which the message put away
+        types(), port("w"), look(17, "queued"), look(18, "queued")      # the screen draws one more, which is on no record
+        write = notify._card_write
+
+        def full(name, card):
+            if card.get("sent"):
+                raise OSError("disk")
+            write(name, card)
+        types(), notify.answer_typed(log=str), self.looked("worked-on"), ask(0), look(18)
+        with patch.object(notify, "_card_write", side_effect=full):
+            look(18)
+        notify.retry_pending(log=str)       # delivered, though its card never said it was sent
+        types(), ask(0), look(19), look(19)
+        types(), notify.answer_typed(log=str)
+        self.status = "pending"
+        pair("x"), look(19, "queued"), look(20, "queued"), types(replies=[codex.question_id("x", 0)]), notify.answer_typed(log=str)
+        self.status, self.now = "delivered", self.now + 100000
+        notify.retry_pending(log=str)       # delivered only after one of them was answered: it tells of the other alone
+        port("y"), types(), pair("z"), look(21, "queued"), look(22, "queued")
+        with patch("agentkit.questions.unskipped", return_value=[]), notify.session_lock(SEAT):
+            watch.turn_ended(SEAT), self.assertFalse(notify.ask_kept(SEAT))
+        self.now += 1
+        port("1"), types(), port("2"), look(22), look(23)       # skipped, and asked anew
+
+        def chat():
+            with notify.session_lock(SEAT):
+                notify._said(SEAT, "needs", "Which port?")
+        for call, joins in (("3", lambda: port("4")), ("5", lambda: None)):     # in the chat too, minutes later and dated anew
+            self.now += 300
+            chat(), joins(), types(), port(call), look(23), look(23)        # one message puts away each record of it
+        for over in (lambda: (types(), notify.answer_typed(log=str)), lambda: notify.main(["settled"])):
+            with patch.object(notify, "_card_write", wraps=write, side_effect=[OSError("disk"), *[DEFAULT] * 9]):
+                over()      # put away, though its card could not say so
+            self.assertFalse(watch.seat_read(SEAT).get("unasked"))
+            self.now += 90
+            port(f"6{len(self.posts)}"), look(len(self.posts)), look(len(self.posts) + 1)
+        self.looked("worked-on")
+        self.now += 300
+        chat(), look(25, "worked-on"), look(26, "worked-on")        # no message put it away: it alerts as ever
+        types(), pair("7"), look(26, "queued"), look(27, "queued"), types(replies=[codex.question_id("7", 1)])
+        notify.answer_typed(log=str), self.looked("worked-on")
+        self.now += 300
+        chat(), look(27, "worked-on"), look(27, "worked-on")     # one did, and the alert beside it changes nothing
+        types(), notify.answer_typed(log=str)
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Which host?")
+        notify.transition(SEAT, wait=0)     # asked from outside, it goes out at once, within that minute
+        self.assertEqual(len(self.posts), 28)
+        port("8"), types(), port("9"), look(28), look(28)
+        self.assertLessEqual(set(notify._card_read(SEAT)["told"]), {"Which port?", "Which host?"})     # none of long ago
+        posts = 28
+        for n, (reply, gap, stop, alerts) in enumerate((
+                (False, 1, False, 0), (False, 1, True, 0), (False, 70, False, 1), (False, 70, True, 1), (True, 70, True, 1))):
+            types(), port(f"a{n}"), look(posts), look(posts)
+            types(**({"replies": [codex.question_id(f"a{n}", 0)]} if reply else {}))      # read only once it is asked again
+            if not reply:
+                self.looked("worked-on", advance=1)
+            self.now += gap
+            chat() if not stop else (port(f"b{n}"), ends())
+            look(posts, "worked-on"), look(posts + alerts, "worked-on")     # by when it was asked again, not by when it was first
+            posts += alerts
+        types(), port("10"), notify.answer_typed(log=str)
+        with patch.object(notify, "_card_write", wraps=write, side_effect=[OSError("disk"), *[DEFAULT] * 9]):
+            self.assertEqual(notify.main(["settled"]), 0)
+        self.now += 1
+        port("11"), look(posts), look(posts + 1)        # taken back within that minute, though its card could not say so
+        types(), port("12"), types(replies=[codex.question_id("12", 0)]), notify.answer_typed(log=str)
+        port("12"), look(posts + 1), look(posts + 2)        # or answered: news, on a card of an id used before
+        types(replies=[codex.question_id("other", 0)]), ends()
+        self.now += 300
+        chat(), look(posts + 2, "worked-on")        # no answer since was its own
+        types(), port("13"), look(posts + 2), look(posts + 2)
+        self.now += 300
+        types(), port("14"), port("15"), look(posts + 2, "queued"), look(posts + 2, "queued")
+        types(replies=[codex.question_id("14", 0)]), look(posts + 2)        # the other of its words stands, told of
+        types(), port("16"), look(posts + 2), look(posts + 2)
         watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
         types(), notify.answer_typed(log=str)
 
@@ -1924,13 +2063,14 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(notify._card_read(SEAT), card)
         write = notify._card_write
         def write_locked(name, data):
-            with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
-                self.assertFalse(free)    # a hook could keep the same id after the pending check
+            if data.get("delivered_question_ids") != notify._card_read(name).get("delivered_question_ids"):
+                with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
+                    self.assertFalse(free)    # a hook could keep the same id after the pending check
             write(name, data)
         with patch.object(notify, "_card_write", side_effect=write_locked):
             self.assertTrue(notify.answered(SEAT, reply + 1, typed=reply, replies=ids[:1]))
         self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids[1:])
-        self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:]})
+        self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:], "told": {"Which size? 1?": card["told"]["Which size? 1?"]}})
         self.now = reply + 2
         self.assertTrue(watch.keep(SEAT, "Which port?", question_id=ids[1]))
         self.assertTrue(notify.answered(SEAT, self.now, typed=reply, replies=ids[1:]))
@@ -2065,9 +2205,10 @@ class CodexLiveQuestions(Sandbox):
         write, saw_write = notify._card_write, []
 
         def write_locked(name, data):
-            with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
-                self.assertFalse(free)
-            saw_write.append(True)
+            if data.get("delivered_question_ids") != notify._card_read(name).get("delivered_question_ids"):
+                with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
+                    self.assertFalse(free)
+                saw_write.append(True)
             write(name, data)
 
         with patch.object(notify, "_card_write", side_effect=write_locked):
