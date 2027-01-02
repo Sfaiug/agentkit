@@ -687,8 +687,10 @@ def _repo_name(repo):
 
 def run_repo(state):
     """The checkout a run's row is named after: its project's, as its launch recorded it, for one
-    folder can hold worktrees of several projects in turn; else the one it works in."""
-    return state.get("repo") and (state.get("project") or state["repo"])
+    folder can hold worktrees of several projects in turn; else the one it works in, as for a
+    test's throwaway, which git may call a worktree of a real project (`sandbox`)."""
+    repo = state.get("repo")
+    return (repo and not sandbox(repo) and state.get("project")) or repo
 
 
 def suite_repository(repo):

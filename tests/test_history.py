@@ -232,12 +232,12 @@ class HistoryTests(unittest.TestCase):
     def test_runs_of_two_projects_in_one_folder_keep_their_own_history(self):
         for name, rounds in (("garden", 1), ("garage", 3)):
             state = {"run_id": name, "repo": "/tmp/checkout", "project": f"/home/acme/code/{name}",
-                     "finished_at": 10}
+                     "state": "pass", "finished_at": 10, "round_summaries": [{}] * rounds}
             transitions.history_start(state)
             lp = SimpleNamespace(cfg=config.load(), state=state, executor="opus", reviewer=None,
                                  exec_sid=None, review_sid=None, write=lambda: None, log=None)
             roundloop.Loop.save(lp)
-            history.finish_run(name, final_state="pass", finished_at=10, rounds_used=rounds)
+            transitions.history_finish(state)
             self.assertEqual(history.size_summary(name)[0], rounds)
             self.assertTrue(history.merge_matches(name, lambda: state))
 

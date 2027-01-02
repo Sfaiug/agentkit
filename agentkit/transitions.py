@@ -628,7 +628,7 @@ def history_ending(state, cfg=None):
         except config.Error:
             pass
     rounds = state.get("round_summaries")
-    ending = {"repo": state.get("repo"), "executor": state.get("executor"),
+    ending = {"repo": history.run_repo(state), "executor": state.get("executor"),
               "reviewer": state.get("reviewer"), "review_pair": pair,
               "rounds_used": len(rounds) if isinstance(rounds, list) else None,
               "final_state": state.get("state"), "verdict": state.get("verdict"),
