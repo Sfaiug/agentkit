@@ -11,6 +11,7 @@ These observations neither confirm defects nor authorize release.
 
 from contextlib import closing, contextmanager, suppress
 import hashlib
+from itertools import groupby
 import json
 import math
 import re
@@ -354,7 +355,13 @@ def _pieces(db, run, after, through, kind, head, limit, measures):
     return rows
 
 
-def _recent(db, line):
+def _recent(db, line, before=None):
+    if before is not None:
+        # A run can sleep through the entire recent window.
+        yield from db.execute(
+            f"SELECT rowid FROM landing_decisions WHERE line=? COLLATE BINARY AND {landing_history._NON_PROBE} "
+            "AND rowid>0 AND finished_at<=? ORDER BY rowid DESC LIMIT ?", (line, before, batch_replay.LIMIT))
+        return
     indexes = {col[1] for col in db.execute("PRAGMA index_list(landing_decisions)")}
     if "ak_landing_non_probe" in indexes:
         yield from landing_history.recent_decisions(db, line)
@@ -370,17 +377,22 @@ def _recent(db, line):
         (line, None if indexed else "check", batch_replay.LIMIT))
 
 
-def suite_passed(line, repository, command, *, landed=False):
+def suite_passed(line, repository, command, *, landed=False, before=None):
     """Has one recent landing or tip check passed this project's whole suite on this line?  With
-    `landed`, only the landing check of a run that has finished counts."""
+    `landed`, only the landing check of a run that has finished counts.  With `before`, a run's id
+    and when it joined the line, the pass must predate both the join and any valid start."""
     if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
             and all(type(s) is str and len(s) <= TEXT and s.strip() and "\0" not in s
                     for s in (line, command))):
         return False
-    digest = landing_history._command_digest([command])
+    digest = None if before else landing_history._command_digest([command])
     try:
         with _snapshot() as db:
             now = time.time()
+            if before:
+                run, joined = before
+                start = db.execute("SELECT started_at FROM runs WHERE run_id=?", (run,)).fetchone()
+                now = min(now, joined, start[0] if start and _moment(start[0]) else now)
             last = db.execute(landing_history._CHECKS_END).fetchone()[0]
             columns = {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}
             alert = "verification_alert" if "verification_alert" in columns else "NULL"
@@ -389,13 +401,13 @@ def suite_passed(line, repository, command, *, landed=False):
                 f"started_at, finished_at, after_check, through_check, {alert} FROM landing_decisions "
                 "WHERE rowid=? AND line=? COLLATE BINARY AND outcome='pass' COLLATE BINARY "
                 "AND decision COLLATE BINARY IN ('check','behind')")
-            for rowid, in _recent(db, line):
+            for rowid, in _recent(db, line, now if before else None):
                 # An oversized decision or piece disqualifies only its own attempt.
                 with suppress(sqlite3.DataError):
                     row = db.execute(query, (rowid, line)).fetchone()
                     if row and _passed(db, row, line, repository, command, digest, last, now, landed):
                         return True
-    except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError):
+    except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError, TypeError):
         pass
     return False
 
@@ -404,7 +416,8 @@ def _passed(db, row, line, repository, command, digest, last, now, landed):
     decision, run, members, size, tree, head, seal, began, ended, after, through, raw = row
     if not (type(members) is str and (batch := batch_replay._batch(members, size))
             and run in batch and run.strip()
-            and landing_history.shadow_digest(seal, line, tree, head) == digest
+            and (plan := landing_history.shadow_digest(seal, line, tree, head))
+            and digest in (None, plan)
             and _moment(began) and batch_replay._in_order(began, ended, now)
             and type(after) is int and type(through) is int and 0 <= after < through <= last):
         return False
@@ -414,7 +427,7 @@ def _passed(db, row, line, repository, command, digest, last, now, landed):
         return False
     kind = "tip" if decision == "behind" else "landing"
     rows = _pieces(db, run, after, through, kind, head, PIECES, ", round")
-    if not rows or any(row[-1] is not None for row in rows):
+    if not rows or len(rows) > PIECES or any(row[-1] is not None for row in rows):
         return False
     if raw is not None:
         evidence = _alert(raw, "pass")
@@ -425,18 +438,29 @@ def _passed(db, row, line, repository, command, digest, last, now, landed):
                        + (" AND finished_at IS NOT NULL" if landed else ""), (run,)).fetchone()
     if not owner or owner[0] not in (None, repository):
         return False
-    pieces = [row[:-1] for row in rows]
-    if len(pieces) == 1:
-        return _single(pieces[0], owner[0], repository, command, began, ended)
-    split = complete(pieces, digest, began, ended)
-    return split is not None and split[0] == repository
+    # Reconstruct the sealed plan in execution order, counting each split once.
+    commands = []
+    for split, group in groupby(rows, lambda row: row[1]):
+        pieces = [row[:-1] for row in group]
+        if split is None:
+            for piece in pieces:
+                if not _single(piece, owner[0], repository, began, ended):
+                    return False
+                commands.append(piece[2])
+        else:
+            match = _PIECE.fullmatch(pieces[0][2]) if type(pieces[0][2]) is str else None
+            if not match or complete(pieces, landing_history._command_digest([match[2]]), began, ended) != (
+                    repository, split, len(pieces)):
+                return False
+            commands.append(match[2])
+    return commands.count(command) == 1 and landing_history._command_digest(commands) == plan
 
 
-def _single(row, project, repository, command, began, ended):
+def _single(row, project, repository, began, ended):
     # history._started also sees a preceding chosen check on this head. Only a second
     # landing row inside this decision would establish that the suite itself ran twice.
     repo, split, cmd, code, rerun, narrow, requested, started, finished = row
-    return ((project if repo is None else repo) == repository and split is None and cmd == command
+    return ((project if repo is None else repo) == repository and split is None and _place(cmd)
             and all(type(flag) is int for flag in (code, rerun, narrow))
             and code == narrow == 0 and rerun in (0, 1)
             and batch_replay._in_order(began, requested, started, finished, ended))

@@ -20,6 +20,7 @@ from unittest.mock import patch
 import test_a_green_delivery_takes_its_turn_without_a_poll as deliveries
 import test_lander as fixture
 import test_lander_red_main as red_main
+from fixtures.landing import proven
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
 from agentkit import (activity, bar_tasks, behind, config, deliver, gate, gitcall, handback, helper, history, host,
@@ -317,10 +318,10 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             "attempts": [1, 3]}))
         self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a", "fix-b"]))
 
-    def over_named_red(self):
+    def over_named_red(self, suite=NAMED):
         """The target red in its suite's t_tax, under repair, and another command naming one too."""
         self.merge("earlier")
-        self.advance(**{"AGENTS.md": f"---\ntests: {NAMED}\n---\n", "broken.txt": "yes"})
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n", "broken.txt": "yes"})
         self.base = run.git(self.repo, "rev-parse", "HEAD")
         self.enterContext(patch.object(gate, "derived_heavy_limit", return_value=2))
         land.check_line(self.turn)
@@ -335,6 +336,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
     def own_red(self, rewritten):
         """A stack's middle member fails its own command's t_tax: only its neighbours land over."""
         other = self.over_named_red()
+        proven(self.repo, self.turn.name, other)
         ahead = self.member("ahead", 1, **{"ahead.txt": "ok"})
         culprit = self.member("culprit", 2, **{"new.txt": "bad"}, **(
             {"AGENTS.md": f"---\ntests: {other}\n---\n"} if rewritten else {}))
@@ -366,11 +368,13 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
     def test_another_commands_flake_of_that_name_keeps_its_second_retry(self):
         self.over_named_red()
         goes = self.root / "goes"       # its piece fails whole, then once alone, then passes
-        flaky = (f'case "$AK_SHARD" in 1/*) echo >> {goes};; *) exit 0;; esac; '
+        flaky = (f'case "$AK_SHARD" in 1/*) echo "${{AK_ONLY:+alone}}" >> {goes};; *) exit 0;; esac; '
                  + NAMED.replace("[ -f broken.txt ]", f"[ $(wc -l < {goes}) -lt 3 ]"))
         member = self.member("flaky", 1, **{"flaky.txt": "ok"})
         self.once(member, flaky)
+        proven(self.repo, self.turn.name, flaky)
         land.check_line(self.turn)
+        self.assertEqual(goes.read_text().splitlines(), ["", "alone", "alone", ""])
         self.assertEqual(self.wait(member).get("over"), ["t_tax"])
 
     def test_a_failed_whole_check_skips_to_the_last_midpoint_before_its_batch(self):
@@ -881,6 +885,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
     def test_a_saved_red_published_before_the_tip_cannot_answer_a_rejoining_member(self):
         self.overdue(**{"AGENTS.md": f"---\ntests: {NAMED}\n---\n"})
+        proven(self.repo, self.turn.name, NAMED)
         self.member("fix-b", joined=2, **{"b.txt": "b\n"})
         blamed = self.member("fix-c", joined=3, **{"broken.txt": "c\n"})
         self.member("fix-d", joined=4, **{"d.txt": "d\n"})
@@ -960,8 +965,33 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.member("fix-c", joined=3, **{"c.txt": "c\n"})
         self.assertEqual((self.led(), self.owed(), self.led()), ("tip", [], "fix-c"))
 
+    def test_an_unsplit_comparison_cannot_clear_or_replace_the_targets_split_red(self):
+        suite = 'flag=price; [ -z "$AK_SHARD" ] || flag=broken; ' + NAMED.replace("broken.txt", "$flag.txt")
+        self.over_named_red(suite)
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        price = self.member("price", 2, **{"price.txt": "bad"})
+        land.check_line(self.turn)
+        land._excuse(self.turn, ["t_tax"], suite)
+        self.assertNotIn("excused", self.wait(price)["fix"])
+        self.assertEqual(self.wait(price)["fix"]["failed"], ["t_tax"])
+        red_main.RedMain.ready_repair(self, self.prepared[0][0])
+        later = self.member("later", 101, **{"price.txt": "bad"})
+        land.check_line(self.turn)
+        self.assertIn(self.prepared[0][0].name, self.wait(later)["after"])
+        self.assertEqual((land.red_tests(self.turn, tree), self.owed()), (["t_tax"], ["earlier"]))
+
+    def test_an_owed_split_cannot_settle_an_unsplit_failure(self):
+        self.merge("earlier", **{"AGENTS.md": '---\ntests: test -n "$AK_SHARD"\n---\n'})
+        docs = self.member("docs", **{"docs.txt": "ok"})
+        land.check_line(self.turn)
+        self.assertTrue(land.unchecked(self.wait(docs)))
+        shutil.rmtree(docs)
+        with patch.object(turns, "transient_delay", return_value=0):
+            self.assertEqual((self.led(), self.owed()), ("tip", ["earlier"]))
+
     def test_a_narrowing_takes_the_turn_of_only_the_members_it_checks(self):
         self.overdue(**{"AGENTS.md": f"---\ntests: {NAMED}\n---\n"})
+        proven(self.repo, self.turn.name, NAMED)
         self.member("fix-b", joined=3, **{"b.txt": "b\n"})
         self.defer_tip()
         waiting = land.passes(self.turn)

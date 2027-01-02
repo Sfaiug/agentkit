@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import config, gate, gitcall, land, suite_times
+from fixtures.landing import proven
 
 SUITE = ': "$AK_SHARD"; acme-suite'
 
@@ -49,6 +50,7 @@ class ACheckSCostLeavesOutItsWaitForATurn(unittest.TestCase):
                     (gate, "gate_turn", turn), (gate, "run_done_when", check),
                     (suite_times, "handed", lambda _: record)):
                 stack.enter_context(patch.object(target, name, value))
+            proven(root, ".merge-acme", SUITE)
             state = {"repo": str(root), "waiting_on": {"joined": 1, "line": ".merge-acme"}}
             answer = land._check_tree(root, state, root, "t0", [SUITE], lambda _: None, SUITE)
         return [part["tests"] for part in answer["parts"]]

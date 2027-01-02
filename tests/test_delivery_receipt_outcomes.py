@@ -248,7 +248,15 @@ class DeliveryReceipts(Sandbox):
             self.assertTrue(passed())
             with db:
                 db.execute(add, ("main", "hold"))
+                db.execute("UPDATE landing_decisions SET finished_at=11000 WHERE line='main' AND decision='hold'")
             self.assertFalse(passed())
+        # A run resuming after those holds still sees the tip pass at 10000 if it predates start and join.
+        for start in (9999, 10001, float("inf")):
+            name = f"waiting-{start}"
+            history.start_run(name, started_at=start)
+            for joined in (9999, 10002):
+                self.assertEqual(verification_result.suite_passed(
+                    "main", "a" * 12, SUITE, before=(name, joined)), min(start, joined) > 10000)
 
     def test_a_chosen_check_before_the_whole_suite_is_not_a_repeat_inside_it(self):
         self.attempt("land")

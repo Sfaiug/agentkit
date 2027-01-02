@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 from agentkit import config, gate, gitcall, history, host, land, look, record, verification_result
 from fixtures.akline import READINGS, SUITE, Line, rules
+from fixtures.landing import proven
 from fixtures.sandbox import Sandbox
 
 TARGET_TEST = ('s=$(git rev-parse --git-common-dir)\n'
@@ -177,6 +178,7 @@ class RepairArrivalRules(Sandbox):
                                    "parts": [], "exits": [RED, [0]], "flaky": ["t/target.sh::case_1"], "over": (), **kw})
 
     def test_flaky_hint_and_check_tree_require_exact_split_exit_pattern(self):
+        proven(self.root, ".merge-acme.lock", SUITE)
         red = lambda **kw: {"command": SUITE, "piece": "1/2", **kw}
         self.assertEqual((self.hint(), self.hint(flaky=["t/target.sh#blk"]), self.hint(red=red(piece="1/1"), exits=[RED]),
                           self.hint(red=red(piece="2/2"), exits=[[0], RED])), ("t/target.sh",) * 4)
@@ -202,6 +204,7 @@ class RepairArrivalRules(Sandbox):
         self.assertEqual((check_tree(False).get("hint"), check_tree(True).get("hint")), ("t/target.sh", None))
 
     def test_only_a_run_the_tree_holds_ends_its_check(self):
+        proven(self.root, ".merge-acme.lock", SUITE)
         def checks(*_a, before_replay, marks, **_kw):
             before_replay()
             marks.append(1)

@@ -21,6 +21,7 @@ from unittest.mock import ANY, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander as fixture
 import test_lander_red_main as red_main
+from fixtures.landing import proven
 from agentkit import config, gate, gitcall, history, land, record, run, turns, verification_result
 
 FLAKY = "test ! -f ../flake"     # red on every checkout while the host holds the flag
@@ -48,6 +49,8 @@ class RedOnTheTip(unittest.TestCase):
         self.commit("declare the suite")
         run.git(self.repo, "push", "origin", "main")
         self.base = run.git(self.repo, "rev-parse", "HEAD")
+        if gate.names_shard(suite):
+            proven(self.repo, self.turn.name, suite)
 
     def flag(self):
         config.WT.mkdir(parents=True, exist_ok=True)
