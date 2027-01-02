@@ -11,6 +11,7 @@ import json
 import posixpath
 import re
 import shlex
+import symtable
 import tomllib
 import warnings
 from urllib.parse import quote
@@ -1195,6 +1196,15 @@ def _pytest_conftest(tree):
     return False
 
 
+def _offers_load_tests(path, source):
+    # Pytest ignores this hook, so tests only it adds would never run. Unittest discovery looks for it
+    # in tests/ itself: a folder below would need an __init__.py, which `unittest_paths` declines.
+    if path != "tests/__init__.py" and not re.fullmatch(r"tests/test\w*\.py", path):
+        return False
+    return any(name.get_name() == "load_tests" and (name.is_assigned() or name.is_imported())
+               for name in symtable.symtable(source, path, "exec").get_symbols())
+
+
 def flat_suite(sources):
     if "go.mod" in sources:
         if re.search(rb"^[ \t]*ignore\b", sources["go.mod"], re.M) or any(map(_GO_BUILD_TAG.search, sources.values())):
@@ -1215,7 +1225,9 @@ def flat_suite(sources):
                     return None
             python = {path: source for path, source in sources.items() if path != "pyproject.toml"}
             if any(map(is_python_test, python)) and compiles(python):
-                return PYTEST if _pytest_conftest(ast.parse(sources[CONFTEST])) else None
+                if _pytest_conftest(ast.parse(sources[CONFTEST])):
+                    hooked = any(_offers_load_tests(path, source) for path, source in python.items())
+                    return f"{PYTEST} && {UNITTEST}" if hooked else PYTEST
             return None
         if any(path.endswith(_JS_SUFFIXES) for path in sources):
             return _js_suite(sources)

@@ -865,6 +865,11 @@ if not os.getenv("AK_ONLY"):
             self.assertEqual(subject and subject[2], expected)
             self.assertFalse((self.repo / "loaded").exists())
 
+        # Pytest passes over what a load_tests hook adds, so unittest discovery has to run as well.
+        both = f"{suite_entry.PYTEST} && {suite_entry.UNITTEST}"
+        hook = case + ("import unittest\ndef bulk(): assert price(1) == 101\n"
+                       "def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(bulk)])\n")
+        alias = hook.replace("def load_tests", "def collect") + "load_tests = collect\n"
         check(base, suite_entry.PYTEST)
         self.assertFalse(check_gate.names_shard(suite_entry.PYTEST))
         if not subprocess.run(["python3", "-B", "-E", "-P", "-c", "import pytest"], capture_output=True).returncode:
@@ -875,6 +880,18 @@ if not os.getenv("AK_ONLY"):
                 (self.repo / "prices.py").write_text(f"def price(n): return {value}\n")
                 ended = subprocess.run(["bash", "-c", suite_entry.PYTEST], cwd=self.repo, capture_output=True, env=env)
                 self.assertEqual(ended.returncode == 0, ok, ended.stdout + ended.stderr)
+            hooked = self.repo / "tests/test_bulk.py"
+            for package in (False, True):
+                if package:
+                    (self.repo / "tests/__init__.py").touch()
+                for source, value, ok in ((hook, 101, True), (hook, 100, False), (alias, 100, False),
+                                          (hook + "def test_red(): assert False\n", 101, False)):
+                    hooked.write_text(source)
+                    (self.repo / "prices.py").write_text(f"def price(n): return {value}\n")
+                    ended = subprocess.run(["bash", "-c", both], cwd=self.repo, capture_output=True, env=env)
+                    self.assertEqual(ended.returncode == 0, ok, ended.stdout + ended.stderr)
+            hooked.unlink()
+            (self.repo / "tests/__init__.py").unlink()
             (self.repo / "loaded").unlink(missing_ok=True)
             self.git("checkout", "-q", "prices.py")
             (self.repo / "tests/conftest.py").write_text("raise SystemExit(1)\n")
@@ -886,6 +903,13 @@ if not os.getenv("AK_ONLY"):
         for path, source, expected in (
                 ("tests/charge_test.py", case, suite_entry.PYTEST),
                 ("tests/__init__.py", "", suite_entry.PYTEST),
+                ("tests/__init__.py", hook, both),
+                ("tests/test_bulk.py", hook, both),
+                ("tests/test_bulk.py", alias, both),
+                ("tests/test_bulk.py", case + "from hooks import load_tests\n", both),
+                ("tests/test_bulk.py", case + "def outer(): load_tests = 1\n", suite_entry.PYTEST),
+                ("tests/bulk_test.py", hook, suite_entry.PYTEST),
+                ("tests/test_bulk.py", hook + "return\n", None),
                 ("AGENTS.md", "---\ntests: none\n---\n", None),
                 ("AGENTS.md", "---\ntests: custom\n---\n", "custom"),
                 ("AGENTS.md", "Run the tests before merging.\n", None),
