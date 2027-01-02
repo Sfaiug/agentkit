@@ -1893,6 +1893,7 @@ class HistoryTests(unittest.TestCase):
               row["same_failure_excerpt"], row["same_submission_excerpt"])
              for row in history.run_findings("r1")],
             [("old-cmd", "both_failed_same_exit", "present", 1, 0)])
+        self.assertEqual(history.review_ends(), {("r1", "old"): (1, 1)})
         self.assertEqual(history.path().read_bytes(), before)
 
         history.record_review(

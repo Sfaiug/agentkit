@@ -2610,16 +2610,15 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             passed_head = validation.get("head_sha")
     passed = {"passed_head_sha": passed_head} if passed_head else {}
     if record:
-        findings = submitted.findings
         transitions.record_round(lp, {
             "round": lp.rnd, "verdict": verdict, "done_when": ok,
-            "finding_count": len(findings),
-            "files": dict(Counter(row["path"] for row in findings)),
+            "finding_count": len(submitted.faults),
+            "files": dict(Counter(path for path, *_ in submitted.faults)),
             "summary": summary.strip(), **validation, **passed,
             **({"target_red": target_red} if target_red else {})})
     else:
         # no round of its own, but the last review after round `rnd`: `extra_round` counts it
-        lp.state["landing_review"] = {"round": lp.rnd, "finding_count": len(submitted.findings)}
+        lp.state["landing_review"] = {"round": lp.rnd, "finding_count": len(submitted.faults)}
     lp.log(f"round {lp.rnd} verdict: {verdict}")
     lp.state["verdict"] = verdict
     if verdict == "FAIL":
@@ -2656,7 +2655,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     own = hand_in.Review([row for row in submitted.records if not row.get("replayed")])   # ak's replays are no reviewer's catch
     history.record_review(lp.state.get("run_id"), str(review_dir.resolve()),
                           harness=review_harness, model=review_model,
-                          blocking=len(own.findings), followup=len(own.preexisting),
+                          blocking=len(own.faults), followup=len(own.preexisting),
                           note=len(own.notes), round=lp.rnd, verdict=verdict,
                           effort=config.role_effort(reviewed, "reviewer"),
                           approved_at=approved_at, reviewed_head_sha=at,

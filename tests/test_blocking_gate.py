@@ -27,7 +27,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import SHM
-from agentkit import config, gitcall, hand_in, prompts, roundloop, run, stop, transitions, turns, worker
+from agentkit import config, gitcall, hand_in, history, prompts, roundloop, run, stop, transitions, turns, worker
 from fixtures.rounds import fixture_workers, local_adapters
 
 
@@ -192,6 +192,19 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.review(), "PASS")
         self.assertEqual(self.records("finding"), [])
         self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 0)
+
+    def test_a_fault_two_commands_show_on_one_line_counts_once(self):
+        history.start_run("gate-fixture")
+        other = probe('api.flag == "fixed"')
+        self.assertEqual(self.review(finding("api.py:2", "setting is wrong", self.flag_fixed),
+                                     finding("api.py:2", "setting is wrong", other),
+                                     finding("api.py:2", "flag is odd", self.never),
+                                     finding("api.py:1", "setting is wrong", self.mode_fixed)), "FAIL")
+        self.assertEqual(len(self.records("finding")), 4)
+        row = self.lp.state["round_summaries"][-1]
+        self.assertEqual((row["finding_count"], row["files"]), (3, {"api.py": 3}))
+        [kept], [(left, _)] = history.reviews()["gate-fixture"], history.review_ends().values()
+        self.assertEqual((kept["blocking"], left), (3, 3))
 
     def test_a_new_finding_blocks_only_inside_the_fix_delta_and_everything_fixed_passes(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
