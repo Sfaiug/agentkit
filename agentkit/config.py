@@ -2283,7 +2283,7 @@ def _session_json(path):
         except FileNotFoundError:
             return _NO_FILE
         except OSError as exc:
-            failed = exc
+            failed = exc.errno
         else:
             linked = stat.S_ISLNK(mode)
             try:
@@ -2292,9 +2292,9 @@ def _session_json(path):
                 temporary = stat.S_ISREG(os.stat(path).st_mode if linked else mode)
                 break
             except OSError as exc:
-                failed = exc
-        if attempt or failed.errno in _STRUCTURAL:
-            temporary = not (clean or linked) and failed.errno not in _STRUCTURAL
+                failed = exc.errno
+        if attempt or failed in _STRUCTURAL:
+            temporary = not (clean or linked) and failed not in _STRUCTURAL
             break
     if temporary:
         raise Error(f"cannot read {path}: {found}") from found
@@ -2304,13 +2304,14 @@ def _session_json(path):
 
 
 def _session_read(path):
-    """The JSON at `path`, or the OSError where the file is not there to read."""
+    """The JSON at `path`, or the OSError where the file is not there to read, without its
+    traceback: a pass keeps it, and with that every frame above and all that its callers hold."""
     try:
         return _load_json(path, shared=True)
     except FileNotFoundError as gone:
-        return gone
+        return gone.with_traceback(None)
     except OSError as exc:
-        failed = exc
+        failed = exc.with_traceback(None)
     # A later stat can prove damage, never undo it. open_regular refuses a non-regular
     # file with an errno-less OSError.
     try:

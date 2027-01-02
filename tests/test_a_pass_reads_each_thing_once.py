@@ -4,6 +4,7 @@ in-process, counting what it asks the disk for, which no black-box check tells a
 import builtins
 from collections import Counter
 from contextlib import contextmanager
+import gc
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import time
 import unittest
 from unittest.mock import patch
+import weakref
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
@@ -166,6 +168,36 @@ class APassReadsEachThingOnce(Sandbox):
         notify.answered(LIVE[0], time.time_ns() / 1e9)
         notify.opened(LIVE[1], lambda: "pane")
         self.assertEqual((shared, other), before)
+
+    def test_a_missing_session_keeps_nothing_of_who_asked_for_it(self):
+        """Its error held all that its callers had read, until a search for garbage found it."""
+        def ask(name):
+            read = {"much"}
+            self.assertEqual(config.resolve_session(name), name)
+            return weakref.ref(read)
+
+        config.session_path("acme-dangling").symlink_to("gone")
+        gc.disable()
+        self.addCleanup(gc.enable)
+        for name, fault in (("acme-nobody", {}), ("acme-nobody", {"side_effect": OSError(13, "no")}),
+                            ("acme-dangling", {})):
+            with look.one_look(), patch.object(config, "_load_json", wraps=config._load_json,
+                                               **fault):
+                self.assertIsNone(ask(name)(), name)
+
+    def test_the_census_is_read_with_no_search_of_all_there_is_for_garbage(self):
+        searched = []
+        saw = lambda _phase, info: searched.append(info["generation"])
+        gc.freeze()         # what the tests hold, so a few runs more are due one
+        gc.collect()
+        gc.callbacks.append(saw)
+        for undo, *args in ((gc.unfreeze,), (gc.callbacks.remove, saw),
+                            (gc.set_threshold, *gc.get_threshold())):
+            self.addCleanup(undo, *args)
+        gc.set_threshold(10, 1, 1)
+        census = menu._RunRecords.current(None)
+        self.addCleanup(census.close)
+        self.assertEqual((len(census.saved), {*searched}), (301, {0, 1}))
 
     def test_a_raised_answer_is_not_kept(self):
         broken = config.session_path(PAST[9])
