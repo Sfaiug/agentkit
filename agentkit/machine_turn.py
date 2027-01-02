@@ -296,6 +296,8 @@ def _parcel(tar, program, cwd, out_dir, env, home, lent, held):
         tar.add(config.REPO / name, f"ak/{name}",
                 filter=lambda member: None if "__pycache__" in member.name else member)
     paths = gitcall.dirty_paths(cwd)
+    if (cwd / gitcall.FIRST_LOOK).is_file():
+        put("first-look", gitcall.FIRST_LOOK + "\n")
     put("paths", "".join(f"{path}\0" for path in paths))
     for path in paths:
         if os.path.lexists(cwd / path):

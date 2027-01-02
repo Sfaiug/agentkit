@@ -455,8 +455,10 @@ def objected(finding, evidence, before):
 
 
 def holds(text, other):
-    """Whether `text` has `other` whole, word for word: "exits 12" does not hold "exits 1"."""
-    return re.search(rf"(?<!\w){re.escape(other)}(?!\w)", text) is not None
+    """Whether `text` has `other` whole, word for word: "exits 12" does not hold "exits 1".  Its first letter
+    is a capital only where it starts a sentence: "Verified: the total is off" holds "The total is off"."""
+    first, rest = re.escape(other[:1]), re.escape(other[1:])
+    return re.search(rf"(?<!\w)(?i:{first}){rest}(?!\w)", text) is not None
 
 
 def may_dispute(role, findings):
@@ -588,6 +590,14 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     if "--quote" in flags:
         evidence = {"quote": flags["--quote"]}
     else:
+        from . import gitcall
+        # ak runs it again on the commit alone, where a test only this copy holds fails for want of
+        # itself, with the exit it had here. 20 of 15,683 reviews left anything there (Dec 2026)
+        if reviewing and (own := gitcall.reviewer_edits(root)):
+            names = ", ".join(p if p.isprintable() else repr(p) for p in own[:3])
+            raise config.Error(
+                f"{names} changed in this copy since the review began. ak tries your command on the commit "
+                "alone. Put the copy back, have the command write and remove what it needs, and hand it in again.")
         env = dict(os.environ)
         env.pop(ENV, None)
         env.pop(CONTINUE, None)

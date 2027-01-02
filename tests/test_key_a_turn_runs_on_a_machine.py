@@ -25,7 +25,10 @@ LOGIN = 'env -i HOME="$HOME" PATH=/usr/bin:/bin bash -lc "command -v ak" >"${AK_
 EXECUTE = {"sh": f"{LOGIN}; {WHERE} >executor.txt && git add executor.txt && git commit -qm where "
                  "&& echo left >left.txt && rm gone.txt",
            "final": "## Summary\nedited", "hand_in": [["done"]]}
-REVIEW = {"sh": WHERE, "final": "Handed in.", "hand_in": [["done"]]}
+REVIEW = {"sh": WHERE + '; touch probe.py; "$AK_RUN_CODE/bin/ak" hand-in finding executor.txt:1 '
+                        'wrong breaks --run false '
+                        '2>"${AK_HAND_IN%/*}/refusal"; rm probe.py',
+          "final": "Handed in.", "hand_in": [["done"]]}
 
 
 class ATurnRunsOnAMachine(unittest.TestCase):
@@ -57,6 +60,7 @@ class ATurnRunsOnAMachine(unittest.TestCase):
         done = home.ak("run", str(task), env={"AK_HOST_READINGS": akmachine.CROWDED}, timeout=300)
         self.assertEqual(done.code, 0, done.out + done.err)
         run = taskfile.only_run(home)
+        self.assertIn("probe.py changed in this copy", (run / "round-1/reviewer/refusal").read_text())
         state = json.loads((run / "run.json").read_text())
         self.assertEqual((state["state"], state["merged"]), ("pass", True))
         # what ran there came home: the uncommitted file, which the loop committed, and the removal

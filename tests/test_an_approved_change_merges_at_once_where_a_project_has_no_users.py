@@ -577,6 +577,7 @@ class Join(JoinBench):
         (self.owner / "t/limit.sh").write_text('test "$(cat price)" -ge "$(cat floor)"\n')
         (self.owner / "floor").write_text("121")
         (self.owner / "t/link.sh").symlink_to("ok.sh")
+        (self.owner / "t/gone.sh").write_text("true\n")
         self.integrate_target(lp)
         chose = ["./t/limit.sh", "t/limit.sh", "t/ok.sh", new]
         self.assertFalse(self.ahead(lp, *chose, command=HANDED, exit=1, selected=None))
@@ -584,6 +585,7 @@ class Join(JoinBench):
         (self.owner / "floor").write_text("100")
         (self.owner / "t/link.sh").unlink()
         (self.owner / "t/link.sh").write_text("true\n")
+        (self.owner / "t/gone.sh").unlink()
         self.advance()
         self.parked(lp)
         tree = lp.state["review"]["tree_sha"]
@@ -603,6 +605,7 @@ class Join(JoinBench):
                 ("97", lambda: named(new, "t/ok.sh"), [new, "t/ok.sh"], True),
                 ("96", lambda: named("t/limit.sh", "t/ok.sh"), None, False),    # without the test it adds
                 ("95", lambda: named(new, "t/link.sh"), None, False),           # a link when reviewed
+                ("93", lambda: named(new, "t/gone.sh"), [new], True),           # gone before the whole check
                 ("94", self.receipt.unlink, None, False)):                      # nobody knows what failed
             lp.state = json.loads(saved)
             run.git(lp.wt, "reset", "--hard", head)
@@ -612,6 +615,41 @@ class Join(JoinBench):
             with self.subTest(floor), self.goes(lp) as go:
                 self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
                 self.assertEqual([call.kwargs["only"] for call in go.call_args_list], [sorted(ran)] if ran else [])
+
+    def test_a_full_pass_asks_nothing_of_a_chosen_test_gone_before_its_check(self):
+        lp, t = self.chose_limit("99", users="real", billing="99"), self.owner / "t"
+        (t / "link.sh").symlink_to("ok.sh")
+        self.integrate_target(lp)
+        saved, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
+        drop, folder = (t / "ok.sh").unlink, lambda: (t.rename(self.owner / "u"), t.symlink_to("u"))
+        for case, path, before, stacked, since, ran, lands in (
+                ("the target dropped it before", "t/ok.sh", drop, "none", None, [], True),
+                ("one checked with it drops it", "t/ok.sh", None, "t/ok.sh", None, [["t/ok.sh"]], True),
+                ("the target dropped it since", "t/ok.sh", None, "none", drop, [], False),
+                ("it was a link", "t/link.sh", (t / "link.sh").unlink, "none", None, [], False),
+                ("its folder is a link", "t/ok.sh", folder, "none", None, [], False)):
+            lp.state = json.loads(saved)
+            run.git(lp.wt, "reset", "--hard", head)
+            self.ahead(lp, "t/limit.sh", path, command=HANDED)
+            (t / "ok.sh").write_text("true\n")
+            (self.owner / "other").write_text(case)
+            if before:
+                before()
+            self.integrate_target(lp)
+            lp.state["review"].update(gitcall.commit_identity(lp.wt))
+            self.parked(lp)
+            run.git(lp.wt, "rm", "-q", "--cached", "--ignore-unmatch", stacked)
+            tree, tested = lp.state["review"]["tree_sha"], run.git(lp.wt, "write-tree")
+            run.git(lp.wt, "reset", "--hard")
+            lp.state["waiting_on"].update(land=tree, tested=tested, after={}, behind=True)
+            land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=[HANDED], tested=tested)
+            (self.owner / "other").write_text("moved on")
+            if since:
+                since()
+            self.advance()
+            with self.subTest(case), self.goes(lp) as go:
+                self.assertEqual(bool(deliver.join_line(lp, lp.upstream, lambda: True)), lands)
+                self.assertEqual([call.kwargs["only"] for call in go.call_args_list], ran)
 
     def test_a_changed_chosen_test_needs_a_report_that_agrees(self):
         lp = self.chose_limit("101")
@@ -654,6 +692,7 @@ class Join(JoinBench):
         self.assertTrue(moved("other", "t/ok.sh"))
         self.assertTrue(moved("other", "t/ok.sh", "t/old.sh", selected={"t/ok.sh": 1, "t/old.sh": None}))
         for args, kw in ((("t/foo#1.py", "t/ok.sh", "t/foo#1.py::limit"), {}), (("t/ok.sh", "t/link.sh"), {}), (("other.py", "t/gone.sh"), {}),
+                         (("t/gone.sh", "t/gone.sh"), {}),      # Git has it only now
                          (("t/link.sh", "t/link.sh"), {"edit": lambda p: (p.unlink(), p.write_text("true\n"))}), (("t/ok.sh", "t/ok.sh"), {"selected": None}),
                          (("t/old.sh", "t/old.sh"), {"edit": lambda p: p.rename(p.with_name("new.sh"))}), (("t/new.sh", "t/new.sh"), {"again": True})):
             self.assertFalse(moved(*args, **kw), args)

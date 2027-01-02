@@ -350,7 +350,7 @@ class FreshReviewerCopy(unittest.TestCase):
                 self.wait_then_clone(
                     repo, 0.5, lambda: self.room(32),
                     lambda ready, res: self.assertGreaterEqual(
-                        res, 2 * (ready / ".git/index").stat().st_blocks * 512))
+                        res, 3 * (ready / ".git/index").stat().st_blocks * 512))
 
         rt = self.root / "reftable-acme"
         rt.mkdir()
@@ -462,10 +462,10 @@ class FreshReviewerCopy(unittest.TestCase):
             (copy / "work.txt").write_text("prepared\n")
             step("prepare")
 
-        def watch(wt, command, *args, **kwargs):
-            if command == "add":
+        def watch(wt, *args, **kwargs):
+            if "add" in args:
                 step("snapshot")
-            return git(wt, command, *args, **kwargs)
+            return git(wt, *args, **kwargs)
 
         ready = [("prepare", True), ("snapshot", True)]
         for failing, expected in (("prepare", ready[:1]), ("snapshot", ready),
@@ -832,6 +832,68 @@ class FreshReviewerCopy(unittest.TestCase):
             self.assertEqual((os.listdir(other_round), work(first, exact=True)), ([], first_state))
         self.assertEqual((os.listdir(self.round), work(repo, exact=True)),
                          (["reviewer-changes.patch"], before))
+
+    def test_a_reviewers_edits_are_what_its_copy_did_not_begin_with(self):
+        repo = self.make_repo()
+        gitcall.git(repo, "clone", "-q", ".", "inner")
+        (repo / "inner/build.out").write_text("made by a suite\n")
+        (repo / "work.txt").write_text("draft\n")
+        settings = self.root / "gitconfig"      # git then takes what it once read for unchanged
+        settings.write_text("[core]\n\tignoreStat = true\n")
+        with patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(settings)), \
+                gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            self.assertEqual(gitcall.reviewer_edits(copy), [])      # no link, nested repository or its output
+            (copy / ".git/info/exclude").write_text("*.log\n")
+            (copy / "suite.log").write_text("made by a suite\n")
+            gitcall.git(copy, "add", "-f", "suite.log")
+            (copy / "inner/build.out").unlink()
+            (copy / "bin/tool.sh").unlink()
+            gitcall.git(copy, "restore", "bin/tool.sh")
+            self.assertEqual(gitcall.reviewer_edits(copy), [])
+            (copy / "rel.link").unlink()
+            gitcall.git(copy, "update-index", "--skip-worktree", "work.txt")
+            for name in ("work.txt", "note.txt"):
+                (copy / name).write_text("round one edit\n")
+            self.assertEqual(gitcall.reviewer_edits(copy), ["rel.link", "work.txt", "note.txt"])
+            gitcall.git(copy, "add", "note.txt")
+            gitcall.git(copy, "-c", "user.name=Reviewer", "-c", "user.email=reviewer@example.invalid",
+                        "commit", "-qm", "Keep a draft")
+            self.assertEqual(gitcall.reviewer_edits(copy), ["rel.link", "work.txt", "note.txt"])
+            (copy / "work.txt").write_text("draft\n")
+            (copy / "note.txt").unlink()
+            (copy / "rel.link").symlink_to(os.readlink(repo / "rel.link"))
+            self.assertEqual(gitcall.reviewer_edits(copy), [])
+
+    def test_an_empty_first_look_still_detects_a_new_file(self):
+        repo = self.make_repo()
+        gitcall.git(repo, "rm", "-qr", ".")
+        (repo / "rel.link").unlink()
+        with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            self.assertEqual(gitcall.reviewer_edits(copy), [])
+            (copy / "probe.py").touch()
+            self.assertEqual(gitcall.reviewer_edits(copy), ["probe.py"])
+
+    def test_the_box_can_hide_the_repository_the_copy_borrows_from(self):
+        repo = self.make_repo()
+        (repo / ".gitattributes").write_text("*.bat text eol=crlf\n")
+        (repo / "run.bat").write_bytes(b"echo one\n")
+        os.utime(repo / "run.bat", (1_700_000_000,) * 2)
+        gitcall.git(repo, "add", ".gitattributes", "run.bat")
+        gitcall.git(repo, "commit", "-qm", "Add a script")
+        with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            script = copy / "run.bat"
+            script.write_bytes(b"echo two\n")
+            gitcall.git(copy, "restore", "run.bat")
+            self.assertEqual(script.read_bytes(), b"echo one\r\n")
+            hidden = repo.rename(self.root / "hidden")
+            try:
+                self.assertEqual(gitcall.reviewer_edits(copy), [])
+                script.write_bytes(b"echo two\n")
+                self.assertEqual(gitcall.reviewer_edits(copy), ["run.bat"])
+                script.write_bytes(b"echo one\n")
+                self.assertEqual(gitcall.reviewer_edits(copy), [])
+            finally:
+                hidden.rename(repo)
 
     def test_partial_cleanup_handles_transient_and_permanent_unlink_errors(self):
         repo = self.make_repo()

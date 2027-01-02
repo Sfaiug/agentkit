@@ -978,11 +978,9 @@ class FollowupEvidence(unittest.TestCase):
             self.assertNotIn("## Follow-ups", text)
 
     def test_before_must_name_a_commit_in_base_history_or_a_quote_in_its_file(self):
-        before = ("base deadbeef", f"base {self.head}", 'mode = "branch"',
-                  "invented quote", "reviewer_only = True")
+        before = "base deadbeef", f"base {self.head}", 'mode = "branch"', "invented quote"
         self.assertEqual(self.review(*(self.followup(before=text, site="api.py:1", command=f"{self.fails} {n}")
-                                       for n, text in enumerate(before)),
-                                     edits={"api.py": "reviewer_only = True\n"}), "PASS")
+                                       for n, text in enumerate(before))), "PASS")
         self.assertEqual(self.lp.state["followups"], [])
         self.assertEqual(len(self.lp.state["notes"]), len(before))
         for note in self.lp.state["notes"]:
