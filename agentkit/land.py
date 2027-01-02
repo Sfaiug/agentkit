@@ -2449,22 +2449,25 @@ def _recheck_hold(turn, members, repo, tip, target_tree, log, ready, held, input
 
 
 def _run_again(stacks, rerun, carried, suite):
-    """The last check's red parts plus every recorded test without a pass on this file."""
+    """The last check's red parts plus every test it or the record names without a pass on this file. A name
+    that is no path of this tree, or is in no folder, can be of any file, so it is asked again. Where its
+    file is not here the suite may call it not there (`here`), as one a culprit brought."""
     if any(s[3] == rerun.tree for s in stacks) or not any(s[4] == (suite,) for s in stacks):
         return None
     scratch, tree = stacks[-1][2:4]
     files = set(gitcall.git_bytes(scratch, "ls-tree", "-r", "-z", "--name-only", tree).split("\0")[:-1])
     changed = set(prompts.changed_paths(SimpleNamespace(wt=scratch), tree, since=rerun.tree))
     pieces = {test: part["piece"] for part in carried for test in part["tests"]}
-    parts, cost = {}, 0
-    for test in pieces | rerun.times:
+    parts, cost, times = {}, 0, {**rerun.passed, **rerun.times}
+    for test in pieces | times:
         path = str(Path(_file(test)))
-        if path in files and (test in pieces or test not in rerun.passed or path in changed):
-            cost += rerun.times.get(test, 0)
+        if test in pieces or test not in rerun.passed or "/" not in path or path not in files - changed:
+            cost += times.get(test, 0)
             if cost > rerun.took or not suite_times.runner_path(test):
                 return None
-            parts.setdefault(pieces.get(test, "1/1"), []).append(test)
-    return [{"command": suite, "piece": piece, "tests": tests} for piece, tests in parts.items()]
+            parts.setdefault((pieces.get(test, "1/1"), path in files), []).append(test)
+    return [{"command": suite, "piece": piece, "tests": tests, "here": here}
+            for (piece, here), tests in parts.items()]
 
 
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
@@ -2915,7 +2918,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         failed = part["command"], tuple(part["tests"])
                         answer_tree(top, None, pool.submit(
                             _check_tests, *stacks[top][:4], part["command"], part["piece"],
-                            part["tests"], log, known, *batch(top), required=bool(rerun)), failed)
+                            part["tests"], log, known, *batch(top), required=part.get("here", False)), failed)
                         if stacks[top][3:] in answers:
                             batched = True
                             decide()

@@ -112,7 +112,7 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.assertEqual(self.line.verdict(1), first)
         self.assertEqual(json.loads(receipts.read_text())["trees"][tree], receipt)
 
-    def second_culprit(self, first):
+    def second_culprit(self, first, folder="t/"):
         self.line.member({"api.txt": "bad", **first})
         self.line.member({"old.txt": "bad"})
         self.line.member({"ok.txt": "good"})
@@ -121,7 +121,7 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         done = self.line.land()
         self.assertEqual(done.code, 0, done.out + done.err)
         for n in (1, 2):
-            self.assertEqual(self.line.verdict(n)["fix"]["tests"], [f"t/{n}"])
+            self.assertEqual(self.line.verdict(n)["fix"]["tests"], [f"{folder}{n}"])
         self.assertTrue(self.line.verdict(3)["behind"])
         self.assertEqual(self.line.whole(), 1, self.line.runs())
 
@@ -135,6 +135,19 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         runner = RUNNER.replace("code=1; }", "exit 1; }").replace(
             '[ $((i % n + 1)) = "$k" ]', '[ "$k" = 1 ]')
         self.second_culprit({"suite.sh": runner})
+
+    def test_a_pass_the_record_lacks_is_asked_again_where_the_culprit_changed_its_file(self):
+        next((self.home.path / ".agentkit/state").glob("test-times-*")).write_text('{"t/1": 0.001}')
+        self.second_culprit({"t/2": RAN})
+
+    def test_a_failure_whose_name_is_no_path_is_asked_again(self, first={}, **beside):
+        runner = RUNNER.replace("ls t/*", "ls t").replace('-f "$t"', '-f "t/$t"').replace('sh "$t"', 'sh "t/$t"')
+        next((self.home.path / ".agentkit/state").glob("test-times-*")).write_text('{"1": 0.001, "2": 0.001}')
+        self.line.rig.commit({"suite.sh": runner, **beside})
+        self.second_culprit(first, folder="")
+
+    def test_a_pass_whose_name_is_no_path_is_asked_again(self):
+        self.test_a_failure_whose_name_is_no_path_is_asked_again({"t/2": RAN}, **{"2": "another file of that name\n"})
 
     def test_a_red_confirmed_alone_ends_the_pieces_started_and_starts_none_waiting(self):
         self.line.member({"api.txt": "x\n"})
