@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
-from test_key_new_subscription_signs_in_afresh import ADD, PAGE, title
+from test_key_new_subscription_signs_in_afresh import PAGE, title
 
 WAITS = "<login waits for a code>"
 TYPED = "\x1b[B\x1b[200~code\x1b[201~"     # a Down arrow and a bracketed paste, each led by Esc
@@ -116,9 +116,7 @@ exec """, 1))
         self.assertFalse((self.d / "interrupted").exists())
 
     def test_esc_at_a_new_subscription_s_login_forgets_it_and_is_back_on_add(self):
-        back = self.subscriptions("Down Down", "› + add a subscription", "Enter",
-                                  lambda s: s.startswith(ADD) and "› Claude II" in s,
-                                  shown=lambda s: s.startswith(ADD) and "› Claude II" in s)
+        back = self.subscriptions("+", "› Add  [Claude]", shown="› Add  [Claude]")
         config = (self.home.path / ".agentkit/config.toml").read_bytes()
         self.term.keys("Escape")
         self.assertNotIn("is not added", back())

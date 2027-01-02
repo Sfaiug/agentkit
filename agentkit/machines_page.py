@@ -245,8 +245,10 @@ def show(read, add):
                 for line, (row, _) in places.items()])
         menu.came_in_view(clock)
         spot, was, said = ids.index(moved) if moved in ids else spot, seen, "" if act else said
-        if moved != here:
-            here, on, words = moved, "", {}
+        if moved != here:       # ↑ and ↓ stay in the column of marks they are in
+            stays = (on in MARKS and moved[0] == "machine"
+                     and terminal.step(terminal.Key(act, act)))
+            here, on, words = moved, on if stays else "", {}
         elif clicked is not None and words:
             on = [*words][clicked]
         flash, what = None, on if on in words and act in (

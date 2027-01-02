@@ -652,7 +652,7 @@ def chosen(lp):
     decided_at = _now()
     # History knows a project by the name its writer records, none for a folder with no UTF-8
     # spelling: such a one reads no history, never the rows of another recorded without a name.
-    repo, since = history._repo_name(lp.state["repo"]), decided_at - WINDOW
+    repo, since = history._repo_name(history.run_repo(lp.state)), decided_at - WINDOW
     audit = (history.round_audit(repo, since, lp.state.get("run_id"))
              if repo is not None else ({}, []))
     reds, past = audit

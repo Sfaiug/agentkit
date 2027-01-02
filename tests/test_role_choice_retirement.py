@@ -174,19 +174,17 @@ class RoleChoiceRetirement(ChoiceFiles):
         config.save(config.remove_provider(config.load(), "xai"))
         config.save(config.remove_provider(config.load(), "meta"))
 
-        def re_add(row_text, offered):
-            cfg = config.load()
-            key = lambda _t, body, places, *_a, **_k: (
-                "enter", next(p[0] for l, p in places.items() if row_text in body[l]), None, 0)
-            with patch.object(menu, "matrix_key", side_effect=key), \
-                 patch.object(menu, "_adapter_verbs", return_value=""), \
+        def re_add(on, offered):
+            with patch.object(menu, "_adapter_verbs", return_value=""), \
                  patch.object(config, "harness_present", return_value=True), \
                  patch.object(menu, "_saving", side_effect=lambda work, _doing: work()), \
                  patch.object(menu, "_offered", return_value=[offered]):
-                self.assertEqual(menu.config_add_provider(cfg, None), "")
+                self.assertEqual(menu._add_picked(config.load(), None, *on), "")
 
-        re_add("Grok", {"id": "grok-5", "label": "Grok 5", "efforts": ["low", "high"]})
-        re_add("Muse", {"id": "muse-spark-2", "label": "Spark 2", "efforts": ["low", "high"]})
+        re_add(("new", "xai", "Grok"),
+               {"id": "grok-5", "label": "Grok 5", "efforts": ["low", "high"]})
+        re_add(("new", "meta", "Muse"),
+               {"id": "muse-spark-2", "label": "Spark 2", "efforts": ["low", "high"]})
         cfg = config.load()
         self.assertEqual(cfg["models"]["grok-2"]["model"], "grok-5")
         self.assertEqual((cfg["models"]["spark-2"]["model"], cfg["providers"]["meta"]["usage_model"]),

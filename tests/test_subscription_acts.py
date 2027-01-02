@@ -127,10 +127,17 @@ class SubscriptionActs(Sandbox):
     def test_left_leads_back_to_the_login_itself_and_stays_there(self):
         self.assertEqual(self.drive("left", "left", "enter"), ([], []))
         self.assertEqual(self.drive("left", "left", "right", "enter"), (["anthropic"], []))
+
+        def keys():
+            yield "left", None
+            width.return_value = 40     # losing the price column must not select sign in again
+            for key in (None, "left", "right", "back"):
+                yield key, None
+
         # reading the runs waits for the main screen's own read, 8 to 14 s on a busy host (1 Jan 2027)
-        with patch.object(menu, "run_records", side_effect=AssertionError("read the runs")):
-            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None),
-                                [(key, None) for key in ("left", None, "left", "right", "back")])
+        with patch.object(menu, "run_records", side_effect=AssertionError("read the runs")), \
+                patch.object(terminal, "width", return_value=120) as width:
+            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None), keys())
         self.assertEqual(["[sign in]" in "\n".join(frame) for frame in frames],
                          [True, False, False, False, True])
 
@@ -147,9 +154,9 @@ class SubscriptionActs(Sandbox):
     def test_a_page_with_no_subscription_still_adds_one(self):
         added = []
         self.stack.enter_context(patch.object(menu, "usage_rows", return_value=[]))
-        self.stack.enter_context(patch.object(menu, "config_add_provider",
+        self.stack.enter_context(patch.object(menu, "_add_picked",
                                               side_effect=lambda *_a: added.append(1)))
-        self.assertEqual(self.drive("enter"), ([], []))
+        self.assertEqual(self.drive("enter", "enter", "esc"), ([], []))    # its first choice
         self.assertEqual(added, [1])
 
     def test_clicking_a_meter_or_blank_space_keeps_the_reset_note_while_acts_and_keys_clear_it(self):

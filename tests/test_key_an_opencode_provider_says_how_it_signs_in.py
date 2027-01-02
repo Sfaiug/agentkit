@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from test_key_new_subscription_signs_in_afresh import ADD, MAIN_KEYS, PAGE, lines, row_at, title
+from test_key_new_subscription_signs_in_afresh import MAIN_KEYS, PAGE, lines, row_at, title
 
 INTEGRATIONS = {"data": [
     {"id": "acme", "name": "Acme Cloud", "methods": [
@@ -73,12 +73,7 @@ class OpenCodeProviderSaysHowItSignsIn(unittest.TestCase):
         self.term.keys("Enter")
         self.term.wait(lambda screen: title(screen) == PAGE
                        and row_at(screen, "+ add a subscription") is not None)
-        self.to("+ add a subscription")
-        self.term.keys("Enter")
-        self.term.wait(lambda screen: title(screen) == ADD
-                       and row_at(screen, "another provider") is not None)
-        self.to("another provider")                   # OpenCode's
-        self.term.keys("Enter")
+        self.term.add("another provider")             # OpenCode's
 
     def to(self, row):
         """The highlight moved, a line at a time, onto the line that reads `row`."""

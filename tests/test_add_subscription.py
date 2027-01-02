@@ -1,7 +1,6 @@
 """Another subscription of a provider is added by `+ add a subscription` on `c`'s `Subscriptions`,
-removed under its row there: `+ add` lists one more of every provider the config has first, as
-the name it will get (`Claude II`),
-logs it in on the terminal under a fresh AGENTKIT_ACCOUNT and appends that name to the
+removed under its row there: that line offers one more of every provider the config has first,
+logs the one picked in on the terminal under a fresh AGENTKIT_ACCOUNT and appends that name to the
 provider's `accounts`, `default` first when it listed none; a login that fails adds nothing.
 `− remove` under the row of any subscription of a provider with several asks with `Keep`
 picked, takes that one name out of `accounts` and signs out that login alone.
@@ -19,8 +18,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_config_matrix import DOWN, ENTER, Screen
-from test_provider_screen import (ADD, KEYS, PAGE, back, open_providers, open_row, pick,
+from test_config_matrix import DOWN, ENTER, ESC, RIGHT, Screen
+from test_provider_screen import (KEYS, PAGE, back, open_providers, open_row, pick,
                                   remove_asked, removing, subscriptions, title)
 from agentkit import config, menu
 
@@ -93,10 +92,9 @@ class AddSubscription(unittest.TestCase):
         screen = Screen(self, child=CHILD, text=CLAUDE)
         home = screen.path.parent.parent
         open_providers(screen)
-        _, offered = pick(screen, ENTER, ADD)
-        self.assertEqual(offered[0], "› Claude II")        # before the providers not added
+        self.assertEqual(pick(screen)[0], "Claude")        # before the providers not added
         mark = len(screen.text())
-        screen.press(ENTER, lambda lines: title(lines) == PAGE)
+        screen.press(ENTER, lambda lines: "Claude II" in subscriptions(lines))
         account = screen.saved()["providers"]["anthropic"]["accounts"][-1]
         self.assertEqual((home / "verbs.log").read_text().splitlines(), [
             "claude login-end ", f"claude login {account}", f"claude auth {account}",
@@ -108,9 +106,8 @@ class AddSubscription(unittest.TestCase):
         self.assertEqual(rows(home), ["Claude I", "Claude II"])     # the name it was offered as
         # a list that has names gets one more, fresh, at its end, under the next number
         open_providers(screen)
-        _, offered = pick(screen, ENTER, ADD)
-        self.assertEqual(offered[0], "› Claude III")
-        screen.press(ENTER, lambda lines: title(lines) == PAGE)
+        self.assertEqual(pick(screen)[0], "Claude")
+        screen.press(ENTER, lambda lines: "Claude III" in subscriptions(lines))
         third = (home / "verbs.log").read_text().splitlines()[-1].split()[-1]
         self.assertNotIn(third, ("default", account))
         self.assertEqual(screen.saved()["providers"]["anthropic"]["accounts"],
@@ -125,19 +122,19 @@ class AddSubscription(unittest.TestCase):
         (home / "refuse").touch()
         open_providers(screen)
         before = screen.path.read_bytes()
-        _, offered = pick(screen, ENTER, ADD)
-        self.assertEqual(offered[:2], ["› Claude II", "  ChatGPT II"])
+        self.assertEqual(pick(screen)[:2], ["Claude", "ChatGPT"])
         mark = len(screen.text())
-        os.write(screen.master, DOWN + ENTER)    # no screen until it is read
+        os.write(screen.master, RIGHT + ENTER)    # no screen until it is read
         # read once the sign-in is over and its pause asks for Esc: a key sent before is the sign-in's
         screen.until(lambda seen: "esc back" in seen[mark:].partition("<refused>")[2], "the pause")
-        lines = screen.press(ENTER, lambda lines: title(lines) == PAGE)   # read, then back
-        self.assertIn("Codex login did not finish; ChatGPT II is not added", lines[-3])
+        screen.press(ENTER, lambda lines: "Codex login did not finish; ChatGPT II is not added"
+                     in lines[-3])               # read, then back
         self.assertEqual(screen.path.read_bytes(), before)
         check, (harness, verb, account), forgot = [
             line.split() for line in (home / "verbs.log").read_text().splitlines()]
         self.assertEqual(check, ["codex", "login-end"])
         self.assertEqual((harness, verb, forgot), ("codex", "login", ["codex", "forget", account]))
+        screen.press(ESC, lambda lines: "› + add a subscription" in lines)
         back(screen)
         screen.leave()
 

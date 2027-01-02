@@ -45,7 +45,7 @@ class TheMachinesPagesKeysDoWhatTheGuideSays(unittest.TestCase):
                 term.keys("Enter")
 
             # A stand-in's word (listed and apart): `⏎ make home` and `⏎ stay home`.
-            for name, keys in (("acme-box", ("Down", "Right")), ("acme-mini", ("Down",))):
+            for name, keys in (("acme-box", ("Down", *["Right"] * 3)), ("acme-mini", ("Down",))):
                 term.keys(*keys)
                 for want in ("make home", "stay home"):
                     term.wait(lambda s, name=name, want=want: f"› {name} " in s

@@ -47,20 +47,17 @@ class TheCheckAfterALoginWaitsWithTheRule(Page, unittest.TestCase):
         held_auth = (f'[ "$1 $2" != "auth seat" ] || '
                      f'{shlex.join([sys.executable, "-c", HOLD, str(hold)])}\n')
         script.write_text(script.read_text().replace("exec ", held_auth + "exec ", 1))
-        rows = self.add_list(ADDED)
-        self.term.keys(*["Down"] * rows.index(ADDED))
-        self.term.wait(f"› {ADDED}")
         self.at(OPENED + 1)
         with hold.open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            self.term.keys("Enter")
+            self.term.add("Claude")
             deadline = time.monotonic() + 30
             while not waited_on(hold):
                 self.assertLess(time.monotonic(), deadline,
                                 f"ak never checked the login; it shows:\n{self.term.screen()}")
                 time.sleep(0.05)
             shown = self.term.wait(lambda screen: any(map(SPUN.match, lines(screen))))
-            self.assertEqual(title(shown), "agentkit · config · add a subscription · signing in")
+            self.assertEqual(title(shown), PAGE + " · signing in")
             self.assertNotIn("esc back", shown)
             still_rule = self.term.screen(colours=True).rstrip("\n").split("\n")[1]
             chars = lines(shown)[1]
