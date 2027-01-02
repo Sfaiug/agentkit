@@ -2911,7 +2911,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     row moves from under it (`terminal.pointer`), and stay closed
     until the pointer or ↑/↓ moves onto a row (`drawn["pointing"]`).  Its options (`seat_options`)
     show as long in its model's place (`seat_cells`): `option` is the one ← and → have lit,
-    `drawn["option"]` the one lit as drawn, and `drawn["offers"]` the row that has them, if any.
+    `drawn["option"]` the one lit as drawn, `drawn["across"]` its middle, 0 with none lit, and
+    `drawn["offers"]` the row that has them, if any.
 
     `p past` is on the key line while a seat the owner stopped is
     offered (`closed` on its row, `orch.ghost`), the past screen's.  `ask` is the seat `stop` is
@@ -3429,7 +3430,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         before.update(name for _, name in lines)
     drawn.update(order=order, cursor=cursor, pointing=pointing,
                  ask=top + at + 1 if at else None, spots=spots, turns=turns, titled=not compact,
-                 seats=listed_seats(ordered), leaving=leaving, option=option, offers=offers)
+                 seats=listed_seats(ordered), leaving=leaving, option=option, offers=offers,
+                 across=sum(places.get(option, (0, 0))) / 2)
     return page, (len(pages) if ordered else 1)
 
 
@@ -9206,7 +9208,7 @@ def loop(cfg, client=False, dry_run=False, said=()):
                                  if isinstance(name, tuple) == isinstance(cursor, tuple)]
                     if order:     # with no seat highlighted, from under the meters
                         cursor = terminal.moved(cursor, order, shown["spots"].values(),
-                                                terminal.step(key)) or cursor
+                                                terminal.step(key), across=shown["across"]) or cursor
                         if isinstance(cursor, Path):
                             page = 0      # a heading stepped to is the one on its first page
                     look, pointing, option = False, True, None   # it moves over what is in hand
