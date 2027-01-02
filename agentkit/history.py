@@ -129,9 +129,9 @@ PHASE_MIGRATIONS = (("wait_kind", "TEXT"),)
 
 # One row per check a round or the lander runs, and per new answer of a merged run's live probe,
 # written where it runs (`check`): `kind` is a round's `done-when`, `chosen`, `rules`, `base-proof` or `replay`, a
-# delivery's `chosen-moved` (the chosen tests its target changed, on the commit to merge), the
-# lander's `landing` or `tip` (`round` NULL), or the live probe's `health`; `command` the text ak
-# ran (a list a helper ran as one shell, a command a line; a suite's piece its `AK_SHARD=` share
+# delivery's `chosen-moved` (on the commit to merge, the chosen tests its target changed or all of a
+# selection that failed), the lander's `landing` or `tip` (`round` NULL), or the live probe's `health`;
+# `command` the text ak ran (a list a helper ran as one shell, a command a line; a suite's piece its `AK_SHARD=` share
 # before it), `tree` the commit checked (the base's for a base proof, the target's tip for `tip`,
 # merge for `health`; NULL for a scratch run's one workspace), `place` the host or helper, `exit`
 # NULL where it never returned.  Its wait and wall are differences of its moments, and `rerun` is
