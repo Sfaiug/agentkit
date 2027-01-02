@@ -458,7 +458,23 @@ class Matrix(unittest.TestCase):
                 screen.through(DOWN * over + SPACE)     # the mark under it: `reviews`
                 screen.frame(lambda lines: row(lines, "fable")[1].split()[-2:] == ["■", "xhigh"])
                 self.assertEqual(meter(screen.through(UP * over)), back)    # on `c` off the open tab
+                lines = screen.through(DOWN * (over + 3))       # further down, the pointer on a meter
+                line = next(n for n, text in enumerate(lines, 1) if "MiMo" in text)
+                screen.press(b"\x1b[<35;%d;%dM" % (lines[line - 1].index("MiMo") + 1, line),
+                             lambda lines: re.search("MiMo .* resets ", "\n".join(lines)))
+                self.assertIn(lit(screen.through(DOWN * over), "fable"), ("■", "□"))    # past no row
                 screen.leave()
+
+    def test_down_from_a_meter_turns_no_page(self):
+        rows = [("row", n) for n in range(40)]
+        places, head = {n: (row, [(1, 80, None)]) for n, row in enumerate(rows)}, over.Over(dict)
+        head.at = at = "usage", 0
+        with mock.patch.multiple(terminal, OVER=head, width=lambda: 80, height=lambda: 24,
+                                 frame=lambda *_a, **_kw: {},
+                                 read_key=lambda *_a, **_kw: terminal.Key("down")), \
+                mock.patch.object(menu, "config_meters", return_value=(["m"], {0: (None, [(1, 9, at, at)])})):
+            self.assertEqual(menu.matrix_key("acme", [f"row {n}" for n in range(40)], places, rows,
+                                             rows[16], 10, "", "  esc back"), (None, rows[10], None, 10))
 
     def test_up_and_down_go_by_what_is_drawn_not_by_its_column_or_its_clicks(self):
         screen = Screen(self, cols=80)      # only the padding of `orchestrates` is under MiMo

@@ -5649,7 +5649,7 @@ def rows_on(places, line, drawn=False):
     """The rows on `line` of a page: its own, and each cell's that is one (terminal.under), but
     the one beside a list open (drop_list.BESIDE).  A cell over no column keeps lines together
     for paging but does not show its row there (`drawn`)."""
-    row, cells = places.get(line) or (None, ())
+    row, cells, *_ = places.get(line) or (None, ())
     return {row, *(cell[3] for cell in cells if len(cell) > 3 and (
         not drawn or cell[0] <= cell[1]))} - {None, drop_list.BESIDE}
 
@@ -5886,7 +5886,11 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         head.at = None            # the light is the page's again, or the row's it goes back to
         return "eof" if terminal.BOX and act == "eof" else "back", here, column, top
     at, drawn = head.at or here, [*heads.values(), *places.values()]
-    rows = rows if beside and not head.at else [*meters, *rows]   # ↑ stops at a list's first choice
+    if head.at:       # ↓ goes to the row under it, of those in view
+        seen = {row for line in visible for row in rows_on(visible, line)}
+        rows = [*meters, *(row for row in rows if row in seen)]
+    elif not beside:                                        # ↑ stops at a list's first choice
+        rows = [*meters, *rows]
     if pressed := head.pressed(act):
         raise over.Pressed(pressed)
     step = terminal.step(key)
@@ -5901,8 +5905,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
             at = terminal.moved(at, rows, drawn, step, across=across)
     elif act in ("left", "right") and at in rows:
         at = terminal.moved(at, rows, drawn, along=1 if act == "right" else -1)
-    if head.at and at not in meters:        # ↓ gives the page its light back, where it was
-        act, at = None, here
+    if head.at and at not in meters:        # where the light was, if that is on the line it comes to
+        act, at = None, here if any({here, at} <= rows_on(visible, line) for line in visible) else at
     if step and at != head.at and at in meters and at[0] == "tab":
         at = "tab", head.tab       # from a line above or below: the open one
     was_over, head.at = bool(head.at), at if at in meters else None

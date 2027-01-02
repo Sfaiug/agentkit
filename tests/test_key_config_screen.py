@@ -158,6 +158,7 @@ class UsageOverEveryPage(unittest.TestCase):
                          and "  Version" not in shown)      # git has answered
 
     def test_every_page_opens_under_them_and_the_light_goes_up_to_one_and_back(self):
+        at = lambda shown: next((n for n, line in enumerate(shown[5:]) if re.search(r"^› |\[.*\]", line)), None)
         for name in "Settings", "Notifications", "Your runs", "Subscriptions", "Machines":
             with self.subTest(page=name):
                 page = self.open(name)
@@ -168,6 +169,12 @@ class UsageOverEveryPage(unittest.TestCase):
                 self.assertEqual((over[2], len(over)), (page[2], len(page)))
                 self.term.keys("Down", "Down")
                 self.wait(lambda shown: shown[1:] == page[1:])
+                self.term.keys("Down")
+                self.wait(lambda shown: at(shown) not in (None, at(page)))
+                self.term.type("\x1b[<35;5;3M")     # the pointer on a meter, the light further down
+                self.wait(lambda shown: shown[3])
+                self.term.keys("Down", "Down")      # to the row under it, past none
+                self.wait(lambda shown: at(shown) == at(page))
                 self.term.keys("Up", "Up", "Escape")
                 if name not in ("Settings", "Machines"):        # a tab leaves `c`
                     self.wait(lambda shown: name.lower() not in shown[0] and lit(shown) == name)
