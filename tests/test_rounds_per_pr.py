@@ -192,6 +192,22 @@ class RoundsPerPr(Sandbox):
                     run.review_pr_round(self.cfg, self.launch("20260102-0901-review-pr-widget-7"),
                                         URL, {"--review-pr": URL}, logs.append)
 
+    def test_the_first_review_reads_the_other_runs_budget_once(self):
+        self.earlier("20260101-0900-review-pr-widget-7", 2, review_pr=URL, pr=URL)
+        with patch.object(run, "pr_view", return_value=dict(INFO)), \
+                patch.object(run, "own_pr_orchestrator", return_value=(True, "opus")), \
+                patch.object(run, "checkout_for", side_effect=RuntimeError("checkout")), \
+                patch.object(transitions, "rounds_spent_elsewhere",
+                             wraps=transitions.rounds_spent_elsewhere) as count:
+            with self.assertRaisesRegex(RuntimeError, "checkout"):
+                run.review_pr_round(self.cfg, self.launch(), URL, {"--review-pr": URL}, lambda _: None)
+            count.assert_called_once()
+            count.reset_mock()
+            self.earlier("20260101-1000-review-pr-widget-7", 1, review_pr=URL)
+            with self.assertRaisesRegex(run.Refused, "3 review rounds spent on PR #7 across 2 runs"):
+                run.review_pr_round(self.cfg, self.launch(), URL, {"--review-pr": URL}, lambda _: None)
+            count.assert_called_once()
+
     def test_an_own_pr_review_gets_only_the_rounds_earlier_runs_left(self):
         self.earlier("20260101-0900-review-pr-widget-7", 2, review_pr=URL, pr=URL)
         launch = self.launch()
