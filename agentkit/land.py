@@ -2467,6 +2467,22 @@ def _run_again(stacks, rerun, carried, suite):
     return [{"command": suite, "piece": piece, "tests": tests} for piece, tests in parts.items()]
 
 
+def _mended(turn, state, tree, suite, limit, log):
+    """The target's commit and tree once past its red `tree`, None where waiting for its repair is no use: that
+    ended unlanded, waits itself or took `limit` seconds, or the target stands as it was or has another suite."""
+    from . import gate, handback
+    until = time.monotonic() + limit
+    if name := (_red(turn, tree)[1] or {}).get("run"):     # none where a newer target passes already
+        log(f"{name} mends what {_upstream(state)} fails itself: this check goes on once that has landed")
+    while name and not transitions.delivered(repair := record.read_state(config.RUNS / name) or {}):
+        if ((left := until - time.monotonic()) <= 0 or repair.get("state") == "waiting"
+                or not handback.followup_open(repair)):
+            return None
+        time.sleep(min(gate.GATE_POLL, left))
+    repo, _, tip, now = _fetch_target(state)
+    return None if now == tree or gitcall.declared_at(repo, tip, "tests") != suite else (tip, now)
+
+
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
                    tip_green=None, over=None, proved=None):
     from . import deliver, gate, run
@@ -3089,10 +3105,15 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     # Keep suffix evidence even if a wake or verdict write crashes.
                     for check, (index, checks, failed, over_used) in running.items():
                         answer_tree(index, checks, check, failed, over_used)
-            if target_red or stale or short or not rebuild:
+            mended = (target_red and rerun and not (prefix or stale or short)
+                      and _mended(turn, state, target_tree, suite, rerun.took, log))
+            if not mended and (target_red or stale or short or not rebuild):
                 break
             if proved:
                 proved.clear()    # a kept answer on the rebuilt stack proves nothing
+            if mended:      # what this check left unproven runs again there, with what changed (`_run_again`)
+                tip, target_tree = mended
+                tip_green.clear()
             # A culprit just left, and the members still waiting need another whole check, hours
             # long: on a target that moved it would prove a tree nobody lands, so the next pass
             # checks them there.  A green stack of this line that merged moved it only to a tree

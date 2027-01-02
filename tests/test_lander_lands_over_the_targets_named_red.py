@@ -118,6 +118,23 @@ class LandsOverTheTargetsNamedRed(unittest.TestCase):
         self.assertEqual(len(self.prepared), 1)
         self.assertFalse({"fix", "land"} & self.wait(repair).keys())
 
+    def test_a_target_mended_meanwhile_lands_all_but_the_culprit_from_the_same_check(self):
+        *others, culprit = self.line(**{"broken.txt": "target breakage\n"})
+        probe, moved = land._probe_tip, []
+        def mended(*args, **kw):    # by another change, before the probe ends: no repair starts
+            if not moved:
+                moved.append(self.advance(**{WIDGET: "raise SystemExit(0)\n"}))
+            return probe(*args, **kw)
+
+        with patch.multiple(land, _probe_tip=mended, once_commands=lambda *_a, **_kw: [SUITE]), \
+                patch.object(deliver, "ahead_users", return_value="none"), \
+                patch.object(gate, "whole_checks_that_fit", return_value=1), \
+                patch.object(land.suite_times, "read", return_value={WIDGET: .001, ACME: .001}):
+            land.check_line(self.turn)
+        self.assertEqual(self.wait(culprit)["fix"]["tests"], [ACME])
+        self.assertTrue(all(self.wait(member)["behind"] for member in others))
+        self.assertEqual((self.prepared, [kw["only"] for *_, kw in self.checks].count(None)), ([], 1))
+
     def test_a_flaky_repair_first_in_line_finds_the_targets_other_failure(self):
         self.declare_suite()
         repair = self.flaky_repair()

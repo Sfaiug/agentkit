@@ -533,6 +533,17 @@ class RedMain(unittest.TestCase):
         self.assertEqual(self.prepared, [])
         self.assertEqual([member for member, _ in checked.call_args.args[1]], [pull])
 
+    def test_a_check_waits_for_a_repair_only_while_that_can_land(self):
+        going, landed = {"state": "running"}, {"merged": True}
+        for last, left, tip in ((landed, 9, "new"), (landed, 9, "red"), (landed, 9, "other suite"),
+                                (going, -9, "new"), ({"state": "fail"}, 9, "new"), ({"state": "waiting"}, 9, "new")):
+            with self.subTest(last=last, tip=tip), patch.object(record, "read_state", side_effect=[going, last]), \
+                    patch.multiple(land, _red=lambda *_: (0, {"run": "fix"}), _fetch_target=lambda _: (0, 0, tip, tip)), \
+                    patch.object(gitcall, "declared_at", return_value=tip.replace("red", "new")), \
+                    patch.object(time, "sleep", side_effect=lambda poll: self.assertLessEqual(poll, left)):
+                self.assertEqual(land._mended(self.turn, {"base": "main"}, "red", "new", left, print),
+                                 ("new", "new") if last == landed and tip == "new" else None)
+
     def test_a_changed_target_releases_the_line_while_the_repair_is_still_open(self):
         first, later, _ = self.red_line()
         self.exhaust()
