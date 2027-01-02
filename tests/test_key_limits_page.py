@@ -1,5 +1,4 @@
-"""`c` shows `executor_lines` and `review_rounds` on one `Settings` row, at a glance, and Enter
-there opens `config · settings`, four sentences over the rows of one setting.  A limit's rows say
+"""`c`'s tab Settings is four sentences over the rows of one setting.  A limit's rows say
 what 1,000 finished lines took at each of its values, the orchestrator's how changes of each size
 went done by it and by a builder.
 
@@ -32,7 +31,8 @@ SAID = ["  A builder adds at most [300] lines in one task, an orchestrator at mo
 
 
 def lines(screen):
-    return [line.rstrip() for line in screen.split("\n")]
+    """Its lines, the tabs' left out."""
+    return [line.rstrip() for line in screen.split("\n") if "   Machines  " not in line]
 
 
 def rows(shown):
@@ -52,7 +52,7 @@ class FourSentencesOverOneTable(unittest.TestCase):
             self._pane = None
             self.home.tmux("respawn-pane", "-k", "-t", pane, "sleep 86400", server=SERVER)
 
-    def c(self, settings=None, size=(100, 40)):
+    def c(self, settings=None, size=(100, 41)):
         self._close()
         akconfig.write(self.home, MODELS, settings=settings)
         term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
@@ -60,18 +60,6 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.addCleanup(self._close)
         term.open("Settings")
         return term, lines(term.wait("␣ choose"))
-
-    def test_c_shows_one_settings_row_with_the_lines_a_task_and_its_reviews(self):
-        for settings, said in (({}, "300 lines a task, 3 reviews"),
-                               ({"executor_lines": 0}, "0 lines a task, 3 reviews"),
-                               ({"review_rounds": 0}, "300 lines a task, 0 reviews"),
-                               ({"executor_lines": "no limit", "review_rounds": 1},
-                                "no line limit, 1 review")):
-            with self.subTest(said):
-                term, _ = self.c(settings)
-                term.keys("Escape")
-                shown = lines(term.wait("› Settings"))
-                self.assertIn(f"› Settings       {said}", shown)
 
     def kept(self, small=False, **at_once):
         """The hourly count: bolt's and gale's 20 launches with crux at 300 lines, bolt's at 250; where
@@ -136,7 +124,7 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.assertEqual([akconfig.read(self.home)[key] for key in ("executor_lines", "max_runs")],
                          [350, 7])
         term.keys("Escape", "Escape")
-        term.wait("350 lines a task, 3 reviews")
+        term.wait("esc leave")
 
     def test_each_setting_s_first_and_last_row_and_one_saved_under_its_own_key(self):
         term, shown = self.c({"review_rounds": 30})
@@ -198,7 +186,7 @@ class FourSentencesOverOneTable(unittest.TestCase):
     def test_a_click_lights_a_setting_s_row_in_force_and_on_a_row_saves_it(self):
         term, shown = self.c()
         for pressed, lit in (("  6  or", "› ● 6 findings"), ("  ○ 5 findings", "› ● 5 findings")):
-            row, line = next(one for one in enumerate(shown, 1) if pressed in one[1])
+            row, line = next(one for one in enumerate(shown, 2) if pressed in one[1])
             time.sleep(1)       # what has just come under the pointer takes no click yet
             term.type(click(line.index(pressed) + 3, row))
             shown = lines(term.wait(f"{lit}\n"))

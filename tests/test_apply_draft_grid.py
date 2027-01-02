@@ -46,9 +46,9 @@ class ApplyDraftGrid(Sessions):
         astra = next(i for i, line in enumerate(shown) if "6 Astra" in line)
         self.assertIn("−", shown[astra + (2 if mouse else 0)])
         if mouse:       # its first model stands above the page
-            self.term.type("\x1b[<64;5;5M" * 7)
+            self.term.type("\x1b[<64;5;5M" * 6)
             self.term.wait("› Fable 5.1")
-        self.click("builds ", "■") if mouse else self.term.keys(*["Up"] * 7, "Space")
+        self.click("builds ", "■") if mouse else self.term.keys(*["Up"] * 5, "Space")
         screen = self.term.wait(lambda s: "□ orchestrates" in s and "■ builds" in s and "□ reviews" in s
                                 and "2 of 3 sessions will change" in s)
         self.assertNotIn("restart", screen)
@@ -94,6 +94,7 @@ class ApplyDraftGrid(Sessions):
 
         self.click("esc back", "esc") if mouse else self.term.keys("Escape", "Escape")
         self.term.wait(BACK)
+        self.term.type("\x1b[<35;1;1M" * mouse)        # off where `esc` was, as `a` comes up there
         self.click("a apply", "a") if mouse else self.term.keys("a")
         screen = self.term.wait("⏎ apply to ")
         self.assertTrue("■ orchestrates" in screen and "□ builds" in screen and "high, xhigh" not in screen)

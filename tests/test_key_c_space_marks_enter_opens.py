@@ -23,10 +23,10 @@ from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
 TAIL = "a apply to current sessions   esc back"
-ORCH_KEYS = f"  ↑↓←→ move   ⏎ efforts   {TAIL}"
+ORCH_KEYS = f"  ↑↓←→ move   tab next tab   ⏎ efforts   {TAIL}"
 MARK_KEYS = f"  ↑↓←→ move   ␣ main   ⏎ efforts   w ▒ continue with   {TAIL}"
-EFFORT_KEYS = f"  ↑↓←→ move   ⏎ efforts   w ▒ continue with   {TAIL}"
-OPEN_KEYS = f"  ↑↓←→ move   ⏎ open   {TAIL}"
+EFFORT_KEYS = f"  ↑↓←→ move   tab next tab   ⏎ efforts   w ▒ continue with   {TAIL}"
+OPEN_KEYS = f"  ↑↓←→ move   tab next tab   ⏎ open   {TAIL}"
 FEATURE_KEYS = "  ↑↓←→ move   ␣ mark   esc back"
 FAKE = """#!{python}
 import json, sys

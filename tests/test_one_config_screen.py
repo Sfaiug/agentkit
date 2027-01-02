@@ -337,11 +337,11 @@ class OneConfigScreen(unittest.TestCase):
         menu = Menu(self)
         self.assertIn("fix-api", highlighted(menu.screen()))
         lines = menu.press(b"c", title("config"))
-        self.assertEqual(lines[2].split(), ["orchestrates", "builds", "reviews"])
+        self.assertEqual(lines[4].split(), ["orchestrates", "builds", "reviews"])
         # the shipped [defaults]: opus orchestrates, and it and astra build and review
         self.assertEqual([marks(model(lines, name)) for name in ("fable", "opus", "astra")],
                          ["□□□", "■■■", "□■■"])
-        self.assertEqual(lines[-1], "  ↑↓←→ move   ␣ main   w ▒ continue with   "
+        self.assertEqual(lines[-1], "  ↑↓←→ move   tab next tab   ␣ main   w ▒ continue with   "
                          "a apply to current sessions   esc back")
         menu.press(ESC)
         menu.leave()

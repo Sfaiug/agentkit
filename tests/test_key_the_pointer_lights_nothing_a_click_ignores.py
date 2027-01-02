@@ -87,7 +87,7 @@ class MachinePointer(_PointerChecks, unittest.TestCase):
     setUp = machine_key.TheHomesBuildsAndReviewsCanBeSwitchedOff.setUp
 
     def test_machine_non_acting_rows_ignore_pointer_and_click(self):
-        self.term = Terminal(self.home, size=(120, 25), env=COLOUR)     # all but the last line,
+        self.term = Terminal(self.home, size=(120, 27), env=COLOUR)     # all but the last line,
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.open("Machines")

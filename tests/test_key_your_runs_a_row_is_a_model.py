@@ -54,7 +54,7 @@ class YourRunsARowIsAModel(unittest.TestCase):
                         server=SERVER)
         term.open("Your runs")
         shown = lines(term.wait(your_runs_drawn))
-        self.assertTrue(shown[3].startswith("  Your team   35 tasks    100% merged"), shown[3])
+        self.assertTrue(shown[5].startswith("  Your team   35 tasks    100% merged"), shown[5])
         self.assertEqual(builders(shown), [["■", "Nova", "3", "max", "35"],
                                            ["□", "Nova", "2", "max", "20"]])
         # Space on Nova 2 max, the second row under the orchestrator's, counts its tasks too

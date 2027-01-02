@@ -72,11 +72,6 @@ class MachinesOnC(unittest.TestCase):
 
     def page(self, *rows, width=120):
         self.term = Terminal(self.home, size=(width, 40), env={"NO_COLOR": "1"})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.config_screen = self.term.wait(lambda screen: "agentkit · config " in screen
-                                           and "Machines" in screen and "esc back" in screen)
-        self.term.keys("Escape")
         self.term.open("Machines")
         # A new title can still have the preceding config body beneath it.
         return self.term.wait(lambda screen: "config · machines" in screen
@@ -97,7 +92,6 @@ class MachinesOnC(unittest.TestCase):
             "this one ━━━━━╸──── 55% ━━━━╸───── 44% 100 GB – ■ builds ■ tests",
             "acme-mac ━━╸─────── 25% ━━╸─────── 25% 100 GB – □ builds ■ tests",
             "acme-linux ━━━━━───── 50% ━━━─────── 31% 100 GB – ■ builds ■ tests").split())
-        self.assertIn("Machines 3 machines Settings", " ".join(self.config_screen.split()))
         self.assertLess(shown.index("this one"), shown.index("acme-mac"))
         self.assertLess(shown.index("acme-mac"), shown.index("acme-linux"))
         # A row reached has its `rename` lit, which Space does nothing on.
@@ -195,19 +189,6 @@ class MachinesOnC(unittest.TestCase):
             self.term.wait(f"[{mark} builds] ■ tests")
             self.assertEqual(akconfig.read(self.home)["machines"]["acme-mac"]["work"], work)
         self.leave()
-
-    def test_one_machine_is_counted_as_one(self):
-        akconfig.write(self.home, ["fable"])
-        self.home.write(".agentkit/state/machines.json",
-                        {"this one": self.machine("Linux", 8, 16, 9, 4.4)})
-        self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        screen = self.term.wait(lambda screen: "agentkit · config " in screen
-                                and "Machines" in screen and "esc back" in screen)
-        self.assertIn("Machines 1 machine Settings", " ".join(screen.split()))
-        self.term.keys("Escape", "Escape")
-        self.assertEqual(self.term.exit_code(), 0)
 
     @on_one_day
     def test_a_silent_machine_and_a_phone_keep_the_recorded_facts(self):

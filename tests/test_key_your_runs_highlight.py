@@ -44,7 +44,7 @@ def read(screen):
                     back, codes = (tuple(codes[1:size]) if code == 48 else back), codes[size:]
         shown.append(re.sub(r"\x1b\[[\d;]*m", "", line).replace("›", " ", 1).rstrip())
         lit += [shown[-1]] * on
-    return shown, lit
+    return shown, [line for line in lit if "  Machines" not in line]    # the open tab is ever
 
 
 def rested(term, rows, body, *keys):

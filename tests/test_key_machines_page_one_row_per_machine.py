@@ -86,7 +86,7 @@ class OneTable(unittest.TestCase):
                               and "+ add a machine" in screen and "esc back" in screen
                               and "acme-idle" in screen)
 
-    def leave(self, depth=3):
+    def leave(self, depth=2):
         self.term.keys(*(["Escape"] * depth))
         self.assertEqual(self.term.exit_code(), 0)
         self.assertEqual(self.home.calls("ssh"), [])
@@ -94,7 +94,7 @@ class OneTable(unittest.TestCase):
     def table(self, screen, words=""):
         """The page's first six lines as TABLE has them, without the light, and without `words`,
         which the lit one ends in."""
-        lines = [line.rstrip() for line in screen.splitlines()[2:8]]
+        lines = [line.rstrip() for line in screen.splitlines()[4:10]]
         lit = next((at for at, line in enumerate(lines) if line[:1] in ("›", ">")), None)
         if words:
             self.assertEqual(lines[lit][-len(words):], words)
@@ -142,7 +142,7 @@ class OneTable(unittest.TestCase):
             self.term.resize(width, 40)
             name = host[:6] + "…" if width == 40 else host
             screen = self.term.wait(lambda s: "config · machines" in s and name in s
-                                    and " ".join(s.splitlines()[2].split()) == heads
+                                    and " ".join(s.splitlines()[4].split()) == heads
                                     and "+ add a machine" in s and "esc back" in s)
             self.assertTrue(all(len(line) <= width for line in screen.splitlines()), screen)
             columns = [(runs.start(), tests.start())
@@ -334,7 +334,7 @@ class HistoryUnderTheTable(unittest.TestCase):
         self.assertEqual((" ".join(head.split()), why, charts[3].split()[1:]), (
             "acme-mac 4 cores 8 GB memory 100 GB storage 24 hours 7 days 30 days",
             "  not answering since 10 Sep 00:25", ["no", "readings", "yet"]))
-        self.term.resize(120, 20)       # too short for all three: on the ranges the page scrolls
+        self.term.resize(120, 22)       # too short for all three: on the ranges the page scrolls
         self.term.keys(*["Down"] * 4)
         self.term.wait(lambda s: "storage free" not in s and " now\n" in s and "› acme-mac" in s)
         self.term.resize(80, 24)        # the charts in view in part: pointing turns no page

@@ -2,7 +2,7 @@
 lines, the first row opening under its heading, the team line above the pane) ↓ brings each row with
 its heading, and ↑ on the first row and ↓ on the last change nothing, as on a pane that holds the
 whole page, the row staying lit, as the row a key after them moves to or marks says.  On a pane
-short of three lines ↓ to the last row takes the team line off it and ↑ on the first brings it back;
+short of three lines ↓ to the last row takes the team line off it and ↑ to the first brings it back;
 the pointer onto the first row lights it on a page that stands still, and onto no row puts it out,
 the next key moving on from there.  The only row there is turns to either end.
 Black-box: `AK_BIN` in a terminal in every colour over a home with no run, with a dead proxy, the
@@ -84,11 +84,11 @@ class YourRunsTurnsItsPage(unittest.TestCase):
 
     def test_on_a_pane_holding_the_page_up_on_the_first_and_down_on_the_last_change_nothing(self):
         # the frame after ↑ or ↓ there is the one before it: the key after it says where it
-        # left the highlight, ↓ on bolt where ↑ moved it nowhere, Space unmarking crux where ↓
+        # left the highlight, ↓ ↓ on bolt where ↑ led to the tab, Space unmarking crux where ↓
         # did not
         self.open((100, 30))
         settled(self.term, WHOLE[3:4], WHOLE, ORCH_KEYS, head=HEAD)
-        settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Up", "Down", head=HEAD)
+        settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Up", "Down", "Down", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE, KEYS, "Down", head=HEAD)
         crux = "  □" + WHOLE[9][3:]
         unmarked = ["  Marked together   no tasks yet", *WHOLE[1:9], crux]
@@ -106,7 +106,6 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, page[3:4], page[3:], KEYS, head=HEAD)
         self.term.type(point(5, shown.index("", 3) + 1))
         settled(self.term, page[4:5], page[3:], ORCH_KEYS, "Down", head=HEAD)
-        self.term.type(point(5, shown.index(page[3]) + 1))      # the first row, ↑ then on it
         settled(self.term, page[3:4], page[:9], KEYS, "Up", head=HEAD)
 
 

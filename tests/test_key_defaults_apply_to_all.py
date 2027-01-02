@@ -23,7 +23,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal, models_page
 
-KEYS = "  ↑↓←→ move   ⏎ efforts   a apply to current sessions   esc back"
+KEYS = "  ↑↓←→ move   tab next tab   ⏎ efforts   a apply to current sessions   esc back"
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude",
           "astra": {"harness": "codex", "effort": "high", "review_effort": "medium"}}
 # on [defaults]'s orchestrator at its effort, so it restarts nowhere, gone from tmux or not

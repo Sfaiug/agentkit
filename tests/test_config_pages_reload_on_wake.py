@@ -62,17 +62,20 @@ class ReloadOnWake(Sandbox):
         def matrix_key(title, body, _places, rows, here, top, note, *_a, **_kw):
             drawn.append((title, terminal.plain("\n".join([*body, str(note)])), rows, here))
             act, moved = next(reads)(here, rows)
+            if act in menu.over.TABS:
+                raise menu.over.Pressed(("tab", act))
             return act, moved, None, top
         with patch.object(menu, "matrix_key", matrix_key), redirect_stdout(io.StringIO()):
             (opens or (lambda: menu.show_config(False, Keyboard(), None)))()
         return drawn
 
     def woken(self, row, change):
-        """Enter on `c`'s `row`; on the page, the other save and the word; then Esc, and Space on
+        """`c`'s `row` or tab opened; on the page, the other save and the word; then back, Space on
         `c`'s first model's orchestrator mark.  The page's draw after the word."""
         config.save(self.cfg, {**self.cfg["defaults"], "role_choices": {}})  # reset defaults pool
         self.assertNotEqual(config.load()["defaults"]["orchestrator"], self.first)  # Space moves it
-        drawn = self.keyed(key("enter", row), key(None, first=change), key("back"),
+        opens, back = ("Settings", "Models") if row[1] == "Settings" else ("enter", "back")
+        drawn = self.keyed(key(opens, row), key(None, first=change), key(back),
                            key("space", ("model", self.first)), key("back"))
         self.assertEqual(config.load()["defaults"]["orchestrator"], self.first)    # taken
         return drawn[2]
@@ -104,26 +107,27 @@ class ReloadOnWake(Sandbox):
 
     def test_an_invalid_limit_closes_settings_on_the_next_press(self):
         path = config.HOME / config.CONFIG_NAME
-        drawn = self.keyed(key("enter", menu.SETTINGS),
+        drawn = self.keyed(key("Settings"),
                            key(None, first=lambda: path.write_text("review_rounds = -1\n")),
                            key("space"), key("back"))
         self.assertIn(menu.CHANGED, drawn[-1][1])
+        self.assertIn("review_rounds", drawn[-1][1])
 
     def test_settings_saves_nothing_over_a_file_changed_since_its_draw(self):
         row = ("row", "review_rounds", 1)
         drawn = self.keyed(
-            key("enter", ("row", "Settings")), key("enter", row[:2]),
+            key("Settings"), key("enter", row[:2]),
             key("space", row, first=lambda: config.add_model(config.load(), dict(ADDED), "Acme 1")),
             key("back"))
         self.assertIn(menu.CHANGED, drawn[-1][1])           # the page closed, `c` says why
-        self.assertIn("300 lines a task, 3 reviews", drawn[-1][1])
+        self.assertEqual(config.host_policy(config.load())["review_rounds"], 3)
         self.assertIn(ADDED["model"], [one["model"] for one in config.load()["models"].values()])
 
     def test_settings_keys_clicks_and_pointer_each_light_one_setting_or_row(self):
         pause, review, lines = (("row", name) for name in (
             menu.settings_page.PAUSE, "review_rounds", "executor_lines"))
         drawn = self.keyed(
-            key("enter", ("row", "Settings")),
+            key("Settings"),
             key("enter", review),                       # Enter or a click on a setting: its row
             key(None, ("row", "extra_rounds")),         # the pointer passing another: as it was
             key("up", pause), key("enter", review), key("back"),        # off its first row, or Esc

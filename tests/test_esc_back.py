@@ -314,11 +314,12 @@ class EscBack(unittest.TestCase):
         menu_.back("field", saves)
         menu_.back("show", title("config · notifications"))
         self.assertEqual(list(menu_.home.rglob("discord_*")), [])   # a `q` there writes nothing
-        menu_.press(DOWN + ENTER, title("config · machines"))
+        menu_.press(b"\t", title("config · machines"))
         menu_.back("config_machines", title("config · machines"))
-        menu_.press(DOWN + ENTER, title("config · settings"))
+        menu_.press(b"c\t\t", title("config · settings"))      # a tab leaves `c`
         menu_.back("show", title("config · settings"))
         self.assertEqual(list(menu_.home.rglob("config.toml")), [])   # nor a number
+        menu_.press(b"c", config_)
         menu_.back("config_matrix", config_)
         menu_.leave()
 

@@ -36,7 +36,7 @@ def machine_page(term, downs, held=False):
     term.open("Machines")
     term.wait(lambda screen: (held or "config · machines" in screen)
               and "+ add a machine" in screen)
-    term.keys("Up", *["Down"] * downs)
+    term.keys("Up", *["Down"] * (1 + downs))        # to its tab and back first
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

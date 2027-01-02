@@ -40,8 +40,8 @@ class CPageOverAConfigThatWillNotLoad(unittest.TestCase):
 
     def back_on_c(self):
         """`c` up, saying why under its rows, and left with one Esc; the file as it was left."""
-        self.term.wait(lambda screen: "› Machines" in screen and
-                       " ".join(screen.split()).count(str(self.path)) == 2)   # its row too
+        self.term.wait(lambda screen: "› Fable 5.1" in screen and
+                       " ".join(screen.split()).count(str(self.path)) == 1)
         self.term.keys("Escape")
         self.term.wait("esc leave")
         self.term.keys("Escape")
@@ -49,8 +49,7 @@ class CPageOverAConfigThatWillNotLoad(unittest.TestCase):
         self.assertEqual(self.path.read_text(), self.broken)
 
     def test_machines_open_as_the_file_breaks(self):
-        self.breaks()
-        self.term.keys("j")
+        self.breaks()               # read anew by itself: a key could reach `c` instead
         self.back_on_c()
 
     def test_a_field_open_as_the_file_breaks(self):
@@ -63,11 +62,11 @@ class CPageOverAConfigThatWillNotLoad(unittest.TestCase):
         self.back_on_c()
 
     def test_machines_opened_after(self):
-        self.term.keys("Escape")
-        self.term.wait("› Machines")
+        self.term.keys("Tab", "Tab")
+        self.term.wait("› Fable 5.1")
         self.breaks()
         self.term.wait(lambda screen: str(self.path) in " ".join(screen.split()))
-        self.term.keys("Enter")
+        self.term.keys("Tab")
         self.back_on_c()
 
 

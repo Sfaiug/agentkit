@@ -45,7 +45,7 @@ LIT = "48;2;8;48;93"                    # the black theme's selection
 POINT = "\x1b[<35;{column};{row}M"      # the pointer moved, no button down, to a cell from 1
 METER = "━╸─"                           # a meter's cells (terminal.share_parts)
 SAID = r" +{} +resets "                  # what a screen says under the grid of one pointed
-SHORT = (120, 20)                       # as short as c has its usage as meters
+SHORT = (120, 22)                       # as short as c has its usage as meters
 PAGE = ("Gemini", "ChatGPT")            # on Subscriptions, the one the keys are on and another
 CLICK = "\x1b[<0;{0};{1}M\x1b[<0;{0};{1}m"     # pressed and let go at a column and line from 1
 

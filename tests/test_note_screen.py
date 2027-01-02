@@ -134,8 +134,8 @@ class NoteScreen(unittest.TestCase):
         screen.screen("config", where=lambda lines: any(
             line.startswith("  Version ") for line in lines))
         mark = len(screen.text())
-        # Notifications, above Machines, Settings, Your runs; then opened
-        screen.send(DOWN * 30 + b"\x1b[A" * 3 + ENTER)
+        # Notifications, above Your runs; then opened
+        screen.send(DOWN * 30 + b"\x1b[A" + ENTER)
         screen.screen("config · notifications", after=mark)
         # The screen as Enter left it, which ends what moves first (motion.Clock.rest): the way
         # down drew Notifications lit too, its row above still fading.

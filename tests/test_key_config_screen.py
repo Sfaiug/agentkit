@@ -34,8 +34,6 @@ ROWS = ["Claude Code",
         "",
         "  Subscriptions  2 logins",
         "  Notifications  not connected",
-        "  Machines       1 machine",
-        "  Settings       300 lines a task, 3 reviews",
         "  Your runs",
         ""]
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # a seat's, on a mark
@@ -162,18 +160,19 @@ class UsageOverEveryPage(unittest.TestCase):
             with self.subTest(page=name):
                 page = self.open(name)
                 self.assertRegex(page[2], "^  Claude +━.* left  ChatGPT +━.* left$")
-                self.term.keys("Up")
-                over = self.wait(lambda shown: shown[3] and "  ↑↓←→ move   ⏎ open" in shown[-1]
-                                 and not lit(shown))
+                self.term.keys("Up", "Up")      # past the tabs
+                over = self.wait(lambda shown: shown[3] and re.match(
+                    "  ↑↓←→ move   (tab next tab   )?⏎ open   ", shown[-1]) and not lit(shown))
                 self.assertEqual((over[2], len(over)), (page[2], len(page)))
-                self.term.keys("Down")
+                self.term.keys("Down", "Down")
                 self.wait(lambda shown: shown[1:] == page[1:])
-                self.term.keys("Up", "Escape")
-                self.wait(lambda shown: "a apply" in shown[-1] and lit(shown) == name)
-                self.term.keys("Escape")
+                self.term.keys("Up", "Up", "Escape")
+                if name not in ("Settings", "Machines"):        # a tab leaves `c`
+                    self.wait(lambda shown: "a apply" in shown[-1] and lit(shown) == name)
+                    self.term.keys("Escape")
 
     def test_a_press_on_one_over_any_page_opens_its_row_and_esc_goes_back_to_it_on_c(self):
-        for name, press, label in (("Machines", "\x1b[A\x1b[C\r", "ChatGPT"),    # ↑ → and Enter
+        for name, press, label in (("Machines", "\x1b[A" * 2 + "\x1b[C\r", "ChatGPT"),
                                    ("Your runs", "\x1b[<0;5;3M\x1b[<0;5;3m", "Claude")):
             self.open(name)
             self.term.type(press)
@@ -184,7 +183,7 @@ class UsageOverEveryPage(unittest.TestCase):
 
     def test_a_screen_too_short_for_them_gives_the_light_back_to_the_page(self):
         page = self.open("Machines")
-        self.term.keys("Up")
+        self.term.keys("Up", "Up")
         self.wait(lambda shown: shown[3] and not lit(shown))
         self.term.resize(100, 18)
         self.wait(lambda shown: lit(shown) == lit(page) and "left" not in " ".join(shown))
@@ -197,11 +196,76 @@ class UsageOverEveryPage(unittest.TestCase):
         at = "display-message", "-p", "-t", self.term.pane, "#{cursor_y}"
         self.wait(lambda shown: shown[2] == usage and "  + add a machine\n    acme" in "\n".join(
             shown) and shown.index("    acme") == int(self.term._ask(*at)))
-        for size, meters in ((40, 21), True), ((80, 16), False):    # cut through join, or scrolled for it
+        for size, meters in ((40, 23), True), ((80, 16), False):    # cut through join, or scrolled for it
             self.term.resize(*size)
             self.wait(lambda shown: shown[0].startswith("agentkit") and "    acme" in shown
                       and shown.index("    acme") == int(self.term._ask(*at))
                       and (not meters or "Claude" in shown[2] and "ChatGPT" in shown[3]))
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class ThreeTabs(unittest.TestCase):
+    """Models, Machines and Settings under the meters, on the fifth line whichever is open."""
+    setUpClass, setUp = classmethod(ConfigScreen.setUpClass.__func__), UsageOverEveryPage.setUp
+    wait = UsageOverEveryPage.wait
+
+    def on(self, tab, *own):
+        """The screen once `tab` is the open one, each of `own` starting a line of its page."""
+        return self.wait(lambda shown: f"[{tab}]" in shown[4] and shown[-1].endswith("esc back")
+                         and all(any(line.startswith(one) for line in shown[6:]) for one in own))
+
+    def test_tab_opens_the_next_under_meters_that_stay_and_esc_leaves_config(self):
+        self.term.open("Models")
+        models = self.on("Models", "› Fable", "  Your runs", "  Subscriptions  ")
+        self.assertEqual(models[4], "  [Models]  Machines   Settings")
+        for tab, *own in (("Machines", "› this one", "  + add a machine"), ("Settings", "  A builder"),
+                          ("Models", "› Fable"), ("Machines", "› this one")):
+            self.term.keys("Tab")
+            page = self.on(tab, *own)
+            self.assertEqual((page[1:4], page[5], page[6] > ""), (models[1:4], "", True))
+            self.assertIn("   tab next tab   ", page[-1])
+        self.term.keys("Escape")
+        self.term.wait("esc leave")
+
+    def test_the_arrows_reach_them_and_enter_space_or_a_click_opens_one(self):
+        self.term.open("Models")
+        for keys, tab in (("Up Up Right Enter", "Machines"), ("Up Right Enter", "Settings"),
+                          ("Up Left Left Space", "Models")):
+            self.term.keys(*keys.split())
+            self.on(tab)
+        self.term.keys("Right", "Enter")
+        self.term.wait("⏎ close the list")
+        self.term.type("\x1b[<35;15;5M")         # pointed at: lit alone, and nothing opens
+        self.wait(lambda shown: shown[4] == "  [Models]› Machines   Settings" and not lit(shown))
+        self.term.type("\x1b[<0;15;5M\x1b[<0;15;5m")
+        self.on("Machines", "› this one")
+
+    def test_tab_leaves_a_page_a_list_and_apply_and_a_still_gives_the_role_changed(self):
+        def leaves(*keys, over):
+            self.term.keys(*keys)
+            self.wait(lambda shown: "tab next tab" not in shown[-1] and any(
+                over in line for line in shown))
+            self.term.keys("Tab")
+            self.on("Machines")
+            self.term.keys("Tab", "Tab")
+            self.on("Models", "› Fable 5.1           [■]")
+        self.term.open("Your runs")
+        leaves(over="Your team")
+        self.term.keys("Right", "Right", "Space")
+        self.wait(lambda shown: any("[□]" in line for line in shown))
+        leaves("Left", "Enter", over="│[■]xhigh")
+        leaves("a", over="■ builds   □ reviews")
+
+    def test_a_screen_too_short_for_them_names_tab_in_its_keys(self):
+        self.term.open("Models")
+        self.term.keys("Right", "Right")
+        for height, drawn in (18, 0), (19, 1), (18, 0):     # on two lines only where they are not
+            self.term.resize(100, height)
+            self.wait(lambda shown: len(shown) <= height and "■ xhigh                  [■]xhigh" in (
+                text := "\n".join(shown)) and ("Machines   Settings" in text) == drawn and (
+                "tab next tab" in " ".join(shown[-2:])) != drawn)
+        self.term.keys("Tab")
+        self.wait(lambda shown: " · machines " in shown[0] and "   tab next tab   " in shown[-1])
 
 
 if __name__ == "__main__":

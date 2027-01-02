@@ -267,7 +267,7 @@ def show(read, add):
                   for line, (row, cells) in places.items()}
         ranged = [len(cells) for row, cells in places.values() if row == RANGE]
         under = "\n".join(filter(None, (said, why)))
-        usual = terminal.keys("esc back", space="mark" if on in MARKS else None,
+        usual = terminal.keys("esc back", tab=True, space="mark" if on in MARKS else None,
                               enter="open" if here == ADD else words.get(on),
                               move={RANGE: ("move", "range"), MOMENTS: ("move", "back in time")}.get(
                                   here, True))
