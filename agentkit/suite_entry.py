@@ -186,6 +186,79 @@ def type_checking_imports(previous, statement):
     return all(isinstance(item, (ast.Import, ast.ImportFrom)) and not may_hide_cases(item, True)
                for item in statement.body)
 
+def optional_module(statement):
+    if not (isinstance(statement, ast.Try) and len(statement.body) == len(statement.handlers) == 1
+            and not statement.orelse and not statement.finalbody):
+        return None
+    entry, handler = statement.body[0], statement.handlers[0]
+    if not (isinstance(entry, ast.Import) and len(entry.names) == 1 and not may_hide_cases(entry, True)
+            and isinstance(handler.type, ast.Name) and handler.type.id in ("ImportError", "ModuleNotFoundError")
+            and not handler.name and len(handler.body) == 1):
+        return None
+    alias = entry.names[0]
+    name = alias.asname or alias.name.split(".")[0]
+    fallback = handler.body[0]
+    if isinstance(fallback, ast.Pass) or (
+            isinstance(fallback, ast.Assign) and len(fallback.targets) == 1
+            and isinstance(fallback.targets[0], ast.Name) and fallback.targets[0].id == name
+            and isinstance(fallback.value, ast.Constant) and fallback.value.value is None):
+        return name
+
+def optional_cases(tree, module, optional):
+    # A mark or parameter can mention the optional module without exporting a case.
+    marks, data = set(), set()
+    for name, value in vars(module).items():
+        if value is pytest:
+            marks.add(name + ".mark")
+            data.update((name + ".param", name + ".fixture"))
+        elif value is pytest.mark:
+            marks.add(name)
+        elif value is pytest.param or value is pytest.fixture:
+            data.add(name)
+
+    def names(expr):
+        if isinstance(expr, ast.Call):
+            if ast.unparse(expr.func) in data or (
+                    isinstance(expr.func, ast.Attribute) and ast.unparse(expr.func.value) in marks):
+                expr = expr.func
+        return {part.id for part in ast.walk(expr) if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Load)}
+
+    # Trace bases, decorators and module aliases back through helpers. The other
+    # interpreter may have the module even when pytest saw the fallback.
+    needed = set()
+    definitions = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases + node.keywords:
+                needed.update(names(base))
+        if isinstance(node, definitions):
+            for decorator in node.decorator_list:
+                needed.update(names(decorator))
+    # Keep both definitions of a helper in different branches, but not its locals.
+    helpers = {}
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, definitions):
+            helpers.setdefault(node.name, []).append(node)
+            continue
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if (isinstance(node.value, (ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Compare))
+                    and all(isinstance(target, ast.Name) for target in targets)):
+                for target in targets:
+                    helpers.setdefault(target.id, []).append(node.value)
+            else:
+                needed.update(names(node.value))
+        pending.extend(ast.iter_child_nodes(node))
+    while needed:
+        name = needed.pop()
+        if name in optional:
+            return True
+        for helper in helpers.pop(name, ()):
+            needed.update(names(helper))
+    return False
+
 def pytest_only(path, module):
     if module is not None:
         if os.path.abspath(module.__file__) != path or getattr(module, "load_tests", None) is not None:
@@ -201,6 +274,7 @@ def pytest_only(path, module):
     bases = [base for node in ast.walk(tree) if isinstance(node, ast.ClassDef) for base in node.bases]
     if any(isinstance(part, (ast.IfExp, ast.BoolOp)) for base in bases for part in ast.walk(base)):
         return False
+    optional = set()
     # typing.TYPE_CHECKING is False at runtime unless shadowed or mutated, so an adjacent
     # import-only guard runs in neither interpreter.
     shadowed = None
@@ -221,9 +295,12 @@ def pytest_only(path, module):
             if shadowed:
                 return False
         elif may_hide_cases(statement, module is not None):
-            return False
+            name = optional_module(statement) if module is not None else None
+            if not name:
+                return False
+            optional.add(name)
         previous = statement
-    return True
+    return not optional or not optional_cases(tree, module, optional)
 
 class Observation:
     stopped = finished = False

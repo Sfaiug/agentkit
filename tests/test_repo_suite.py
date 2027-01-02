@@ -1401,14 +1401,41 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         shadow.write_text("TYPE_CHECKING = True\n")
         self.assertFalse(passes(command))
         shadow.unlink()
+        guarded = "try:\n    import acme_plugin as extra\nexcept ImportError:\n    extra = None\n"
+        with_prices = "from prices import price\n" + guarded
+        optional.write_text(with_prices + "import pytest\nfrom pytest import mark\n"
+                            "try:\n    import acme_missing\nexcept ModuleNotFoundError:\n    pass\n"
+                            "class Helper:\n    def __init__(self): self.mark = 1\n"
+                            "DATA = [pytest.param(extra, id='extra')]\n"
+                            "needs_extra = mark.skipif(extra is None, reason='optional')\n"
+                            "@needs_extra\ndef test_extra(): assert extra\n"
+                            "@pytest.fixture\ndef fee(): return price(Helper().mark)\n"
+                            "@pytest.mark.parametrize('plugin', DATA)\n"
+                            "def test_fee(fee, plugin): assert fee == 1 and plugin is extra\n")
+        self.assertTrue(passes(command))
+        optional.write_text(guarded + "import acme_missing\n")
+        self.assertFalse(passes(command))
         (self.repo / "src/legacy.py").write_text(case)
         imported = "from legacy import Charge\n"
         # Pytest can skip before or after binding a case, or take the other branch.
         old = f"sys.prefix == {str(unit)!r}"
+        (self.repo / "src/acme_plugin.py").write_text(f"import sys\nif not {old}: raise ImportError\n" + case)
         branch = f"import sys, legacy\nif {old}:\n    "
         tc = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    "
         for body in (imported, imported + "import pytest\npytest.skip('later', allow_module_level=True)\n",
                      skip + imported, skip + tc + "from decimal import Decimal\n",
+                     skip + guarded,
+                     "from prices import price\ntry:\n    from acme_missing import Charge\nexcept ImportError:\n"
+                     "    Charge = None\n",
+                     "from prices import price\ntry:\n    import acme_missing\nexcept ImportError:\n    import enum\n",
+                     "from prices import price\ntry:\n    import acme_missing as load_tests\nexcept ImportError:\n"
+                     "    load_tests = None\n",
+                     with_prices + "Bulk = getattr(extra, 'Charge', None)\n",
+                     with_prices + "class Bulk(getattr(extra, 'Charge', object)): pass\n",
+                     with_prices + "if extra:\n    def base(): return extra.Charge\nelse:\n    def base(): return object\n"
+                     "def choose(): return base()\nclass Bulk(choose()): pass\n",
+                     with_prices + "def keep(cls): return extra.Charge if extra else cls\n"
+                     "@keep\nclass Bulk: pass\n",
                      branch + "class Bulk(legacy.Charge): pass\n",
                      branch + "Bulk = legacy.Charge\n", branch + "def load_tests(*args): raise AssertionError\n",
                      "from prices import price\nTYPE_CHECKING = True\nif TYPE_CHECKING:\n    from legacy import Charge\n",
