@@ -1374,6 +1374,30 @@ class RealUsers(JoinBench):
         verify.assert_called_once()
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
+    def test_a_risky_change_lands_from_a_full_check_that_sent_another_back(self):
+        lp = self.approved(chosen=None, risk=("access", "changes sign-in checks"),
+                           **{"test_access.py": "assert True\n"})
+        self.parked(lp)
+        turn = deliver.turn_path(lp, lp.upstream)
+        tree = lp.state["review"]["tree_sha"]
+        (lp.wt / "culprit.txt").write_text("bad\n")
+        run.git(lp.wt, "add", "culprit.txt")
+        tested = run.git(lp.wt, "write-tree")
+        run.git(lp.wt, "rm", "-f", "culprit.txt")
+        lp.state["waiting_on"].update(land=tree, tested=tested, after={}, behind=True)
+        land.note(turn, [tree], lp.run_dir.name, checks=["true"], tested=tested)
+
+        def merge():
+            head = run.git(lp.wt, "rev-parse", "HEAD")
+            self.assertEqual(deliver._suite_trailer(lp, head), f"Suite-Follows-Tree: {tree}")
+            deliver.owe_suite(lp.state, lp.wt)
+            return True
+
+        self.assertTrue(deliver.join_line(lp, lp.upstream, merge))
+        self.assertEqual(lp.state["line_tree"], tested)
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        self.assertEqual([m["run"] for m in behind.owed(turn)], [lp.state["run_id"]])
+
     def test_a_pass_over_a_red_target_goes_back(self):
         lp = self.checked()
         wait = lp.state["waiting_on"]

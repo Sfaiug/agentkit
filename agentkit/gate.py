@@ -4691,7 +4691,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
               clean_start=None, git_env=None, append_summary=True, retrying=False,
-              split_attempts=None, snapshot=None, concurrent=False, **kwargs):
+              split_attempts=None, snapshot=None, concurrent=False, finish_all=False, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -4748,8 +4748,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     one's summed direct `cpu_seconds` and whole-box `local_cpu_seconds` for all goes here.
     A red that repeats naming only tests in `known`, failures known before it (the
     target's own red, `land.red_part`), settles nothing: the next one is confirmed too.
-    With `blamed`, a landing's check, the first red piece's named tests, wherever it ran, failing
-    alone on a waiting piece's turn hold back the rest. If they fail again after all started
+    With `blamed` unless asked to `finish_all`, the first red piece's named tests failing alone
+    on a waiting piece's turn hold back the rest. If they fail again after all started
     pieces end, none waiting starts and the output names those never started, which leave no
     exit, row or pace.
     `before_replay` is called before each wave of whole pieces going again (`go_again`), including
@@ -5461,7 +5461,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 back = code
                             else:
                                 results[index], where[index] = result, there
-                                reserve = ((hold or there) and code and ran_to_end(code)
+                                reserve = (not finish_all and (hold or there) and code and ran_to_end(code)
                                            and not killed and bool(set(retryable(tests)) - set(known)))
                         finally:
                             pieces_left.done(index, back, turn, alias, reserve)
@@ -5706,7 +5706,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             break
                         result = None
                         wait_busy()
-                    if stands(results[index]):
+                    if not finish_all and stands(results[index]):
                         settled = True
                 if hold or turned or not (
                         set(again) - set(named) or pieces_left.waiting) or over():
@@ -6221,7 +6221,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
                   stop_after=None, seen=None, missing=None, failed=None, git_env=None,
-                  split_attempts=None, retry_commands=True, snapshot=...):
+                  split_attempts=None, retry_commands=True, snapshot=..., finish_all=False):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -6275,8 +6275,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     (`history.test_reds`): with `blamed`, a landing check's, the flaky alone, as its reds are
     kept by the verdict that blames them on a change (`land.check_line`).
     The test files' times the commands printed are kept (`suite_times`) before the log, whole
-    until then, takes `text`, its capped form. `timings`, a dict, gets each passing command's
-    ({file: seconds}, piece count) from this pass alone, before that cap, and `took` its last
+    until then, takes `text`, its capped form. `timings`, a dict, gets ({file: seconds}, piece count)
+    from this pass alone for each passing command and, with `finish_all`, red commands too.
+    Before that cap, `took` gets each passing command's last
     go's seconds, charged to the ceiling as they are: its waits for a turn aside, and the
     local CPU seconds of every go in the list (`_local_cpu`), 0 where none is.  `absent` is
     `run_suite`'s, for one command, and `known`, a dict, its by command.
@@ -6467,6 +6468,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         known=own_known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
                         helper_free=helper_free, clean_start=clean_start, split_attempts=split_attempts,
+                        finish_all=finish_all,
                         **({"whole": ended} if whole_suite else {}),
                         **({"git_env": git_env} if git_env is not None else {}))
                     helper_free = None
@@ -6618,7 +6620,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 if deciding is not None and chosen and code != 0:
                     deciding["failed"], deciding["unrun"], deciding["explained"] = (
                         last_go or ([], [], False))
-            if timings is not None and code == 0 and not killed:
+            if timings is not None and (code == 0 or finish_all) and not killed:
+                # A red command's passes can stand on the rebuilt stack. A flaky
+                # case rules out its file's pass just as a failed case does.
+                if code:
+                    reports = _without_failed_times(reports, flakes)
                 timings[cmd] = suite_times.resolve_labels(reports), max(1, len(raw))
             if took is not None and code == 0 and not killed:
                 took[cmd] = go, cpu[cmd]

@@ -1154,8 +1154,7 @@ def check_line(turn, log=lambda _: None):
         # Checks may return after their first group; no saved red waits for that walk to reach it.
         wake = waking.enter_context(_waking(turn, log))
         target, prefix, tip_green = None, [], set()    # the pieces the tip passed on this pass
-        # In the line's order, and no member lands ahead of the suite: whatever files a change
-        # names, only the whole suite's verdict on its stack lands it, as a path's suffix does not
+        # In the line's order, every member goes through a whole check. A path's suffix does not
         # say what a product does with a file (a stylesheet can hide a login control, prose can
         # be what a project's assistant answers members from).  Owner, 13 Nov 2026: "Money,
         # login, member data, e-mails and database changes must never break: always fully tested
@@ -1339,7 +1338,8 @@ def check_line(turn, log=lambda _: None):
                     places = {member: place for place, (member, _) in enumerate(candidates)}
 
                     def stands(member, answer):
-                        under = tested.get(answer["tested"]) if "tested" in answer else member
+                        under = (tested.get(answer["tested"])
+                                 if "tested" in answer and not answer.get("behind") else member)
                         return max(places[member], places.get(under, cut)) < cut
 
                     fresh = {member: answer for member, answer in offered.items() if member not in sent
@@ -1772,7 +1772,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
            attempt=None, clean_timings=None, checked_target=None, before_replay=None,
            marks=None, night=False, seen=None, missing=None, failed=None, identity=None,
-           git_env=None, excused=None, retry_commands=True, split_attempts=None, lead=False):
+           git_env=None, excused=None, retry_commands=True, split_attempts=None, lead=False,
+           finish_all=False):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests, a landing check's where those cost less together than the
@@ -1834,8 +1835,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     checked = (directory, None, kind, identity["head_sha"])
     # Tests named alone cost what a model's own test does, which takes no turn: on a host out of
     # CPU none comes until it is idle, and the wait held whole lines up to an hour (30 Oct 2026).
-    with (nullcontext() if only else gate.list_turn(None, log_path, log, cmds, scratch,
-                                                    shard=shard, context=context)) as sharded:
+    with ((nullcontext() if only else gate.list_turn(None, log_path, log, cmds, scratch,
+                                                     shard=shard, context=context)) as sharded,
+          gate._record(scratch) if finish_all else nullcontext() as snapshot):
         helper_free = None
         # A spare check must never get the last turn ahead of the check it predicts.
         if (checked_target and not only and sharded and sharded == suite and len(cmds) == 1
@@ -1858,7 +1860,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             flaky=flaky, checked=checked, exits=exits, timings=timings, took=lengths,
             absent=absent, known={suite: over} if over else {}, blamed=lead or kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
-            spare_replay=spare_replay if len(cmds) == 1 and not (shard or only or over) and (
+            finish_all=finish_all,
+            spare_replay=spare_replay if len(cmds) == 1 and not (shard or only or over or finish_all) and (
                 kind == "landing" or kind == "tip" and attempt) else None,
             helper_free=helper_free,
             **({"night": True} if night else {}),
@@ -1916,6 +1919,16 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     # hours, ahead of a whole check that took one (14 Nov 2026).
     # A tip's parts are only recorded.
     if parts and kind == "landing":
+        # A moved checkout cleared its confirmations above. Every red piece must
+        # have a repeat of its own, and even a recovered timeout costs a whole check.
+        if finish_all:
+            prices = suite_times.read(snapshot[1])
+            if (prices and red["command"] == suite and (codes := pieces.get(suite))
+                    and len(codes) == int(red["piece"].split("/")[1])
+                    and all(gate.ran_to_end(code) for tries in exits for code in tries)
+                    and all(code == 0 or confirmed[suite].get(share) for share, code in codes.items())):
+                attempt.rerun = SimpleNamespace(tree=identity["tree_sha"], times=prices, took=took,
+                                                passed=timings[suite][0])
         times = prices if prices is not None else suite_times.read(suite_times.handed(scratch))
         if charge(times, (test for part in parts for test in part["tests"])) > took:
             parts.clear()
@@ -2047,13 +2060,14 @@ def _landing_checks(directory, state, scratch, tip):
 
 
 def _check_tests(directory, state, scratch, tree, command, piece, tests, log, over=(), batch=None,
-                 covered=None):
+                 covered=None, *, required=False):
     """The stack's answer from just `tests` of `command`'s `piece`, or {} if inconclusive.  A
     pass, each test named as run or as not there, one a later member adds
     (`gate.passes_what_it_holds`), moves the narrowing deeper and answers for nothing else; a
     failure, of the tests confirmed, moves it earlier.  Anything else proves nothing -- a test
     the suite skips without naming it -- so that stack gets its whole check on its original
-    checkout.  Those among `over`, the target's own red, the stack passes unrun.
+    checkout. A rerun of files known to be present (`required`) cannot pass by reporting
+    them absent. Those among `over`, the target's own red, the stack passes unrun.
     """
     tests = [test for test in tests if test not in over]
     if not tests:
@@ -2067,7 +2081,7 @@ def _check_tests(directory, state, scratch, tree, command, piece, tests, log, ov
                                shard=piece or None, only=tests, absent=absent, exits=exits, over=over,
                                attempt=attempt)
         _put_back(scratch, identity["head_sha"])
-        if ok or absent:
+        if (ok or absent) and not (required and absent):
             attempt.outcome = "pass"
             return {"land": tree}
         if not red.get("tests"):
@@ -2195,7 +2209,8 @@ class _Obsolete(Exception):
 
 
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
-                target_tree=None, checked_target=None, covered=None, isolating=False, cold=None):
+                target_tree=None, checked_target=None, covered=None, isolating=False, cold=None,
+                finish_all=False):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
     (`red_part`), {} where it ran out of memory again, or None where an unmerged run in it was
     stopped before its red pieces went whole again: they had hours to go for a tree nobody will
@@ -2234,7 +2249,7 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
         ok, text, red = _check(directory, state, scratch, runs, log_path, log, suite=suite,
                                exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt,
                                clean_timings=clean_timings, checked_target=checked_target,
-                               before_replay=still_wanted)
+                               before_replay=still_wanted, finish_all=finish_all)
         if red.get("short"):
             if gate.names_shard(red["command"]):
                 why = (f"AK_SHARD={red['piece']} of {directory.name}'s tree "
@@ -2253,7 +2268,8 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
         fix = {"line": prompts.first_failure(text, red.get("command")), "log": str(log_path), **red}
         attempt.outcome = "fail"
         hint = _flaky_hint(checks, suite, attempt.marks, red, parts, exits, flaky, over)
-        return {"fix": fix, "parts": parts, **({"hint": hint} if hint else {})}
+        return {"fix": fix, "parts": parts, **({"hint": hint} if hint else {}),
+                **({"rerun": attempt.rerun} if hasattr(attempt, "rerun") else {})}
 
 
 def _waits_for_company(turn, held, stacks, checks, suite, log, since=None):
@@ -2459,9 +2475,28 @@ def _recheck_hold(turn, members, repo, tip, target_tree, log, ready, held, input
     return True
 
 
+def _run_again(stacks, rerun, carried, suite):
+    """The last check's red parts plus every recorded test without a pass on this file."""
+    if any(s[3] == rerun.tree for s in stacks) or not any(s[4] == (suite,) for s in stacks):
+        return None
+    scratch, tree = stacks[-1][2:4]
+    files = set(gitcall.git_bytes(scratch, "ls-tree", "-r", "-z", "--name-only", tree).split("\0")[:-1])
+    changed = set(prompts.changed_paths(SimpleNamespace(wt=scratch), tree, since=rerun.tree))
+    pieces = {test: part["piece"] for part in carried for test in part["tests"]}
+    parts, cost = {}, 0
+    for test in pieces | rerun.times:
+        path = str(Path(_file(test)))
+        if path in files and (test in pieces or test not in rerun.passed or path in changed):
+            cost += rerun.times.get(test, 0)
+            if cost > rerun.took or not suite_times.runner_path(test):
+                return None
+            parts.setdefault(pieces.get(test, "1/1"), []).append(test)
+    return [{"command": suite, "piece": piece, "tests": tests} for piece, tests in parts.items()]
+
+
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
                    tip_green=None, over=None, tip_first=False):
-    from . import gate, run
+    from . import deliver, gate, run
     if prefix:
         wait = prefix[-1][1]["waiting_on"]
         # A cut-short batch must finish delivering before its target can be probed.
@@ -2480,6 +2515,20 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                        # pass's own re-probe of a paused piece included
     limit = whole_over = None
     carried = []    # the red parts the pass's last red whole check confirmed (`_check_tree`)
+
+    rerun = None   # what the last whole suite proved, only for the members it checked
+    # Only PRs may repair a missing health contract.
+    task = next((s for _, s in members if not s.get("review_pr")), state)
+    target = SimpleNamespace(wt=repo, target=upstream, state=task)
+    ahead_of_suite = len(members) > 1 and not over and deliver.ahead_users(target, tip)
+
+    def target_moved():
+        if _fetch_target(state)[3] in {
+                target_tree, *(saved["waiting_on"]["land"] for _, saved in prefix),
+                *(answer.get("land") for answer in verdicts.values())}:
+            return False
+        log(f"{upstream} moved during this pass; the next pass checks the rest on it")
+        return True
 
     def ahead(index):
         """The runs under the stack at `index`, by name, with the tree each was checked as."""
@@ -2505,6 +2554,9 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 if run.git(scratch, "rev-parse", "HEAD^{tree}") != saved["waiting_on"]["land"]:
                     return verdicts
             for member, saved in pending:
+                # A member that conflicted only with the culprit was never under this check.
+                if rerun and member not in rerun.members:
+                    continue
                 moved = _pr_moved(member, saved, heads)
                 if moved:
                     # The seat pushed past the head that passed review: checking that head
@@ -2604,7 +2656,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             # Coverage can be reused only when this line can still deliver its tested tip.
             green = {tree: entry for tree, entry in green.items()
                      if entry.get("tested") == tree
-                     or (tree in positions
+                     or (tree in positions and entry.get("tested") in green
                          and positions.get(entry.get("tested"), -1) >= positions[tree]
                          and checked(entry, commands(positions[entry["tested"]])))}
             answers = {}
@@ -2631,12 +2683,19 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 snapshots = [s[:2] for s in covered + shared]
                 return (names, len(snapshots)), snapshots
 
-            def cover(index, checks, tested, at=None, code=None, unsplit=cold, failed=()):
+            def cover(index, checks, tested, at=None, code=None, unsplit=cold, failed=(), behind=False):
                 covered = covered_stacks(index)
+                # A rerun cannot replace a whole pass or answer # once commands.
+                # Their whole check in turn must preserve the rerun receipts.
+                if behind:
+                    covered = [s for s in covered if s[4] == (suite,) and s[3:] not in answers]
+                else:
+                    covered = [s for s in covered if not answers.get(s[3:], {}).get("behind")]
                 delivery = None
                 # Only a fresh passing whole batch with a declared suite, distinct member trees
                 # and no later shared key records its exact tested stack order for release decisions.
-                if (at is None and not failed and not stacks[index][5] and len(covered) > 1
+                if (at is None and not behind and not failed and not stacks[index][5]
+                        and len(covered) == index + 1 > 1
                         and (suite and suite in checks or any(
                             (declared := gitcall.declared_at(scratch, tree, "tests"))
                             and declared in checks for _, _, scratch, tree, *_ in covered))):
@@ -2656,6 +2715,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                      delivery=delivery)
                 for _, _, _, tree, own, excused in covered:
                     answers[tree, own, excused] = {**green_answer(tree, tested),
+                                          **({"behind": True} if behind else {}),
                                           **({"over": failed} if failed else {})}
 
             if batched:
@@ -2668,7 +2728,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                               evidence.get("code"), evidence.get("unsplit", ()))
 
             def answer_tree(index, checks, check, failed=None):
-                nonlocal short
+                nonlocal short, rerun
                 answer = check.result()
                 if answer is None:      # a run in it was stopped: `stopped` rebuilds without it
                     return
@@ -2686,6 +2746,9 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 else:
                     if failed is None:
                         carried[:] = answer.pop("parts")
+                        rerun = answer.pop("rerun", None)
+                        if rerun:
+                            rerun.members = {s[0] for s in covered_stacks(index)}
                         if hint := answer.pop("hint", None):
                             flaky_hints[tree, own, excused] = hint
                     answers[tree, own, excused] = answer
@@ -2820,10 +2883,11 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     # (`red_part`), asks the tip afresh wherever its stack stands, whatever the
                     # tip passed before: cut off there too, the outage is nobody's.
                     # A prefix green in pieces says nothing about a failure found whole.
+                    # Reruns can put different tests in the same piece on each rebuild.
                     if ("piece" in fix and fix["command"] == suite and _may_probe_tip(saved, tests)
                             and (fix.get("interrupted") or (
                                 "whole" not in tip_green if fix.get("whole") else
-                                index == 0 and not prefix and not {piece, ""} & tip_green))):
+                                index == 0 and not prefix and (rerun or not {piece, ""} & tip_green)))):
                         if fix.get("whole") and whole_over is not None and not fix.get("interrupted"):
                             target_red = True
                             return
@@ -2853,36 +2917,45 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 running = {}
                 try:
                     decide()
-                    # The parts the pass's last red whole check confirmed, where quicker than it
-                    # (`_check`), run alone on the top rebuilt without the culprit, before any
-                    # whole check: checked whole, it failed again on those known red since, two
-                    # more whole checks a culprit (a stack of 61 holding five landed nothing in
-                    # 14 hours, 11 Nov 2026).
-                    # Failing, a part is that top's red, narrowed as a batch's however many whole
-                    # checks fit, and tried again on the next top, as another member may break
-                    # it too; passing, proving nothing or its command run there no more, it is
-                    # dropped.  Then the top goes whole, no stack under it first: it is red again
-                    # only on what no part showed, and so is the stack just below the culprit,
-                    # whose whole check, first, held a line 87 minutes at a time to land one to
-                    # five members (13 Nov 2026).
+                    # Try the last check's reds before going whole. Where its passes stand,
+                    # each removal asks the original check again, even for parts just passed.
                     top = len(stacks) - 1
                     probeable = set(commands(top)) - cold
                     carried[:] = [part for part in carried if part["command"] in probeable]
-                    for part in list(carried):
-                        if (tuple(stacks[top][3:]) in answers or rebuild or target_red
-                                or stopped()):
+                    if rerun:
+                        parts = _run_again(stacks, rerun, carried, suite) if suite in probeable else None
+                        if parts is None:
+                            rerun = None
+                            if target_moved():
+                                return verdicts
+                        else:
+                            batched = True
+                    for part in parts if rerun else list(carried):
+                        if stacks[top][3:] in answers or rebuild or target_red or stopped():
                             break
                         known = spared(part["command"], stacks[top][5])
                         _took_turn(turn, held, (s[0] for s in stacks), part["tests"], known)
+                        failed = part["command"], tuple(part["tests"])
                         answer_tree(top, None, pool.submit(
                             _check_tests, *stacks[top][:4], part["command"], part["piece"],
-                            part["tests"], log, known, *batch(top)),
-                            (part["command"], tuple(part["tests"])))
-                        if tuple(stacks[top][3:]) in answers:
+                            part["tests"], log, known, *batch(top), required=bool(rerun)), failed)
+                        if stacks[top][3:] in answers:
                             batched = True
-                        else:
+                            decide()
+                            break
+                        if rerun and not passed_alone.get((top, failed)):
+                            rerun = None
+                            if target_moved():
+                                return verdicts
+                            break
+                        if not rerun:
                             carried.remove(part)
-                        decide()
+                    else:
+                        if rerun and not (rebuild or target_red or stopped()):
+                            cover(top, [suite], rerun.tree, behind=True)
+                            decide()
+                            if any(s[3:] not in answers for s in stacks) and target_moved():
+                                return verdicts
                     while not rebuild and not target_red and not short and not stopped():
                         unchecked = [index for index, stack in enumerate(stacks)
                                      if stack[3:] not in answers]
@@ -3035,7 +3108,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
                                                   checks, log, suite, excused, group, target_tree,
                                                   (repo, upstream, tip), covered=snapshots,
-                                                  isolating=red_index is not None, cold=cold)
+                                                  isolating=red_index is not None, cold=cold,
+                                                  finish_all=ahead_of_suite and len(snapshots) > 1)
                                 running[job] = index, checks, None
                             _took_turn(turn, held, (s[0] for s in stacks[:index + 1]),
                                        tests if runs else None, excused)
@@ -3056,11 +3130,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             # long: on a target that moved it would prove a tree nobody lands, so the next pass
             # checks them there.  A green stack of this line that merged moved it only to a tree
             # the rebuilt stacks stand on.
-            if (any("fix" in verdicts.get(stack[0], {}) for stack in stacks)
+            if (not rerun and any("fix" in verdicts.get(stack[0], {}) for stack in stacks)
                     and any(member not in verdicts for member, _ in pending)
-                    and _fetch_target(state)[3] not in {
-                        target_tree, *(saved["waiting_on"]["land"] for _, saved in prefix),
-                        *(answer.get("land") for answer in verdicts.values())}):
-                log(f"{upstream} moved during this pass; the next pass checks the rest on it")
+                    and target_moved()):
                 break
     return verdicts
