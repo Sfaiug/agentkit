@@ -377,10 +377,32 @@ def clean_worktree(repo, wt, state, junk):
             return False
         tracked = {str(wt / os.fsdecode(name)) for name in entries}
         parents = {parent for name in tracked for parent in Path(name).parents if wt in parent.parents}
+        dir_patterns, file_patterns = [], []
+        for pattern in junk:
+            (dir_patterns if pattern.endswith("/") else file_patterns).append(pattern)
+
         def permitted(path):
-            return (path == wt or path == wt / ".git" or str(path) in tracked or path in parents
-                    or any(fnmatch.fnmatch(part + ("/" if pattern.endswith("/") else ""), pattern)
-                           for part in path.relative_to(wt).parts for pattern in junk))
+            if path == wt or path == wt / ".git" or str(path) in tracked or path in parents:
+                return True
+            # Match directory rules only to real directories (and their descendants) and file
+            # rules only to regular files, via lstat so symlinks and wrong entry kinds stay kept.
+            try:
+                parts = path.relative_to(wt).parts
+                current, in_cache = wt, False
+                for part in parts[:-1]:
+                    current = current / part
+                    if not stat.S_ISDIR(current.lstat().st_mode):
+                        return False
+                    in_cache = in_cache or any(fnmatch.fnmatch(part + "/", pattern)
+                                               for pattern in dir_patterns)
+                mode = path.lstat().st_mode
+            except (OSError, ValueError):
+                return False
+            return (in_cache
+                    or (stat.S_ISDIR(mode)
+                        and any(fnmatch.fnmatch(parts[-1] + "/", pattern) for pattern in dir_patterns))
+                    or (stat.S_ISREG(mode)
+                        and any(fnmatch.fnmatch(parts[-1], pattern) for pattern in file_patterns)))
         # Inspect tracked directories before scanning disposable dependencies or hashing
         # blobs. Unknown output makes the checkout ineligible regardless of traversal order.
         for directory in (wt, *sorted(parents)):
