@@ -23,7 +23,7 @@ teams = [team("medium", True, 2), team(None, False, 3), team(None, True, 4),
 for efforts in (["medium"], [None], ["high"], ["medium", "high"]):
     marks = {"orchestrator": {}, "executor": {(None, "bolt", None, "high"): True},
              "reviewer": {(None, "crux", None, effort): True for effort in efforts}}
-    rows = own.by_role(teams, marks, {}, {}, opened=marks)
+    rows = own.by_role(teams, marks, {}, {}, opened=marks, all_rows=True)
     print(rows["executor"][0]["tasks"], *(row["tasks"] for row in rows["reviewer"][:len(efforts)]))
 """
 

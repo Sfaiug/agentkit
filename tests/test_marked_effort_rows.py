@@ -97,19 +97,13 @@ reviewer = { acme = ["high"] }
                 patch.object(menu, "blink"), patch.object(own, "FEW", 1), \
                 patch.object(menu, "moving", read), patch.object(terminal, "read_key", read), \
                 patch.object(terminal, "on_screen", return_value=[]), \
-                patch.object(terminal, "frame", return_value={}) as frame, \
+                patch.object(terminal, "frame", return_value={}), \
                 patch.object(own, "by_role", wraps=own.by_role) as reports:
             menu.your_runs_page._show(self.cfg, hub)
-
-        def clickable(draw):
-            return [cells[0][1] > 0 for (_, role, _), cells, *_ in draw.kwargs["places"].values()
-                    if role == "orchestrator"]
 
         self.assertEqual([[one[-1] for one in call.args[1]["orchestrator"]]
                           for call in reports.call_args_list if any(call.args[1].values())],
                          [["high", "xhigh"], ["xhigh"], ["high"]])   # the partners' rows mark none
-        self.assertEqual(clickable(frame.call_args_list[0]), [1, 1])
-        self.assertEqual(clickable(frame.call_args), [0, 1])
         self.assertEqual(self.cfg, before)
 
     def test_models_and_json(self):

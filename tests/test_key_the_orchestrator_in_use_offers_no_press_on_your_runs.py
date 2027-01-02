@@ -1,9 +1,8 @@
-"""On `config · your runs`, the orchestrator row drawn in use lights nothing under the pointer,
-and with the keys on that row the key line names no Space.
+"""On `config · your runs`, the orchestrator row drawn in use lights under the pointer as its
+partners stand below, but names no Space, and a click there changes nothing.
 
 The owner, 10 Nov 2026: "when hoverign here, it looks and feels like you can press it, but you
-cant."  And 28 Nov 2026: "A press that changes nothing blinks nothing".  `docs/cli-design.md`:
-"The pointer lights what a click acts on".
+cant."  And 28 Nov 2026: "A press that changes nothing blinks nothing".
 
 Black-box: `AK_BIN` in a terminal in every colour over `tests/test_key_your_runs_screen.py`'s
 history, pointer moves and clicks typed as `tests/test_key_one_highlight.py` types them.
@@ -65,7 +64,7 @@ class TheOrchestratorInUseOffersNoPressOnYourRuns(unittest.TestCase):
     def tail(self, shown):
         return last_line([plain(line).rstrip() for line in shown])
 
-    def test_the_orchestrator_in_use_neither_lights_nor_offers_space(self):
+    def test_the_orchestrator_in_use_lights_and_offers_no_press(self):
         term = self.open_your_runs()
         written = self.config.read_bytes()
         # Opens on Nova high (●, the orchestrator in use): key line names no `␣`.
@@ -98,30 +97,29 @@ class TheOrchestratorInUseOffersNoPressOnYourRuns(unittest.TestCase):
         lit_low = self.calm(term, lambda s: lit_rows(s) == {low_row: list(range(1, 101))})
         self.assertEqual(self.tail(lit_low), KEYS)
 
-        # The pointer on the orchestrator in use (●), from `esc back` whose light going out says it
-        # was read, and a click there: nothing lit but the row that was, nothing changed.
-        esc = point(KEYS.index("esc back") + 1, keys_row)
+        # The pointer on the orchestrator in use (●) lights it as the keys do, and a click there
+        # changes nothing.
         for send in (point(1, high_row), click(60, high_row)):
-            term.type(esc)
-            self.calm(term, lambda s: set(lit_rows(s)) == {low_row, keys_row})
+            term.type(point(1, low_row))
+            self.calm(term, lambda s: list(lit_rows(s)) == [low_row])
             term.type(send)
-            hovered = self.calm(term, lambda s: keys_row not in lit_rows(s))
-            self.assertEqual(unclocked(hovered), unclocked(lit_low))
+            hovered = self.calm(term, lambda s: list(lit_rows(s)) == [high_row])
+            self.assertEqual(unclocked(hovered), unclocked(back))
 
         # Marking Nova low swaps which orchestrator offers no press.
+        term.type(point(1, low_row))
+        self.calm(term, lambda s: list(lit_rows(s)) == [low_row])
         term.keys("Space")
         low_now = self.calm(term, lambda s: f"● {NOVA} low" in plain(s[low_row - 1])
                             and lit_rows(s) == {low_row: list(range(1, 101))})
         self.assertEqual(self.tail(low_now), ORCH_KEYS)
         self.assertIn(f"○ {NOVA} high", plain(low_now[high_row - 1]))
-        # Pointer on Nova high (now ○) lights it; pointer on Nova low (now ●) leaves it so.
+        # Pointer on Nova high (now ○) lights it with its press, on Nova low (now ●) without.
         term.type(point(1, high_row))
         lit_high = self.calm(term, lambda s: lit_rows(s) == {high_row: list(range(1, 101))})
         self.assertEqual(self.tail(lit_high), KEYS)
-        term.type(esc)
-        self.calm(term, lambda s: set(lit_rows(s)) == {high_row, keys_row})
         term.type(point(1, low_row))
-        self.calm(term, lambda s: lit_rows(s) == {high_row: list(range(1, 101))})
+        self.calm(term, lambda s: list(lit_rows(s)) == [low_row] and self.tail(s) == ORCH_KEYS)
         self.assertEqual(self.config.read_bytes(), written)
 
 

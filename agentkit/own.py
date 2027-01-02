@@ -228,7 +228,7 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     Each role lists the models drawn in use in `opened` or `now` and those at a recorded effort
     with FEW tasks or more across `teams`.  `all_rows` includes every model and effort in
     `opened`, `now` or `teams` without changing which tasks count.
-    Each row sums teams matching `now` for the other roles in PAIR (`ours`), with `own_work`
+    A row sums teams matching `now` for the other roles in PAIR (`ours`, else `others`), `own_work`
     for orchestrators, of its role's usage what its model took (`Usage.by_model`).  Those drawn
     in use in `opened` (`now` when omitted) come first in the order held, then by most tasks
     across `teams`, model, harness, name and effort, None last."""
@@ -246,14 +246,21 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # {(harness, model, name, effort): the teams it did role in under the other marked roles
         # of PAIR}, and its total tasks across `teams` so marking and unmarking never move a row
         did = {held: [] for held in [*first[role], *now[role]]}
-        total = {}
+        total, others = {}, {}
         for team in teams:
             if not (one := counted_as(team[role], cfg)):
                 continue
             total[one] = total.get(one, 0) + team["tasks"]
             did.setdefault(one, [])
-            if all(ours(team, other, now, cfg) for other in PAIR if other != role):
-                did[one].append(team)
+            (did if all(ours(team, other, now, cfg) for other in PAIR if other != role)
+             else others).setdefault(one, []).append(team)
+        # `others`: a model of too few tasks beside the partners marked says on the page what it did
+        # with others, as its old ones once.  The owner, 25 Dec 2026: "it's kind of interesting to
+        # compare an old model to a new model"
+        few = lambda found: sum(team["tasks"] for team in found) < FEW
+        apart = {one: found for one, found in others.items()
+                 if not all_rows and few(did[one]) and not few(found)}
+        did.update(apart)
         in_use = {held for held, drawn in now[role].items() if drawn}
         lead = [held for held, drawn in first[role].items() if drawn]
         # On `your runs` a model's row at no effort reads as the same model twice beside its row
@@ -265,7 +272,7 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # `all`: its tasks whoever its partners were, a word of the screen's, outside the JSON rows
         rows = {one: {**model_row(one), "in_use": one in in_use,
                       **_row(role, one, found, ROLES if all_rows else (role,), by_row.get(one, ())),
-                      **({} if all_rows else {"all": total.get(one, 0)})}
+                      **({} if all_rows else {"all": total.get(one, 0), "others": one in apart})}
                 for one, found in did.items() if all_rows or one in lead or one in in_use
                 or one[3] is not None and total.get(one, 0) >= FEW}
         # A press selects one orchestrator, even when several open marked. Only the

@@ -85,8 +85,8 @@ class YourRunsLiveSync(Sandbox):
         fable, opus, astra = "Fable 5.1 xhigh", "Opus 5.5 xhigh", "6 Astra xhigh"
         rows = lambda f, h: re.findall(r"(?:> )?[●○■□] .*? xhigh \d+", self.table(f, h))
         self.assertEqual([[rows(f, h) for h in ("builds", "reviews")] for f in self.frames[-2:]], [
-            [[f"■ {opus} 20", f"> □ {astra} 20", f"□ {fable} 0"], [f"■ {opus} 20", f"■ {astra} 0", f"□ {fable} 0"]],
-            [[f"■ {fable} 20", f"■ {opus} 20", f"> □ {astra} 20"], [f"■ {fable} 20", f"■ {opus} 20", f"■ {astra} 0"]]])
+            [[f"■ {opus} 20", f"> □ {astra} 20", f"□ {fable} 20"], [f"■ {opus} 20", f"■ {astra} 20", f"□ {fable} 20"]],
+            [[f"■ {fable} 20", f"■ {opus} 20", f"> □ {astra} 20"], [f"■ {fable} 20", f"■ {opus} 20", f"■ {astra} 20"]]])
         self.assertEqual(path.read_text(), marked)
         self.assertIs(self.wakes[0], self.ours)
         self.assertEqual(len(self.counts), 1)
@@ -100,8 +100,8 @@ class YourRunsLiveSync(Sandbox):
         held(pool)
         self.opened(self.woken(lambda: held(pool[::-1])))
         self.assertEqual([re.findall(r"(?:> )?[●○] .*? xhigh \d+", self.table(f, "orchestrates")) for f in self.frames], [
-            ["> ● Opus 5.5 xhigh 20", "● 6 Astra xhigh 20", "○ Fable 5.1 xhigh 0"],
-            ["● 6 Astra xhigh 20", "> ● Opus 5.5 xhigh 20", "○ Fable 5.1 xhigh 0"]])
+            ["> ● Opus 5.5 xhigh 20", "● 6 Astra xhigh 20", "○ Fable 5.1 xhigh 20"],
+            ["● 6 Astra xhigh 20", "> ● Opus 5.5 xhigh 20", "○ Fable 5.1 xhigh 20"]])
 
     def test_unmarking_the_builder_hides_the_usage_note_without_moving_the_tables(self):
         kept_count.write(*sample_count(self.cfg)[1:])

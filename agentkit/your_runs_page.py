@@ -132,9 +132,12 @@ def _tables(mine, cfg, width, amounts, at, older, pairs, about):
         mark = menu.ROLE_MARKS[not terminal.utf8()][2 * (marked != "orchestrator") + (not on)]
         merged, *own_figures, took, price = rest or [""] * 3
         name = terminal.pad(name, name_w)
+        share = merged and terminal.share_line(row["live"] / row["tasks"], bar, kind)
+        if row.get("others"):       # none of the team's figures: said in the bar's place, all dim
+            text, share = dim, dim(("with others" if len(merged) < 4 else "others") * bool(bar))
         return line(role, f"{terminal.styled(mark, kind)} {text(name)} {muted(effort)}",
-                    muted(tasks), merged and terminal.share_line(
-                        row["live"] / row["tasks"], bar, kind) + text(merged.rjust(5)),
+                    muted(tasks), merged and share + text(
+                        merged.rjust(bar + 5 - terminal.cells(share))),
                     map(text, own_figures), text(took), text(price)).rstrip()
 
     for role in own.ROLES:
@@ -305,10 +308,10 @@ def _show(cfg, hub):
         lines, drawn, part = laid(mine, cfg, paid, width, lit, together, every, older, pairs,
                                   about)
         # the owner, 10 Nov 2026, of the orchestrator in use: "when hoverign here, it looks and
-        # feels like you can press it, but you cant"
+        # feels like you can press it, but you cant".  It lights, as its partners stand below it
         inert = [at for (role, n), at in spots.items() if (
             at not in folds if n == OLDER else own.same_orchestrator(role, mine[role][n]))]
-        places = {line: (spots[at], [(1, 0 if spots[at] in inert else width, None)])
+        places = {line: (spots[at], [(1, 0 if at[1] == OLDER and spots[at] in inert else width, None)])
                   for line, at in drawn.items()}
         # one size on every row, so no hover shrinks the page under the pointer: what Space does
         # takes the line menu.page_room leaves spare, and where it takes more, has it everywhere
