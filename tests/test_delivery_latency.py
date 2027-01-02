@@ -478,14 +478,27 @@ class Weeks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 weeks(db, 3000, bad)
 
-        db.set_progress_handler(lambda: 1, 1)
+        interrupted = []
+        def stop_once():
+            interrupted.append(1)
+            return len(interrupted) == 1
+        db.set_progress_handler(stop_once, 1)
         try:
             self.assertEqual(weeks(db, 3000, 1000), ([None, None], [None, None]))
         finally:
             db.set_progress_handler(None, 0)
-        limited = self.history()
-        limited.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 100)
-        self.assertEqual(weeks(limited, 3000, 1000), ([None, None], [None, None]))
+        self.assertEqual(len(interrupted), 1)
+
+        for name, cap in (("SQL_LENGTH", 2048), ("SQL_LENGTH", 1850), ("SQL_LENGTH", 100),
+                          ("COLUMN", 9), ("COLUMN", 8), ("COMPOUND_SELECT", 2)):
+            with self.subTest(limit=name, cap=cap):
+                limited = self.history()
+                limited.execute("CREATE INDEX checks_run_id ON checks(run_id)")
+                run(limited, "acme", 2850, kind="PR", live=2970)
+                approve(limited, "acme", 2940)
+                limited.execute("PRAGMA query_only = ON")
+                limited.setlimit(getattr(sqlite3, f"SQLITE_LIMIT_{name}"), cap)
+                self.check(limited)
 
 
 class Summary(unittest.TestCase):

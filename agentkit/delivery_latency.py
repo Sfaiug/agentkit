@@ -51,15 +51,6 @@ def _columns(db, table):
     return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
 
 
-def _table_columns(db, table):
-    try:
-        return _columns(db, table)
-    except sqlite3.Error as exc:
-        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
-            raise
-        return set()
-
-
 def _approval_events(columns):
     # A run can keep its first approval even when the review never finished or was overturned.
     first = ", first_approved_at, first_approved_head" if {
@@ -176,25 +167,7 @@ def weeks(db, now, week):
         raise ValueError("week must be positive")
     current, previous = now - week, now - 2 * week
     try:
-        runs = _table_columns(db, "runs")
-        reviews = _table_columns(db, "reviews")
-        phases = _table_columns(db, "phases")
-    except sqlite3.Error:
-        return [None, None], [None, None]
-    runs_ci = {col.lower() for col in runs}
-    have_approvals = {"run_id", "started_at", "change"} <= runs_ci and {
-        "run_id", "approved_at", "reviewed_head_sha"} <= {col.lower() for col in reviews}
-    have_handoffs = {"run_id", "started_at", "change", "kind"} <= runs_ci and {
-        "run_id", "phase", "started_at", "ended_at"} <= {col.lower() for col in phases}
-    if not (have_approvals and have_handoffs):
-        return (
-            [measure(db, current, math.inf, now), measure(db, previous, current, now)]
-            if have_approvals else [None, None],
-            [from_handoff(db, current, math.inf, now), from_handoff(db, previous, current, now)]
-            if have_handoffs else [None, None],
-        )
-    first, approval_events = _approval_events(runs)
-    try:
+        first, approval_events = _approval_events(_columns(db, "runs"))
         live = proven(db)
         proof = ", final_state, live_at, finished_at, merge_sha" if live else ""
         a_min = "MIN(CASE WHEN clock = 0 THEN at END)"
@@ -220,8 +193,13 @@ def weeks(db, now, week):
             "AND at BETWEEN attempts.started_at AND :now GROUP BY id "
             f"HAVING a IS NOT NULL OR h IS NOT NULL){tail}",
             {"previous": previous, "now": now}).fetchall()
-    except sqlite3.Error:
-        return [None, None], [None, None]
+    except sqlite3.Error as exc:
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            return [None, None], [None, None]
+        # Partial schemas and connection limits that fit only one or both separate readers keep
+        # each clock's own behavior; an interrupted query stops without retrying.
+        return ([measure(db, current, math.inf, now), measure(db, previous, current, now)],
+                [from_handoff(db, current, math.inf, now), from_handoff(db, previous, current, now)])
     approvals, handoffs = ([], []), ([], [])
     for a_began, a_live, h_began, h_live in rows:
         if a_began is not None:
