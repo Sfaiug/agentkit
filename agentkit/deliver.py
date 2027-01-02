@@ -2157,7 +2157,7 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
         how = "conflicted with the target" if count == "landing_conflicts" else "failed"
         return roundloop.note(lp, f"landing {how} four times: {failure['line']}; see {failure['log']}",
                     failed=True)
-    base = lp.base_sha
+    base = lp.state.get("base_sha")
     settled = roundloop.integrate(lp, upstream)
     if not settled:
         if lp.state.get("merge_failed"):
@@ -2174,7 +2174,7 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
             return roundloop.note(lp, f"done-when or review after the {how} of {upstream} did not pass")
         # A review can pass the work as it was before a conflict its fixers gave up on: then the
         # base stands still. It moves where the branch took the target in, be it in a later round.
-        settled = lp.base_sha != base
+        settled = lp.state.get("base_sha") != base
     if not lp.state["waiting_on"].get("fixed"):
         text = Path(failure["log"]).read_text(errors="replace")
         if not roundloop.fix_final_check(lp, upstream, text):
