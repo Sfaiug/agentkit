@@ -942,18 +942,17 @@ def dirty_paths(wt, env=None, check=False, *, rev="HEAD"):
     reader's: an index of its own (`GIT_INDEX_FILE`) for a checkout another process works in,
     whose own index is then neither locked nor rewritten. `check` raises on a listing git
     could not finish, as `git` does, for a caller that must not read part of one as all of it.
-    With no revision compare against the index alone, after refreshing its file stats.
     """
     # The parent records only the gitlink. Build output inside a submodule must not mark
     # that link as a gate artifact and hide a later change to its commit.
-    if rev is None:
-        git(wt, "-c", "core.ignoreStat=false", "update-index", "-q", "--refresh", env=env)
-        tracked = _diff_paths(wt, command="diff-files", check=check, env=env, ignore_submodules="dirty")
-    else:
-        tracked = _diff_paths(wt, rev, check=check, env=env, ignore_submodules="dirty")
+    tracked = _diff_paths(wt, rev, check=check, env=env, ignore_submodules="dirty")
+    return tracked + _untracked_paths(wt, env, check)
+
+
+def _untracked_paths(wt, env, check):
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env)
-    return tracked + [p for p in untracked.split("\0") if p]
+    return [p for p in untracked.split("\0") if p]
 
 
 def nested_holds(entry, paths):
@@ -1229,13 +1228,19 @@ def reviewer_edits(wt):
     """The `dirty_paths` of a reviewer's copy against its first look, none where none was kept.
     What git ignores is no edit: tests write such files, as 21 of 34 kept copies of one app show
     (Jan 2027), and a reviewer runs tests."""
-    first = Path(wt, FIRST_LOOK)
+    first = Path(wt, FIRST_LOOK).absolute()
     if not first.exists():
         return []
     env = {**_worktree_env(wt), "GIT_INDEX_FILE": str(first)}
-    # The box may hide the repository this clone borrows its objects from. The index alone
-    # holds every hash we need, even for files put back by hand.
-    return dirty_paths(wt, env=env, check=True, rev=None)
+    # The box can hide the borrowed objects a tree diff needs. Compare index entries instead:
+    # add applies Git's line endings even when restore changed a file's size.
+    with tempfile.TemporaryDirectory(dir=first.parent) as tmp:
+        index = shutil.copyfile(first, Path(tmp) / "index")
+        current = {**env, "GIT_INDEX_FILE": str(index)}
+        git(wt, "-c", "core.ignoreStat=false", "add", "-u", "--", ".", env=current)
+        now = {path: entry for _, entry, path in index_entries(wt, current)}
+    changed = [path for _, entry, path in index_entries(wt, env) if now.get(path) != entry]
+    return changed + _untracked_paths(wt, env, check=True)
 
 
 @contextmanager
@@ -1693,12 +1698,12 @@ def _sort_dirty(wt, artifacts=(), env=None, check=False, *, rev="HEAD"):
     return real, sandbox, displaced
 
 
-def _diff_paths(wt, *args, env=None, check=False, ignore_submodules="none", command="diff"):
+def _diff_paths(wt, *args, env=None, check=False, ignore_submodules="none"):
     # `--` disambiguates `HEAD` from a path of that name; silence ref-ambiguity and CRLF
     # advisories so a checked tracked listing fails only on real read errors.
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "-c", "core.ignoreStat=false", "-c", "advice.sparseIndexExpanded=false",
-                   "-c", f"diff.orderFile={os.devnull}", command, f"--ignore-submodules={ignore_submodules}",
+                   "-c", f"diff.orderFile={os.devnull}", "diff", f"--ignore-submodules={ignore_submodules}",
                    "--no-renames", "--name-only", "-z", *args, "--",
                    check=check, env=env)
     return [p for p in out.split("\0") if p]

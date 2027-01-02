@@ -267,15 +267,22 @@ class FreshReviewerCopy(unittest.TestCase):
 
     def test_the_box_can_hide_the_repository_the_copy_borrows_from(self):
         repo = self.make_repo()
+        (repo / ".gitattributes").write_text("*.bat text eol=crlf\n")
+        (repo / "run.bat").write_bytes(b"echo one\n")
+        os.utime(repo / "run.bat", (1_700_000_000,) * 2)
+        gitcall.git(repo, "add", ".gitattributes", "run.bat")
+        gitcall.git(repo, "commit", "-qm", "Add a script")
         with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            script = copy / "run.bat"
+            script.write_bytes(b"echo two\n")
+            gitcall.git(copy, "restore", "run.bat")
+            self.assertEqual(script.read_bytes(), b"echo one\r\n")
             hidden = repo.rename(self.root / "hidden")
             try:
                 self.assertEqual(gitcall.reviewer_edits(copy), [])
-                work = copy / "work.txt"
-                before = work.read_bytes()
-                work.write_bytes(before.upper())
-                self.assertEqual(gitcall.reviewer_edits(copy), ["work.txt"])
-                work.write_bytes(before)
+                script.write_bytes(b"echo two\n")
+                self.assertEqual(gitcall.reviewer_edits(copy), ["run.bat"])
+                script.write_bytes(b"echo one\n")
                 self.assertEqual(gitcall.reviewer_edits(copy), [])
             finally:
                 hidden.rename(repo)
