@@ -1,7 +1,7 @@
 """Estimate, reserve and wait for room for a review's private copy or pinned checkouts.
 
 Each copy under way holds a claim: an empty file in `config.STATE / "review-space"` named for its
-device and bytes, locked until the copy ends. The kernel drops that lock however the copy ended, so
+device and bytes, locked until the copy is ready. The kernel drops that lock however that ended, so
 an unlocked claim is over and the next decision deletes it."""
 
 from collections import namedtuple
