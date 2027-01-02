@@ -5934,21 +5934,18 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
 def _pressed(keyboard, place):
     """What to say on Models after a press over a page, None where Esc left `c`."""
     head = terminal.OVER
-    models = head.tab and over.TABS[0]      # a session's page has no tabs
-    while place != ("tab", models):
-        head.at, head.tab = (place, models) if place[0] == "usage" else (None, place[1])
-        try:
-            if head.at:
-                return config_subscriptions(head.cfg(), keyboard, place[1])
-            return (config_machines if head.tab == "Machines" else settings_page.show)(head.cfg())
-        except over.Pressed as exc:
-            place, = exc.args
-        except (Changed, config.Error) as exc:
-            return str(exc) or CHANGED
-        finally:
-            head.tab = models
-    head.at = None
-    return ""
+    head.at = place if place[0] == "usage" else None
+    if head.at:
+        return config_subscriptions(head.cfg(), keyboard, place[1])
+    if place[1] == over.TABS[0]:
+        return ""
+    head.tab = place[1]
+    try:
+        return (config_machines if head.tab == "Machines" else settings_page.show)(head.cfg())
+    except (Changed, config.Error) as exc:
+        return str(exc) or CHANGED
+    finally:
+        head.tab = over.TABS[0]
 
 
 def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet=None):
@@ -5976,11 +5973,17 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     opening = None    # the place pressed over this page or one a row opened (over.Pressed)
     while True:
         if opening:
-            clock.forget()
-            if (note := _pressed(keyboard, opening)) is None:
-                return _held[0]
             if opening[0] == "tab":
+                if sheet:
+                    raise over.Pressed(opening)     # only a tab leaves Apply, even from Subscriptions
                 here, column, top, opened, dropped = None, 0, 0, None, None
+            clock.forget()
+            try:
+                if (note := _pressed(keyboard, opening)) is None:
+                    return _held[0]
+            except over.Pressed as pressed:
+                opening, = pressed.args
+                continue
             opening = None
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
             clock.forget()
@@ -6158,8 +6161,6 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                             wake=hub.fd, beside=listed and drop_list.BESIDE,
                                             across=across)
         except over.Pressed as pressed:
-            if sheet:
-                raise     # a press over Apply leaves it
             opening, = pressed.args
             continue
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked

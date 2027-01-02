@@ -225,6 +225,16 @@ class PagesUnderTheirTab(unittest.TestCase):
         self.term.keys("Escape")
         self.on("Models", "› Subscriptions")
 
+    def test_esc_returns_to_the_meter_over_apply_with_its_roles_still_ticked(self):
+        self.term.open("Models")
+        self.term.keys("a", "Right", "Space")
+        self.term.wait("Apply to current sessions    ■ orchestrates › ■ builds")
+        self.term.type("\x1b[<0;5;3M\x1b[<0;5;3m")
+        self.wait(lambda shown: "subscriptions" in shown[0] and lit(shown) == "Claude")
+        self.term.keys("Escape")
+        self.wait(lambda shown: shown[3].startswith("  Claude  ") and any(
+            "Apply to current sessions    ■ orchestrates   ■ builds" in line for line in shown))
+
     def test_tab_or_a_click_on_any_tab_its_own_too_leaves_it(self):
         for press, tab, first in (("\t", "Machines", "› this one"),
                                   ("\x1b[<0;26;5M\x1b[<0;26;5m", "Settings", "  A builder adds"),
@@ -258,6 +268,12 @@ class PagesUnderTheirTab(unittest.TestCase):
         through("esc leave")
         self.term.press("atoll-ask", "models")
         through("atoll-ask · models")
+        self.term.keys("Escape")
+        self.term.wait("esc leave")
+        self.term.keys("n")
+        self.term.wait("tab models")
+        self.term.keys("Tab")
+        through("agentkit · new session")
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
