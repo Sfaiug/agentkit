@@ -1993,11 +1993,11 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
     """The command and tick share a session lock, the decision and the episode file."""
     if os.environ.get("AK_RUN_ROLE") == "worker" or dry_run:
         return 0
-    # A legacy seat is another program's session: the tick never cards it, while an
-    # explicit `ak notify --session` still may -- it names its subject on purpose.
-    if seat is not None and seat.get("legacy"):
-        return 0
     from . import watch, menu, orch
+    # A legacy seat is another program's session: the tick cards nothing there but a standing
+    # question, as `ak notify` names its subject on purpose.
+    if seat is not None and seat.get("legacy") and not watch.owner_question(last(session)):
+        return 0
     try:
         with session_lock(session) as name:
             at = time.time() if now is None else now
@@ -2040,7 +2040,9 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                 kept = _queue_notice_open(name, card)
             opened = card.get("word") != word and not kept or (
                     word == "done" and completion and card.get("completed") and card.get("sent")
-                    and card.get("completed") != completion)
+                    and card.get("completed") != completion) or (
+                    # asked for by name, it is news, though the tick passes over the card that stood
+                    word == "needs you" and seat is None and card.get("old") and not card.get("sent"))
             if opened:
                 card = {"word": word, "since": since, "episode": secrets.token_hex(16),
                         "sent": False, **_carry_card(name, card)}
@@ -2186,17 +2188,15 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
                 # its own turn's end, and is asked beside this one then (`ask_kept`)
                 watch.seat_write(name, wait=None)
             # Even a repeated watcher event retries a missed card, without hurrying a
-            # question.  One asked where the tick cards no seat, none known or a legacy one, goes
-            # out at once, or never would.
+            # question.  One asked where no tick sees a seat goes out at once, or never would.
             # A live seat on ak's own server publishes that word now, its record and bar moving
             # with the command; under this lock, so no rename between brings a retired name's
             # record back.  Any other seat, or a publish that failed, waits for the next look.
             stamp, answer, wait = time.time(), None, 0
             try:
-                seat = orch.find(name)
-                ticked = not (seat and seat.get("legacy")) and watch.seat_model(config.load(), name)[0]
-                if watch.owner_question(last(name)) and (_watcher_source(event_id) or ticked):
+                if watch.owner_question(last(name)) and (_watcher_source(event_id) or watch.seat_model(config.load(), name)[0]):
                     wait = CARD_WAIT
+                seat = orch.find(name)
                 if (seat and orch.on_own_server(seat)
                         and not any(seat.get(key) for key in orch.CLOSED)):
                     answer = watch.announce_state(seat, now=stamp, **({"look": True, "held": True} if own else {}))
