@@ -3168,10 +3168,12 @@ def suite_at_tip(wt, oid, env, text):
     if line is not None:
         return line
     env = {**env, **LOCAL_OBJECTS}
-    return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
-                                lambda: _flat_suite(wt, oid, env),
-                                mode=lambda path: git(wt, "ls-tree", "-z", "--full-tree", oid, "--", path,
-                                                      env={**env, **EXACT_PATHS}).partition(" ")[0])
+    suite = suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
+                                 lambda native=False: None if native else _flat_suite(wt, oid, env),
+                                 mode=lambda path: git(wt, "ls-tree", "-z", "--full-tree", oid, "--", path,
+                                                       env={**env, **EXACT_PATHS}).partition(" ")[0])
+    # Only the background check looks for plain Python tests beside a native Node script.
+    return suite == suite_entry.NODE_TEST and _background_suite(wt, oid, env) or suite
 
 
 def _flat_suite(wt, oid, env):

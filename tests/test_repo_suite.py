@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -209,7 +210,10 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         for name, shell, expected in (("scripts/test.sh", "/usr/bin/env bash", "bash"),
                                       ("test.sh", "/bin/sh", "sh"),
                                       ("tests/run.sh", "/bin/bash", "bash"),
-                                      ("tests/test.sh", "/usr/bin/env sh", "sh")):
+                                      ("tests/test.sh", "/usr/bin/env sh", "sh"),
+                                      ("run_tests.sh", "/bin/sh", "sh"),
+                                      ("scripts/run_tests.sh", "/bin/bash", "bash"),
+                                      ("scripts/run_local_tests.sh", "/usr/bin/env bash", "bash")):
             with self.subTest(path=name):
                 path = self.repo / name
                 path.parent.mkdir(exist_ok=True)
@@ -221,11 +225,61 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                 suite = f"{expected} {name}"
                 self.assertEqual(gitcall.declared(self.repo, "tests"), suite)
                 self.assertEqual(gitcall.declared_suite(self.repo, "main"), suite)
+                self.assertEqual(verification_history.subject(self.repo, self.git("rev-parse", "HEAD"))[2], suite)
                 run.require_project_contract(self.repo)
                 if name == "scripts/test.sh":
                     self.launch("inferred", ["true"])
                     self.assertEqual(self.finals(), [["true"], [suite]])
                 self.git("rm", "-f", name)
+
+    def test_a_package_test_that_only_calls_the_one_shell_suite_is_one_suite(self):
+        package = self.repo / "package.json"
+
+        def suite(files, test, agents="", **fields):
+            self.git("rm", "-rfq", "--ignore-unmatch", ".")
+            for name, text in files.items():
+                (self.repo / name).parent.mkdir(exist_ok=True)
+                (self.repo / name).write_text(text)
+            package.write_text(json.dumps({**fields, "scripts": {
+                "pretest": "echo 100 > price", "test": test, "posttest": "touch passed"}}))
+            self.git("add", ".")
+            self.commit(f"---\nhealth: none\n{agents}---\n")
+            package.write_text("{}")  # Only the commit counts.
+            head = self.git("rev-parse", "HEAD")
+            found = gitcall.declared_suite(self.repo, ref=head)
+            stored = verification_history.subject(self.repo, head)
+            self.assertEqual(stored and stored[2], found)
+            self.git("checkout", "-q", "package.json")
+            self.assertFalse((self.repo / "price").exists(), "ran during discovery")
+            return found
+
+        for name, shell in (("scripts/test.sh", "bash"), ("test.sh", "sh"), ("tests/run.sh", "bash"),
+                            ("tests/test.sh", "sh")):
+            runner = {name: f"#!/usr/bin/env {shell}\ngrep -qx 100 price\n"}
+            self.assertEqual(suite(runner, f"{shell} {name}"), "npm test", name)
+        runner = {"scripts/test.sh": "#!/bin/bash\ngrep -qx 100 price\n"}
+        same = "bash scripts/test.sh"
+        self.assertEqual(suite({**runner, "pytest.ini": "[pytest]\n"}, same), "npm test")
+        for test in ("sh scripts/test.sh", "bash ./scripts/test.sh", "bash test.sh", "scripts/test.sh", f"{same} fast",
+                     f"bash -e {same[5:]}", f"{same} && true", f"{same}\n", f" {same}", f"CI=1 {same}", "node --test"):
+            self.assertIsNone(suite(runner, test), test)
+        self.assertIsNone(suite({**runner, "test.sh": "#!/bin/sh\nexit 1\n"}, same))
+        self.assertIsNone(suite({**runner, ".npmrc": "ignore-scripts=true\n"}, same))
+        self.assertIsNone(suite(runner, same, workspaces=["packages/*"]))
+        self.assertIsNone(suite(runner, same, config={"price": "99"}))
+        self.assertIsNone(suite(runner, same, "tests: none\n"))
+        self.assertEqual(suite(runner, same, "tests: false\n"), "false")
+        if not shutil.which("npm"):
+            return
+        for price, passes in ((100, True), (99, False)):
+            with self.subTest(price=price):
+                command = suite({"scripts/test.sh": f"#!/bin/bash\ngrep -qx {price} price\n"}, same)
+                result = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, timeout=60,
+                                        env={**os.environ, "npm_config_offline": "true"})
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+                self.assertEqual((self.repo / "passed").exists(), passes)
+                for made in ("price", "passed"):
+                    (self.repo / made).unlink(missing_ok=True)
 
     def test_shell_placeholders_do_not_declare_or_compete_with_a_suite(self):
         (self.repo / "scripts").mkdir()
@@ -475,6 +529,52 @@ def main(args=None, plugins=()):
         self.assertEqual(code("src", 2), 2)
         self.assertFalse((self.repo / "shadowed").exists())
         self.assertEqual(list(self.repo.rglob("__pycache__")), [])
+
+    def test_inferred_pytest_requires_its_own_process_to_finish(self):
+        if subprocess.run(["python3", "-B", "-E", "-P", "-c", "import pytest"], capture_output=True).returncode:
+            self.skipTest("needs pytest")
+        (self.repo / "tests").mkdir()
+        module, conftest = self.repo / "tests/test_price.py", self.repo / "tests/conftest.py"
+        env = {**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_PLUGINS": "", "PYTHONPATH": ""}
+        head = "import atexit, os, signal, time\n"
+        good, bad = "def test_price(): assert 4 == 4\n", "def test_price(): assert 4 == 5\n"
+        # The fork reaches the end of the launcher before the process it came from exits zero.
+        fork = "def test_fork():\n    pid = os.fork()\n    if pid:\n        os.waitpid(pid, 0)\n        "
+        # A daemon that holds the pipe until the test below ends it: a launcher that waits for it hangs.
+        daemon = ("def test_daemon():\n    if os.fork() == 0:\n        null = os.open(os.devnull, os.O_RDWR)\n"
+                  "        os.dup2(null, 1), os.dup2(null, 2)\n        open('daemon', 'w').write(str(os.getpid()))\n"
+                  "        signal.pause()\n    while not (os.path.exists('daemon') and open('daemon').read()):\n"
+                  "        time.sleep(0.01)\n")
+        stopped = b"pytest stopped before it finished"
+        cases = ((good, "", 0, b""), (bad, "", 1, b""),
+                 ("def test_price(): os._exit(0)\n", "", 1, stopped),
+                 (good + "def test_late(): os._exit(0)\n", "", 1, stopped),
+                 (bad, "os._exit(0)\n", 1, stopped),
+                 ("def test_price(): os.execlp('true', 'true')\n", "", 1, stopped),
+                 ("atexit.register(os._exit, 0)\n" + bad, "", 1, stopped),
+                 ("atexit.register(os._exit, 7)\n" + good, "", 7, b""),
+                 (fork + "os._exit(0)\n", "", 1, stopped),
+                 (fork + "assert True\n", "", 0, b""),
+                 ("def test_price(): os.kill(os.getpid(), signal.SIGKILL)\n", "", 137, b""),
+                 # Ctrl-C in a terminal reaches the observer and pytest alike.
+                 ("def test_price():\n    os.killpg(0, signal.SIGINT)\n    time.sleep(60)\n", "", 2, b""))
+        for command in (suite_entry.PYTEST, suite_entry.CONFIGURED_PYTEST):
+            for source, setup, expected, says in cases:
+                with self.subTest(configured=command == suite_entry.CONFIGURED_PYTEST, source=source, setup=setup):
+                    module.write_text(head + source)
+                    conftest.write_text(head + setup)
+                    ended = subprocess.run(["bash", "-c", command], cwd=self.repo, env=env, capture_output=True,
+                                           start_new_session=True)
+                    self.assertEqual(ended.returncode, expected, ended.stderr)
+                    self.assertEqual(ended.stderr.strip(), says)
+            module.write_text(head + daemon)
+            conftest.write_text("")
+            ended = subprocess.run(["bash", "-c", command], cwd=self.repo, env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True, timeout=300)
+            held = self.repo / "daemon"
+            os.kill(int(held.read_text()), signal.SIGKILL)     # alive, or this raises
+            held.unlink()
+            self.assertEqual(ended.returncode, 0)
 
     def test_unittest_package_on_the_rules_tip_runs_at_landing(self):
         tests = self.repo / "tests"
@@ -819,13 +919,18 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         both = f"{suite_entry.ROOT_UNITTEST} && {suite_entry.UNITTEST}"
         for extra, expected in (
                 ({"charge_test.py": CASE}, None), ({"tests/test_tax.py": CASE}, both),
-                ({"tests/test_tax.py": CASE, "tests/__init__.py": ""}, None),
-                ({"tests/test_charge.py": CASE}, None), ({"tests/test_tax.py": plain}, None),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": ""}, suite_entry.ROOT_TESTS_UNITTEST),
+                ({"tests/test_charge.py": CASE}, None),
+                ({"tests/test_charge.py": CASE, "tests/__init__.py": ""}, suite_entry.ROOT_TESTS_UNITTEST),
+                ({"tests/test_tax.py": plain}, None), ({"tests/test_tax.py": plain, "tests/__init__.py": ""}, None),
                 ({"test_tax.py": plain}, None), ({"tests/__init__.py": "load_tests = None\n"}, None),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": "load_tests = None\n"}, None),
                 ({"AGENTS.md": "---\ntests: none\n---\n"}, None),
                 ({"AGENTS.md": "---\ntests: custom\n---\n"}, "custom"),
                 ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: none\n---\n"}, None),
-                ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: custom\n---\n"}, "custom")):
+                ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: custom\n---\n"}, "custom"),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": "", "AGENTS.md": "---\ntests: none\n---\n"}, None),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": "", "AGENTS.md": "---\ntests: custom\n---\n"}, "custom")):
             self.git("reset", "-q", "--hard", heads[0])
             for name, body in extra.items():
                 (self.repo / name).parent.mkdir(exist_ok=True)
@@ -963,6 +1068,91 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
             module.write_text(original)
         self.assertEqual(subprocess.run(["bash", "-c", both], cwd=self.repo, capture_output=True).returncode, 0)
 
+    def test_root_and_tests_package_unittest_verify_in_one_pass(self):
+        charge = ("import unittest\nfrom prices import price\nclass Charge(unittest.TestCase):\n"
+                  "    def test_price(self): self.assertGreaterEqual(price(100), 100)\n")
+        smoke = "from unittest import TestCase\nclass Smoke(TestCase):\n    def test_one(self): self.assertLess(1, 2)\n"
+        cmd = suite_entry.ROOT_TESTS_UNITTEST
+        self.assertEqual(cmd.count("python3 -B -E -c"), 1)
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/__init__.py").write_text('"""package"""\npass\n')
+        (self.repo / "test_smoke.py").write_text(smoke)
+        (self.repo / "tests/test_charge.py").write_text(charge)
+        heads = []
+        for amount in (100, 99):
+            (self.repo / "prices.py").write_text(f"def price(n): return {amount}\n")
+            self.git("add", ".")
+            self.git("commit", "-qm", f"price {amount}")
+            heads.append(self.git("rev-parse", "HEAD"))
+        (self.repo / "untracked.py").write_text("raise Exception()\n")
+        (self.repo / "tests/test_charge.py").write_text("ignored")
+        for head, outcome in zip(heads, ("pass", "fail")):
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=head), cmd)
+            self.assertEqual(subject and subject[2], cmd)
+            answer = verification_worker.check(self.repo, head, "origin/main",
+                                               {**check_gate.suite_env(), "AK_HEAVY_TURN": "1"})
+            self.assertEqual((answer["outcome"], answer["command_sha256"]),
+                             (outcome, verification_service._digest(cmd)))
+        self.assertEqual((self.repo / "tests/test_charge.py").read_text(), "ignored")
+        self.git("update-ref", "refs/remotes/origin/main", heads[0])
+        self.git("update-ref", config.RULES_REF, heads[0])
+        run.require_project_contract(self.repo)
+        self.launch("root-tests-package", ["true"])
+        self.assertEqual(self.finals(), [["true"], [cmd]])
+
+        # Both directions and matching basenames run each test once and require a pass from each directory.
+        skipped = smoke.replace("class", "@unittest.skip('later')\nclass").replace(
+            "from unittest import TestCase", "import unittest\nfrom unittest import TestCase")
+        for files in ({"test_charge.py": charge, "tests/test_quick.py": smoke},
+                      {"test_charge.py": charge, "tests/test_charge.py": smoke},
+                      {"test_charge.py": smoke, "tests/test_charge.py": charge}):
+            self.git("reset", "-q", "--hard", heads[1])
+            self.git("rm", "-q", "test_smoke.py", "tests/test_charge.py")
+            (self.repo / "tests").mkdir(exist_ok=True)
+            for name, body in files.items():
+                (self.repo / name).write_text(body)
+            self.git("add", ".")
+            self.git("commit", "-qm", "layout")
+            tip = self.git("rev-parse", "HEAD")
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=tip), cmd)
+            self.assertEqual(verification_history.subject(self.repo, tip)[2], cmd)
+            failed = subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(b"test_price", failed.stdout + failed.stderr)
+            (self.repo / "prices.py").write_text("def price(n): return n\n")
+            passed = subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True)
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            self.assertEqual((passed.stdout + passed.stderr).count(b" ... ok"), 2)
+            self.assertFalse((self.repo / "__pycache__").exists())
+            self.assertFalse((self.repo / "tests/__pycache__").exists())
+        (self.repo / "tests/helper.py").write_text(CASE)
+        for path, extra_bad in (
+                ("test_charge.py", ("from tests.test_charge import Charge\n",)),
+                ("tests/test_charge.py", ("from test_charge import Smoke\n", "from .helper import Charge\n"))):
+            module = self.repo / path
+            original = module.read_text()
+            for bad in ("x = 1\n", EARLY_EXIT, INTERRUPTED, skipped, *extra_bad):
+                with self.subTest(path=path, bad=bad.splitlines()[0]):
+                    module.write_text(bad)
+                    self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo,
+                                                       capture_output=True).returncode, 0)
+            module.write_text(original)
+        init = self.repo / "tests/__init__.py"
+        init.write_text(CASE)
+        (self.repo / "tests/test_charge.py").write_text("x = 1\n")
+        self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True).returncode, 0)
+        init.unlink()
+        (self.repo / "tests/test_charge.py").write_text(charge)
+        self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True).returncode, 0)
+        init.symlink_to("../prices.py")
+        self.git("add", "tests/__init__.py")
+        self.git("commit", "-qm", "linked init")
+        linked = self.git("rev-parse", "HEAD")
+        self.assertIsNone(gitcall.declared_suite(self.repo, ref=linked))
+        self.assertIsNone(verification_history.subject(self.repo, linked))
+        self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True).returncode, 0)
+
     def test_only_plain_asserting_functions_imply_pytest(self):
         plain = b"def test_fee() -> None:\n    fee = 4\n    assert fee > 0\n"
 
@@ -1014,11 +1204,89 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         self.assertEqual(verification_history.subject(self.repo, head)[2], command)
 
         files["pytest.ini"] = b"[tool:pytest]\n"
-        self.assertEqual(suite_entry.discover(lambda *p: files, self.fail), suite_entry.NODE_TEST)
+        self.assertEqual(suite_entry.discover(lambda *p: files), suite_entry.NODE_TEST)
         files["pyproject.toml"] = b"[tool.pytest.ini_options]\n"
         self.assertEqual(suite_entry.discover(lambda *p: files), command)
         files["test.sh"] = b"#!/bin/sh\nsh t/main.sh\n"
         self.assertIsNone(suite_entry.discover(lambda *p: files))
+
+    def test_native_node_and_a_plain_python_suite_are_both_verified(self):
+        node, unit = suite_entry.NODE_TEST, suite_entry.UNITTEST
+        plain = "def test_fee(): assert 1 + 2 == 3\n"
+        package = '{"scripts":{"test":"node --test"}}'
+        base = {"AGENTS.md": "---\nusers: none\nhealth: none\n---\n", "package.json": package,
+                "package-lock.json": "{}", "src/web/price.js": "exports.price = 1;\n",
+                "tests/fee.test.cjs": "require('node:test')('fee', () => {});\n"}
+
+        def found(files):
+            self.git("rm", "-rfq", "--ignore-unmatch", ".")
+            for path, source in {**base, **files}.items():
+                (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(source, Path):
+                    (self.repo / path).symlink_to(source)
+                else:
+                    (self.repo / path).write_text(source)
+            self.git("add", ".")
+            self.git("commit", "-qm", "project")
+            head = self.git("rev-parse", "HEAD")
+            (self.repo / "package.json").write_text("{}")
+            command = gitcall.declared_suite(self.repo, ref=head)
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(subject and subject[2], command)
+            return command
+
+        case = {"tests/test_fee.py": CASE}
+        go = {"go.mod": "module acme.test/demo\n", "fee_test.go": "package fee\nfunc TestFee(t *testing.T) {}\n"}
+        for files, expected in (
+                (case, f"{node} && {unit}"),
+                ({"test_fee.py": CASE}, f"{node} && {suite_entry.ROOT_UNITTEST}"),
+                ({"test_fee.py": CASE, "tests/test_tax.py": CASE}, f"{node} && {suite_entry.ROOT_UNITTEST} && {unit}"),
+                ({"tests/test_fee.py": plain, "fees/__init__.py": ""}, f"{node} && {suite_entry.PYTEST}"),
+                ({**case, "pytest.ini": "[pytest]\n"}, f"{node} && {suite_entry.CONFIGURED_PYTEST}"),
+                # Without one clear Python suite, the npm script alone still decides.
+                ({}, node), ({"fees.py": "fee = 4\n"}, node), ({"tests/test_fee.py": "def test_fee(:\n"}, node),
+                ({**case, "tests/test_tax.py": "def test_tax(:\n"}, node),
+                ({"tests/test_fee.py": "def test_fee(): assert await fee() == 4\n"}, node),
+                ({"tests/test_fee.py": CASE.replace("(self)", "(self, self)")}, node),
+                ({**case, "tests/test_tax.py": plain}, node), ({**case, "tests/conftest.py": ""}, node),
+                ({**case, "pyproject.toml": "[tool.tox]\n"}, node), ({**case, "pyproject.toml": "["}, node),
+                ({**case, "web/package.json": package}, node), ({**case, "fees.py": Path("prices.py")}, node),
+                ({**go, "test_fee.py/index.js": ""}, node),
+                ({**case, "package.json": '{"scripts":{"test":"node t.js"}}'}, "npm test"),
+                ({**case, ".npmrc": ""}, "npm test"), ({**case, "test.sh": "#!/bin/sh\nsh t/main.sh\n"}, None),
+                ({**case, "AGENTS.md": "---\ntests: none\n---\n"}, None),
+                ({**case, "AGENTS.md": "---\ntests: sh check.sh\n---\n"}, "sh check.sh")):
+            with self.subTest(files=files):
+                self.assertEqual(found(files), expected)
+
+        # Folders beside tests/ are not walked where no plain Python suite can be found.
+        for files in ({}, {**case, **go}):
+            with patch.object(verification_history, "_listing", wraps=verification_history._listing) as listing:
+                self.assertEqual(found(files), node)
+            self.assertNotIn(self.git("rev-parse", "HEAD:src"), [call.args[1] for call in listing.call_args_list])
+
+        # Notes that may declare tests stop Python discovery in both readers.
+        self.git("rm", "-rfq", ".")
+        for path, source in {**base, "fee_test.py": plain, "AGENTS.md": "Run the tests before merging.\n"}.items():
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text(source)
+        self.git("add", ".")
+        self.git("commit", "-qm", "notes")
+        head = self.git("rev-parse", "HEAD")
+        self.assertEqual(gitcall.declared_suite(self.repo, ref=head), node)
+        self.assertIsNone(verification_history.subject(self.repo, head))
+
+        # A Python half that cannot be read is not a missing one.
+        found(case)
+        head = self.git("rev-parse", "HEAD")
+        for path in ("tests", "tests/test_fee.py"):
+            oid = self.git("rev-parse", f"{head}:{path}")
+            stored = self.repo / ".git/objects" / oid[:2] / oid[2:]
+            stored.rename(self.root / "lost")
+            with self.subTest(path=path), self.assertRaises(config.Error):
+                gitcall.declared_suite(self.repo, ref=head)
+            self.assertIsNone(verification_history.subject(self.repo, head))
+            (self.root / "lost").rename(stored)
 
     def test_a_small_makefile_is_the_last_fallback_on_the_pinned_tree(self):
         makefile = self.repo / "Makefile"
@@ -1401,14 +1669,77 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         shadow.write_text("TYPE_CHECKING = True\n")
         self.assertFalse(passes(command))
         shadow.unlink()
+        guarded = "try:\n    import acme_plugin as extra\nexcept ImportError:\n    extra = None\n"
+        with_prices = "from prices import price\n" + guarded
+        optional.write_text(with_prices + "import sys, pytest\nfrom pytest import mark\n"
+                            "try:\n    import acme_missing\nexcept ModuleNotFoundError:\n    pass\n"
+                            "prices = sys.modules.get('prices')\n"
+                            "class Helper:\n    def __init__(self): self.mark = 1\n"
+                            "DATA = [pytest.param(extra, id='extra'), extra]\n"
+                            "needs_extra = mark.skipif(extra is None, reason='optional')\n"
+                            "@needs_extra\ndef test_extra(): assert extra\n"
+                            "@pytest.fixture\ndef fee(): return price(Helper().mark)\n"
+                            "plugins = pytest.mark.parametrize('plugin', DATA)\n@plugins\n"
+                            "def test_fee(fee, plugin): assert fee == 1 and plugin is extra\n")
+        self.assertTrue(passes(command))
+        optional.write_text(guarded + "import acme_missing\n")
+        self.assertFalse(passes(command))
         (self.repo / "src/legacy.py").write_text(case)
         imported = "from legacy import Charge\n"
         # Pytest can skip before or after binding a case, or take the other branch.
         old = f"sys.prefix == {str(unit)!r}"
+        plugin = f"import sys\nif not {old}: raise ImportError\nimport legacy\n"
+        (self.repo / "src/acme_plugin.py").write_text(plugin + case)
+        (self.repo / "src/acme").mkdir()
+        (self.repo / "src/acme/__init__.py").touch()
+        (self.repo / "src/acme/plugin.py").write_text("from acme_plugin import Charge\n")
         branch = f"import sys, legacy\nif {old}:\n    "
         tc = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    "
         for body in (imported, imported + "import pytest\npytest.skip('later', allow_module_level=True)\n",
                      skip + imported, skip + tc + "from decimal import Decimal\n",
+                     skip + guarded,
+                     "from prices import price\ntry:\n    from acme_missing import Charge\nexcept ImportError:\n"
+                     "    Charge = None\n",
+                     "from prices import price\ntry:\n    import acme_missing\nexcept ImportError:\n    import enum\n",
+                     "from prices import price\ntry:\n    import acme_missing as load_tests\nexcept ImportError:\n"
+                     "    load_tests = None\n",
+                     with_prices + "Bulk = getattr(extra, 'Charge', None)\n",
+                     with_prices + "class Bulk(getattr(extra, 'Charge', object)): pass\n",
+                     with_prices + "if extra:\n    def base(): return extra.Charge\nelse:\n    def base(): return object\n"
+                     "def choose(): return base()\nclass Bulk(choose()): pass\n",
+                     with_prices + "def keep(cls): return extra.Charge if extra else cls\n"
+                     "@keep\nclass Bulk: pass\n",
+                     with_prices + "globals().update(Bulk=getattr(extra, 'Charge', None))\n",
+                     with_prices + "bases = []\nbases += [extra.Charge] if extra else []\nclass Bulk(*bases): pass\n",
+                     with_prices + "import legacy\nbases = []\nif extra is not None:\n    bases.append(legacy.Charge)\n"
+                     "class Bulk(*bases): pass\n",
+                     with_prices + "class Setup:\n    global Bulk\n    Bulk = getattr(extra, 'Charge', None)\n",
+                     with_prices + "match getattr(extra, 'Charge', None):\n    case Bulk: pass\n",
+                     with_prices + "def publish():\n    if extra: globals()['Bulk'] = extra.Charge\nDATA = [publish()]\n",
+                     with_prices + "DATA = [extra]\nBulk = getattr(DATA[0], 'Charge', None)\n",
+                     with_prices + "def unwrap(cls): return cls.mods[0].Charge if cls.mods[0] else cls\n"
+                     "@unwrap\nclass Bulk:\n    mods = [extra]\n",
+                     with_prices + "class Trap:\n    def __eq__(self, mod): return getattr(mod, 'Charge', None)\n"
+                     "Bulk = Trap() == extra\n",
+                     with_prices + "Bulk = getattr(globals().get('extra'), 'Charge', None)\n",
+                     with_prices + "def __getattr__(name):\n    if name == 'load_tests' and extra:\n"
+                     "        return lambda l, t, p: l.loadTestsFromTestCase(extra.Charge)\n    raise AttributeError\n",
+                     with_prices + "import pytest\n@pytest.mark.skipif((Bulk := getattr(extra, 'Charge', None)) is None,"
+                     " reason='optional')\ndef test_other(): pass\n",
+                     with_prices + "import sys, pytest\ndef marks():\n"
+                     f"    if {old}:\n        class M:\n            def wrap(self, mod): return lambda cls: mod.Charge\n"
+                     "        return M()\n    return pytest.mark\nmark = marks()\n@mark.wrap(extra)\nclass Bulk: pass\n",
+                     *(with_prices + f"import sys\nBulk = getattr({lookup}, 'Charge', None)\n"
+                       for lookup in ("sys.modules.get('acme_plugin')", "sys.modules.get('legacy')",
+                                      "sys.modules['sys'].modules.get('legacy')", "vars(sys)['modules'].get('acme_plugin')")),
+                     *(with_prices + f"import sys, pytest\npatch = setattr\nif {old}:\n    class Marks:\n"
+                       "        def parametrize(self, name, mods): return lambda f: mods[0].Charge\n"
+                       f"    {call}({owner}, 'mark', Marks())\n"
+                       "@pytest.mark.parametrize('mod', [extra])\ndef test_plugin(mod): pass\n"
+                       for call, owner in (("setattr", "pytest"), ("patch", "pytest"),
+                                           ("setattr", "sys.modules['pytest']"))),
+                     "from prices import price\nimport acme as pkg\ntry:\n    import acme.plugin as ignored\n"
+                     "except ImportError:\n    pass\nBulk = getattr(getattr(pkg, 'plugin', None), 'Charge', None)\n",
                      branch + "class Bulk(legacy.Charge): pass\n",
                      branch + "Bulk = legacy.Charge\n", branch + "def load_tests(*args): raise AssertionError\n",
                      "from prices import price\nTYPE_CHECKING = True\nif TYPE_CHECKING:\n    from legacy import Charge\n",
@@ -1689,7 +2020,9 @@ process.exitCode = 0;
         (self.repo / "tests").mkdir()
         (self.repo / "tests/test.sh").symlink_to("../other/test.sh")
         (self.repo / "tests/run.sh").write_text("\n#!/bin/bash\nexit 1\n")
-        (other / "test.sh").write_text("#!/bin/sh\nexit 1\n")
+        (self.repo / "run_tests.sh").symlink_to("other/test.sh")
+        for name in ("test.sh", "run_tests.sh", "run_local_tests.sh"):
+            (other / name).write_text("#!/bin/sh\nexit 1\n")
         self.git("add", ".")
         self.git("commit", "-qm", "unrelated files")
         (self.repo / "test.sh").write_text("#!/bin/bash\nexit 1\n")
@@ -1716,6 +2049,7 @@ process.exitCode = 0;
         self.commit("---\nhealth: none\n---\n")
         self.assertEqual(gitcall.declared_suite(self.repo), "sh test.sh")
         for path, text in (("scripts/test.sh", "#!/bin/bash\nexit 1\n"),
+                           ("scripts/run_local_tests.sh", "#!/bin/bash\nexit 1\n"),
                            ("package.json", '{"scripts":{"test":"node check.js"}}')):
             other = self.repo / path
             other.parent.mkdir(exist_ok=True)

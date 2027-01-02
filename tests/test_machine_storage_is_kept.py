@@ -15,6 +15,18 @@ BASE = {"system": "Linux", "processor": "x86_64", "cores": 4, "memory_mb": 1000,
 
 
 class MachineStorageIsKept(unittest.TestCase):
+    def test_doctor_reports_the_tighter_disk_from_the_same_reading(self):
+        guest = dict(BASE, at=M, disk_free_mb=65536)
+        for backing, expected in ((3072, 3), (0, 0), (131072, 64), (None, 64),
+                                  (-1, 64), (True, 64), ("1", 64), (float("nan"), 64)):
+            with self.subTest(backing=backing):
+                said = guest.copy()
+                if backing is not None:
+                    said["host_free_mb"] = backing
+                row = str(machines.Machine(machines.HERE, [], said))
+                self.assertIn(f"{expected} GB disk free", row.split(" · "))
+                self.assertEqual(said["disk_free_mb"], guest["disk_free_mb"])
+
     def test_probe_and_machines_may(self):
         with tempfile.TemporaryDirectory() as home:
             done = subprocess.run(["bash", str(REPO / "tools/machine.sh")], env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30)
@@ -26,6 +38,24 @@ class MachineStorageIsKept(unittest.TestCase):
             self.assertTrue(said and isinstance(said["disk_mb"], int) and 0 <= said["disk_free_mb"] <= said["disk_mb"] > 0)
             old_said = machines._said("\n".join(line for line in lines if not line.startswith("disk_mb ")))
             self.assertTrue(old_said is not None and "disk_mb" not in old_said)
+
+    def test_probe_uses_the_state_volume_as_soon_as_it_exists(self):
+        with tempfile.TemporaryDirectory(prefix="acme home ") as home:
+            df = Path(home) / "df"
+            df.write_text("""#!/bin/sh
+echo header
+case "$2" in
+    "$HOME") echo home 65536 32768 32768 50% /home ;;
+    "$HOME/.agentkit") echo state 24576 20480 4096 83% /state ;;
+esac
+""")
+            df.chmod(0o755)
+            for installed, expected in ((False, (64, 32)), (True, (24, 4))):
+                if installed:
+                    (Path(home) / ".agentkit").mkdir()
+                env = {"HOME": home, "PATH": home + ":/usr/bin:/bin"}
+                said = machines._said(subprocess.check_output(machines._probe(machines.HERE), env=env, text=True))
+                self.assertEqual((said["disk_mb"], said["disk_free_mb"]), expected)
 
     def test_only_the_home_records_its_current_backing_space(self):
         guest = dict(BASE, disk_mb=1000, disk_free_mb=600)

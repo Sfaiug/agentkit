@@ -874,6 +874,9 @@ class Live:
                 continue                 # away since the wait: what it would read, nobody draws
             try:
                 self.poll()
+                # What `c` and its pages open on, read here once an hour: parsed as the page is
+                # drawn, it took Settings up to 160 ms on a busy host.
+                kept_count.read(), kept_count.same_work()
             except Exception:
                 # This thread is the only one reading the menu's rows, so a round that raises is
                 # dropped, not let end it, and what it could not read stays drawn as last read; a
@@ -4736,12 +4739,11 @@ AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (con
 GRID = "model", "effort"    # what a row over Apply's panel is: a model, its efforts
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
-# Its line opens lit on `sign in` or `keep`, else on a price offered, and on nothing else: `reset`
-# spends at once (config_spend_reset), so Enter lands on it only after a move or a click there.  A
-# removal is asked about there first: `remove it?  yes  no`.
+# Its line opens lit on `sign in` or `keep`, else on a price offered, and on nothing else.  A reset
+# and a removal, which nothing brings back, are asked about there first: `remove it?  yes  no`.
 SUBSCRIPTION_ACTS = {"login": "sign in", "price": "price", "keep": "{} is what I pay",
                      "other": "another price", "spend": "reset {}", "remove": "remove",
-                     "asks": "remove it?", "yes": "yes", "no": "no"}
+                     "asks": "{} it?", "yes": "yes", "no": "no"}
 
 
 def act_word(choice):
@@ -5552,6 +5554,24 @@ def config_meters(cfg, at=None, moves=None):
     return [*meters, detail], spots
 
 
+def page_more(body, places, top, room):
+    """What the blank line under a page says of a `body` too long for it: `↑` or `↓` with how many
+    rows are wholly out of view there, or none where only text is, `↓ 4 more`; "" where the models
+    table is on it, which says it itself (page_said)."""
+    if page_least(body, places):
+        return ""
+
+    def rows(lines):
+        return {row for line in lines for row in rows_on(places, line, drawn=True)}
+    said, inside = [], rows(range(top, top + room))
+    for arrow, out in zip("↑↓" if terminal.utf8() else "^v", (
+            range(top), range(top + room, len(body)))):
+        if any(terminal.plain(body[line]) for line in out):
+            gone = len(rows(out) - inside)
+            said.append(f"  {arrow} {f'{gone} ' if gone else ''}more")
+    return terminal.styled("".join(said), "dim")
+
+
 def page_room(under, keys, lead=None):
     """The lines a matrix screen has for its rows over `under`, lines of its own, and its key line,
     a box having none: under 1 where those and what is OVER them leave none."""
@@ -5565,8 +5585,8 @@ LISTS = ("effort", "listed", "login")    # what a row of an open list is
 def page_least(body, places):
     """The lines a page of `body` needs to show any row of it whole between page_said's two, a
     list's under what it hangs from; 0 where no models table is on it.  On fewer the page is a
-    short one: its last line is the counts' alone, and a row taller than the rest of it keeps its
-    first line at the top (page_shown)."""
+    short one: its last line is the counts' alone outside a box, and a row taller than the rest
+    of it keeps its first line at the top (page_shown)."""
     lines = Counter(row for line in places for row in rows_on(places, line))
     listed = any(row[0] in ("model", *LISTS) for row in lines)     # a list may cover every model
     hung = drop_list.hung(body)      # while a list is open, only its one-line rows move under `hung`
@@ -5586,7 +5606,7 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
     rows, never turns it."""
     room = page_room(under, keys, lead)
     short = room < page_least(body, places)
-    room = max(2, room - 1) if short and room > 1 else max(1, room)
+    room = max(2, room - 1) if short and room > 1 and not terminal.BOX else max(1, room)
     # A page too short for every row follows `here` rather than keep its top, which a review of
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
@@ -5619,11 +5639,13 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
     return min(clear or tops, key=lambda at: abs(at - top)), room
 
 
-def rows_on(places, line):
+def rows_on(places, line, drawn=False):
     """The rows on `line` of a page: its own, and each cell's that is one (terminal.under), but
-    the one beside a list open (drop_list.BESIDE)."""
+    the one beside a list open (drop_list.BESIDE).  A cell over no column keeps lines together
+    for paging but does not show its row there (`drawn`)."""
     row, cells = places.get(line) or (None, ())
-    return {row, *(cell[3] for cell in cells if len(cell) > 3)} - {None, drop_list.BESIDE}
+    return {row, *(cell[3] for cell in cells if len(cell) > 3 and (
+        not drawn or cell[0] <= cell[1]))} - {None, drop_list.BESIDE}
 
 
 class Heads(str):
@@ -5646,6 +5668,8 @@ def page_said(body, places, top, room, here=None):
         return {row for line in range(first, end) if line not in but for row in rows_on(places, line)}
     # the keys move in an open list alone, so its rows are all that is counted
     counted = {row for row in rows(0, end) if row[0] in LISTS} or rows(0, end)
+    if terminal.BOX:     # keep the model's name over its marks, without counts
+        counted = set()
     hung = drop_list.hung(body)
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
@@ -5665,7 +5689,7 @@ def page_said(body, places, top, room, here=None):
     nameless = above - {places[line][0] for line in hung}
     said = {line - top: "" for line in range(top, last + short)
             if places.get(line, (None,))[0] in nameless}
-    if short:
+    if short and counted:
         said[room] = up + down
     else:
         said.update({0: up + names[len(up):]} if lead else {})
@@ -5782,8 +5806,6 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     below = [*under, *said]
     top, room = matrix_page(body, places, here, top, below, sized, lead, keyed)
     shown, visible = page_shown(body, places, here, top, room)
-    if terminal.BOX:        # no line to spare for a short page's counts
-        shown = shown[:max(1, page_room(below, sized))]
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
     first, head, (_, heads, led) = terminal.top(), terminal.OVER, terminal.OVER.drawn()
@@ -5794,9 +5816,13 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if began is not None and clock is None:
         clock = motion.Clock()
     lines = [*shown, *under, *said]
+    more = "" if terminal.BOX else page_more(body, places, top, room)
+    if more and lines[len(shown):len(shown) + 1] == [""]:       # a blank of its own follows
+        lines[len(shown)], more = more, ""
     if decorate:
         decorate(lines, visible)
     spots = terminal.frame(title, lines, keys, first=lead, said=page_rule(body, places, here, top, room),
+        more=more,
         places={**heads, **visible},
         drawn=clock and (lambda: clock.drawn([*led, *moves], lambda line: first + line if line < 0
                                              else first + len(shown) + line - len(body)
@@ -5830,7 +5856,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         if spot.what is not None:
             head.at = spot.what if spot.what in meters else None
             if not head.at:
-                here, column = spot.what, None if isinstance(spot.cell, tuple) else spot.cell
+                here, column = spot.what, None if isinstance(spot.cell, (str, tuple)) else spot.cell
+                if act == "click" and spot.cell in ("←", "→"):      # to the word past it
+                    return None, here, spot.name, top
         if act == "point":
             return None, here, column, top
         if spot.what is None:         # a key-line item does what its key does
@@ -6795,9 +6823,22 @@ def _without(cfg, provider, account):
     return after, ""
 
 
-def what_goes(cfg, provider, account):
-    """Why the login has to stay, or "" and what `yes` takes.  Keep the models themselves:
-    another window can add one without changing the line under the table."""
+def what_goes(cfg, row, act):
+    """Why `act` of subscription `row`, one of usage_rows', has nothing to ask, or "" and what `yes`
+    takes, the line under the table first.  Keep the models themselves: another window can add one
+    without changing that line."""
+    if act[0] == "spend":
+        held = int(usage.resets_held(row[2], time.time()) or 0)
+        kinds = row[2].get("reset_kinds") or []
+        left = (0 if held <= 0 or not usage.uses_resets(cfg, row[0]) else
+                next((k["left"] for k in kinds if k["kind"] == act[1] and k.get("usable")), 0)
+                if act[1] else 0 if kinds else held)
+        if left <= 0:
+            return "no reset to spend", ()
+        kind = f"{act[1]} " if act[1] else ""
+        return "", (f"spends 1 of its {left:g} {kind}resets" if left > 1
+                    else f"spends its last {kind}reset",)
+    provider, account = subscription(row)
     after, why = _without(cfg, provider, account)
     if why:
         return why, ()
@@ -6859,6 +6900,8 @@ def config_spend_reset(cfg, picked, kind, on_spent):
     `Acme · 60% left · Fable 100% left · 1 weekly, 2 Fable resets in hand`."""
     title = f"config · {picked[2]}"
     name, account, label = picked
+    if _stale(cfg):         # the login may be gone from it: refused as a save would be
+        raise Changed
     try:
         spent, _ = waited(lambda: usage.replenish(cfg, name, account=account, kind=kind), title,
                           doing=f"spending a {kind + ' ' if kind else ''}reset of {label}")
@@ -6914,8 +6957,8 @@ def config_subscriptions(cfg, keyboard, whose=None):
     usage_rows order, as Enter or a click on its meter opens it, on the ak screen, `c` and a
     new seat's models alike, else on the first.  The row the keys or the pointer are on shows
     its acts (subscription_acts), ←/→ or the pointer moving, Enter or a click
-    running one, the key line naming it, a removal once `yes` to what its row asks then, `no`
-    lit, is pressed.  One an act adds is asked whose it is (_renewed),
+    running one, the key line naming it, a reset or a removal once `yes` to what its row asks
+    then, `no` lit, is pressed.  One an act adds is asked whose it is (_renewed),
     then pointed at, its row asking whether its plan's price is right (`fresh`).  The page
     comes up as `c` does, and anew once a login is removed on it.
     The act lit (`on`) is kept by what it is, so one going from under
@@ -6964,12 +7007,11 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         if here[0] != "sub":
             opened, on = None, on if here == tables.OPEN else None
         # what its row asks about first, till the light leaves it, a tab's or a meter's then, or
-        # another window's save makes `yes` take more or less than was said
+        # another window's save or a new reading makes `yes` take more or less than was said
         asks = on[1] if opened and on and on[0] in ("yes", "no") and opened[0] == whose else None
-        if asks and (terminal.away() or cfg is not was and what_goes(cfg, *whose)[1] != goes
+        if asks and (terminal.away() or what_goes(cfg, subs[here[1] - 1], asks)[1] != goes
                      or page_room((), removing) < 0):     # it would scroll from under a click
             asks, on = None, asks
-        terminal.keep_lit(asks)         # the pointer off every row leaves it asked
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
@@ -7050,8 +7092,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                     on is None and priced and not opened[2]):
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
             opened = line
-            if asks := asks in acts and asks:       # its price, read since, asks first
-                acts = {("asks", None): None, ("yes", asks): acts[asks], ("no", asks): None}
+            if asks := asks in acts and asks:       # a reset gone since takes its question along
+                acts = {("asks", asks[0]): None, ("yes", asks): acts[asks], ("no", asks): None}
                 told[lit - 1] = told_lines([(goes[0], "muted")], width - 2)
             on = on if on in acts else None
             if lit:
@@ -7059,6 +7101,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         elif here == tables.OPEN:
             acts = addable(cfg)
             on = on if on in acts else next(iter(acts), None)
+        terminal.keep_lit(asks)         # the pointer off every row leaves it asked
         choices, lights, coming = list(acts), {}, set()
         # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there
         def drawn(was=None, typed=None, empty=False):
@@ -7170,11 +7213,11 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         elif act in ("left", "right") and here[0] == "sub":
             step = 1 if act == "right" else -1      # None, the login itself, first
             on = terminal.moved(on, choices[1:] if asks else [None, *choices], (), step)
-        elif pressed and on[0] == "remove":
-            said, goes = what_goes(cfg, *whose)
+        elif pressed and on[0] in ("remove", "spend"):
+            said, goes = what_goes(cfg, subs[here[1] - 1], on)
             on = on if said else ("no", on)     # it has to stay: nothing to ask
         elif pressed:
-            if asks:
+            if asks and asks[0] == "remove":
                 fade_placed(clock, placed, here)
             before, seen = list(map(subscription, subs)), clock.seen
             clock.forget()            # a wait or a sign-in: the page back is drawn as it is

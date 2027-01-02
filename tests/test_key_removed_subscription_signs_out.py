@@ -13,6 +13,7 @@ directory it is run in.  Judged by what the terminal shows, config.toml and the 
 under a temporary HOME; this test fails against `/bin/false`.
 """
 
+import json
 import sys
 from pathlib import Path
 import unittest
@@ -21,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, REPO, Home
 from fixtures.akterm import SERVER, Terminal
+from test_key_claude_reset_in_the_menu import answer
 from test_key_new_subscription_signs_in_afresh import MAIN_KEYS, PAGE, lines, row_at, title
 import test_key_unfinished_sign_in_leaves_nothing as unfinished
 
@@ -36,6 +38,8 @@ ACCOUNTS = {"anthropic": {"mode": "subscription", "accounts": ["default", "a1", 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class Subscriptions(unittest.TestCase):
     """`c`'s Subscriptions page open on Claude's three subscriptions and ChatGPT's one."""
+    usage = fakeadapter.ANSWERS["usage"]        # what Claude says of each
+
 
     def setUp(self):
         self.home = Home()
@@ -45,6 +49,7 @@ class Subscriptions(unittest.TestCase):
         shebang, rest = script.read_text().split("\n", 1)
         script.write_text(f'{shebang}\n[ "$1" != logout ] || exec bash '
                           f'{REPO / "adapters/claude.sh"} "$@"\n{rest}')
+        self.fakes["claude"].answer("usage", self.usage)
         self.home.fake("claude", CLAUDE)
         self.home.fake("security", "#!/bin/sh\nexit 1\n")      # no Keychain: the login is the file
         self.logins = {account: (
@@ -186,6 +191,28 @@ class AsksInItsRow(Subscriptions):
         self.saved("default")                               # gone itself
         self.lit(then=" remove")
         self.assertEqual(self.signed_in()["a1"], [True, True])
+
+
+class ASavedResetAsksInItsRow(Subscriptions):
+    """A reset asks there as `remove` does, and only `yes` spends it."""
+    usage = json.dumps(answer(True, left=2))        # one weekly reset and two of Fable's saved
+    lit = AsksInItsRow.lit
+
+    def test_each_kind_says_what_it_spends_and_no_spends_none(self):
+        spent = lambda: [(call["env"].get("AGENTKIT_ACCOUNT"), call["argv"])
+                         for call in self.fakes["claude"].calls("reset")]
+        self.fakes["claude"].answer("reset", json.dumps({"code": "cooldown"}))
+        self.to("Claude II")
+        self.lit(then=" reset weekly reset Fable remove")           # once its usage is read
+        self.lit("Right", "Right", "Enter", then="spend it? yes [no]",
+                 said="  spends 1 of its 2 Fable resets")
+        self.lit("Enter", then="reset weekly [reset Fable] remove")
+        self.lit("Left", "Enter", then="spend it? yes [no]", said="  spends its last weekly reset")
+        self.lit("Escape", then="[reset weekly] reset Fable remove")
+        self.assertEqual(spent(), [])
+        self.lit("Right", "Enter", "Left", "Enter", then="reset weekly [reset Fable] remove",
+                 said="  Claude II: no reset was spent")
+        self.assertEqual(spent(), [("a1", ["Fable"])])
 
 
 if __name__ == "__main__":

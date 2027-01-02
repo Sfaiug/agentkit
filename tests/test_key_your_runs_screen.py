@@ -55,6 +55,8 @@ FULL_40 = (40, len(AT_40) + 14)     # the tabs take two and the lit row's partne
 
 def body_lines(shown):
     """The lines from the team's to the last before the key line's, one line or two."""
+    # not how many rows are out of view
+    shown = ["" if re.fullmatch(r"(  [↑↓] (\d+ )?more)+", line) else line for line in shown]
     tabs = next((n + 2 for n, line in enumerate(shown) if "  Machines" in line), 2)
     shown = [*shown[:2], *shown[tabs:]]
     end = max((i for i in range(2, len(shown)) if not shown[i] and any(shown[i:])), default=2)
@@ -66,7 +68,7 @@ def body_lines(shown):
 
 def upper(screen):
     """`screen` but the lit row's partners, which stand under a rule of their own."""
-    return re.split(r"\n *\n *[─-]{20}", screen)[0]
+    return re.split(r"\n.*\n *[─-]{20}", screen)[0]
 
 
 def counted(term, team, rows, *keys):
@@ -274,9 +276,10 @@ class EachPartner(unittest.TestCase):
         self.term.open("Your runs")
 
     def part(self, title, *keys):
-        """The lines from the rule over `title` to the key line, once `keys` show it there."""
+        """The lines from the rule over `title` to the key line, once `keys` show both there."""
         self.term.keys(*keys)
-        shown = lines(self.term.wait(lambda s: f"\n  {title}\n" in re.sub(" +\n", "\n", s)))
+        shown = lines(self.term.wait(lambda s: f"\n  {title}\n" in re.sub(" +\n", "\n", s)
+                                     and "esc back" in s))
         return shown, next(n for n, line in enumerate(shown) if line.strip() == title) - 1
 
     def test_the_lit_row_stands_with_each_partner_and_nothing_moves(self):

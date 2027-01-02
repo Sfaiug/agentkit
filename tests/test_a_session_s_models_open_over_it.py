@@ -119,8 +119,7 @@ class ModelsOpenOverIt(unittest.TestCase):
         self.assertEqual(self.home.ak("orch", "rename", "--auto", "seat-01", LONG).code, 0)
         term.keys("Down", "Down", "Down")
         lines = term.wait(lambda screen: LONG + "  esc close" in screen and "› Fable" in screen)
-        self.assertEqual(lines.splitlines()[1:4],
-                         ["› Fable 5.1", "    orchestrates   ○", "  ↑ 1 more  ↓ 2 more"])
+        self.assertEqual(lines.splitlines()[1:4], ["", "› Fable 5.1", "    orchestrates   ○"])
         term.keys("Space")
         lines = term.wait("× Switch").splitlines()
         self.assertEqual(lines[:4], [f"  Move {LONG} to", "  Fable 5.1?", "› ✓ Keep", "  × Switch"])
