@@ -685,8 +685,14 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
       "$REPO/adapters/$h.sh" login </dev/null || true
     fi
   done
-  if have gh && ! gh auth status >/dev/null 2>&1; then
-    if [ "$TTY" = 1 ]; then sign_in $GH_LOGIN || note "$GH_LOGIN did not finish"
+  # Reuse a passing status for the adjacent git setup; a failed one still re-probes below,
+  # and (i) checks fresh at the end.
+  gh_authed=0
+  if have gh; then
+    if gh auth status >/dev/null 2>&1; then
+      gh_authed=1
+    elif [ "$TTY" = 1 ]; then
+      sign_in $GH_LOGIN || note "$GH_LOGIN did not finish"
     else
       note "gh is not logged in; run \`$GH_LOGIN\` so runs can push, open and merge PRs"
     fi
@@ -695,7 +701,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   # into the first run: no credential helper, so the push cannot authenticate, and no author,
   # so `git commit` refuses with the address it guessed from the hostname.  The login above
   # asks for neither.
-  if have gh && have git && gh auth status >/dev/null 2>&1; then
+  if have gh && have git && { [ "$gh_authed" = 1 ] || gh auth status >/dev/null 2>&1; }; then
     if [ -z "$(git config --global --get credential.https://github.com.helper 2>/dev/null || true)" ]; then
       if gh auth setup-git >/dev/null 2>&1; then echo "git: gh is the credential helper for github.com"
       else note "gh auth setup-git failed; a run's \`git push\` may not authenticate"; fi
