@@ -3987,6 +3987,14 @@ class SelectionEvidence(Selection):
             ("narrow-green", lambda: (add(g1, 1, t=at + 1), add(g2, 0, t=at + 1), add(g2, 1, narrow=True, t=at + 2))),
             ("unmatched-narrow", lambda: (add(g1, 1, t=at + 1), add(g2, 0, t=at + 1),
                                           add(f"{other}:1/2", 1, narrow=True, t=at + 2))),
+            ("too-many-groups", lambda: [add(f"{tok}:{i}/4", int(i == 1)) for i in range(1, 5)]),
+            ("outside-proposal", lambda: (add(g1, 1), add(g2, 0, selected={"t/other.sh": 1}))),
+            ("dup-group-name", lambda: (add(f"{tok}:1/3", 1), add(f"{tok}:2/3", 0, selected={"t/ok.sh": 1}),
+                                        add(f"{tok}:3/3", 0, selected={"t/ok.sh": 1}))),
+            ("none-left-failed", lambda: (add(g1, 1), add(g2, 0, selected={"./t/limit.sh": 1, "t/limit.sh": 1,
+                                                                           "t/ok.sh": 1}))),
+            ("none-left-unmeasured", lambda: (add(f"{tok}:1/3", 1), add(f"{tok}:2/3", 0),
+                                              add(f"{tok}:3/3", 0, selected={"./t/limit.sh": 1, "t/limit.sh": 1}))),
             *((f"exit-{c}", lambda c=c: (add(g1, c), add(g2, 0)))
               for c in (None, gate.SUITE_BUSY, worker.TIMEOUT, 125, 126, 127, 137, -9)),
             *((f"narrow-exit-{c}", lambda c=c: (add(g1, 1, t=at + 1), add(g2, 0, t=at + 1),
@@ -4002,24 +4010,33 @@ class SelectionEvidence(Selection):
         base_match()
         self.assertTrue(vs.retry_files(run_dir, head, LINE))
         with closing(sqlite3.connect(history.path())) as db:
-            for sql, params in (
-                ("UPDATE checks SET rerun=0 WHERE narrow=1", ()),
-                ("UPDATE checks SET narrow=2 WHERE narrow=1", ()),
-                ("UPDATE checks SET rerun=2 WHERE narrow=1", ()),
-                ("UPDATE checks SET exit=1.5 WHERE narrow=1", ()),
-                ("UPDATE checks SET finished_at=NULL WHERE narrow=1", ()),
-                ("UPDATE checks SET requested_at=? WHERE narrow=1", (at + 1.2,)),
-                ("UPDATE checks SET started_at=? WHERE narrow=1", (at + 2.5,)),
-                ("UPDATE checks SET finished_at=? WHERE narrow=1", (at + 2.9,)),
-                ("UPDATE checks SET finished_at=? WHERE narrow=1", (at + 200,)),
-                ("UPDATE checks SET finished_at=? WHERE narrow=1", (float("nan"),)),
-                ("UPDATE checks SET split_id=? WHERE split_id=?", (f"{tok}:01/2", g1)),
+            self._drop_chosen()
+            add(g1, 0, t=at + 1, selected={"./t/limit.sh": 1, "t/limit.sh": 1})
+            add(g2, 0, t=at + 1, selected={"t/ok.sh": 1})
+            good_blob, = db.execute("SELECT selected_times FROM checks WHERE split_id=?", (g2,)).fetchone()
+            with db:
+                db.execute("UPDATE checks SET exit=1 WHERE split_id=?", (g1,))
+            self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+            for col, val, where in (
+                ("rerun", 0, "narrow=1"), ("narrow", 2, "narrow=1"), ("rerun", 2, "narrow=1"),
+                ("exit", 1.5, "narrow=1"), ("finished_at", None, "narrow=1"),
+                ("selected_times", good_blob, "narrow=1"), ("selected_times", b"bad", f"split_id='{g2}'"),
+                ("requested_at", at + 1.2, "narrow=1"), ("started_at", at + 2.5, "narrow=1"),
+                ("finished_at", at + 2.9, "narrow=1"), ("finished_at", at + 200, "narrow=1"),
+                ("finished_at", float("nan"), "narrow=1"), ("split_id", f"{tok}:01/2", f"split_id='{g1}'"),
             ):
-                with self.subTest(sql=sql):
-                    base_match()
-                    with db:
-                        db.execute(sql, params)
-                    self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+                base_match()
+                with db:
+                    db.execute(f"UPDATE checks SET {col}=? WHERE {where}", (val,))
+                self.assertEqual(vs.retry_files(run_dir, head, LINE), {}, (col, val))
+            self._drop_chosen()
+            add(g2, 1, t=at + 1)
+            add(g1, 0, t=at + 1)
+            order = [r for r, in db.execute("SELECT rowid FROM checks ORDER BY rowid")]
+            for flags in ((0, 0), (1, 0), (1, 1)):
+                with db:
+                    db.executemany("UPDATE checks SET rerun=? WHERE rowid=?", zip(flags, order))
+                self.assertEqual(vs.retry_files(run_dir, head, LINE), {}, flags)
             self._drop_chosen()
             add(None, 1, t=at + 1)
             with db:
@@ -4035,47 +4052,42 @@ class SelectionEvidence(Selection):
 
         tok = "1" * 24
         add(f"{tok}:1/2", 1, t=at + 1)
-        add(f"{tok}:2/2", 0, t=at + 1)
+        add(f"{tok}:2/2", 0, t=at + 1, selected={"t/ok.sh": 1.0})
         add(f"{tok}:1/2", 1, narrow=True, t=at + 3)
         orig = receipt.read_bytes()
         expected = {"./t/limit.sh": "t/limit.sh", "t/limit.sh": "t/limit.sh", "t/ok.sh": "t/ok.sh"}
         self.assertEqual(vs.retry_files(run_dir, head, LINE), expected)
 
-        for args in ((run_dir, head, None), (run_dir, head, ""), (run_dir, head, "   "),
-                     (run_dir, head, "other"), (run_dir, "../bad", LINE), (run_dir, "0" * 40, LINE),
-                     ("", head, LINE), (".", head, LINE), ("..", head, LINE)):
+        for args in ((run_dir, head, None), (run_dir, head, ""), (run_dir, head, "   "), (run_dir, head, "other"),
+                     (run_dir, "../bad", LINE), (run_dir, "0" * 40, LINE), ("", head, LINE), (".", head, LINE), ("..", head, LINE)):
             self.assertEqual(vs.retry_files(*args), {})
         for bound, val, want in (("CHECKS", 2, {}), ("CHECKS", 3, expected), ("RECEIPT", len(orig) - 1, {})):
             with patch.object(vs, bound, val):
                 self.assertEqual(vs.retry_files(run_dir, head, LINE), want)
+
+        def write_receipt(raw, mtime=at):
+            receipt.write_bytes(raw if isinstance(raw, bytes) else raw.encode())
+            os.utime(receipt, (mtime, mtime))
+            return vs.retry_files(run_dir, head, LINE)
 
         for bad in ("../outside.sh", "./../outside.sh", "/tmp/elsewhere", "t/spec.py::test_fun",
                     "t/spec.py#case", "t/spec.py:1", "t/with space.sh", "t\\win.sh", ".git/HEAD",
                     "./.git/HEAD", "t//ok.sh", "./", ".", "", "./" * 2048 + "a.sh", 123):
             saved = json.loads(orig)
             saved["tests"][0]["name"] = bad
-            receipt.write_text(json.dumps(saved))
-            os.utime(receipt, (at, at))
-            self.assertEqual(vs.retry_files(run_dir, head, LINE), {}, bad)
+            self.assertEqual(write_receipt(json.dumps(saved)), {}, bad)
 
         for mutate in (lambda s: s["tests"].append(s["tests"][0]), lambda s: s.__setitem__("tests", []),
                        lambda s: s.__setitem__("tests", ["t/ok.sh"]), lambda s: s.pop("tests"),
                        lambda s: s.__setitem__("run_id", "other"), lambda s: s.__setitem__("round", 2),
-                       lambda s: s.__setitem__("head_sha", "a" * 40),
-                       lambda s: s.__setitem__("command_fingerprint", "c" * 64),
+                       lambda s: s.__setitem__("head_sha", "a" * 40), lambda s: s.__setitem__("command_fingerprint", "c" * 64),
                        lambda s: s.__setitem__("decided_at", at + 5)):
             saved = json.loads(orig)
             mutate(saved)
-            receipt.write_text(json.dumps(saved))
-            os.utime(receipt, (at, at))
-            self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+            self.assertEqual(write_receipt(json.dumps(saved)), {})
 
-        receipt.write_bytes(orig)
-        os.utime(receipt, (at + 100, at + 100))
-        self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
-        receipt.write_text('{"round": 1, "round": 1}')
-        os.utime(receipt, (at, at))
-        self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+        self.assertEqual(write_receipt(orig, at + 100), {})
+        self.assertEqual(write_receipt('{"round": 1, "round": 1}'), {})
         target = self.round_dir / "real.json"
         target.write_bytes(orig)
         os.utime(target, (at, at))

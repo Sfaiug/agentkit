@@ -295,17 +295,19 @@ def retry_files(run_dir, head, command):
             if saved["command_fingerprint"] != _sha256(command) or not (files := _retry_proposal(saved["tests"])):
                 return {}
             rows = db.execute(
-                "SELECT command, split_id, rerun, exit, narrow, requested_at, started_at, finished_at "
-                + _CHOSEN + "ORDER BY rowid LIMIT ?", (run, number, head, CHECKS + 1)).fetchall()
+                "SELECT command, split_id, rerun, exit, narrow, requested_at, started_at, finished_at, "
+                "selected_times " + _CHOSEN + "ORDER BY rowid LIMIT ?",
+                (run, number, head, CHECKS + 1)).fetchall()
         if not rows or len(rows) > CHECKS:
             return {}
-        now, primary, narrowed = time.time(), {}, set()
-        for cmd, split, rerun, code, narrow, requested, started, finished in rows:
+        now, primary, narrowed, timed = time.time(), {}, set(), set()
+        packed, expanded, unmeasured = RECEIPT, RECEIPT, 0
+        for index, (cmd, split, rerun, code, narrow, requested, started, finished, blob) in enumerate(rows):
             if (cmd != command or not all(type(v) is int for v in (rerun, code, narrow))
-                    or rerun not in (0, 1) or narrow not in (0, 1) or not gate.ran_to_end(code)):
+                    or rerun != int(index > 0) or narrow not in (0, 1) or not gate.ran_to_end(code)):
                 return {}
             if narrow:
-                if (not rerun or code == 0 or split not in primary or split in narrowed
+                if (blob is not None or code == 0 or split not in primary or split in narrowed
                         or primary[split][0] == 0
                         or not batch_replay._in_order(primary[split][1], requested, started, finished, now)):
                     return {}
@@ -313,10 +315,23 @@ def retry_files(run_dir, head, command):
             elif split in primary or not batch_replay._in_order(written, requested, started, finished, now):
                 return {}
             else:
-                primary[split] = (code, finished, rerun)
+                if code != 0 or blob is None:
+                    if code != 0 and blob is not None:
+                        return {}
+                    unmeasured += 1
+                else:
+                    if type(blob) is not bytes or len(blob) > packed:
+                        return {}
+                    packed -= len(blob)
+                    group, size = _group_times(blob, expanded)
+                    expanded -= size
+                    if not group.keys() <= files.keys() or not timed.isdisjoint(group):
+                        return {}
+                    timed.update(group)
+                primary[split] = (code, finished)
         if (not history.complete_chosen_groups(primary)
-                or (len(primary) == 1 and next(iter(primary.values()))[2])
-                or not any(code != 0 for code, _, _ in primary.values())):
+                or not any(code != 0 for code, _ in primary.values())
+                or len(files) - len(timed) < unmeasured):
             return {}
         return files
     except (gitcall.Stopped, record.StopRequested):
