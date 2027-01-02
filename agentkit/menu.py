@@ -117,6 +117,7 @@ key uses.
 import copy
 import decimal
 import errno
+import gc
 import hashlib
 import heapq
 import json
@@ -3797,6 +3798,10 @@ class _RunRecords:
                 if parent == runs and filename == "run.json" and name not in ("", ".", ".."):
                     self.saved[name] = stamp
             return
+        # Every search of all a process holds for garbage reads every run kept here: about once a
+        # minute a menu read no key for half a second, and none found any.  So each waits for a
+        # thousand of the shorter ones, which find what is new: on a busy host half an hour.
+        gc.set_threshold(*gc.get_threshold()[:2], 1000)
         # The cache before RUN_RECORDS: nothing reads it, and a run still on that install that
         # writes it again loses it to the next process here.
         for old in ("run-records.jsonl", "run-records.lock", "run-records.tmp"):
