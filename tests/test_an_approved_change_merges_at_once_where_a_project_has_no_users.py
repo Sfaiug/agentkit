@@ -166,6 +166,16 @@ class JoinBench(unittest.TestCase):
     def merge(self, lp):
         return deliver.push(lp) and deliver.do_merge(lp, step.URL, lp.upstream)
 
+    def passed_behind_another(self, lp, suite):
+        """The tree `suite` passed on: this change on top of one that has not landed."""
+        (lp.wt / "earlier.txt").write_text("stacked ahead")
+        run.git(lp.wt, "add", "earlier.txt")
+        stack = run.git(lp.wt, "write-tree")
+        run.git(lp.wt, "rm", "-f", "earlier.txt")
+        lp.state["waiting_on"].update(land=stack, after={"earlier": "a" * 40})
+        land.note(deliver.turn_path(lp, lp.upstream), [stack], lp.run_dir.name, checks=[suite])
+        return stack
+
 
 class Join(JoinBench):
     def test_a_first_suite_needs_the_line(self):
@@ -504,6 +514,8 @@ class Join(JoinBench):
         lp.state = record.read_state(lp.run_dir)
         with self.goes(lp) as go:
             self.parked(lp)         # nor where its go was cut off
+            self.passed_behind_another(lp, HANDED)      # the whole suite, passed since, outweighs that go
+            self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
             go.assert_not_called()
 
     def test_a_target_moving_again_before_the_lock_gets_a_go_of_its_own(self):
@@ -1570,12 +1582,7 @@ class RealUsers(JoinBench):
 
     def test_a_pass_outlives_one_stacked_ahead_that_does_not_land(self, moved=False):
         lp = self.checked(moved=moved)
-        (lp.wt / "earlier.txt").write_text("stacked ahead")
-        run.git(lp.wt, "add", "earlier.txt")
-        stack = run.git(lp.wt, "write-tree")
-        run.git(lp.wt, "rm", "-f", "earlier.txt")
-        lp.state["waiting_on"].update(land=stack, after={"earlier": "a" * 40})
-        land.note(deliver.turn_path(lp, lp.upstream), [stack], lp.run_dir.name, checks=["true"])
+        stack = self.passed_behind_another(lp, "true")
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual((lp.state["final_check"], lp.state["line_tree"]), ({"where": "behind"}, stack))
 

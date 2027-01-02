@@ -2006,6 +2006,8 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                         approval = _approval(lp.state)
                         if kept is not None:
                             lp.state.update(kept)
+                            # The suite passed after any go at the chosen tests so far, and outweighs it.
+                            lp.state.pop("moved_tests", None)
                         elif lp.state.get("line_pass") != approval:
                             lp.state.pop("line_checks", None)
                         lp.state.update(line_pass=approval, line_head=lp.state["review"]["head_sha"])
