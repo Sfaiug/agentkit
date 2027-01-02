@@ -145,9 +145,9 @@ class SubscriptionActs(Sandbox):
     def test_a_page_with_no_subscription_still_adds_one(self):
         added = []
         self.stack.enter_context(patch.object(menu, "usage_rows", return_value=[]))
-        self.stack.enter_context(patch.object(menu, "config_add_provider",
+        self.stack.enter_context(patch.object(menu, "_add_picked",
                                               side_effect=lambda *_a: added.append(1)))
-        self.assertEqual(self.drive("enter"), ([], []))
+        self.assertEqual(self.drive("enter", "enter", "esc"), ([], []))    # its first choice
         self.assertEqual(added, [1])
 
     def test_clicking_a_meter_or_blank_space_keeps_the_reset_note_while_acts_and_keys_clear_it(self):

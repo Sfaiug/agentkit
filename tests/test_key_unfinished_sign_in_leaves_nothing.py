@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from test_key_new_subscription_signs_in_afresh import ADD, MAIN_KEYS, PAGE, lines, row_at, title
+from test_key_new_subscription_signs_in_afresh import MAIN_KEYS, PAGE, lines, row_at, title
 
 KEYS = "  ↑↓←→ move   "      # the key line, whatever Enter does on the row lit
 QUIT = "<quit without signing in>"
@@ -53,14 +53,6 @@ USUAL = {".claude/settings.json": "{}", ".claude/projects/.keep": "",
          ".config/muse/.settings.json.lock": ""}
 
 
-def offered(screen):
-    """The rows a list offers, the highlight's mark off them: its lines two cells in, under the
-    names of their companies."""
-    shown = lines(screen)
-    end = next((number for number, line in enumerate(shown) if line.startswith(KEYS)), 2)
-    return [line[2:] for line in shown[2:end] if line[:2] in ("  ", "› ") and line[2:]]
-
-
 def marks(screen):
     """The lines the highlight's mark starts, by number: one on a frame drawn whole."""
     return [number for number, line in enumerate(lines(screen)) if line.startswith("›")]
@@ -68,7 +60,7 @@ def marks(screen):
 
 def on_page(screen):
     """Whether the screen is Subscriptions with its rows: its frame is drawn before them."""
-    return title(screen) == PAGE and row_at(screen, "+ add a subscription") is not None
+    return title(screen) == PAGE and any(line[2:6] in ("+ ad", "Add ") for line in lines(screen))
 
 
 def files(home):
@@ -124,19 +116,9 @@ class UnfinishedSignInLeavesNothing(unittest.TestCase):
                          or line[:1].strip()])
         self.term.wait(lambda screen: marks(screen) == [row_at(screen, row, "›")])
 
-    def quit_sign_in(self, row):
-        """`row` picked under `+ add a subscription`, and its sign-in quit."""
-        self.to("+ add a subscription")
-        self.term.keys("Enter")
-        # its frame is drawn before its rows, top to bottom
-        rows = offered(self.term.wait(lambda screen: title(screen) == ADD
-                                      and row in offered(screen)))
-        self.term.keys(*["Down"] * rows.index(row), "Enter")
-        self.term.wait(QUIT)
-
     def add_quitting(self, row):
         """`row`'s sign-in quit, and the page back saying so."""
-        self.quit_sign_in(row)
+        self.term.add(row)
         # the sign-in over: a key before is its own, gone with it
         self.term.wait(lambda screen: QUIT in screen and "esc back" in screen)
         self.term.keys("Enter")                           # what it said read
@@ -145,7 +127,7 @@ class UnfinishedSignInLeavesNothing(unittest.TestCase):
     def test_an_add_whose_sign_in_quits_leaves_the_home_as_it_was(self):
         self.open({"fable": "claude", "astra": "codex", "gemini": "antigravity",
                    "grok": "grokbuild", "spark": "muse"})
-        for row in ("Claude II", "ChatGPT II", "Gemini II", "Grok II", "Muse II"):
+        for row in ("Claude", "ChatGPT", "Gemini", "Grok", "Muse"):
             with self.subTest(row=row):
                 before = files(self.home)
                 self.add_quitting(row)
@@ -160,8 +142,8 @@ class UnfinishedSignInLeavesNothing(unittest.TestCase):
     def test_an_add_ended_while_what_its_sign_in_said_waits_leaves_nothing_either(self):
         self.open({"fable": "claude"})
         before = files(self.home)
-        self.quit_sign_in("Claude II")
-        self.term.wait("esc back")                        # the screen was cleared for the quit
+        self.term.add("Claude")
+        self.term.wait(lambda screen: QUIT in screen and "esc back" in screen)
         self.term.keys("C-c")
         self.term.exit_code()
         self.assertEqual(files(self.home), before)

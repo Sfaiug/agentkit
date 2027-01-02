@@ -105,7 +105,8 @@ class SubscriptionsPage(unittest.TestCase):
             self.fakes["claude"].answer("login-end", json.dumps({"email": f"{owner}@acme.test"}),
                                         account=account)
         self.term.add("Claude")
-        added = self.term.wait(lambda screen: title(screen) == PAGE and "› Claude III" in screen)
+        added = self.term.wait(lambda screen: title(screen) == PAGE and "› Claude III" in screen
+                               and "esc back" in screen)
         self.assertIn("  new@acme.test", body(added))
 
     def test_add_stays_under_the_pointer_as_it_leaves_a_price(self):
@@ -154,6 +155,10 @@ class SubscriptionsPage(unittest.TestCase):
             "› Claude I        [150] ━━━━━━━━━━━━──  84%",
             "  Claude II          –  ━━━━──────────  29%",
             "  ChatGPT           20  ━━━━━━━━━━━━━━ 100%"] and self.cursor() == "22 3")
+        self.term.keys("Enter")         # saved, its column goes, and with it what Enter acts on
+        self.term.wait(lambda screen: "⏎" not in screen and "esc back" in screen)
+        self.term.resize(160, 40)
+        self.term.wait(lambda screen: PRICE in lines(screen) and "[150]" in screen)
 
     def test_a_click_on_a_price_lights_its_row_and_the_next_opens_it(self):
         at = lines(self.page)[2].index("$ a month")       # its cell's first, the blank before it

@@ -13,9 +13,8 @@ glides along it while a screen waits. Helpers:
 ## Width and rhythm
 
 Layout is 40 to 120 columns, listings to 100 (owner, 18 Nov
-2026): narrower gets no fix. A project's, harness's or company's name is bold, flush left over
-its seats, models or subscriptions (`+ add a subscription`'s too), two spaces in; a blank
-line parts projects.
+2026): narrower gets no fix. A project's or harness's name is bold, flush left over its seats or
+models, two spaces in; a blank line parts projects.
 
 Rows are fixed columns, sized once per draw, split by two-space gutters, never `·`:
 number, first's `■` or blank, name, model, state, count, tasks, line.
@@ -71,6 +70,7 @@ Screens read single keys.
   either presses main's options. What asks has the highlight.
 - **Lists:** a press on what holds several choices drops their list open there, over the rows
   below (`drop_list`).
+- **Adding:** choices in its line (`table.offered`).
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** open that seat.

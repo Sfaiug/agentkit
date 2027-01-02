@@ -7,7 +7,7 @@ table, without the model the owner's upgraded subscription had just opened, stoo
 answer past ten seconds.  Black-box: `AK_BIN`'s menu in a person's terminal
 (tests/fixtures/akterm.py), its harnesses the fakes of tests/fixtures/fakeadapter.py, the fake
 OpenCode logged in to MiMo and Acme and listing `acme/acme-9`, then failing.  Judged by what
-`+ add a subscription` offers under OpenCode; this test fails against `/bin/false`.
+`another provider` of `+ add a subscription` lists; this test fails against `/bin/false`.
 """
 
 import sys
@@ -18,7 +18,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from test_key_lists_name_what_enter_does import KEYS, downs_to_opencode
 from test_key_lists_space_marks_enter_picks import MAIN_KEYS, lines
 
 # before the fake itself: the providers OpenCode is logged in to
@@ -40,7 +39,7 @@ class LiveListingStands(unittest.TestCase):
         akconfig.write(self.home, {"fable": "claude", "astra": "codex"})
 
     def offered(self):
-        """A menu of its own, in a process of its own, on `+ add a subscription`'s OpenCode list:
+        """A menu of its own, in a process of its own, on `another provider`'s list, OpenCode's:
         the model it offers first, highlighted, once that list is drawn."""
         term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
@@ -52,10 +51,7 @@ class LiveListingStands(unittest.TestCase):
         term.wait("› Subscriptions")
         term.keys("Enter")
         term.wait("+ add a subscription")
-        term.keys("Down", "Down")                     # past ChatGPT
-        term.wait(KEYS.format("open"))
-        term.keys("Enter")
-        term.keys(*["Down"] * downs_to_opencode(term), "Enter")
+        term.add("another provider")
         # its frame is drawn before its rows: read once the highlighted row is a model, beside
         # the provider it runs through, never the row the list before left there
         model = lambda screen: next((line[2:].strip().split("  ")[0] for line in lines(screen)

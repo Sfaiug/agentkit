@@ -21,8 +21,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_page_defaults import FABLE_LISTED as FABLE
-from test_key_new_subscription_signs_in_afresh import (ADD, LIST_KEYS, MAIN_KEYS, PAGE,
-                                                       lines, offered, title)
+from test_key_new_subscription_signs_in_afresh import MAIN_KEYS, PAGE, lines, title
 
 FREE, ARGON, NOVA, VELA = (f"claude-{name}\t{name.title()}\thigh"
                            for name in ("free", "argon", "nova", "vela"))
@@ -98,12 +97,7 @@ class ModelsFromOwnLogin(unittest.TestCase):
         self.to("Subscriptions")
         self.term.keys("Enter")
         self.term.wait(lambda screen: title(screen) == PAGE and "+ add a subscription" in screen)
-        self.to("+ add a subscription")
-        self.term.keys("Enter")
-        rows = offered(self.term.wait(lambda screen: title(screen) == ADD
-                                      and LIST_KEYS in lines(screen) and offered(screen)
-                                      and "Claude II" in offered(screen)))
-        self.term.keys(*["Down"] * rows.index("Claude II"), "Enter")
+        self.term.add("Claude")
         self.term.wait(lambda screen: title(screen) == PAGE and "Claude II" in screen)
         self.term.keys("Escape")
         self.term.wait("› Subscriptions")

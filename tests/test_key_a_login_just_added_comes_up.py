@@ -30,8 +30,7 @@ from fixtures.aklooks import looks, plain
 from fixtures.akterm import SERVER, Terminal
 import test_key_a_meter_glides_on_subscriptions as glides
 import test_key_new_subscription_signs_in_afresh as adding
-from test_key_new_subscription_signs_in_afresh import (
-    LIST_KEYS, MAIN_KEYS, PAGE, lines, row_at, title)
+from test_key_new_subscription_signs_in_afresh import MAIN_KEYS, PAGE, lines, row_at, title
 
 FADE = 0.15                     # motion.FADE
 GLIDE = 0.7                     # motion.GLIDE
@@ -81,15 +80,6 @@ class Page:
         self.at(OPENED)
         self.term.wait(lambda screen: title(screen) == PAGE, bound=10)
 
-    def add_list(self, row=None):
-        """`+ add a subscription` (`adding`'s) at rest on the held clock: it comes up as a page
-        does, and a key that changes nothing settles it."""
-        self.to("+ add a subscription")
-        self.term.keys("Enter")
-        self.term.wait(lambda screen: LIST_KEYS in lines(screen))     # its first frame, faded
-        self.term.keys("x")
-        return adding.NewSubscriptionSignsInAfresh.listed(self, row)
-
     def sub_lines(self, rows, label):
         """Row indices of `label` and the indented lines it opens directly under it."""
         first = row_at(page_text(rows), label, "›")
@@ -109,11 +99,8 @@ class Page:
 
     def sign_in_second(self, second="Claude II"):
         """Sign `second` in through `+ add a subscription` with the clock held at BACK."""
-        rows = self.add_list(second)
-        self.term.keys(*["Down"] * rows.index(second))
-        self.term.wait(f"› {second}")
         self.at(BACK)
-        self.term.keys("Enter")
+        self.pick(second)
         self.term.wait(lambda screen: title(screen) == PAGE
                        and row_at(screen, second, "›") is not None
                        and " remove" in screen)
@@ -172,7 +159,7 @@ class ALoginJustAddedComesUp(Page, unittest.TestCase):
     def test_an_act_that_signs_nothing_in_leaves_every_row_at_rest(self):
         self.open_page()
         # leaving `+ add a subscription` with Esc
-        self.add_list()
+        self.term.offers()
         self.at(BACK)
         self.term.keys("Escape")
         self.term.wait(lambda screen: title(screen) == PAGE
@@ -200,9 +187,9 @@ class ALoginJustAddedComesUp(Page, unittest.TestCase):
             self.assertEqual(esc_back[i], at_past[i], ("esc", label))
             self.assertEqual(fail_back[i], at_past[i], ("fail", label))
         # every row of the page above the note/keys is at rest on both
-        end = row_at(page_text(at_past), "+ add a subscription", "›")
+        end = row_at(page_text(at_past), "Add", "›")
         self.assertIsNotNone(end, page_text(at_past))
-        self.assertEqual(esc_back[1:end + 1], at_past[1:end + 1])
+        self.assertEqual(esc_back[1:end], at_past[1:end])
         self.assertEqual(fail_back[1:end + 1], at_past[1:end + 1])
 
     def test_a_meter_glide_during_fade_preserves_both_motions(self):

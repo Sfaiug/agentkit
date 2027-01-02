@@ -15,9 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from test_key_lists_name_what_enter_does import KEYS, OPENCODE, downs_to_opencode
+from test_key_lists_name_what_enter_does import KEYS, OPENCODE
 from test_key_lists_space_marks_enter_picks import MAIN_KEYS, key_line, lines
-from test_key_subscriptions_page import ADD, PAGE, title
+from test_key_subscriptions_page import PAGE, title
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -44,10 +44,7 @@ class AddSubscriptionEscBackOneList(unittest.TestCase):
 
     def opencode(self):
         """From Subscriptions, OpenCode's own list under `+ add a subscription`."""
-        self.term.keys("Down", "Down")                # past ChatGPT
-        self.term.wait(KEYS.format("open"))
-        self.term.keys("Enter")
-        self.term.keys(*["Down"] * downs_to_opencode(self.term), "Enter")
+        self.term.add("another provider")
         self.on("  MiMo V2.6 Pro", "open")
 
     def on(self, row, enter):
@@ -57,11 +54,11 @@ class AddSubscriptionEscBackOneList(unittest.TestCase):
                                                  for line in lines(screen))
                               and key_line(screen) == KEYS.format(enter))
 
-    def test_esc_goes_back_to_the_first_list_then_subscriptions(self):
+    def test_esc_goes_back_to_the_line_then_closes_it(self):
         self.term.keys("Escape")
-        self.assertEqual(title(self.on("another provider", "add")), ADD)
+        self.term.wait("[another provider]")
         self.term.keys("Escape")
-        self.term.wait(lambda screen: title(screen) == PAGE)
+        self.on("+ add a subscription", "open")
 
     def test_a_model_added_lands_on_subscriptions(self):
         self.term.keys("Enter")

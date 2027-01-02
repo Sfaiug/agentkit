@@ -104,12 +104,9 @@ class SigningALoginInOrOutMovesTheRule(unittest.TestCase):
         page = added.ALoginJustAddedComesUp
         page.setUp(self)
         page.open_page(self)
-        rows = page.add_list(self, "Claude II")
-        self.term.keys(*["Down"] * rows.index("Claude II"))
-        self.term.wait("› Claude II")
         held = self.hold("login-end")
         self.at(added.BACK)
-        self.term.keys("Enter")
+        self.term.add("Claude")
         self.waits(added.BACK, "asking Claude II's login")
         self.let_go(held)
         self.term.wait("+ add a subscription")
