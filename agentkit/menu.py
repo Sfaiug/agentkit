@@ -4736,12 +4736,11 @@ AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (con
 GRID = "model", "effort"    # what a row over Apply's panel is: a model, its efforts
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
-# Its line opens lit on `sign in` or `keep`, else on a price offered, and on nothing else: `reset`
-# spends at once (config_spend_reset), so Enter lands on it only after a move or a click there.  A
-# removal is asked about there first: `remove it?  yes  no`.
+# Its line opens lit on `sign in` or `keep`, else on a price offered, and on nothing else.  A reset
+# and a removal, which nothing brings back, are asked about there first: `remove it?  yes  no`.
 SUBSCRIPTION_ACTS = {"login": "sign in", "price": "price", "keep": "{} is what I pay",
                      "other": "another price", "spend": "reset {}", "remove": "remove",
-                     "asks": "remove it?", "yes": "yes", "no": "no"}
+                     "asks": "{} it?", "yes": "yes", "no": "no"}
 
 
 def act_word(choice):
@@ -6795,9 +6794,17 @@ def _without(cfg, provider, account):
     return after, ""
 
 
-def what_goes(cfg, provider, account):
-    """Why the login has to stay, or "" and what `yes` takes.  Keep the models themselves:
-    another window can add one without changing the line under the table."""
+def what_goes(cfg, row, act):
+    """Why `act` of subscription `row`, one of usage_rows', has nothing to ask, or "" and what `yes`
+    takes, the line under the table first.  Keep the models themselves: another window can add one
+    without changing that line."""
+    if act[0] == "spend":
+        kinds = {held["kind"]: held["left"] for held in row[2].get("reset_kinds") or []}
+        left = kinds.get(act[1]) or usage.resets_held(row[2], time.time()) or 0
+        kind = f"{act[1]} " if act[1] else ""
+        return "", (f"spends 1 of its {left:g} {kind}resets" if left > 1
+                    else f"spends its last {kind}reset",)
+    provider, account = subscription(row)
     after, why = _without(cfg, provider, account)
     if why:
         return why, ()
@@ -6859,6 +6866,8 @@ def config_spend_reset(cfg, picked, kind, on_spent):
     `Acme · 60% left · Fable 100% left · 1 weekly, 2 Fable resets in hand`."""
     title = f"config · {picked[2]}"
     name, account, label = picked
+    if _stale(cfg):         # the login may be gone from it: refused as a save would be
+        raise Changed
     try:
         spent, _ = waited(lambda: usage.replenish(cfg, name, account=account, kind=kind), title,
                           doing=f"spending a {kind + ' ' if kind else ''}reset of {label}")
@@ -6914,8 +6923,8 @@ def config_subscriptions(cfg, keyboard, whose=None):
     usage_rows order, as Enter or a click on its meter opens it, on the ak screen, `c` and a
     new seat's models alike, else on the first.  The row the keys or the pointer are on shows
     its acts (subscription_acts), ←/→ or the pointer moving, Enter or a click
-    running one, the key line naming it, a removal once `yes` to what its row asks then, `no`
-    lit, is pressed.  One an act adds is asked whose it is (_renewed),
+    running one, the key line naming it, a reset or a removal once `yes` to what its row asks
+    then, `no` lit, is pressed.  One an act adds is asked whose it is (_renewed),
     then pointed at, its row asking whether its plan's price is right (`fresh`).  The page
     comes up as `c` does, and anew once a login is removed on it.
     The act lit (`on`) is kept by what it is, so one going from under
@@ -6964,9 +6973,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         if here[0] != "sub":
             opened, on = None, on if here == tables.OPEN else None
         # what its row asks about first, till the light leaves it, a tab's or a meter's then, or
-        # another window's save makes `yes` take more or less than was said
+        # another window's save or a new reading makes `yes` take more or less than was said
         asks = on[1] if opened and on and on[0] in ("yes", "no") and opened[0] == whose else None
-        if asks and (terminal.away() or cfg is not was and what_goes(cfg, *whose)[1] != goes
+        if asks and (terminal.away() or what_goes(cfg, subs[here[1] - 1], asks)[1] != goes
                      or page_room((), removing) < 0):     # it would scroll from under a click
             asks, on = None, asks
         terminal.keep_lit(asks)         # the pointer off every row leaves it asked
@@ -7050,8 +7059,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                     on is None and priced and not opened[2]):
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
             opened = line
-            if asks := asks in acts and asks:       # its price, read since, asks first
-                acts = {("asks", None): None, ("yes", asks): acts[asks], ("no", asks): None}
+            if asks := asks in acts and asks:       # a reset gone since takes its question along
+                acts = {("asks", asks[0]): None, ("yes", asks): acts[asks], ("no", asks): None}
                 told[lit - 1] = told_lines([(goes[0], "muted")], width - 2)
             on = on if on in acts else None
             if lit:
@@ -7170,11 +7179,11 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         elif act in ("left", "right") and here[0] == "sub":
             step = 1 if act == "right" else -1      # None, the login itself, first
             on = terminal.moved(on, choices[1:] if asks else [None, *choices], (), step)
-        elif pressed and on[0] == "remove":
-            said, goes = what_goes(cfg, *whose)
+        elif pressed and on[0] in ("remove", "spend"):
+            said, goes = what_goes(cfg, subs[here[1] - 1], on)
             on = on if said else ("no", on)     # it has to stay: nothing to ask
         elif pressed:
-            if asks:
+            if asks and asks[0] == "remove":
                 fade_placed(clock, placed, here)
             before, seen = list(map(subscription, subs)), clock.seen
             clock.forget()            # a wait or a sign-in: the page back is drawn as it is

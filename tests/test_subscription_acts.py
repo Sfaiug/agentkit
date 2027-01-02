@@ -86,16 +86,16 @@ class SubscriptionActs(Sandbox):
 
     def test_enter_runs_the_act_drawn_while_its_reading_moves(self):
         # The owner moves onto `− remove` and a probe brings a reset in as Enter is pressed:
-        # Enter asks about the removal, `yes` removes, and nothing is spent.
+        # Enter asks, `yes` removes, nothing is spent; a reset gone as it asks leaves Esc the page's.
         self.cfg["providers"]["anthropic"]["accounts"] = ["default", "two"]     # so one may go
         config.save(self.cfg)
         reading, removed, spent = {}, [], []
-        keys = iter(map(terminal.Key, ("right", "enter", "left", "enter", "esc")))
+        keys = iter(map(terminal.Key, ("right", *["enter", "left"] * 2, "enter", "esc")))
 
         def read(*_args, **_kwargs):
             key = next(keys)
             if key.name == "enter":
-                reading["resets"] = 1
+                reading["resets"] = 1 - len(removed)
             return key
         for name, fake in (("usage_rows", lambda _cfg, **_kw: [("anthropic", "Claude", dict(reading),
                                                                 None)]),
@@ -107,6 +107,22 @@ class SubscriptionActs(Sandbox):
         self.stack.enter_context(patch.object(terminal, "frame", return_value={}))
         menu.config_subscriptions(self.cfg, None)
         self.assertEqual((spent, removed), ([], ["Claude"]))
+
+    def test_a_yes_over_a_config_changed_since_spends_nothing(self):
+        mine, spent = self.cfg["providers"]["anthropic"], []
+        mine["accounts"] = ["default", "two"]
+        config.save(self.cfg)
+
+        def taken():        # another window takes the login out, then Enter on `yes`
+            config.save({**self.cfg, "providers": {
+                **self.cfg["providers"], "anthropic": {**mine, "accounts": ["two"]}}})
+            return terminal.Key("enter")
+        steps = iter([*(lambda key=key: terminal.Key(key) for key in ("right", "enter", "left")), taken])
+        with patch.object(usage, "replenish", side_effect=lambda *_a, **_kw: spent.append(1)), \
+                patch.object(terminal, "read_key", side_effect=lambda *_a, **_kw: next(steps)()), \
+                patch.object(terminal, "frame", return_value={}):
+            self.assertEqual(menu.config_subscriptions(self.cfg, None), menu.CHANGED)
+        self.assertEqual(spent, [])
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""
@@ -181,14 +197,12 @@ class SubscriptionActs(Sandbox):
                         if what == ("sub", 1) for first, _last, cell, *_ in cells if cell == 1)
 
         steps = iter([
-            lambda: terminal.Key("right"),
-            lambda: terminal.Key("enter"),
+            *(lambda key=key: terminal.Key(key) for key in ("right", "enter", "left", "enter")),
             lambda: terminal.Key("point", col=3, row=act_first_col()[0]),
             lambda: terminal.Key("click", col=3, row=act_first_col()[0]),
             lambda: terminal.Key("click", col=1, row=1),
             lambda: terminal.Key("click", col=act_first_col()[1], row=act_first_col()[0]),
-            lambda: terminal.Key("left"),
-            lambda: terminal.Key("esc"),
+            *(lambda key=key: terminal.Key(key) for key in ("left", "enter", "left", "esc")),
         ])
         self.stack.enter_context(patch.object(menu, "config_spend_reset", side_effect=spend))
         self.stack.enter_context(patch.object(terminal, "frame", side_effect=frame))
@@ -197,12 +211,12 @@ class SubscriptionActs(Sandbox):
         menu.config_subscriptions(self.cfg, None)
         shown = ["\n".join(body) for body, _ in frames]
         # after enter, point on the row, click on it, click on blank header: note stays visible
-        for index in (2, 3, 4, 5):
+        for index in (4, 5, 6, 7):
             self.assertIn(note, shown[index], f"frame {index} lost the note")
-        # clicking the act's first column (act == 0) ran it and replaced the note; a key cleared it
+        # clicking the act's first column asked, `yes` ran it, replacing the note; a key cleared it
         self.assertEqual(len(spent), 2)
-        self.assertIn("Claude · 100% left", shown[6])
-        self.assertNotIn("Claude · 100% left", shown[7])
+        self.assertIn("Claude · 100% left", shown[10])
+        self.assertNotIn("Claude · 100% left", shown[11])
 
 
 if __name__ == "__main__":

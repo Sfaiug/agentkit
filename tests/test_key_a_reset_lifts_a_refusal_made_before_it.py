@@ -68,7 +68,7 @@ class ResetLiftsAnEarlierRefusal(unittest.TestCase):
         term.wait(lambda screen: offered(screen) and UNLIT in lines(screen))
         term.keys("Right")
         term.wait(lambda screen: LIT.format("reset weekly") in lines(screen))
-        term.keys("Enter")
+        term.keys("Enter", "Left", "Enter")         # `yes` to `spend it?`
         term.wait(lambda screen: "Claude · 100% left" in screen
                   and MAIN_KEYS not in lines(screen))
 
