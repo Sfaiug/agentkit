@@ -700,7 +700,7 @@ class Screens(Sandbox):
             self.assertLess(clock.now - began, 0.1)
             terminal.lit(drawn, {3: ("a", []), 4: ("b", [])})     # drawn: a is highlighted
             was = terminal.pointer_moved()
-            clock.now += 0.1
+            clock.now += 0.01
             os.write(write, move(9, 3))
             self.assertIsNone(terminal.read_key(0.2))
             self.assertEqual(terminal.pointer(), terminal.Key("point", "", 9, 3))   # for a draw
