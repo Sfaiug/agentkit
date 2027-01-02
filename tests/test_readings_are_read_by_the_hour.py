@@ -103,6 +103,17 @@ class ReadingsByTheHour(unittest.TestCase):
                 self.assertTrue(drawn[0][5].endswith(" 10000%"))
                 mark = "▁" if terminal.utf8() else "_"
                 self.assertEqual(drawn[0][-2], "  storage".ljust(109) + f"{mark} 120000 GB")
+            # A larger historical disk or an outlier load fits within layout_width without crashing.
+            small = dict(load=2, cores=4, memory_mb=8192, free_mb=2048, disk_mb=102400, disk_free_mb=81920)
+            readings.keep(M + 20000, {here: small})
+            readings.keep(M + 10000, {here: {**small, "load": 1e308, "cores": 1}})
+            machine = machines.Machine(here, [[M + 20000, True]], {**small, "at": M + 20000})
+            made = [(("machine", here), ("acme", *machines_page.cells(machine, None, [])))]
+            with patch.object(machines_page.time, "time", return_value=M + 20001):
+                plain_lines = [[terminal.plain(line, spaced=True) for line, *_ in machines_page.charts(
+                    made, [], [machine], here, 1, machines_page.MOMENTS, col)] for col in range(100)]
+            self.assertTrue(any(lines[-2].endswith(" 120000 GB") for lines in plain_lines))
+            self.assertTrue(all(len(line) <= 120 for lines in plain_lines for line in lines))
 
     def test_float_edges_and_slots_of_another_length(self):
         huge_at = 10 ** 303
@@ -128,6 +139,41 @@ class ReadingsByTheHour(unittest.TestCase):
             ):
                 self.check(q, exp)
             self.check(("acme-slot", M + 2 * H, 1, False), [(M, 0.5, 0.5)], length=2 * H)
+
+    def test_pointer_moving_within_a_machine_row_does_not_switch_history(self):
+        from agentkit import menu
+        here, other = machines.HERE, "acme-linux"
+        made = [(("machine", here), (here, *[""] * 7)), (("machine", other), (other, *[""] * 7))]
+        clock, moved_at, shown_seen, waits = [10.0], [10.0], [], []
+        steps = iter([
+            (10.0, 10.0, (None, ("machine", other), None, 0)),
+            (10.25, 10.20, ("tick", ("machine", other), None, 0)),      # moved in-spot at 10.20
+            (10.45, 10.20, ("tick", ("machine", other), None, 0)),      # still for 0.25s since 10.20
+            (10.45, 10.20, ("back", ("machine", other), None, 0)),
+        ])
+
+        def fake_matrix_key(*_a, timeout=None, **_kw):
+            waits.append(timeout)
+            clock[0], moved_at[0], result = next(steps)
+            return result
+
+        def fake_charts(_made, _found, _known, shown, *_rest):
+            shown_seen.append(shown)
+            return [("head", machines_page.RANGE, [(1, 2, 0), (3, 4, 1), (5, 6, 2)]),
+                    ("chart", machines_page.MOMENTS, [(15, 15, 0)])]
+
+        with (patch.object(machines_page, "rows", return_value=(made, [], "", [])),
+              patch.object(machines_page, "charts", side_effect=fake_charts),
+              patch.object(menu, "matrix_key", side_effect=fake_matrix_key),
+              patch.object(menu, "came_in_view"),
+              patch.object(terminal, "pointer", return_value=terminal.Key("point", "", 5, 5)),
+              patch.object(terminal, "pointer_moved", side_effect=lambda: moved_at[0]),
+              patch.object(terminal, "away", return_value=False),
+              patch.object(machines_page.time, "monotonic", side_effect=lambda: clock[0])):
+            machines_page.show(lambda: {}, lambda _draw: "")
+        self.assertEqual(shown_seen, [here, here, here, other])
+        self.assertAlmostEqual(waits[1], machines_page.STAYS)
+        self.assertAlmostEqual(waits[2], 0.20)
 
 
 if __name__ == "__main__":

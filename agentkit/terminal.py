@@ -925,6 +925,7 @@ _UP = None         # while a `Keyboard` has the terminal, its rows as written, t
                    # one written over since (`over`); empty, nothing on it is known
 _UP_OF, _WHOLE = None, 0.0     # ... the screen and theme they are of, and when all went last
 _MOVED = 0.0       # when a move of the pointer was last answered
+_POINTER_AT = 0.0  # when any move or click of the pointer was last read
 _RESTS = None      # the move or click the pointer rests since, on any screen; None after a key (`_rest`)
 _LAID = None, -math.inf     # ... what it is on there, and when a draw put that in another's place
 _PAGE, _ROWS = object(), {}     # the screen up, one a call (`clicks_its_own`), and its `rows_are`
@@ -1417,7 +1418,7 @@ def read_key(timeout=None, wake=None):
     moves again, and Enter or space -- a click on its key-line item too -- while the pointer is on
     no row (`away`) only brings it back, answered as a draw.
     """
-    global _ASKED, _POINTER, _POINTED, _MOVED, _NEXT, _HELD, _AWAY, _UNSEEN, _UP
+    global _ASKED, _POINTER, _POINTED, _MOVED, _POINTER_AT, _NEXT, _HELD, _AWAY, _UNSEEN, _UP
     global _RESIZES, _STALE
     _rest()
     (key, on), _NEXT = _NEXT or (None, None), None
@@ -1448,7 +1449,7 @@ def read_key(timeout=None, wake=None):
                     except OSError:
                         pass
                 return None
-        key = _key(fd)
+        key, pointed = _key(fd), False
         if key.name == "press":
             key = _click(key, fd)
         if key.name not in ("click", "answer", "release"):     # a click once it is answered
@@ -1467,9 +1468,12 @@ def read_key(timeout=None, wake=None):
                      or on[:2] != under(_POINTER, _SPOTS)[:2] or _off(on) != _AWAY)
             if not moved:
                 _POINTER = key     # a resize may part what is one spot now
-            _HELD, key = (key, _HELD[1] if _HELD else time.monotonic()) if moved else None, None
+            _HELD, key, pointed = (
+                (key, _HELD[1] if _HELD else time.monotonic()) if moved else None, None, True)
         if key is None:
             now = time.monotonic()
+            if pointed:
+                _POINTER_AT = now
             if _HELD is not None and now >= _HELD[1] + motion.FRAME:
                 break              # a frame's worth read through: what is sent after, next
             if _HELD is None and until is not None and now >= until:
@@ -1483,10 +1487,12 @@ def read_key(timeout=None, wake=None):
             _HELD = None
     if key is None:                # the pointer's move
         (key, _), _HELD, _MOVED = _HELD, None, time.monotonic()
+        _POINTER_AT = _MOVED
         _point(key)
         return key
     spot = under(key, _SPOTS) if key.name == "click" else Spot()
     if key.name == "click":
+        _POINTER_AT = time.monotonic()
         _rest(key)
     _UNSEEN = _AWAY and spot.what is None     # a click on a row names its own
     if key.name == "click" and spot == Spot():
@@ -1895,6 +1901,11 @@ def pointer():
     as after a click on a key-line item, that key's -- or the pointer was last on no row, or
     before it moved."""
     return _POINTER if _POINTED.what is not None else None
+
+
+def pointer_moved():
+    """When the pointer last moved or clicked, by time.monotonic(), or 0.0."""
+    return _POINTER_AT
 
 
 def pointer_spot(spots=None):
