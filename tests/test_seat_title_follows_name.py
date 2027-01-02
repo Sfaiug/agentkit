@@ -15,6 +15,9 @@ from fixtures import pane
 from fixtures.sandbox import REPO, Sandbox
 from agentkit import config, notify, orch, watch
 from agentkit.harness import claude
+from test_seat_error_record import answer, api_error, prompt
+
+EXPIRED = api_error("authentication_failed", None, "Login expired · Please run /login")
 
 
 class SeatTitle(Sandbox):
@@ -41,6 +44,8 @@ class SeatTitle(Sandbox):
         # Keep the health pass's unrelated recovery and notification work offline.
         for method in ("poll_worker_token", "seat_account", "stop_nudge", "announce_state"):
             self.stack.enter_context(patch.object(watch, method, return_value=False))
+        self.auth = self.stack.enter_context(patch.object(
+            watch.worker, "auth_ok", return_value=(True, "fake login")))
         config.save_session(self.cfg, "lagoon", "opus", ["opus"], {
             "cwd": str(self.root), "session_title": "lagoon",
             "conversation": "fake-conversation", "id_source": orch.LAUNCHER})
@@ -124,17 +129,56 @@ class SeatTitle(Sandbox):
                 self.assertEqual(self.typed, before + [f"/rename {name}"])
                 self.assertEqual(self.record()["session_title"], name)
 
+    def said(self, entry):
+        with self.transcript.open("a") as handle:
+            handle.write(json.dumps(entry) + "\n")
+
     def test_a_login_that_ended_gets_no_title_until_a_turn_is_answered_again(self):
-        def entry(text, **refused):
-            with self.transcript.open("a") as handle:
-                handle.write(json.dumps({"type": "assistant", **refused, "message": {
-                    "role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n")
-        entry("Login expired · Please run /login", isApiErrorMessage=True)
+        self.auth.return_value = (False, "fake login expired")
+        self.said(EXPIRED)
         orch.rename("lagoon", "quay")
         self.tick()
-        self.assertEqual(self.typed, [])
-        entry("Done.")
+        self.said(prompt("Try again"))      # the record ends on no error now, the login still out
         self.tick()
+        self.assertEqual(self.typed, [])
+        self.said(EXPIRED)
+        self.auth.return_value = (True, "fake login")
+        self.tick()
+        self.assertEqual(self.typed, [])
+        self.said(answer("Done."))
+        # of several logins the seat's own counts, which its wait names, never another that is out
+        watch.seat_write("quay", usage_wait={"since": 1, "continue": True, "signed_out": True})
+        self.tick()
+        self.assertEqual(self.typed, [])
+        watch.seat_write("quay", usage_wait=None)
+        watch.save_state({**watch.load_state(), "auth_out": {"claude": {"ok": False, "why": "", "at": 1}}})
+        with patch.object(watch, "several_logins", return_value=True):
+            self.tick()
+        self.assertEqual(self.typed, ["/rename quay"])
+
+    def test_a_login_that_ends_at_the_last_look_gets_no_title_and_costs_no_try(self):
+        config.update_session("lagoon", session_title=None)
+        looks = []
+
+        def pane_text(_session):
+            looks.append(True)
+            if len(looks) == 2:
+                self.said(EXPIRED)
+            return self.pane
+
+        with patch.object(watch, "pane_text", side_effect=pane_text):
+            watch.sync_title(self.seat)
+        self.assertEqual((len(looks), self.typed), (2, []))
+        self.assertIsNone(self.record().get("title_sync"))
+
+    def test_a_held_title_gets_its_enter_though_its_login_ended_since(self):
+        self.drop_enter = True
+        orch.rename("lagoon", "quay", log=self.logs.append)
+        self.assertEqual(watch.composer_draft("claude", self.pane), "/renamequay")
+        self.drop_enter = False
+        self.said(EXPIRED)
+        watch.finish_own_lines(self.cfg, self.logs.append)
+        self.assertEqual(watch.composer_draft("claude", self.pane), "")
         self.assertEqual(self.typed, ["/rename quay"])
 
     def test_old_record_gets_one_line_on_tick(self):
