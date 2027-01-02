@@ -1198,7 +1198,8 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     to swtich to antoehr model, keep same one"; and of how long: "keep going until it works".
 
     An executor or fixer of a fix run may also write the run's regression folder.  `base` is
-    the target ref the reviewer's `users:` line is read at (`worker.users_declared`).
+    the target ref every role's `users:` line is read at (`worker.users_declared`), where
+    `checks["base"]` is the commit a hand-in's diff starts from.
     `where(checkout)` gives the line (`Loop.where`) that opens every prompt this turn sends, a
     resumed conversation's too, read in the checkout the turn runs in as each is written
     (`worker.call`).
@@ -1226,7 +1227,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         + "A change drops no asked-for behaviour to fit.\n\n")
     if (checks or {}).get("base"):
         budget += change_rules.told(checks)
-        if worker.users_declared(workspace, checks["base"]) == "real":     # not first from the review it fails
+        if worker.users_declared(workspace, base) == "real":     # not first from the review it fails
             budget += f"{worker.REAL_USERS}\n\n"
 
     def opened(text):

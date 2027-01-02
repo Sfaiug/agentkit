@@ -4,7 +4,7 @@ The `users:` line is read at the target the work lands on, never the branch's fi
 branch that turns origin's `users: real` into `users: none` is still reviewed with
 REAL_USERS, one that turns `users: none` into `users: real` is not until it has merged, and
 one whose target took `users: real` after the branch was cut is.  Its builder hears the rule too,
-at the commit it starts from.  Offline: a throwaway repository and its bare origin, a fake adapter for every
+at the target as it stands then.  Offline: a throwaway repository and its bare origin, a fake adapter for every
 harness, a temporary HOME.
 """
 

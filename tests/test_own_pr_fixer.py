@@ -117,6 +117,13 @@ class OwnPrFixer(OwnPr):
 
         planned = plan_line("grep -q oak fence.txt")
         plan.write("fix-api", [planned])
+        # the target drops `users: real` after the PR's branch was cut: its review no longer holds
+        # the feature-switch rule, so its fixer is not told it either
+        self.git("checkout", "-q", "main")
+        rules = self.repo / "AGENTS.md"
+        rules.write_text(rules.read_text().replace("users: real", "users: none"))
+        self.git("commit", "-qam", "No users yet")
+        self.git("push", "-q", "origin", "main")
         # the fixer's turn as execute takes it, through to the harness
         self.stack.enter_context(patch.object(run, "execute", roundloop.execute))
         self.stack.enter_context(patch.object(worker, "call", side_effect=submitting(harness)))
@@ -143,6 +150,7 @@ class OwnPrFixer(OwnPr):
         self.assertIn(f"{planned}\nThe review judges this PR against them.\n\n## Repository AGENTS.md\n", fix)
         self.assertNotIn("Judge https://", fix)
         self.assertNotIn("is a finding", fix)
+        self.assertNotIn(worker.REAL_USERS, fix)
         fixed = state["round_summaries"][1]["head_sha"]
         self.assertNotEqual(fixed, self.heads[0])
         self.assertEqual(self.remote_head(), fixed)         # pushed to the PR branch
