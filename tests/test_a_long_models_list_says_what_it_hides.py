@@ -102,7 +102,7 @@ class AtManyHeights(Sandbox):
                     mock.patch.object(terminal, "utf8", return_value=utf8):
                 rows, boxes = {}, {}
                 body, places = menu.config_body(self.cfg, rows=under, boxes=boxes)
-                if width == 46:     # two meters scroll with this page (menu.meters_led)
+                if width == 46:     # two rows on one line, as Apply's panel has them
                     meters = [(at, at + 20, ("usage", at), ("usage", at)) for at in (1, 24)]
                     body = ["meters", *body]
                     places = {0: (None, meters), **{line + 1: at for line, at in places.items()}}

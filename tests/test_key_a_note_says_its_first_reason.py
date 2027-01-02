@@ -39,8 +39,8 @@ def key_line(screen):
 
 
 def blocks(screen):
-    """The screen's runs of lines between blank ones: the note is the last over the keys'."""
-    return "\n".join(lines(screen)).strip("\n").split("\n\n")
+    """The runs of lines between blank ones under its header: the note is the last over the keys'."""
+    return "\n".join(lines(screen)[2:]).strip("\n").split("\n\n")
 
 
 def panel_split(screen):
@@ -75,7 +75,7 @@ class ANoteSaysItsFirstReason(unittest.TestCase):
         for name in names:
             Seat(self.home, name, model="astra", alive=False,
                  record={"workers": ["astra"], "reviewers": ["astra"]})
-        term = Terminal(self.home, size=(100, 18), env={"NO_COLOR": "1", **OFFLINE})
+        term = Terminal(self.home, size=(100, 15), env={"NO_COLOR": "1", **OFFLINE})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("c config")

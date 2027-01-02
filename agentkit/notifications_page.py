@@ -120,7 +120,7 @@ def show():
         lines[at:at + 1] = rows = terminal.unbroken(line)
         room = max(1, menu.page_room(below, keys))
         start = min(at, max(0, at + len(rows) - room))      # a short screen shows what is above it
-        return [*lines[start:start + room], *below], 3 + at - start
+        return [*lines[start:start + room], *below], terminal.top() + at - start
 
     def ask(step, kept="", enter="save", mask="", note=""):
         def around(line):
@@ -197,7 +197,7 @@ def show():
                            else dict(data.get(name, {})))
         steps = [step.format(**asked[name]) for step in STEPS[name][:3] if setup]
         acts = steps or data["needs"] or data["done"]       # else the message alone is there, no button
-        lines, spots, moves = body(data, name, here, steps)
+        lines, spots, moves = body(data, name, None if terminal.away() else here, steps)
         space = "mark" if here in WHEN else "choose" if (
             here in ready and not (here == name and setup)) else None
         enter = "connect" if here in PLACES or steps else "send" if here == SEND and acts else None

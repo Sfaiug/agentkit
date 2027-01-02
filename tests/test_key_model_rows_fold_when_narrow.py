@@ -44,6 +44,7 @@ class ModelRowsFold(unittest.TestCase):
         self.addCleanup(self.home.close)
         akconfig.write(self.home, ["opus", "astra"], workers=["opus"])
         fakeadapter.install(self.home, claude="pass", codex="pass")
+        self.home.metered("anthropic", "openai")        # over the first line of the first model
         Seat(self.home, "acme-fix", record={"reviewers": ["opus"], "efforts": {"opus": EFFORTS}})
         self.term = models_page(self, self.home, "acme-fix", env={"NO_COLOR": "1"})
         self.term.wait("esc back")
@@ -88,7 +89,8 @@ class ModelRowsFold(unittest.TestCase):
                                                               "    reviews        ■ high"])
 
     def test_an_arrow_goes_where_it_points_line_by_line(self):
-        for keys, lit in ((("Right", "Right", "Left"), "    orchestrates  [●]medium"),     # stays on its line
+        for keys, lit in ((("Up", "Up", "Down", "Down", "Right", "Right", "Left"),  # stays on its line,
+                           "    orchestrates  [●]medium"),          # as back from two rows of meters
                           (("Down",), "    builds        [■]medium"),
                           (("Down",), "    reviews       [■]medium"),
                           (("Down",), "    orchestrates  [○]"),        # the next model's first

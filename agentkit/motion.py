@@ -513,6 +513,7 @@ class Clock:
         whatever is drawn in the FADE seconds from its first frame till a
         key (`settle`), news too, each from where the fade has got to."""
         now, moves = moment(), movable()
+        self.page = self.page and terminal.top()    # the screen row it starts on, by this draw
         self.light(now, moves)
         self.up = lines
         opened = now if self.opened is None else self.opened    # not yet: by this draw's frame
@@ -603,7 +604,7 @@ class Clock:
         for key, start, row, before in later:   # touched news, shown first here (`begin`)
             self.touched[key] = now
             start(self, row, now, before)
-        out, amount, first = "", 0, 3 if self.page else 1     # where what comes up starts
+        out, amount, first = "", 0, self.page or 1      # where what comes up starts
         if self.rising:
             # from its first frame, not from the draw making it: however long that draw took,
             # what comes up starts at the background

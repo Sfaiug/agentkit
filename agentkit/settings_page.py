@@ -300,11 +300,12 @@ def show(cfg):
         values = [value for value, *_ in tables[key][0]]
         if len(here) == 3 and here[2] not in values:        # gone under a reread
             here = ("row", key, held[key])
-        body, places = _said(held, here[1] if len(here) == 2 else None, width)
+        lit = None if terminal.away() else here
+        body, places = _said(held, lit[1] if lit and len(lit) == 2 else None, width)
         body += ["", terminal.styled(terminal.share_parts(0, width)[1], "border"), *drawn[key][0]]
         for value, line in zip(values, drawn[key][1]):
             places[len(body)] = (row := ("row", key, value)), []
-            body.append(terminal.highlight(line) if here == row else line)
+            body.append(terminal.highlight(line) if lit == row else line)
         body += [""] * (max(sum(map(len, each)) for each in drawn.values())
                         - sum(map(len, drawn[key])))
         was = here

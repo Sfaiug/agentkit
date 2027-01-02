@@ -60,12 +60,12 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
                     self.check_page(lines, (3, "xhigh"), "› Fable 5.1", "orchestrates ▒ xhigh in use")
                 screen.leave()
 
-    def test_meters_scroll_with_the_models_and_only_orch_has_room(self):
+    def test_no_meter_is_on_a_page_this_low_and_only_orch_has_room(self):
         screen = self.screen(16, WIDE, WIDE, meter=True)
         screen.frame()
         self.check_page(screen.through(DOWN * 2 + RIGHT), (5, "max"), "› Fable 5.1",
                         "orchestrates ▒ xhigh in use", "builds ■ low, high – max", "reviews ■ low, high – max")
-        self.assertRegex(screen.through(UP * 9)[2], r"Claude .*75% left")
+        self.assertTrue(screen.through(UP * 9)[2].startswith("› Fable 5.1"))
         screen.leave()
 
     def test_down_takes_the_next_role_even_when_the_wheel_hid_the_current_one(self):

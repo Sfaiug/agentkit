@@ -87,8 +87,9 @@ class PageComesUp(Sandbox):
             if x is not None:
                 self.assertEqual(written[1], motion.titled(header, x))
             amount = 1 - motion.eased((self.time.now - OPENED) / motion.FADE)
-            for row, line in enumerate(lines[2:], 3):
-                self.assertEqual(written[row], terminal.fade(line, amount))
+            for row, line in enumerate(lines[2:], 3):       # what stands over the page stays
+                self.assertEqual(written[row], line if row < terminal.top()
+                                 else terminal.fade(line, amount))
         self.assertEqual(written[1], header)
         self.assertIsNone(clock.rising)     # and up: drawn as it is from here
 
@@ -165,6 +166,12 @@ class PageComesUp(Sandbox):
                 output, clock = self.read(opens, [], step=0)
                 self.assertNotIn("\033[H" + terminal.styled("agentkit", "bold"), output)  # never first drawn as it is
                 self.assert_comes_up(clock, f"config · {name}")
+
+    def test_a_cs_page_comes_up_under_the_usage_over_it_which_stands(self):
+        with patch.object(terminal.NOTHING, "drawn", lambda: (["  Claude  60% left", ""], {}, ())):
+            _, clock = self.read(lambda: menu.config_machines(self.cfg), [], step=0)
+            self.assertEqual(clock.rising[2:4], ["  Claude  60% left", ""])
+            self.assert_comes_up(clock, "config · machines")
 
     def test_a_cs_page_gone_back_to_from_a_list_or_a_field_is_drawn_as_it_is(self):
         pages = dict(self.pages())

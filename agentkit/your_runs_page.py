@@ -145,8 +145,6 @@ def show(cfg):
 def _show(cfg, hub):
     title, turned, mine = TITLE, {}, None
     here, top, size, step, clock = None, 0, None, 0, menu.motion.Clock(page=True)
-    bare, full = (terminal.keys("esc back", move=("move",), enter=None, space=space)
-                  for space in (None, "in the team or not"))
     got, stamp = kept_count.read()
     if got is None:
         snapshot = copy.deepcopy(cfg)   # Esc can hand cfg back to c before the reader starts
@@ -186,6 +184,8 @@ def _show(cfg, hub):
                    len(lines) if step >= 0 and here in rows[-1:] else top)
         # one size on every row, so no hover shrinks the page under the pointer: what Space does
         # takes the line menu.page_room leaves spare, and where it takes more, has it everywhere
+        bare, full = (terminal.keys("esc back", move=("move",), enter=None, space=space)
+                      for space in (None, "in the team or not"))
         sized = bare if len(terminal.key_line(full)) <= len(terminal.key_line(bare)) + 1 else full
         act, here, _, top = menu.matrix_key(
             title, lines, places, rows, here, top, "", full if here and here not in inert else bare,

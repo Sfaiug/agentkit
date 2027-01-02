@@ -114,15 +114,15 @@ class MeterGlidesOnConfig(MovingMeters, unittest.TestCase):
                          {rest})
         term.wait(lambda screen: 70 < int(re.findall(r"(\d+)% left", screen)[-1]) < 100, bound=10)
 
-    def test_a_reading_a_short_screen_showed_at_once_stays_as_it_grows(self):
+    def test_a_reading_a_short_screen_had_no_room_for_shows_at_once_as_it_grows(self):
         home = self.home(20)
         term = self.opened(home)
-        term.keys("Up", "Up")                   # onto Claude I's meter, which a short page keeps
+        term.keys("Up", "Up")                   # onto Claude I's meter
         term.wait(lambda screen: any(line.strip() == "Claude I" for line in screen.splitlines()))
-        term.resize(100, 5)                     # as tall as the terminal: nothing moves
-        term.wait(lambda screen: "20% left" in screen and "Fable" not in screen)
+        term.resize(100, 12)                    # none on it: the light is the page's
+        term.wait(lambda screen: "Claude Code ›" in screen and "left" not in screen)
         self.at(home, 1002)
-        self.written(home, term, 80)
+        self.read(home, 80)
         self.at(home, 1002 + GLIDE / 2)
         since = term.raw.stat().st_size
         term.resize(100, 40)
