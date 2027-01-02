@@ -585,9 +585,11 @@ class CrewAndSquares(Sandbox):
                 incoming.rename(folder)
             replace(source, target, **kw)
 
-        for error in (AttributeError(), OSError(errno.EINVAL, "unsupported")):
+        # ENOSYS is also what a libc without renameat2 gives.
+        for code in (errno.ENOSYS, errno.EINVAL):
+            error = OSError(code, "unsupported")
             with self.subTest(error=error), patch.object(retention, "rename_noreplace", side_effect=error):
-                directory = self.ended(type(error).__name__)
+                directory = self.ended(errno.errorcode[code])
                 for publish in (activity.scope, activity.progress):
                     with publish(directory, "test"):
                         folder, = directory.glob("tmp-activity-*")

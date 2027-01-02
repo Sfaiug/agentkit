@@ -127,8 +127,6 @@ def _retired(folder, name):
 def _move(fd, source, target, *, restoring=False):
     try:
         return retention.rename_noreplace(fd, source, target)
-    except AttributeError:    # libc without renameat2
-        pass
     except OSError as exc:
         if exc.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
             raise
