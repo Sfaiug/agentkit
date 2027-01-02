@@ -778,7 +778,8 @@ MAKE_TEST = "env -u MAKEFLAGS -u GNUMAKEFLAGS -u MFLAGS -u MAKEFILES make -f Mak
 
 
 def discover(read, fallback=None, *, mode=None):
-    shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh")
+    shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh",
+             "run_tests.sh", "scripts/run_tests.sh", "scripts/run_local_tests.sh")
     files = read("package.json", *shell, *(path for path, _ in _PYTEST_INI), "pyproject.toml")
     commands = []
     # Even a symlink can configure npm. Git readers give a path's mode, empty if absent, without reading it.
