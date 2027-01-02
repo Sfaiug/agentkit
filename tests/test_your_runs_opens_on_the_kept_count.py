@@ -44,6 +44,22 @@ class KeptCountAndOpen(Sandbox):
         folded = "\n".join(menu.your_runs_page.laid(mine, unoffered, money.month(self.cfg, {}), 100)[0])
         self.assertTrue("+ 1 older" in folded and "no price" not in folded)
 
+    def test_arrows_page_through_a_wrapped_footer_taller_than_the_screen(self):
+        names = ("amber", "bronze", "coral", "dune", "ember")
+        cfg = {"models": {n: {"harness": "codex", "model": n, "provider": "acme", "effort": "high",
+                              "label": n.title()} for n in names}, "providers": {"acme": {}},
+               "defaults": {"workers": [], "orchestrator": names[0],
+                            "role_choices": {"orchestrator": {n: ["low", "medium", "high", "xhigh"] for n in names}}}}
+        frames, keys = [], map(terminal.Key, [*["down"] * 10, *["up"] * 10, "esc"])
+        with patch.dict(os.environ, {"COLUMNS": "40", "LINES": "8", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}), \
+                patch.object(menu, "_reread", return_value=cfg), \
+                patch.object(kept_count, "read", return_value=(({}, [], {}), 1)), \
+                patch.object(warm, "subscribe", return_value=None), \
+                patch.object(terminal, "read_key", side_effect=keys), \
+                patch.object(terminal, "frame", side_effect=lambda _t, body, *a, **kw: frames.append("\n".join(body)) or {}):
+            menu.your_runs_page.show(cfg)
+        self.assertTrue(all(any(n.title() in frame for frame in frames) for n in names))
+
     def test_kept_count_round_trip_schedule_lock_failure_priority_and_open(self):
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))
         config.save(self.cfg)

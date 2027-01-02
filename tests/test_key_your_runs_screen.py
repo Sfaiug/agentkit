@@ -186,6 +186,7 @@ class OlderModels(unittest.TestCase):
         self.home = home_of([
             OWN_TEAMS[0],
             *((name, 20, 10, {**built, "executor": name}) for name in ("dale", "hale")),
+            ("dale-low", 20, 10, {**built, "executor": "dale", "executor_effort": "low"}),
             ("low", 20, 5, {"orchestrator_effort": "low", "reviewer": "echo"})])
         self.addCleanup(self.home.close)
         akconfig.write(self.home, KEPT, orchestrator="nova", workers=["bolt", "echo"],
@@ -223,7 +224,7 @@ class OlderModels(unittest.TestCase):
         written, term = config.read_bytes(), Terminal(self.home, size=(100, 30), env=ENV)
         term.open("Your runs")
         folded, shown = (lambda s: "+ 2 older " in s and "hale" not in s,
-                         lambda s: "− older " in s and "□ hale" in s and "□ dale" in s)
+                         lambda s: "− older " in s and "□ hale" in s and s.count("□ dale") == 2)
         click = lambda text: next(
             "".join(f"\x1b[<0;{line.index(text) + 1};{n}{end}" for end in "Mm")
             for n, line in enumerate(lines(term.screen()), 1) if text in line)

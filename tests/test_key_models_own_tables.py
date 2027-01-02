@@ -226,6 +226,7 @@ class ModelsOwnTables(unittest.TestCase):
 
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):
         with home_of(TEAMS[2:3]) as home:
+            akconfig.write(home, MODELS, orchestrator="nova", workers=["bolt"], reviewers=["crux"])
             shown = self.own(WIDE, home)
         self.assertEqual([" ".join(line.split()) for line in shown if line][::2], [
             "Your team no tasks yet", *(f"under 20 tasks {one}" for one in (
@@ -233,17 +234,17 @@ class ModelsOwnTables(unittest.TestCase):
 
     def test_no_marked_reviewer_counts_tasks_with_and_without_review(self):
         alone = {"reviewer": None, "rounds_used": 0, "reviewer_seconds": 0}
-        with home_of([("alone", 11, 11, alone), ("reviewed", 11, 11, {})],
+        with home_of([("alone", 19, 19, alone), ("reviewed", 1, 1, {})],
                      lambda run_id, *_: [] if run_id.startswith("fix-alone-") else
                      [(run_id, 1, "medium")]) as home:
-            self.assertEqual(self.own(WIDE, home)[0], "  Your team   11 tasks")
+            self.assertEqual(self.own(WIDE, home)[0], "  Your team   1 task")
             path = akconfig.write(home, MODELS, orchestrator="nova", workers=["bolt"])
             # the fixture leaves an empty list out, which reads as reviewers = workers
             path.write_text(path.read_text().replace("[defaults]\n",
                                                      "[defaults]\nreviewers = []\n"))
             shown = self.own(WIDE, home)
-        self.assertEqual([re.split("(?<= 22) ", " ".join(line.split()))[0] for line in shown if line][
-            :6:2], ["Your team 22", f"● {NOVA} high 22", "■ Bolt 3 max 22"])
+        self.assertEqual([re.split("(?<= 20) ", " ".join(line.split()))[0] for line in shown if line][
+            :6:2], ["Your team 20", f"● {NOVA} high 20", "■ Bolt 3 max 20"])
 
     def test_a_builder_s_two_priced_plans_read_their_money_summed(self):
         # bolt: (12 points * $200 + 4 * $500) / 20 tasks / 100 * 12 / 52, and 16 / 20 points

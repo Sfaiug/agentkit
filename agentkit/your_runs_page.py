@@ -56,7 +56,7 @@ def _split(rows, cfg, older):
     kept = {own.model_of({"name": name}, cfg) for name in config.offered(cfg)}
     full = [n for n, row in enumerate(rows) if row["all"] >= own.FEW]
     old = [n for n in full if own.mark_of(rows[n])[:3] not in kept]
-    folds = sum(not rows[n]["in_use"] for n in old)
+    folds = len({own.mark_of(rows[n])[:3] for n in old if not rows[n]["in_use"]})
     shown = [n for n in full if n not in old] + [n for n in old if older or rows[n]["in_use"]]
     line = f"{'−' if terminal.utf8() else '-'} older" if older else f"+ {folds} older"
     return (shown, [rows[n] for n in full if n not in shown],
@@ -194,7 +194,7 @@ def show(cfg):
 
 def _show(cfg, hub):
     title, turned, mine, older = TITLE, {}, None, False
-    here, top, size, step, clock = None, 0, None, 0, menu.motion.Clock(page=True)
+    here, top, size, step, prior, clock = None, 0, None, 0, None, menu.motion.Clock(page=True)
     got, stamp = kept_count.read()
     if got is None:
         snapshot = copy.deepcopy(cfg)   # Esc can hand cfg back to c before the reader starts
@@ -232,11 +232,6 @@ def _show(cfg, hub):
             at not in folds if n == OLDER else own.same_orchestrator(role, mine[role][n]))]
         places = {line: (spots[at], [(1, 0 if spots[at] in inert else width, None)])
                   for line, at in drawn.items()}
-        # ↑ to the first row, or on it, brings the team's line with it, ↓ to the last what is said
-        # under it, a resize either's again; the pointer turns no page from under itself
-        if step or size != (size := (width, terminal.height())):
-            top = (0 if step <= 0 and here in rows[:1] else
-                   len(lines) if step >= 0 and here in rows[-1:] else top)
         # one size on every row, so no hover shrinks the page under the pointer: what Space does
         # takes the line menu.page_room leaves spare, and where it takes more, has it everywhere
         space = "in the team or not" if here and here[2] != OLDER and here not in inert else None
@@ -245,6 +240,14 @@ def _show(cfg, hub):
             space=does, lit=over) for does, over in (
                 (space, None), (None, False), ("in the team or not", False)))
         sized = bare if len(terminal.key_line(full)) <= len(terminal.key_line(bare)) + 1 else full
+        # ↑ to the first row, or on it, brings the team's line with it, ↓ to the last what is said
+        # under it, a resize either's again; the pointer turns no page from under itself, nor a
+        # jump past lines of a row taller than the page
+        fits = sum(spots[at] == here for at in drawn.values()) <= max(1, menu.page_room((), sized))
+        if size != (size := (width, terminal.height())) or step and (fits or (here, top) == prior):
+            top = (0 if step <= 0 and here in rows[:1] else
+                   len(lines) if step >= 0 and here in rows[-1:] else top)
+        prior = here, top
         act, here, _, top = menu.matrix_key(
             title, lines, places, rows, here, top, "", keys, room_keys=sized, clock=clock,
             timeout=menu.STIR if hub.fd is None else None, wake=hub.fd)

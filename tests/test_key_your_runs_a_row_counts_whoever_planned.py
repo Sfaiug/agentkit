@@ -7,6 +7,7 @@ given, at the effort that one was drawn at.
 Black-box: `AK_BIN` in a terminal over a history of two orchestrators with the same builder and
 reviewer and one task that never reached a review, with a dead proxy; fails against /bin/false."""
 
+import re
 import sys
 from pathlib import Path
 import unittest
@@ -18,7 +19,7 @@ from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 from test_key_models_own_tables import MODELS as BASE_MODELS, NOVA, reviews
-from test_key_your_runs_screen import HEAD, counted, your_runs_drawn
+from test_key_your_runs_screen import HEAD, body_lines, counted, your_runs_drawn
 
 MODELS = {**BASE_MODELS, "sage": {"harness": "claude", "label": "Acme Sage 6"}}
 # Two orchestrators with the same builder (bolt max) and reviewer (crux medium), plus one task
@@ -76,7 +77,12 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
             ("seatless", 20, 20, {"orchestrator": None, "orchestrator_effort": None}),
         ]
         with home_with(teams) as home:
-            counted(self.open_your_runs(home)[0], "Your team: 40 of 59", "●20 ■59 ■40")
+            _, shown = self.open_your_runs(home)
+            body = body_lines(shown)
+            self.assertTrue(body[0].startswith("  Your team   59 tasks    68% merged"), body[0])
+            rows = {" ".join(m[1].split()): int(m[2])
+                    for line in body if (m := re.match(r"  ([●○■□] .*?)  +(\d+)(?:  |$)", line))}
+            self.assertEqual(rows, {f"● {NOVA} high": 20, "■ Bolt 3 max": 59, "■ Crux 2[ medium": 40})
 
 
 if __name__ == "__main__":
