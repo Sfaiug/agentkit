@@ -148,9 +148,9 @@ def _refs_bytes(listing, packed_refs, oid_bytes):
 def _git_bytes(git, unit):
     oid_bytes = git.oid_bytes
     refs = _round(_refs_bytes(git.refs_listing, git.packed_refs, oid_bytes) + 64, unit)
-    # Disposable write-tree index plus full private checkout/.git/index created by read-tree.
+    # Disposable write-tree index, private checkout/.git/index and its first-look copy.
     index_size = max(_file_size(git.index), _expanded_index_bytes(git.index_listing, oid_bytes), 32)
-    indexes = 2 * _round(index_size, unit)
+    indexes = 3 * _round(index_size, unit)
     exclude = _round(_file_size(git.exclude), unit)
     alt_line = 4 * len(os.fsencode(git.alternates)) if git.alternates is not None else 256
     alternates = _round(_file_size(git.alternates) + max(alt_line, 256), unit)

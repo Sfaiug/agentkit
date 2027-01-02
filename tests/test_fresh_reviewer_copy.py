@@ -330,7 +330,7 @@ class FreshReviewerCopy(unittest.TestCase):
                 self.wait_then_clone(
                     repo, 0.5, lambda: self.room(32),
                     lambda ready, res: self.assertGreaterEqual(
-                        res, 2 * (ready / ".git/index").stat().st_blocks * 512))
+                        res, 3 * (ready / ".git/index").stat().st_blocks * 512))
 
         rt = self.root / "reftable-acme"
         rt.mkdir()
@@ -442,10 +442,10 @@ class FreshReviewerCopy(unittest.TestCase):
             (copy / "work.txt").write_text("prepared\n")
             step("prepare")
 
-        def watch(wt, command, *args, **kwargs):
-            if command == "add":
+        def watch(wt, *args, **kwargs):
+            if "add" in args:
                 step("snapshot")
-            return git(wt, command, *args, **kwargs)
+            return git(wt, *args, **kwargs)
 
         ready = [("prepare", True), ("snapshot", True)]
         for failing, expected in (("prepare", ready[:1]), ("snapshot", ready),
