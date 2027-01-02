@@ -424,8 +424,7 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
         opening = result_opening(run_dir, state, cfg, way)
         if gone and relaunch:
             parts += [f"relaunch: {relaunch}", ""]
-        elif way and way.removeprefix("continue: ") not in opening.partition("\nNext: ")[2]:
-            # a parked merge's opening has no Next, and its reason may quote another run's resume
+        elif way and "\nNext: " not in opening:     # a parked merge's
             parts += [way, ""]
         save_result(run_dir, opening + "\n" + "\n".join(parts))
 
@@ -1748,19 +1747,17 @@ def decision_reason(run_dir, state, why):
     return " ".join("; ".join(dict.fromkeys(parts)).split())
 
 
-def decision(run_dir, state, word, why, move, save=True, report=False, current=""):
+def decision(run_dir, state, word, why, move, save=True, report=False, lasting=""):
     """`run <id> <WORD> (<round> of <budget>): <why> Next: <move>. Result: <path>` within DECISION_MOST and
     a typed line's bound (`watch.too_long`): `why` in whole sentences, the move's detail dropped first, then
     UNSAID for `why`, else refused as `seat_notice` refuses.  A line cut short saves its whole, an older
     result maybe lacking it; without `save` the caller handles persistence. `report` returns its uncut opening.
-    A changing next step (`current`) lives only in that opening, never in an appended notice."""
+    The result says `lasting` for a move that can stop holding, and no notice in it repeats the move."""
     rounds = ("(no review)" if run_record.no_review(state) else
               f"({run_record.round_shown(state)} of {state.get('rounds') or 0})")
     if report or save:
         opening = (f"# {word} {rounds} — {state.get('title') or run_dir.name}\n"
-                   f"Why: {decision_reason(run_dir, state, why)}\nNext: {current or ''.join(move)}")
-        if current:
-            opening += "\nOnly the advice above is current."
+                   f"Why: {decision_reason(run_dir, state, why)}\nNext: {lasting or ''.join(move)}")
         if report:
             return opening
     from . import watch  # here, not at the top: it reaches run
@@ -1778,7 +1775,7 @@ def decision(run_dir, state, word, why, move, save=True, report=False, current="
         raise config.Error(f"run {run_dir.name}'s decision line has no room for a reason in {most:,} characters")
     if save:
         save_result(run_dir, opening=opening,
-                    notices=("" if current else whole, followup_report(state)) if line != whole else ())
+                    notices=("" if lasting else whole, followup_report(state)) if line != whole else ())
     return line
 
 
@@ -1793,11 +1790,9 @@ def decision_line(state, run_dir, outcome=None, save=True, report=False, way=...
     if way is ...:
         way = _way_on(state, run_dir)
     move = next_move(state, way)
-    # A sibling can spend rounds. On refresh even a split can supersede an old resume footer.
-    current = ""
-    if _at_budget(state) and (way or not report):
-        current = f"{move[0]}\n{way}" if way else "".join(move)
-    return decision(run_dir, state, word, handback_reason(state, outcome, whole=True), move, save, report, current)
+    # a resume needs a review another attempt can spend and a checkout a cleanup takes: no result names one
+    lasting = way and f"resume it as `ak run status {run_dir.name}` says, else {''.join(next_move(state, ''))}"
+    return decision(run_dir, state, word, handback_reason(state, outcome, whole=True), move, save, report, lasting)
 
 
 def _at_budget(state):

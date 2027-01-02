@@ -82,9 +82,8 @@ class OldRecord(unittest.TestCase):
                     handback.write_result(run_dir, state, [])
                 cap.assert_called_once()
                 text = (run_dir / "result.md").read_text()
-                self.assertEqual(text.partition("\n\n")[0].splitlines()[2:4],
-                                 [f"Next: {handback.RESULT_NAMES}", "continue: ak run resume acme-old --rounds 4"])
-                self.assertEqual(text.count("ak run resume"), 1)
+                self.assertEqual(text.partition("\n\n")[0].splitlines()[2:],
+                                 ["Next: resume it as `ak run status acme-old` says, else split the task"])
 
 
 if __name__ == "__main__":

@@ -178,42 +178,29 @@ class DecisionLine(Sandbox):
         handback.record_result(directory, {**state, "worktree": None}, cfg=self.cfg)
         self.assertIn("\n## Seat notice\n\nSaved delivery details.", (directory / "result.md").read_text())
 
-    def test_review_resume_footer_tracks_decision(self):
+    def test_a_review_s_line_names_its_resume_and_its_result_the_look_that_still_knows(self):
         directory, state = self.ending("acme-budget", spent=1, state="fail", verdict="FAIL",
             findings=FINDING, review_records=[CLAIM, {"kind": "done"}])
         state["rounds"] = 1
         result = directory / "result.md"
-        command = "ak run resume acme-budget --rounds 3"
-        old = f"continue: {command}"
+        names = f"{handback.RESULT_NAMES}, `ak run resume acme-budget --rounds %s`"
+        # another attempt can spend the review left and a cleanup take the checkout once this is saved
+        look = "resume it as `ak run status acme-budget` says, else split the task"
         with patch.object(gitcall, "git", return_value="(fixture diff)"), \
                 patch.object(transitions, "lineage_cap", return_value=3):
             run.write_result(directory, state, [])
-            line = handback.decision_line(state, directory)   # the long claim cuts the seat message short
-        self.assertIn(f"Next: {handback.RESULT_NAMES}, `{command}`.", line)
-        self.assertNotIn("\n", line)
-        text = result.read_text()
-        opening, _, body = text.partition("\n\n")
-        self.assertEqual(opening.splitlines()[2:4], [f"Next: {handback.RESULT_NAMES}", old])
-        self.assertEqual(text.count("ak run resume"), 1)
-
-        # A finding ending in the command, an old footer and a notice quoting the old result.
-        history = body.rstrip() + f"\n{old}\n\n{old}\n"
-        result.write_text(opening + "\n\n" + history)
-        quote = history.split("(fixture diff)\n")[1]
-        handback.save_result(directory, notices=(quote,))
         evidence = result.read_bytes().partition(b"\n\n")[2]
-        for cap, step in ((4, handback.RESULT_NAMES), (1, "split the task"),
-                          (config.Error("unreadable"), "read the result"), (4, handback.RESULT_NAMES)):
-            with patch.object(transitions, "lineage_cap", side_effect=[cap]) as read:
-                handback.decision_line(state, directory)
-            read.assert_called_once()
-            top, _, kept = result.read_bytes().partition(b"\n\n")
-            self.assertEqual(kept, evidence)
-            lines = top.decode().splitlines()
-            self.assertEqual(lines[2], f"Next: {step}")
-            self.assertEqual(lines[-1], "Only the advice above is current.")
-            self.assertEqual([line for line in lines if "ak run resume" in line],
-                             ["continue: ak run resume acme-budget --rounds 4"] if cap == 4 else [])
+        for cap, step, saved in ((3, names % 3, look), (4, names % 4, look), (1, "split the task", "split the task"),
+                                 (config.Error("unreadable"), "read the result", "read the result")):
+            with self.subTest(cap=cap), patch.object(transitions, "lineage_cap", side_effect=[cap]) as read:
+                line = handback.decision_line(state, directory)   # the long claim cuts the seat message short
+                read.assert_called_once()
+                self.assertIn(f" Next: {step}. Result: ", line)
+                self.assertNotIn("\n", line)
+                top, _, body = result.read_bytes().partition(b"\n\n")
+                self.assertEqual(top.decode().splitlines()[2:], [f"Next: {saved}"])
+                self.assertEqual(body.partition(b"\n## Seat notice\n")[0], evidence)
+                self.assertNotIn("ak run resume", result.read_text())
 
     def test_compact_budget_handback_keeps_followups_when_the_report_lags_the_record(self):
         directory, state = self.ending("acme-late", state="fail", verdict="FAIL",
@@ -230,7 +217,7 @@ class DecisionLine(Sandbox):
                 text = result.read_text()
                 self.assertIn(body, text)
                 self.assertEqual(text.count(followup), 1)
-                self.assertEqual(text.count("ak run resume"), 1)
+                self.assertNotIn("ak run resume", text)
                 handback.handback_line(state, directory)
                 self.assertEqual(result.read_text(), text)
 
@@ -245,7 +232,7 @@ class DecisionLine(Sandbox):
         with patch.object(gitcall, "git", return_value="(fixture diff)"), \
                 patch.object(transitions, "lineage_cap", return_value=3) as cap:
             run.write_result(directory, state, [])
-            self.assertIn("continue: ak run resume acme-quote --rounds 3", result.read_text())
+            self.assertIn("\nNext: resume it as `ak run status acme-quote` says, else split the task\n", result.read_text())
             handback.save_result(directory, notices=("Earlier.",))
             handback.save_result(directory, notices=("Later.",))
             cap.return_value = 1
