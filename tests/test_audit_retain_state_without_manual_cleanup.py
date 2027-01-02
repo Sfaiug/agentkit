@@ -666,23 +666,31 @@ if not review:
         self.assertFalse(retention.compress(log, retention.fingerprint(log)))
         self.assertTrue(log.exists() and part.samefile(dest))
 
-        # Another directory held the path just while the parent was opened: nothing in it moves.
-        work, moved, real_open = self.root / "unchanged", self.root / "moved", os.open
-        moved.mkdir()
-        log, part = work / "log", work / "log.gz.part"
-        (work / "log.gz").unlink()
-        log.write_bytes(data)
-        part.write_bytes(b"interrupted")
-        (moved / "keep").write_bytes(b"independent")
-        os.link(moved / "keep", moved / part.name)
+        # Another directory held the path just while the parent was opened: nothing in it is touched.
+        real_open = os.open
+        for stage in ("fresh", "leased"):
+            with self.subTest(moved=stage), ExitStack() as stack:
+                work, moved = self.root / stage, self.root / (stage + "-moved")
+                work.mkdir()
+                moved.mkdir()
+                log, part, other = work / "log", work / "log.gz.part", moved / "log.gz.part"
+                log.write_bytes(data)
+                if stage == "leased":
+                    part.write_bytes(b"interrupted")
+                    other.write_bytes(b"independent")
+                    writer = stack.enter_context(other.open("r+b"))
+                    retention._lease(writer.fileno(), fcntl.F_WRLCK)
 
-        def open_moved(name, flags, *args, **kwargs):
-            return real_open(moved if name == work else name, flags, *args, **kwargs)
+                def open_moved(name, flags, *args, **kwargs):
+                    return real_open(moved if name == work else name, flags, *args, **kwargs)
 
-        with patch.object(os, "open", open_moved):
-            self.assertFalse(retention.compress(log, retention.fingerprint(log)))
-        self.assertEqual({f.name for f in moved.iterdir()}, {"keep", part.name})
-        self.assertEqual((log.read_bytes(), (moved / part.name).read_bytes()), (data, b"independent"))
+                with patch.object(os, "open", open_moved), \
+                        patch.object(retention, "_supports_anonymous", return_value=False):
+                    self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                self.assertEqual(log.read_bytes(), data)
+                self.assertEqual(list(moved.iterdir()), [other] if stage == "leased" else [])
+                if stage == "leased":
+                    self.assertEqual(fcntl.fcntl(writer.fileno(), fcntl.F_GETLEASE), fcntl.F_WRLCK)
 
     def test_named_archive_keeps_source_on_verification_error(self):
         log, dest = self.root / "log.txt", self.root / "log.txt.gz"

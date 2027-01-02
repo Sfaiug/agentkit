@@ -1381,6 +1381,9 @@ def _checked_part(parent, part, fd, expected):
 
 
 def _publish_named(path, expected, parent, source, part, dest, previous):
+    # Even opening a partial breaks its lease: first be sure this is the source's directory.
+    if not _source_matches(path, expected, parent, source.fileno()):
+        return False
     try:
         writer = _open_part(parent, part, "x" if previous is None else "w")
     except (FileExistsError, BlockingIOError):
