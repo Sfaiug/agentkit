@@ -89,10 +89,10 @@ class QuestionsDuringWork(Sandbox):
                                           look=True, auth_out={}, gh_out={}, token_out={})
         return answer["word"], answer["reason"]
 
-    def carded(self):
+    def carded(self, **seat):
         """The cards sent once the tick's card pass has run past a card's wait."""
         with self.clock(notify.CARD_WAIT):
-            notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": False})
+            notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": False, **seat})
         return self.posts
 
     # Every harness keeps its native question cards; a question asked mid-turn is `needs you` "as
@@ -135,7 +135,8 @@ class QuestionsDuringWork(Sandbox):
     def test_an_alert_stands_for_each_question_it_names(self):
         self.harness = "codex"
         self.asks(FIRST)
-        with self.clock(1):         # a watcher's event hurries nobody's minute
+        # a watcher's event hurries nobody's minute, nor where the config cannot be read
+        with self.clock(1), patch.object(config, "load", side_effect=config.Error("config.toml")):
             notify.shaped("needs", "Log in to acme", session=SEAT, event_id="auth:fix-api:1")
         self.assertEqual(self.posts, [])
         self.assertEqual(self.carded(), [CARD])
@@ -158,10 +159,20 @@ class QuestionsDuringWork(Sandbox):
             notify.answered(SEAT, self.now)
         with self.clock(1), patch.dict(os.environ, {"AGENTKIT_SESSION": "inbox"}):
             self.assertEqual(notify.main(["needs", "--session", SEAT, FIRST]), 0)
-        self.assertEqual(len(self.posts), 4)
+        self.assertEqual((len(self.posts), len(self.carded())), (3, 4))
         self.asks(SECOND)
         self.assertTrue(notify.answered(SEAT, self.now, replies=[[FIRST]]))
         self.assertEqual(len(self.carded()), 5)     # one minute from the answer, even without a tick
+
+    def test_one_asked_from_outside_waits_its_minute_too(self):
+        for harness, legacy, alerts in (("codex", False, [0, 1, 1]), ("codex", True, [0, 1, 1]),
+                                        (None, False, [1, 1, 1])):      # no seat: no later look would send it
+            with self.subTest(harness=harness, legacy=legacy):
+                self.setUp()
+                self.harness = harness
+                with self.clock(1), patch.dict(os.environ, {"AGENTKIT_SESSION": "inbox"}):
+                    self.assertEqual(notify.main(["needs", "--session", SEAT, FIRST]), 0)
+                self.assertEqual([len(self.posts), *(len(self.carded(legacy=legacy)) for _ in "ab")], alerts)
 
     def test_one_taken_back_leaves_the_others_their_dates_and_alert(self):
         """`+` asks, `=` keeps a dialog's back for the turn's end, `-` takes back, `~` as `d` is asked that moment; a

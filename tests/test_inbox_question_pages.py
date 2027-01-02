@@ -83,11 +83,14 @@ class InboxQuestionPages(unittest.TestCase):
         notice = notify.last(SEAT)
         self.assertTrue(watch.owner_question(notice))
         self.assertFalse(notify.resolved(notice))
+        self.assertEqual((self.pages(), self.posts), ([], []))      # it has its minute, as any question
+        with patch.object(notify, "installed_at", return_value=0):
+            notify.transition(SEAT, now=notice["time"] + notify.CARD_WAIT + 5)
         self.assertEqual([(page["kind"], page["session"]) for page in self.pages()],
                          [("needs", SEAT)])
         self.assertIn(QUESTION, self.pages()[0]["text"])
         self.assertEqual(len(self.posts), 1)
-        self.prompt("yes", notice["time"] + 2)
+        self.prompt("yes", notice["time"] + notify.CARD_WAIT + 10)
         self.assertTrue(notify.resolved(notify.last(SEAT, include_seen=True)))
         self.assertFalse(watch.owner_question(notify.last(SEAT)))
         self.assertEqual(len(self.pages()), 1)

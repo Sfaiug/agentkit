@@ -64,6 +64,11 @@ class DryRunTick(unittest.TestCase):
         cls.github = GitHub(home)
         rig.branch("fix-api", {"api.py": "x = 2\n"})
         cls.url = cls.github.open_pr(rig, "fix-api", title="Fix api", author="beta")
+        # beta's page met an outage and waits in the outbox; its retry fell due a minute ago
+        cls.sink.script(500)
+        done = home.ak("notify", "needs", "Which schema?", "--session", "beta")    # no seat yet: at once
+        assert done.code == 0, done.err
+        cls.sink.wait(1)
         cls.seats = [Seat(home, name, planned=True) for name in SEATS]
         asked = time.time() - 300
         home.write(".agentkit/state/notify-acme.json", {
@@ -72,11 +77,6 @@ class DryRunTick(unittest.TestCase):
         # as a look left it: at its prompt owing a line, a question it kept back ready to ask
         home.write(".agentkit/state/seat-acme.json", {"state": "at_prompt", "stop_said_at": asked,
                    "unasked": {"text": "Which schema?", "ended": asked}}, ago=300)
-        # beta's page met an outage and waits in the outbox; its retry fell due a minute ago
-        cls.sink.script(500)
-        done = home.ak("notify", "needs", "Which schema?", "--session", "beta")
-        assert done.code == 0, done.err
-        cls.sink.wait(1)
         outbox = home.path / ".agentkit/state/notification-outbox"
         event, = outbox.glob("*.json")
         cls.event = {**json.loads(event.read_text()), "next_attempt": time.time() - 60}

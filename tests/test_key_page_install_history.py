@@ -115,9 +115,9 @@ class QuestionBeforeTheInstall(Paging):
 class RetryBeforeTheInstall(Paging):
     def test_a_page_queued_before_the_install_is_dropped_unsent_saying_why(self):
         home, sink = self.home(503)
-        Seat(home, "acme")
-        done = home.ak("notify", "needs", QUESTION, "--session", "acme")
+        done = home.ak("notify", "needs", QUESTION, "--session", "acme")    # no seat yet: at once
         self.assertEqual(done.code, 0, done.err)
+        Seat(home, "acme")
         event, = events(home)
         self.assertEqual((event["status"], event["attempts"]), ("pending", 1))
         # queued before the install, and its retry due now

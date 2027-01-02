@@ -379,8 +379,17 @@ class Cards(unittest.TestCase):
             # ... and on a seat with no episode yet
             watch.seat_write("fresh", word="needs you", word_since=now - 3600)
             self.assertEqual(notify.main(["needs", "Which one?", "--session", "fresh"]), 0)
+            # ... and after its own minute where ak has the seat's record, though it went before the install
+            config.save_session(config.load(), "gone", "fable", ["opus"], {"exited_since": now - 7200})
+            config.plan_path("gone").write_text(OWED)
+            gone = {"name": "gone", "exited": True}
+            notify.transition("gone", now=now - 300, seat=gone)
+            self.assertEqual(notify.main(["needs", "Which one?", "--session", "gone"]), 0)
+            self.assertEqual(len(self.posts), 2)
+            for _ in range(2):
+                notify.transition("gone", now=time.time() + notify.CARD_WAIT, seat=gone)
         self.assertEqual([post["content"] for post in self.posts],
-                         ["🙋 Needs you · seat", "🙋 Needs you · fresh"])
+                         ["🙋 Needs you · seat", "🙋 Needs you · fresh", "🙋 Needs you · gone"])
 
     def run_file(self, name, seat, *, field="launched_session", at=0, **state):
         """A run's record, ended `at` seconds after the ones a test starts from."""

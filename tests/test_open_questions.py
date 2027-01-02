@@ -51,9 +51,13 @@ class OpenQuestions(Sandbox):
             self.assertTrue(notify.ask_kept(held, ended=True))
 
     def asked_for_it(self, question):
-        """Asked for the seat from outside it: at once, as the inbox is asked."""
+        """Asked for the seat from outside it, as the inbox is asked: it stands at once, and its
+        card goes out with its minute."""
+        sent = len(self.posts)
         with patch.dict(os.environ, {"AGENTKIT_SESSION": "inbox"}):
             self.assertEqual(notify.main(["needs", "--session", SEAT, question]), 0)
+        self.assertEqual(len(self.posts), sent)
+        notify.transition(SEAT, now=notify.last(SEAT)["time"] + notify.CARD_WAIT)
 
     def kept(self):
         return [q["text"] for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked"))]

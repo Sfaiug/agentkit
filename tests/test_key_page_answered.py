@@ -49,7 +49,8 @@ class PageOfAQuestionOver(unittest.TestCase):
         return [page for page in self.sink.pages() if page == f"🙋 Needs you · {seat}"]
 
     def asked(self, seat, question):
-        """The seat asks while the webhook is down: its page is refused and waits."""
+        """Asked while the webhook is down, before the seat is there, as a seat's page waits its
+        minute: the page is refused and waits."""
         done = self.home.ak("notify", "needs", question, "--session", seat)
         self.assertEqual(done.code, 0, done.err)
         self.assertEqual(len(self.posts(seat)), 1)
@@ -60,8 +61,8 @@ class PageOfAQuestionOver(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
 
     def test_a_page_whose_question_stands_waits_and_once_answered_is_never_sent(self):
-        seat = Seat(self.home, "fix-api")
         self.asked("fix-api", "Which schema?")
+        seat = Seat(self.home, "fix-api")
         self.tick()
         self.assertEqual(self.page("fix-api"), ("pending", "HTTP 503"))
         self.hooks.prompt("the second one", seat)
@@ -74,8 +75,8 @@ class PageOfAQuestionOver(unittest.TestCase):
         self.assertEqual(len(self.posts("fix-api")), 1)
 
     def test_a_page_whose_question_was_cleared_is_retired_by_the_next_tick(self):
-        Seat(self.home, "fix-web")
         self.asked("fix-web", "Which port?")
+        Seat(self.home, "fix-web")
         (self.home.path / ".agentkit/state/notify-fix-web.json").unlink()
         self.tick()
         self.assertEqual(self.page("fix-web"), OVER)

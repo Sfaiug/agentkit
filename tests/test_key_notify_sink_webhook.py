@@ -6,8 +6,9 @@ the sink or nowhere, never to the webhook a host names, and ak says on stderr an
 that line.  `--check` proves the configured webhook is live with a GET, which posts no page, so
 it asks the webhook as configured whatever the sink is, and its exit code tells a person "none
 configured" (2) from "configured but not answering 200" (1).  Black-box: the program `AK_BIN`
-names runs from outside through tests/fixtures/akbin.py, before a seat of
-tests/fixtures/akseat.py, with loopback servers of tests/fixtures/sink.py as webhook and sink.
+names runs from outside through tests/fixtures/akbin.py, for a name with no seat, whose page goes
+out at once (a seat's waits a minute), with loopback servers of tests/fixtures/sink.py as webhook
+and sink.
 """
 
 import socket
@@ -17,7 +18,6 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akseat import Seat
 from fixtures.sink import Sink
 
 DIVERTED = ("AK_NOTIFY_SINK is set; this notification went to the test sink and not to the "
@@ -42,7 +42,6 @@ class TheSinkShadowsTheWebhook(unittest.TestCase):
         cls.webhook, cls.sink = servers(cls)
 
     def ask(self, seat, env):
-        Seat(self.home, seat)
         notes = self.home.path / f"sink-notes-{seat}.log"
         done = self.home.ak("notify", "needs", "Which branch?", "--session", seat,
                             env={"AK_NOTIFY_SINK_LOG": str(notes), **env})

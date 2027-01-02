@@ -3,10 +3,11 @@
 The owner hears a page because it mentions them: that mention is all a page carries beside its
 word and its seat, and the only one Discord may act on, so whatever a seat is called nobody
 else is pinged.  The id in the environment outranks the one-line secrets file, whose own
-mention tests/test_key_notify_needs_card.py pins, and it holds alike for a seat's own `ak
-notify needs` and for the page the tick sends when a question has stood.  Black-box: the
-program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, its tick in the box
-`home.tick()` builds, beside seats of tests/fixtures/akseat.py, paging tests/fixtures/sink.py.
+mention tests/test_key_notify_needs_card.py pins, and it holds alike for the page `ak notify
+needs` sends at once, for a name with no seat, and for the one the tick sends when a seat's
+question has stood.  Black-box: the program `AK_BIN` names runs from outside through
+tests/fixtures/akbin.py, its tick in the box `home.tick()` builds, beside a seat of
+tests/fixtures/akseat.py, paging tests/fixtures/sink.py.
 """
 
 import sys
@@ -28,15 +29,13 @@ def card(seat, owner):
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class ASeatAsks(unittest.TestCase):
+class TheCommandPages(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
         cls.sink = Sink(cls.home)
         cls.addClassCleanup(cls.sink.close)
-        Seat(cls.home, "fix-api")
-        Seat(cls.home, "fix-web")
 
     def paged(self, seat):
         """The one page `ak notify needs` sent for `seat`, the owner named in the environment."""

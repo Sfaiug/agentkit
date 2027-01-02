@@ -134,6 +134,7 @@ class RebootDrill(Sandbox):
         self.seat("midturn", "UserPromptSubmit")
         self.seat("asking", "Stop")
         notify.shaped("needs", QUESTION, session="asking")
+        notify.transition("asking", now=self.now + notify.CARD_WAIT)
         self.seat("idle", "Stop")
         self.seat("closed", "PermissionRequest", up=False)
         notify.record("closed", "needs", "Ship it?")

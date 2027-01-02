@@ -41,10 +41,10 @@ class ATickClosesTheCardsOfGoneSeats(unittest.TestCase):
         home.write(".agentkit/state/gc.json", {"started_at": time.time()})
         # A page the webhook refused is owed, to be tried again, when its seat goes.
         sink.script(500)
-        Seat(home, "fix-api")
-        asked = home.ak("notify", "needs", "Which branch?", "--session", "fix-api")
+        asked = home.ak("notify", "needs", "Which branch?", "--session", "fix-api")  # no seat yet: at once
         assert asked.code == 0, asked.err
         sink.wait(1)
+        Seat(home, "fix-api")
         # before fix-api goes: a server left with no session exits, and a client that reaches
         # it on its way out fails with `server exited unexpectedly`
         stray = home.tmux("new-session", "-d", "-s", "stray", "sleep 600")

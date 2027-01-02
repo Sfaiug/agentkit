@@ -327,6 +327,8 @@ class Rule(unittest.TestCase):
                 patch.object(watch, "seat_model", return_value=("claude", "anthropic")), \
                 patch.object(config, "resolve_session", side_effect=lambda name: name):
             self.assertEqual(watch.ask_inbox(config.load(), question, PR, SHA, self.log.append), 0)
+            self.assertEqual(self.posts, [])
+            notify.transition("inbox", now=time.time() + notify.CARD_WAIT)
         self.assertEqual(len(self.posts), 1, self.posts)
         self.assertEqual(self.posts[0]["content"], "🙋 Needs you · inbox <@42>")
         self.assertIn(question, self.typed()[0])

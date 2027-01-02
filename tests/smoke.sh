@@ -904,6 +904,8 @@ class SessionState(unittest.TestCase):
         self.assertEqual(menu.state({"name": "renamed"}), "needs you")
 
     def test_discord_ping_once_never_edited_and_late_receipt_cannot_reopen(self):
+        self.now += notify.CARD_WAIT
+        self.tick()
         event = json.loads(next(notify.outbox().glob("*.json")).read_text())
         self.notice("needs", "May I merge?")
         self.assertEqual(len(list(notify.outbox().glob("*.json"))), 1)
@@ -1158,6 +1160,12 @@ newrepo() {
   : >"$d/.keep"; git -C "$d" add -A; git -C "$d" commit -qm init
   git -C "$d" update-ref refs/remotes/origin/HEAD HEAD
   printf '%s' "$d"
+}
+# The tick's look at SEAT's alert once its question has stood its minute: minute_later HOME SEAT
+minute_later() {
+  HOME="$1" AGENTKIT_DISCORD_WEBHOOK= PYTHONPATH="$REPO" python3 -c 'import sys, time
+from agentkit import notify
+sys.exit(notify.transition(sys.argv[1], now=time.time() + notify.CARD_WAIT))' "$2" 2>&1
 }
 newseat() {   # newseat <model> <seat>: that seat on that model, as a person opens one
   local repo   # a repository no seat had before: two models' seats may share a name
@@ -3955,10 +3963,10 @@ grep -qE '^ +[0-9]+ +update ' "$WORK/update-notice.log" && UPD=1
                   cat "$UH2/.agentkit/state/update-result" 2>/dev/null | sed 's/^/      /'; }
 
 # --- 21: the two notification shapes (offline) --------------------------------
-# `--dry-run` prints the payload and posts nothing; without a webhook the real form prints to
-# stderr and records the seat's last message, which turns its menu row `needs you`. The card leads
-# with its two words and the seat, the mention last and the only one it may ping, and carries
-# nothing the seat asked or did.
+# `--dry-run` prints the payload and posts nothing; the real form records the seat's last message,
+# which turns its menu row `needs you`, and a minute later its card, without a webhook, prints to
+# stderr. The card leads with its two words and the seat, the mention last and the only one it may
+# ping, and carries nothing the seat asked or did.
 NSH="$WORK/home-notify-shapes"
 mkdir -p -- "$NSH/.agentkit/state"
 tm kill-session -t =smoke-shape 2>/dev/null
@@ -3982,6 +3990,7 @@ jq -e '.content == "🙋 Needs you · smoke-shape <@424242>" and .username == "a
 [ -e "$NSH/.agentkit/state/notify-smoke-shape.json" ] && SHAPE=1   # and records nothing
 HOME="$NSH" AGENTKIT_DISCORD_WEBHOOK= ak notify needs "Which branch?" --session smoke-shape \
   >"$WORK/needs-real.log" 2>&1 || SHAPE=1
+minute_later "$NSH" smoke-shape >>"$WORK/needs-real.log" || SHAPE=1
 grep -q 'no webhook configured; message: Needs you . smoke-shape: Which branch?' "$WORK/needs-real.log" || SHAPE=1
 jq -e '.session == "smoke-shape" and .kind == "needs" and .text == "Which branch?" and (.time | type == "number")' \
   "$NSH/.agentkit/state/notify-smoke-shape.json" >/dev/null 2>&1 || SHAPE=1
@@ -4268,6 +4277,7 @@ tm kill-session -t "=$INBOX" 2>/dev/null
 HOME="$PH" AGENTKIT_INBOX_SESSION="$INBOX" AGENTKIT_ADAPTER_DIR="$PAD" AGENTKIT_DISCORD_WEBHOOK= \
   PATH="$PBIN:$PATH" ak run --review-pr "https://github.com/smokeowner/$PREPO/pull/7" >"$WORK/prreview.log" 2>&1
 PRC=$?
+minute_later "$PH" "$INBOX" >>"$WORK/prreview.log"
 PRUNID=$(sed -n 's/^\[[0-9:]*\] run \([^:]*\): .*$/\1/p' "$WORK/prreview.log" | head -1)
 PJSON="$PH/.agentkit/runs/$PRUNID/run.json"
 PRR=0
