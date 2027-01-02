@@ -1,9 +1,9 @@
 """A fresh reading on the same login does not interrupt an active meter sweep.
 
-Once a spent reset's light has begun crossing a login's bar on `Subscriptions` (`menu.meter_lit`),
-a new reading arriving on that login glides the meter while the sweep finishes crossing the
-gliding bar, then lets the glide finish without replaying a second sweep.  A reading that lands
-before the light has begun still lets the glide finish first.
+Once a spent reset's light has begun crossing a login's bar over `Subscriptions` (`menu.meter_lit`),
+the second of three on its line and alone, a new reading arriving on that login glides the meter
+while the sweep finishes crossing the gliding bar, then lets the glide finish without replaying a
+second sweep.  A reading that lands before the light has begun still lets the glide finish first.
 """
 
 from contextlib import ExitStack
@@ -14,29 +14,29 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agentkit import menu, motion, terminal
+from agentkit import menu, motion, over, terminal
 
 
 def sweep_on_bar(text):
-    return any(terminal.ink(terminal.colour(name), "38") + "m" + glyph in text
-               for name in motion.RAINBOW for glyph in "━╸─=-")
+    cells = terminal.cell_texts(text.removesuffix("\033[K"))
+    lit = [any(terminal.ink(terminal.colour(name), "38") + "m" + glyph in "".join(
+        cells[first - 1:last]) for name in motion.RAINBOW for glyph in "━╸─=-")
+        for first, last in (menu.usage_cell(120, n) for n in range(3))]
+    assert not lit[0] and not lit[2], text
+    return lit[1]
 
 
 def plain_pct(text):
-    plain = terminal.ANSI.sub("", text)
-    for word in plain.split():
-        if word.endswith("%"):
-            return int(word[:-1])
-    return None
+    return int(terminal.ANSI.sub("", text).split("%")[1].split()[-1])
 
 
 class MeterSweepKeepsCrossing(unittest.TestCase):
-    def run_subscriptions(self, stages, initial_left=20, spend_left=100, prov=None, width=100):
+    def run_subscriptions(self, stages, initial_left=20, spend_left=100, prov=None, width=120):
         back = 1003.0
         state = {"now": back - 1, "left": initial_left, "stage": 0}
         clock = motion.Clock(page=True)
         clock.opened = float("-inf")
-        row = ("acme", "Login I", prov or {}, None)
+        rows = [(name, name, prov or {}, None) for name in ("first", "acme", "last")]
 
         def acts(cfg, keyboard, sub, ends, on_spent, **_kw):
             def spend():
@@ -45,31 +45,34 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
             return {("spend", None): spend}
 
         def matrix(title, body, places, rows, here, top, note, keys, *, moves, **kwargs):
-            terminal.lit([title, "", *body], {})
-            clock.drawn(moves, lambda line: line + 3)
-            state["stage"] += 1
+            above, _, led = terminal.OVER.drawn()
+            terminal.lit([title, "", "", *above, *body], {})
+            clock.drawn([*led, *moves], lambda line: 4 + len(above) + line)
+            state["stage"], terminal.OVER.read = state["stage"] + 1, None    # a key was read
             return stages(state, clock, back, here, top)
 
         with ExitStack() as stack:
             for module, values in (
                 (menu, dict(
-                    usage_rows=lambda _, **_kw: [row],
-                    usage_cells=lambda *args: [(row[0], row[1], state["left"],
-                                                f"{state['left']}% left")],
-                    login_notes=lambda *args: [(None, None, None)],
+                    usage_rows=lambda _, **_kw: rows, grid_rows=lambda *_: rows,
+                    usage_cells=lambda *args: [
+                        (*row[:2], left, "—" if left is None else f"{left}% left")
+                        for row, left in zip(rows, (50, state["left"], 50))],
+                    login_notes=lambda *args: [(None, None, None)] * 3,
                     subscription_acts=acts,
                     matrix_key=matrix,
                     harness_plugin=lambda _: SimpleNamespace(plan_name=lambda _: None),
                 )),
                 (motion, dict(Clock=lambda **kwargs: clock, movable=lambda: True,
                               moment=lambda: state["now"])),
-                (terminal, dict(colour_depth=lambda: 256, away=lambda: False,
-                                width=lambda: width)),
+                (terminal, dict(colour_depth=lambda: 256, away=lambda **_kw: False,
+                                width=lambda: width, height=lambda: 30,
+                                OVER=over.Over(lambda: {"providers": {}}))),
             ):
                 for name, value in values.items():
                     stack.enter_context(patch.object(module, name, value))
             stack.enter_context(patch.object(menu.logins, "harness", return_value="claude"))
-            menu._subscriptions({"providers": {}}, None, None)
+            menu._subscriptions({"providers": {}}, None, ("acme", "default"))
         return clock
 
     def test_fresh_reading_mid_sweep_keeps_sweep_and_finishes_glide_without_replay(self):
@@ -177,6 +180,16 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
             return "back", here, None, top
 
         self.run_subscriptions(stages, prov={"resets": 1})
+
+    def test_a_meter_with_no_bar_left_lights_no_other(self):
+        def stages(state, clock, back, here, top):
+            if state["stage"] == 1:
+                clock.settle()
+                return "enter", here, 0, top
+            self.assertFalse(sweep_on_bar(clock.cells[(4, 1)][0](back + motion.SWEEP / 2)))
+            return "back", here, None, top
+
+        self.run_subscriptions(stages, spend_left=None)
 
 
 if __name__ == "__main__":

@@ -78,6 +78,12 @@ def meter(lines, label):
     return next(column for column in columns if plain(lines[at])[column] in METER) + 1, at + 1
 
 
+def row_end(lines, label):
+    """The last cell of `label`'s row on Subscriptions, below its meter: column and line, from 1."""
+    at = max(number for number, line in enumerate(lines) if plain(line)[2:].startswith(label + " "))
+    return len(plain(lines[at]).rstrip()), at + 1
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class Screens(unittest.TestCase):
     """The four subscriptions and two seats, each screen's looks taken once (`screens`)."""
@@ -122,18 +128,18 @@ class Screens(unittest.TestCase):
         screens["page away"] = cls.away("esc back", ready)
         screens["page on"] = cls.point(screens["page away"], "Gemini", "› Gemini ")
         # the keys onto Gemini's act; then for each of PAGE the pointer from away past its share,
-        # then on its meter, then a click there, left still, config.toml as each click leaves it
+        # then on its week, then a click there, left still, config.toml as each click leaves it
         term.keys("Right")
         screens["page keyed"] = shown = cls.rest(lambda text: "⏎ remove" in text)
         cls.saved = {"keyed": cls.config.read_bytes()}
         for label in PAGE:
             away = cls.away("esc back", shown)
-            # the line's last cell, under the rule's: past its share and the blanks its cell pads
-            term.type(POINT.format(column=len(plain(away[1])), row=cells(away, label)[0] + 1))
+            # the line's last cell, under the rule's: past its week and the blanks its cell pads
+            term.type(POINT.format(column=len(plain(away[1])), row=row_end(away, label)[1]))
             screens[f"page past {label}"] = cls.rest(lambda text: f"› {label} " in text)
-            screens[f"page meter {label}"] = shown = cls.point(
+            screens[f"page week {label}"] = shown = cls.point(
                 cls.away("esc back", screens[f"page past {label}"]), label, f"› {label} ")
-            term.type(CLICK.format(*meter(shown, label)))
+            term.type(CLICK.format(*row_end(away, label)))
             screens[f"page clicked {label}"] = cls.rest(lambda text: f"› {label} " in text)
             cls.saved[label] = cls.config.read_bytes()
         for back in ("Your runs", "esc leave"):        # onto `c`, then the ak screen
@@ -154,9 +160,9 @@ class Screens(unittest.TestCase):
 
     @classmethod
     def point(cls, lines, label, said=None):
-        """The screen with the pointer on `label`'s meter, once it says `said`, by default the
-        rest of it under the grid."""
-        column, at = meter(lines, label)
+        """The screen with the pointer on `label`'s meter, once the rest of it is under the grid,
+        or on its week on its page, once that says `said`."""
+        column, at = (row_end if said else meter)(lines, label)
         cls.term.type(POINT.format(column=column, row=at))
         return cls.rest(lambda text: said in text if said else re.search(SAID.format(label), text))
 
@@ -208,15 +214,15 @@ class NoNameHasAColour(Screens):
 
     def test_on_subscriptions_the_pointer_changes_no_colour(self):
         before, on = self.screens["page away"], self.screens["page on"]
-        at, columns = cells(before, "Gemini")
-        lit = row(on, lambda line: "Gemini " in line and "%" in line)
-        for column in columns:
+        (end, at), (_, lit) = (row_end(lines, "Gemini") for lines in (before, on))
+        for column in range(2, end):
             # bright, as the row the keys are on
-            self.assertEqual(ink(on[lit][column][1]) - {"1"}, ink(before[at][column][1]), column)
+            self.assertEqual(ink(on[lit - 1][column][1]) - {"1"}, ink(before[at - 1][column][1]),
+                             column)
         # every other line as it was, wherever the line the pointed row opens moves it
         was = {plain(line).rstrip(): line for line in before}
         for number, line in enumerate(on):
-            if number != lit and plain(line).rstrip() in was:
+            if number != lit - 1 and plain(line).rstrip() in was:
                 self.assertEqual([ink(shown) for _, shown in line],
                                  [ink(shown) for _, shown in was[plain(line).rstrip()]],
                                  plain(line))

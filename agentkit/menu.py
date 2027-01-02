@@ -142,7 +142,7 @@ from . import command_help, config, gitcall, handback, matrix, motion, notificat
 from . import (apply_panel, behind, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, over, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, standby, takers, warm
-from . import machines_page, popup, table as tables, week_meters
+from . import machines_page, popup, table as tables
 from .harness import load as harness_plugin
 from .past_page import show_past
 from . import settings_page
@@ -4383,9 +4383,9 @@ def meter_moves(rows, cells, lines, drawing):
             enumerate(zip(rows, cells))]
 
 
-def meter_lit(shown, moved, fresh=False):
-    """A move's start (matrix_key): one light crosses the bar of `shown`, a meter's line of
-    `Subscriptions` with a bar (`barred`), from `since` (`motion.sweeping`), `moved(began)`
+def meter_lit(shown, cell, moved, fresh=False):
+    """A move's start (matrix_key): one light crosses the bar of the meter in the columns `cell`
+    of `shown`, a line of them (`usage_lines`), from `since` (`motion.sweeping`), `moved(began)`
     told when the light begins on each draw it moves.  Where a glide is already running on the
     line (`Clock.cells`) and the light has not begun yet (`fresh` or `since` still ahead), the
     glide plays until its end and the light begins there; once the light is already crossing, it
@@ -4409,11 +4409,12 @@ def meter_lit(shown, moved, fresh=False):
             clear = text.endswith("\033[K")
             body = text.removesuffix("\033[K")
             plain = terminal.ANSI.sub("", body)
-            found = re.search(r"([━╸─]{4,}|[=-]{4,}) +\d+%", plain)     # the bar, before its share
+            bars = re.finditer(r"([━╸─]{4,}|[=-]{4,}) +\d+%", plain)     # each before its share
+            first, found = next(((at, bar) for bar in bars if (
+                at := len(terminal.cell_texts(plain[:bar.start(1)]))) in cell), (0, None))
             if not found:
                 return text
             written = terminal.cell_texts(body)
-            first = len(terminal.cell_texts(plain[:found.start(1)]))
             cells, _ = motion.sweeping(written[first:first + len(found[1])], began)
             out = ("".join(written[:first]) + "".join(cell(when) for cell in cells)
                    + "".join(written[first + len(cells):]))
@@ -5933,18 +5934,18 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
 def _pressed(keyboard, place):
     """What to say on Models after a press over a page, None where Esc left `c`."""
     head = terminal.OVER
-    while place[0] == "tab" and place[1] != over.TABS[0]:
-        head.at, head.tab = None, place[1]
-        try:
-            return (config_machines if head.tab == "Machines" else settings_page.show)(head.cfg())
-        except over.Pressed as exc:
-            place, = exc.args
-        except (Changed, config.Error) as exc:
-            return str(exc) or CHANGED
-        finally:
-            head.tab = over.TABS[0]
     head.at = place if place[0] == "usage" else None
-    return config_subscriptions(head.cfg(), keyboard, place[1]) if head.at else ""
+    if head.at:
+        return config_subscriptions(head.cfg(), keyboard, place[1])
+    if place[1] == over.TABS[0]:
+        return ""
+    head.tab = place[1]
+    try:
+        return (config_machines if head.tab == "Machines" else settings_page.show)(head.cfg())
+    except (Changed, config.Error) as exc:
+        return str(exc) or CHANGED
+    finally:
+        head.tab = over.TABS[0]
 
 
 def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet=None):
@@ -5972,11 +5973,17 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     opening = None    # the place pressed over this page or one a row opened (over.Pressed)
     while True:
         if opening:
-            clock.forget()
-            if (note := _pressed(keyboard, opening)) is None:
-                return _held[0]
             if opening[0] == "tab":
+                if sheet:
+                    raise over.Pressed(opening)     # only a tab leaves Apply, even from Subscriptions
                 here, column, top, opened, dropped = None, 0, 0, None, None
+            clock.forget()
+            try:
+                if (note := _pressed(keyboard, opening)) is None:
+                    return _held[0]
+            except over.Pressed as pressed:
+                opening, = pressed.args
+                continue
             opening = None
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
             clock.forget()
@@ -6154,8 +6161,6 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                             wake=hub.fd, beside=listed and drop_list.BESIDE,
                                             across=across)
         except over.Pressed as pressed:
-            if sheet:
-                raise     # a press over Apply leaves it
             opening, = pressed.args
             continue
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
@@ -6904,13 +6909,13 @@ def config_subscriptions(cfg, keyboard, whose=None):
     wherever that is in
     usage_rows order, as Enter or a click on its meter opens it, on the ak screen, `c` and a
     new seat's models alike, else on the first.  The row the keys or the pointer are on shows
-    its meter, then its acts (subscription_acts), ←/→ or the pointer moving, Enter or a click
+    its acts (subscription_acts), ←/→ or the pointer moving, Enter or a click
     running one, the key line naming it.  One an act adds is asked whose it is (_renewed),
     then pointed at, its row asking whether its plan's price is right (`fresh`).  The page
     comes up as `c` does, and anew once a login is removed on it.
     The act lit (`on`) is kept by what it is, so one going from under
-    it lights nothing in its place.  A meter glides to a new reading on its line as drawn here
-    (`meter_moves`).
+    it lights nothing in its place.  The meters stand over it, and the tabs where the screen it
+    is opened from has them; a press on a meter lights its row.
 
     Whichever screen opens it, it is made of config.toml read as it opens, `cfg` where that will
     not load, held as `c` holds it (holding), so a save over the file changed since writes nothing
@@ -6918,7 +6923,7 @@ def config_subscriptions(cfg, keyboard, whose=None):
     screen back: CHANGED, why config.toml would not load, or ""."""
     global _held
     outer = _held, terminal.OVER
-    _held, terminal.OVER = (cfg, NOT_READ), terminal.NOTHING      # a column of its own has them
+    _held, terminal.OVER = (cfg, NOT_READ), over.Over(lambda: _held[0], terminal.OVER.tab)
     try:
         with _HubWake() as hub:
             return _subscriptions(holding(cfg), keyboard, whose, hub)
@@ -6956,10 +6961,11 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
         now = time.time()
         ending, cells = login_notes(subs, now), usage_cells(cfg, now, subs)
-        told, beside, offers, none = [], [], [], "–" if terminal.utf8() else "-"
+        told, offers, none = [], [], "–" if terminal.utf8() else "-"
         costs, total = plan_costs(cfg, subs, ending)
         prices, total = price_cells(cfg, [plan for *_, plan in ending], costs, total, none)
-        named, visible, took = [("", "plan", prices[0])], {}, kept_count.used_before()
+        named, visible = [("", "plan", prices[0], "new week", "% used before")], {}
+        took = kept_count.used_before()
         for number, sub in enumerate(subs, 1):
             name, label, prov, _ = sub
             login, (week, why, *_) = subscription(sub), reading(cfg, name, prov, now)
@@ -6967,11 +6973,10 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             ends, email, raw_plan = ending[number - 1]
             was_plan = money.plan_before(cfg, name, sub[3], raw_plan, prov)
             plan = terminal.plain(plan_name(cfg, name, raw_plan) if raw_plan else none)
-            month = bool(week and (usage._number(week.get("window_secs")) or 0) > week_meters.WEEK)
-            named.append((terminal.cut(label, 12), plan, prices[number]))
-            beside.append((ends or was_plan, month, usage.reset_when(week, now) or none, "  ".join(
-                (none if points is None else f"{points:.0f}").rjust(3)
-                for points in took.get(name, {}).get(login[1], [None] * 4))))
+            named.append((terminal.cut(label, 12), plan, prices[number],
+                          usage.reset_when(week, now) or none, "  ".join(
+                              (none if points is None else f"{points:.0f}").rjust(3)
+                              for points in took.get(name, {}).get(login[1], [None] * 4))))
             notes = [note.removeprefix(terminal.plain(why or resets_note(week, now)))
                      .removeprefix(" · ") for _, note in limit_notes(cfg, name, prov, now)]
             says = [(ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
@@ -6991,11 +6996,11 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
 
                 def draw(line, empty=False):      # a resize too, whatever `body` was drawn for
                     size, room = terminal.cells(line), terminal.layout_width()
-                    lines, spots = drawn(cells, typed=" " * (wide - size) + line, empty=empty)
+                    lines, spots = drawn(typed=" " * (wide - size) + line, empty=empty)
                     lines += [text for text in footer()[0] if terminal.cells(text) <= room]
                     first, room = matrix_page(lines, spots, here, top, (), keys)
                     terminal.frame("config · subscriptions", lines[first:first + room], keys)
-                    return 3 + lit - first, spots[lit][1][0][1] - size * empty
+                    return terminal.top() + lit - first, spots[lit][1][0][1] - size * empty
                 return price_field(cfg, provider, plan, draw, wide)
 
             cost = costs[number - 1]
@@ -7010,14 +7015,12 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                                          price=(raw_plan, enter_price) if raw_plan else None)
             offers.append((was_plan, acts))
 
-        def filled(cells, last=3, used=False):       # `last` of the columns before its bar
-            return [(*named[0][:last], "left this week", *("new week", "% used before")[:1 + used]),
-                    *((*name[:last], week_cell(*cell[2:], warn, month), *after[:1 + used])
-                      for name, cell, (warn, month, *after) in zip(named[1:], cells, beside))]
+        def filled(last=3, used=False):       # `last` of the columns before `new week`
+            return [(*row[:last], *row[3:4 + used]) for row in named]
         # a price is pressed in its own cell; its column goes before `new week` does or any row's
-        # words cover its bar, but for the question's, which ask about it; the sum before the
+        # words cover it, but for the question's, which ask about it; the sum before the
         # page is too short for the lines under it
-        priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] not in (
+        priced = tables.clear(filled(), [[act_word(act) for act in acts if act[0] not in (
             "price", "keep", "other")] for _, acts in offers], width)
         tall = max([1, *map(len, told)])
         if not priced or len(named + total) + tall + 3 > page_room(note_lines(said), "esc back"):
@@ -7041,58 +7044,41 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             on = on if on in acts else next(iter(acts), None)
         choices, lights, coming = list(acts), {}, set()
         # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there
-        def drawn(cells, was=None, typed=None, empty=False):
+        def drawn(was=None, typed=None, empty=False):
             last, room = 3 if priced or typed else 2, terminal.layout_width()
             # `% used before` goes first, before any row's words cover it, a resize while typing too
             used = bool(took) and tables.clear(
-                [(*row, "") for row in filled(cells, used=True)],
+                [(*row, "") for row in filled(used=True)],
                 [[act_word(act) for act in acts if act[0] != "price"] for *_, acts in offers], room)
-            head, *rows = filled(cells, last, used)
+            head, *rows = filled(last, used)
             words = {row: [(act_word(act), (subscription(subs[row[1] - 1]), act)) for act in offered]
                      for row, offered in visible.items()}
             if typed:
                 rows[lit - 1] = (*rows[lit - 1][:2], typed, *rows[lit - 1][3:])
                 words[at] = words[at][:1]
-            return tables.laid(
-                head, (*[last + 2] * used, last + 1, 1, *[3] * bool(typed)),
-                [*zip(ids, rows), *((None, ("", "", text, "", "", "")[:len(head)])
+            lines, spots = tables.laid(
+                head, (*[last + 1] * used, last, 1),
+                [*zip(ids, rows), *((None, ("", "", text, "", "")[:len(head)])
                                     for text in total)],
                 room, at, words, None if empty else 0 if typed else
                 choices.index(on) if on in acts else None, was,
                 own=(2,) if typed or priced and choices and choices[0][0] == "price" else ())
-        body, places = drawn(cells, places)
-        moves = meter_moves(subs, cells, range(1, len(subs) + 1),
-                            lambda shown, kept=places: dict(enumerate(drawn(shown, kept)[0])))
-        # lit by a reset spent on it, after its meter's moves so a running glide goes first
-        for spot, (sub, cell) in enumerate(zip(subs, cells), 1):
-            if barred(*cell[2:]):
-                spent = ("spent", subscription(sub))
-                moves.append((spot, spent, None, meter_lit(
-                    body[spot], lambda began, spent=spent: lights.__setitem__(spent, began),
-                    clock.touched.get(spent) == math.inf)))
-        # logins just added come up on their first draw back, over any glide of their own
+            if total and None in costs:     # as `c` says it, in the blanks before the sum
+                lines[-1] = re.sub(r" {9}(?=\S)", "at least ", lines[-1])
+            return lines, spots
+        body, places = drawn(places)
+        # a reset spent lights its meter over the page, after the meters' moves so a running
+        # glide goes first
+        above, meters, _ = terminal.OVER.drawn()
+        moves = [(line, spent, None, meter_lit(
+            above[line], range(*cell), lambda began, spent=spent: lights.__setitem__(spent, began),
+            clock.touched[spent] == math.inf)) for line, (_, there) in meters.items()
+            for *cell, _, (_, login) in there if (spent := ("spent", login)) in clock.touched]
+        # logins just added come up on their first draw back
         def came(key, line):
             def start(clock, row, since, _):
-                if since + motion.FADE <= motion.moment():
-                    return
-                prev = clock.cells.get((row, 1))
-                if not prev:
-                    motion.fading(line)(clock, row, since, None)
-                    if (row, 1) in clock.cells:
-                        coming.add(key)
-                    return
-
-                def fade(now, text):
-                    return terminal.fade(text, 1 - motion.eased((now - since) / motion.FADE))
-
-                def at(now, other=prev[0]):
-                    text = other(now)
-                    clear = text.endswith("\033[K")
-                    faded = fade(now, text.removesuffix("\033[K") if clear else text)
-                    return f"{faded}\033[K" if clear else faded
-                until = None if prev[1] is None else max(since + motion.FADE, prev[1])
-                clock.start([(row, 1)], at, until, effect=fade)
-                if clock.cells.get((row, 1)) == (at, until):
+                motion.fading(line)(clock, row, since, None)
+                if (row, 1) in clock.cells:
                     coming.add(key)
             return start
         moves += [(spot, key := ("added", subscription(sub)), True, came(key, body[spot]))
@@ -7118,14 +7104,18 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
         # shows, gliding there. When the choices wrap, let the keys take the frame's spare line.
         picks = here == tables.OPEN and on in acts      # each choice a row, `on` the one lit
-        act, moved, clicked, top = matrix_key("config · subscriptions", body, places,
-                                              [*ids[:-1], *choices] if picks else ids,
-                                              on if picks else here,
-                                              top, said, keys, timeout=STIR, marks=0,
-                                              room_keys="" if len(spots) > 1 else None,
-                                              clock=clock, moves=moves, wake=hub.fd,
-                                              flash=(here, choices.index(on))
-                                              if flash and on in acts else None)
+        try:
+            act, moved, clicked, top = matrix_key(
+                "config · subscriptions", body, places, [*ids[:-1], *choices] if picks else ids,
+                on if picks else here, top, said, keys, timeout=STIR, marks=0,
+                room_keys="" if len(spots) > 1 else None, clock=clock, moves=moves, wake=hub.fd,
+                flash=(here, choices.index(on)) if flash and on in acts else None)
+        except over.Pressed as pressed:
+            (what, login), = pressed.args
+            if what == "tab":
+                raise
+            here, terminal.OVER.at, said = ("sub", metered(login, usage_rows(cfg)) or 1), None, ""
+            continue
         # a spend's light and an added login's rise are the page back's, kept while each draw
         # moves them: a draw leaving one unmoved, off the page or nothing moving, ends it, so no
         # later draw (a resize) starts it late
@@ -7152,7 +7142,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         if act == "back":
             here = ("row", "add")
         elif act == "+" or act == "enter" and here == ("row", "add"):
-            here, on = tables.OPEN, None
+            here, on, terminal.OVER.at = tables.OPEN, None, None     # a lit meter gives it the light
         elif act in ("left", "right") and here[0] == "sub":
             step = 1 if act == "right" else -1
             on = terminal.moved(on, [None, *choices], (), step)     # None, the login itself, first
@@ -7192,11 +7182,12 @@ def plan_costs(cfg, rows, ending):
 
 def subscriptions_value(cfg, rows):
     """`Subscriptions`' value on `c`: how many logins `rows` (usage_rows) are, and the sum its page
-    ends its prices with."""
-    _, total = plan_costs(cfg, rows, login_notes(rows))
+    ends its prices with, `at least` that where it is without one's."""
+    costs, total = plan_costs(cfg, rows, login_notes(rows))
     said = [f"{len(rows)} login{'' if len(rows) == 1 else 's'}"]
     if total is not None:
-        said.append(f"{usage.amount(money.currency(cfg), total)} a month")
+        said.append(f"{'at least ' * (None in costs)}"
+                    f"{usage.amount(money.currency(cfg), total)} a month")
     return [[(text, "muted")] for text in said]
 
 
@@ -7213,18 +7204,6 @@ def price_cells(cfg, plans, costs, total, none):
         "?", terminal.styled("?", "amber")) for cell in cells]
     rule = terminal.styled(terminal.share_parts(0, wide)[1], "border")
     return cells, [rule, total] if len(costs) - costs.count(None) > 1 else []
-
-
-def week_cell(left, said, warn, month):
-    """`usage_cells`' (left, said) as `left this week`, amber where it `warn`s, ever as wide."""
-    if barred(left, said) and not month:
-        full, rest = terminal.share_parts(left / 100, 14)
-        return ((terminal.styled(full, "amber") if warn else full)
-                + terminal.styled(rest, "border") + f"{left}%".rjust(5))
-    said = (f"{left}% this month" if barred(left, said) else terminal.plain(said)
-            if left is not None or said[:1] == "—" else "used up")
-    shown = terminal.styled(said, "amber" if warn else "dim") if warn or left is None else said
-    return shown + " " * max(0, 19 - terminal.cells(said))
 
 
 def told_lines(told, room):

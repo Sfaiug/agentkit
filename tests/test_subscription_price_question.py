@@ -121,7 +121,7 @@ class SubscriptionPriceQuestion(Sandbox):
         self.assertIn("needs you: plan changed from ULTRA to Max 40x, no price in euros",
                       " ".join(terminal.plain(sub[0][0]).split()))
         self.assertIn("⏎ change the price", sub[0][1])
-        self.assertIn("Max 40x ━", terminal.plain(sub[1][0]))      # typed where the `?` stood
+        self.assertIn("II Max 40x Sun", terminal.plain(sub[1][0]))      # typed where the `?` stood
         self.assertIn("needs you:", sub[4][0])       # Esc kept the cue, its acts and the price lit
         self.assertRegex(terminal.plain(sub[4][0]), "› Claude II .* remove Claude III")
         self.assertIn("⏎ change the price", sub[4][1])
@@ -131,7 +131,7 @@ class SubscriptionPriceQuestion(Sandbox):
         saved = config.load()
         self.assertEqual(saved["money"]["paid"], {"EUR": {"anthropic": {"Max 40x": 360}}})
         self.assertNotIn(self.amber, self.cell(saved, "Claude II") + self.cell(saved, "Claude III"))
-        self.assertIn(" 738 ", terminal.plain(sub[-1][0]))      # with €18 for pro
+        self.assertIn("─ 738 ", terminal.plain(sub[-1][0]))     # with €18 for pro, of all three
 
     def test_ending_soon_comes_first_and_offers_both_acts(self):
         self.cfg["providers"]["anthropic"]["accounts"] = ["default", "second"]
@@ -164,7 +164,7 @@ class SubscriptionPriceQuestion(Sandbox):
             menu.config_subscriptions(self.cfg, None)
         first, _, asked, typed = ("\n".join(call.args[1]) for call in frame.call_args_list[:4])
         self.assertRegex(asked, r"› Claude II .* sign in \[price\] remove")
-        self.assertRegex(typed, r"(?m)^ +€ a month$(.*\n)+› Claude II +\[36\]")
+        self.assertRegex(typed, r"(?m)^ +plan +€ a month$(.*\n)+› Claude II +Max 40x +\[36\]")
         self.assertEqual((first.count("price"), field.call_args.args[2]), (0, "Max 40x"))
 
     def test_a_price_typed_says_it_changed_only_where_its_save_changed_it(self):
@@ -196,7 +196,7 @@ class SubscriptionPriceQuestion(Sandbox):
         buttons = {"add": "+ add a subscription", "keep": "is what I pay", "other": "another price"}
         add = lambda c, *_: c["providers"]["anthropic"]["accounts"].append("new") or config.save(c)
         self.cfg["providers"]["anthropic"]["accounts"] = [*first]
-        for wide, (plan, cost, keys, paid) in itertools.product((80, 110), (
+        for wide, (plan, cost, keys, paid) in itertools.product((60, 80), (
                 ("max 5x", 90, "enter", None), ("max 5x", 90, "right enter 9 5 enter", 95),
                 ("free", 0, "enter", None), ("pro", 18, "enter", None),
                 ("max 5x", 90, "left enter right enter", None),
@@ -205,7 +205,7 @@ class SubscriptionPriceQuestion(Sandbox):
                 ("pro", 18, "up other 1 5 enter", 15),
                 ("pro", 18, "down other esc", None),
                 ("pro", 18, "+ other esc", None),
-                ("pro", 18, "120 up enter 95 esc down enter", None),    # resized as one is typed
+                ("pro", 18, "120 up enter 90 esc down enter", None),    # resized as one is typed
                 ("Max 40x", None, "", None))):                  # a plan of no known price
             config.save(self.cfg)
             self.write_state(first, [])
@@ -235,16 +235,16 @@ class SubscriptionPriceQuestion(Sandbox):
                 else:
                     self.assertNotIn("is what I pay", shown())
                 self.assertIn("€ a month", shown())       # what is asked about
-                self.assertEqual("% used before" in shown(), wide > 80 and not keys)     # nor covered by it
+                self.assertEqual("% used before" in shown(), wide > 60 and not keys)     # nor covered by it
                 for k in f"{keys} esc".split():
-                    if k in ("120", "95"):
+                    if k in ("120", "90"):
                         wide = int(k)
                         yield terminal.Key("resize")
                         self.assertEqual("% used before" in shown(), wide == 120)
                     elif k in buttons:
                         word = buttons[k]
                         yield next(terminal.Key("click", col=line.index(word) + 1, row=row)
-                                   for row, line in enumerate(lines, 3) if word in line)
+                                   for row, line in enumerate(lines, terminal.top()) if word in line)
                     else:
                         yield terminal.Key("char", k) if len(k) == 1 else terminal.Key(k)
                     if k == "left":

@@ -159,7 +159,7 @@ class SubscriptionActs(Sandbox):
         self.assertEqual(self.drive("enter", "enter", "esc"), ([], []))    # its first choice
         self.assertEqual(added, [1])
 
-    def test_clicking_a_meter_or_blank_space_keeps_the_reset_note_while_acts_and_keys_clear_it(self):
+    def test_clicking_a_row_or_blank_space_keeps_the_reset_note_while_acts_and_keys_clear_it(self):
         note, spent, frames, real_frame = "Claude: no reset was spent", [], [], terminal.frame
         self.stack.enter_context(patch.object(terminal, "width", return_value=120))
         self.stack.enter_context(patch.object(terminal, "height", return_value=40))
@@ -173,12 +173,6 @@ class SubscriptionActs(Sandbox):
             spent.append(1)
             return note if len(spent) == 1 else "Claude · 100% left"
 
-        def meter_cell():
-            body, _ = frames[-1]
-            row = next(i for i, line in enumerate(body)
-                       if line[2:].startswith("Claude ") and "%" in line)
-            return row + 3, re.search("[━╸─=-]", body[row]).start() + 1
-
         def act_first_col():
             _, spots = frames[-1]
             return next((row, first) for row, (what, cells, *_) in spots.items()
@@ -187,8 +181,8 @@ class SubscriptionActs(Sandbox):
         steps = iter([
             lambda: terminal.Key("right"),
             lambda: terminal.Key("enter"),
-            lambda: terminal.Key("point", col=meter_cell()[1], row=meter_cell()[0]),
-            lambda: terminal.Key("click", col=meter_cell()[1], row=meter_cell()[0]),
+            lambda: terminal.Key("point", col=3, row=act_first_col()[0]),
+            lambda: terminal.Key("click", col=3, row=act_first_col()[0]),
             lambda: terminal.Key("click", col=1, row=1),
             lambda: terminal.Key("click", col=act_first_col()[1], row=act_first_col()[0]),
             lambda: terminal.Key("left"),
@@ -200,7 +194,7 @@ class SubscriptionActs(Sandbox):
                                               side_effect=lambda *_a, **_kw: next(steps)()))
         menu.config_subscriptions(self.cfg, None)
         shown = ["\n".join(body) for body, _ in frames]
-        # after enter, point on meter, click on meter, click on blank header: note stays visible
+        # after enter, point on the row, click on it, click on blank header: note stays visible
         for index in (2, 3, 4, 5):
             self.assertIn(note, shown[index], f"frame {index} lost the note")
         # clicking the act's first column (act == 0) ran it and replaced the note; a key cleared it
