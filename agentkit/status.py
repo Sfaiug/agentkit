@@ -128,7 +128,7 @@ def job_handback_waiting(job):
 def job_row(directory, job):
     """A job as `--json` prints it: its receipt, why its result waits, and where that and its log are."""
     return {**jobs.saying_why(job), "paths": {"record": str(jobs.receipt_path(directory)),
-                             "logs": str(directory / "log.txt")}}
+                                               "logs": str(directory / "log.txt")}}
 
 
 def run_scope_dir(scope):
