@@ -2308,6 +2308,8 @@ def cmd_merge(argv):
     sampler.start()
     lp.step("merge")
     try:
+        if not state.get("notify_sink"):
+            history.reopen_delivery(run_dir.name, log=log)
         # A run whose push was rejected has no PR to check; there is a whole delivery to retry.
         info = pr_view(state["pr"], observe=observe_delivery(lp)) if state.get("pr") else None
         if info is not None:

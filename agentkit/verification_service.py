@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 from . import (config, delivery_latency, gate, gitcall, landing_history, local_objects, machines,
                owner, record, retention, verification, verification_admission,
@@ -465,7 +466,9 @@ def _launch(module, request):
 
 
 def poll(registered):
-    """Consume at most one measured compatible default-branch check on a spare turn."""
+    """Consume at most one measured compatible default-branch check on a spare turn, then compare
+    a whole it passed with its split on what that check left of the same budgets."""
+    started = time.monotonic()
     if not _allowed():
         return
     registered = list(registered)
@@ -477,9 +480,12 @@ def poll(registered):
         Path(key) for key, row in pending.items()
         if verification_admission.measured(Path(key), row["target"], row["tip"], budget, budget)
     }
+    checked = saved = None
 
     def check(repo, commit, target, slot):
-        env, files = slot
+        nonlocal checked
+        env, files, price = slot
+        checked = repo, price
         if files is None:
             return verification_worker.check(repo, commit, target, env, unsharded=True)
         return verification_worker.all_reported(repo, commit, target, env, files)
@@ -495,12 +501,17 @@ def poll(registered):
                     declined = repo
                 yield slot
 
-        verification.consume(
+        saved = verification.consume(
             registered, eligible, admit,
             lambda repo, row, prior, slot: visit(repo, row, prior, slot, check=check))
         if declined is None or declined not in eligible:
             break
         eligible.remove(declined)
+
+    # A reconciled report ran no check here, and one without its CPU seconds leaves no known rest.
+    if checked and checked[1] and saved and saved["outcome"] == "pass" and saved.get("box_cpu_seconds"):
+        verification_admission.keep_partition(
+            *checked, saved, started + budget, budget - saved["box_cpu_seconds"])
 
 
 def _read_request():

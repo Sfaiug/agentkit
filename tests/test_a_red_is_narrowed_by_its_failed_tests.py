@@ -262,7 +262,7 @@ class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
         self.assertEqual(record.read_state(member).get("landing_whole"), [HIDING])
 
     def test_a_short_whole_pass_keeps_the_next_change_from_hiding_a_failure(self):
-        wait, rows = self.landed("good", **{"times.txt": "PASS  t_fine (999s)\n"})
+        wait, rows = self.landed("good", **{"times.txt": "PASS  t_fine (999s)\nPASS  t_tax (1s)\n"})
         self.assertIn("land", wait)
         self.assertEqual(rows, [(HIDING, 0)])
         self.whole_seconds(1)

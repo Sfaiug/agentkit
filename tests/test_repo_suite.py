@@ -827,6 +827,200 @@ if not os.getenv("AK_ONLY"):
         self.assertNotEqual(run(report + 'failed.write_text("test_fee")', AK_FAILED=failed), 0)
         self.assertEqual(failed.read_text(), "test_fee")
 
+    def test_pytest_conftest_fixture_needs_one_unconfigured_collection_on_the_pinned_tree(self):
+        conftest = (
+            "import pytest\n"
+            "from pathlib import Path\n"
+            "Path('loaded').touch()\n"
+            "@pytest.fixture\n"
+            "def amount(): return 100\n"
+        )
+        case = "from prices import price\ndef test_price(amount): assert price(amount) >= amount\n"
+        files = {
+            "prices.py": "def price(n): return 101\n",
+            "tests/conftest.py": conftest,
+            "tests/test_charge.py": case,
+            "pyproject.toml": "[tool.ruff]\n",
+            "app.js": "0\n",
+            "docker/entry.sh": "# shell\n",
+            "Dockerfile": "FROM python:3.11\n",
+            "docker-compose.yml": "services: {}\n",
+            ".env.example": "PORT=8000\n",
+            "deploy/systemd/acme.env.example": "PORT=8000\n",
+            "deploy/nginx/acme.conf": "server {}\n",
+            "units/fee.service": "",
+        }
+        for path, body in files.items():
+            file = self.repo / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(body)
+        self.git("add", ".")
+        self.git("commit", "-qm", "project")
+        base = self.git("rev-parse", "HEAD")
+        (self.repo / "tests/conftest.py").write_text("raise SystemExit(1)\n")
+
+        def check(head, expected):
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=head), expected)
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(subject and subject[2], expected)
+            self.assertFalse((self.repo / "loaded").exists())
+
+        # Pytest passes over what a load_tests hook adds, so unittest discovery has to run as well.
+        both = f"{suite_entry.PYTEST} && {suite_entry.UNITTEST}"
+        hook = case + ("import unittest\ndef bulk(): assert price(1) == 101\n"
+                       "def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(bulk)])\n")
+        alias = hook.replace("def load_tests", "def collect") + "load_tests = collect\n"
+        check(base, suite_entry.PYTEST)
+        self.assertFalse(check_gate.names_shard(suite_entry.PYTEST))
+        if not subprocess.run(["python3", "-B", "-E", "-P", "-c", "import pytest"], capture_output=True).returncode:
+            self.git("checkout", "-q", "tests/conftest.py")
+            (self.root / "pytest.ini").write_text("[pytest]\naddopts = -k ignore\n")
+            env = {**os.environ, "HOME": str(self.root), "PYTHONPATH": "", "PYTEST_ADDOPTS": "-k other"}
+            for value, ok in ((101, True), (99, False)):
+                (self.repo / "prices.py").write_text(f"def price(n): return {value}\n")
+                ended = subprocess.run(["bash", "-c", suite_entry.PYTEST], cwd=self.repo, capture_output=True, env=env)
+                self.assertEqual(ended.returncode == 0, ok, ended.stdout + ended.stderr)
+            hooked = self.repo / "tests/test_bulk.py"
+            for package in (False, True):
+                if package:
+                    (self.repo / "tests/__init__.py").touch()
+                for source, value, ok in ((hook, 101, True), (hook, 100, False), (alias, 100, False),
+                                          (hook + "def test_red(): assert False\n", 101, False)):
+                    hooked.write_text(source)
+                    (self.repo / "prices.py").write_text(f"def price(n): return {value}\n")
+                    ended = subprocess.run(["bash", "-c", both], cwd=self.repo, capture_output=True, env=env)
+                    self.assertEqual(ended.returncode == 0, ok, ended.stdout + ended.stderr)
+            hooked.unlink()
+            (self.repo / "tests/__init__.py").unlink()
+            (self.repo / "loaded").unlink(missing_ok=True)
+            self.git("checkout", "-q", "prices.py")
+            (self.repo / "tests/conftest.py").write_text("raise SystemExit(1)\n")
+        with patch.object(verification_history, "RULE_BYTES", len(conftest) + len(case) - 1):
+            check(base, None)
+        self.git("rm", "--cached", "tests/test_charge.py")
+        self.git("commit", "-qm", "no test modules")
+        check(self.git("rev-parse", "HEAD"), None)
+        for path, source, expected in (
+                ("tests/charge_test.py", case, suite_entry.PYTEST),
+                ("tests/__init__.py", "", suite_entry.PYTEST),
+                ("tests/__init__.py", hook, both),
+                ("tests/test_bulk.py", hook, both),
+                ("tests/test_bulk.py", alias, both),
+                ("tests/test_bulk.py", case + "from hooks import load_tests\n", both),
+                ("tests/test_bulk.py", case + "def outer(): load_tests = 1\n", suite_entry.PYTEST),
+                ("tests/bulk_test.py", hook, suite_entry.PYTEST),
+                ("tests/test_bulk.py", hook + "return\n", None),
+                ("AGENTS.md", "---\ntests: none\n---\n", None),
+                ("AGENTS.md", "---\ntests: custom\n---\n", "custom"),
+                ("AGENTS.md", "Run the tests before merging.\n", None),
+                ("test.sh", "#!/bin/sh\npython3 verify.py\n", "sh test.sh"),
+                ("test.sh", "#!/bin/sh\nexit 0\n", None),
+                ("Makefile", "test:\n\tpytest\n", suite_entry.MAKE_TEST),
+                ("Makefile", "ambiguous\n", None),
+                ("pytest.ini", "[pytest]\n", suite_entry.CONFIGURED_PYTEST),
+                ("package.json", '{"scripts":{"test":"node --test"}}', suite_entry.NODE_TEST),
+                ("pyproject.toml", "[tool.pytest.ini_options]\n", suite_entry.CONFIGURED_PYTEST),
+                ("pyproject.toml", '[tool.pytest]\nini_options = "bad"\n', None),
+                ("setup.cfg", "[tool:pytest]\n[tool:pytest]\n", None),
+                ("go.mod", "module example\n", None),
+                ("Cargo.toml", "[package]\n", None),
+                ("tox.ini", "[tox]\n", None),
+                ("tox.toml", "", None),
+                ("pytest.toml", "[pytest]\n", None),
+                ("pixi.toml", "[tasks]\ntest = 'x'\n", None),
+                ("hatch.toml", "[envs.default.scripts]\ntest = 'x'\n", None),
+                ("mise.toml", "[tasks.test]\nrun = 'x'\n", None),
+                ("Makefile.toml", "[tasks.test]\ncommand = 'cargo'\n", None),
+                ("composer.json", '{"scripts":{"test":"phpunit"}}', None),
+                ("jest.config.json", "{}", None),
+                ("cypress.json", "{}", None),
+                (".mocharc.json", "{}", None),
+                ("karma.conf.js", "module.exports = () => {}\n", None),
+                ("sub/pyproject.toml", "[tool.ruff]\n", None),
+                ("web/package.json", "{}", None),
+                ("fee.test.js", "throw Error()\n", None),
+                ("web/tax.cy.js", "", None),
+                ("jest.config.js", "", None),
+                ("tests/app.js", "", None),
+                ("tests/smoke.sh", "#!/bin/sh\nexit 1\n", None),
+                ("tests/integration.sh", "#!/bin/sh\nexit 1\n", None),
+                ("scripts/test", "exit 1\n", None),
+                ("test_tax.py", case, None),
+                ("conftest.py", conftest, None),
+                ("tests/test_charge.py", "return\n", None),
+                ("tests/conftest.py", None, None),
+                ("tests/test_other.py", None, None),
+                ("tests/run.py", None, None),
+                ("tests/run.py", "def broken(:\n", None),
+                ("tests/run.py", "print('custom')\n", None)):
+            with self.subTest(path=path):
+                self.git("read-tree", base)
+                mode = "120000" if source is None else "100644"
+                blob = self.root / "blob"
+                blob.write_text("missing" if source is None else source)
+                oid = self.git("hash-object", "-w", str(blob))
+                self.git("update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+                self.git("commit", "-qm", "case")
+                check(self.git("rev-parse", "HEAD"), expected)
+
+        # Without conftest.py, non-pytest setup.cfg sections or bad tool.pytest still keep existing fallbacks.
+        self.git("rm", "-rfq", ".")
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/test_charge.py").write_text(CASE)
+        cfg = {"setup.cfg": "[metadata]\nname = acme\n\n[pytest-watch]\nnobeep = True\n"}
+        bad_toml = {"pyproject.toml": '[tool.pytest]\nini_options = "bad"\n'}
+        make = {"Makefile": "test:\n\tpython3 -m unittest discover -s tests\n"}
+        node = {"package.json": '{"scripts":{"test":"node --test"}}'}
+        for extra, expected in (
+                ({**make, **cfg}, suite_entry.MAKE_TEST),
+                ({**make, **bad_toml}, suite_entry.MAKE_TEST),
+                (cfg, suite_entry.UNITTEST),
+                ({**node, **cfg}, f"{suite_entry.NODE_TEST} && {suite_entry.UNITTEST}")):
+            with self.subTest(preserved=tuple(sorted(extra))):
+                self.git("rm", "-rfq", "--ignore-unmatch", "Makefile", "package.json", "pyproject.toml", "setup.cfg")
+                for name, body in extra.items():
+                    (self.repo / name).write_text(body)
+                self.git("add", ".")
+                self.git("commit", "-qm", "preserve")
+                check(self.git("rev-parse", "HEAD"), expected)
+
+    def test_pytest_conftest_requires_direct_import_and_top_level_sync_fixture(self):
+        case = b"def test_price(amount): assert amount == 100\n"
+        fixture = "@pytest.fixture\ndef amount(): return 100\n"
+
+        def suite(body):
+            return suite_entry.flat_suite({"tests/conftest.py": body.encode(), "tests/test_charge.py": case})
+
+        for good in (
+                "import pytest\n" + fixture,
+                'import pytest\n@pytest.fixture(scope="session")\ndef amount(): yield 100\n',
+                "import os, pytest\ndef helper(pytest): return pytest\n@pytest.fixture()\ndef amount(): return 100\n",
+                "import pytest\nclass Box:\n    pytest = None\n" + fixture):
+            self.assertEqual(suite(good), suite_entry.PYTEST, good)
+        for bad in (
+                "",
+                "import pytest\n",
+                "# import pytest\n# @pytest.fixture\n# def amount(): return 100\n",
+                "note = " + repr("import pytest\n" + fixture) + "\n",
+                "import other as pytest\n" + fixture,
+                "import pytest\nimport other as pytest\n" + fixture,
+                "import pytest\npytest = object()\n" + fixture,
+                "import pytest\npytest.fixture = lambda f: f\n" + fixture,
+                "import pytest\ndel pytest\n" + fixture,
+                "import pytest\nfrom other import *\n" + fixture,
+                "import pytest\nfrom other import pytest\n" + fixture,
+                "from pytest import fixture\n@fixture\ndef amount(): return 100\n",
+                fixture + "import pytest\n",
+                "if True:\n    import pytest\n" + fixture,
+                "import pytest\n@pytest.fixture\nasync def amount(): return 100\n",
+                "import pytest\nif True:\n    @pytest.fixture\n    def amount(): return 100\n",
+                "import pytest\ndef outer():\n    @pytest.fixture\n    def amount(): return 100\n",
+                "import pytest\nclass C:\n    @pytest.fixture\n    def amount(self): return 100\n",
+                "import pytest\n" + fixture + "#\0",
+                "import pytest\n" + fixture + "return\n"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(suite(bad))
+
     def test_plain_assertions_need_one_collection_on_the_pinned_tree(self):
         tests = self.repo / "tests"
         tests.mkdir()

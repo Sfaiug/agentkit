@@ -214,7 +214,7 @@ def _sizes(rows, sign, width):
         spare = width - 2 - sum(size + 2 for size in sizes if size)
         if spare >= (0 if time else min(0, least - sizes[0])):
             break
-    sizes[0] = max(least, sizes[0] + min(spare, 0))
+    sizes[0] = max(least, sizes[0] + min(spare + 2, 0))     # into the margin first
     half = max(spare, 0) // 2 if time else 0
     sizes[4] += half
     sizes[5 if price else 2] += max(spare, 0) - half

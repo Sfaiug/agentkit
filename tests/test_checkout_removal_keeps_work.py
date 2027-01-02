@@ -596,7 +596,7 @@ class CheckoutRemoval(unittest.TestCase):
                 self.assertEqual(removed, [str(directory)])
                 self.assertFalse(directory.exists())
                 self.assertFalse(wt.exists())
-                self.assertEqual(self.git(self.repo, "branch", "--list", state["branch"]), "")
+                self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
 
         delivery_lock = gc.handback.delivery_lock
         for mode in ("first-delivery", "existing-delivery"):

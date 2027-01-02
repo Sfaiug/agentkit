@@ -1,6 +1,6 @@
 """The retention pass takes a run interrupted a month ago and never resumed as it takes an old
-ended run: its directory whole, with its checkout and branch.  One interrupted two days ago stays,
-and so does one resumed between the pass's look and its removal.
+ended run: its directory whole, with its checkout saved onto its surviving branch.  One interrupted
+two days ago stays, and so does one resumed between the pass's look and its removal.
 
 Offline: a throwaway HOME, the clock pinned, every loop gone by an injected `process_active`, the
 checkouts tiny git repos under that HOME, and the seat that launched them never there.
@@ -29,8 +29,9 @@ class IdleInterruptedRunsStopped(Sandbox):
         self.repo = self.root / "acme"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
-        self.git("-c", "user.email=a@localhost", "-c", "user.name=acme",
-                 "commit", "-q", "--allow-empty", "-m", "base")
+        self.git("config", "user.email", "a@localhost")
+        self.git("config", "user.name", "acme")
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True,
@@ -70,7 +71,9 @@ class IdleInterruptedRunsStopped(Sandbox):
         for directory, wt in ((recent, recent_wt), (resumed, resumed_wt)):
             self.assertTrue((directory / "run.json").is_file())
             self.assertTrue((wt / "half-done.txt").is_file())
-        self.assertEqual(sorted(self.branches()), ["ak/fix-api-2", "ak/fix-api-3", "main"])
+        self.assertEqual(sorted(self.branches()),
+                         ["ak/fix-api-1", "ak/fix-api-2", "ak/fix-api-3", "main"])
+        self.assertEqual(self.git("show", f"{old_branch}:half-done.txt"), "work in progress")
 
 
 if __name__ == "__main__":

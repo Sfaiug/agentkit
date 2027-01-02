@@ -693,21 +693,25 @@ def failed_proofs(turn, proofs):
     from . import record, worker
     checks = turn.get("checks", {})
     until = time.monotonic() + checks.get("limit", record.CEILING_HOURS * 3600)
-    # only what `failed_checks` reads: a proof shares its one argument, 131,072 bytes at most, with this
     only = {"workspace": turn["workspace"], "checks": {"silence": checks["silence"]} if "silence" in checks else {}}
     ask = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import hand_in; "
            "print(flush=True); "    # says the copy started: from here on its proof never runs in the checkout
-           "print(json.dumps(hand_in.failed_checks(*json.loads(sys.argv[2]))))")
+           "print(json.dumps(hand_in.failed_checks(*json.load(sys.stdin.buffer))))")
     failed = []
     for proof in proofs:
         left = until - time.monotonic()
         # Never TMPDIR, which may lie in the checkout: the box writes beside this file, and a copy holds
         # no place that outlives it. Every box needs /var/tmp (`box.TRANSIENT`).
-        with tempfile.NamedTemporaryFile(dir="/var/tmp") as said:
+        with tempfile.NamedTemporaryFile(dir="/var/tmp") as said, \
+                tempfile.TemporaryFile(dir="/var/tmp") as payload:
             with suppress(OSError, ValueError, subprocess.SubprocessError, config.Error):
-                worker.boxed([sys.executable, "-I", "-c", ask, str(config.REPO), json.dumps([only, [proof], until])],
+                # On stdin, never argv: JSON escaping can expand a valid command past Linux's 131,072-byte cap.
+                payload.write(json.dumps([only, [proof], until]).encode())
+                payload.flush()
+                payload.seek(0)
+                worker.boxed([sys.executable, "-I", "-c", ask, str(config.REPO)],
                              left, first="true", silence=left, activity=said.name, output=said, cwd=turn["workspace"],
-                             env=dict(os.environ), stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                             env=dict(os.environ), stdin=payload, stderr=subprocess.DEVNULL)
             said.seek(0)
             if answer := said.read():
                 with suppress(ValueError):
