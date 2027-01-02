@@ -934,6 +934,22 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(len(self.posts), 28)
         port("8"), types(), port("9"), look(28), look(28)
         self.assertLessEqual(set(notify._card_read(SEAT)["told"]), {"Which port?", "Which host?"})     # none of long ago
+        posts = 28
+        for n, (reply, gap, stop, alerts) in enumerate((
+                (False, 1, False, 0), (False, 1, True, 0), (False, 70, False, 1), (False, 70, True, 1), (True, 70, True, 1))):
+            types(), port(f"a{n}"), look(posts), look(posts)
+            types(**({"replies": [codex.question_id(f"a{n}", 0)]} if reply else {}))      # read only once it is asked again
+            if not reply:
+                self.looked("worked-on", advance=1)
+            self.now += gap
+            chat() if not stop else (port(f"b{n}"), ends())
+            look(posts, "worked-on"), look(posts + alerts, "worked-on")     # by when it was asked again, not by when it was first
+            posts += alerts
+        types(), port("10"), notify.answer_typed(log=str)
+        with patch.object(notify, "_card_write", wraps=write, side_effect=[OSError("disk"), *[DEFAULT] * 9]):
+            self.assertEqual(notify.main(["settled"]), 0)
+        self.now += 1
+        port("11"), look(posts), look(posts + 1)        # taken back within that minute, though its card could not say so
         watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
         types(), notify.answer_typed(log=str)
 
