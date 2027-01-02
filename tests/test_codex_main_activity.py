@@ -335,14 +335,18 @@ class CodexMainActivity(LocalPeer, FreshStart):
         cut = side.replace("+  ›", "+", 1)      # Codex has yet to draw them anew
         self.enterContext(patch.dict(os.environ, AGENTKIT_SESSION="acme"))
         self.enterContext(patch.object(watch.orch, "launch_pane", return_value="%7"))
-        self.enterContext(patch.object(harness.Harness, "side_chat_open", return_value=True))
         config.write_latch(config.stop_path("acme"), {"session": "acme", "turn": 9990.0, "native_turn": ["main", "t1"]})
         self.hook("UserPromptSubmit")
         watch.keep_questions("acme", [("Which colour?", "q1")], watch.ask_origin("codex", ["main", "t1"]))
         for shown, word in (side, "needs you"), (cut, "working"), (cut, "working"), (side, "needs you"):
             self.enterContext(patch.object(watch, "_pane_frame", return_value=(40, shown)))
             self.serve_thread("active")
+            if shown == cut:
+                self.chunks[1:] = [frame({"id": 2, "result": {"data": ["side"]}}),
+                                   frame({"id": 3, "result": {"thread": {"threadSource": "tui_side_chat"}}})]
             self.assertEqual(self.observe(shown)[1]["word"], word)
+            self.assertEqual(self.chunks, [])
+            self.assertTrue(all(limit <= watch.MAIN_ACTIVITY_WAIT for _, limit in self.exchanges))
 
     def test_hook_racing_idle_read_is_not_overruled(self):
         plugin = harness.load("codex")

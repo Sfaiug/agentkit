@@ -122,7 +122,7 @@ UNSEEN_FOR = 300        # a ceiling: an owed line given no Enter of its teller's
                         # harness drawing a line it read later than this has it twice
 DISMISS_WAIT = 5.0      # how long a screen a rule's `answer` went to has to leave (`dismiss`): past
                         # it, the screen stands
-MAIN_ACTIVITY_WAIT = 0.5  # cap local main-thread conflict checks so menu draws stay responsive
+MAIN_ACTIVITY_WAIT = 0.5  # cap what a look asks a seat's own server so menu draws stay responsive
 MOVE_STANDS = 3 * SENT_WAIT     # a move's lines unchanged this long are the tick's: a harness
                         # drew what it asks up to 4 s after the line, at a load of 68 on 18 cores
                         # (11 Nov 2026)
@@ -3079,7 +3079,8 @@ def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
             and (launch := frame()) and launch[0] >= limit
             and not side_chat(harness, launch[1]) and composer_draft(harness, launch[1]) is not None
             and screen_state(harness, launch[1])[1] != notify.QUEUED_RULE
-            and not orch.harness_plugin(harness).side_chat_open(config.session_record(name) or {})):
+            and not orch.harness_plugin(harness).side_chat_open(
+                config.session_record(name) or {}, time.monotonic() + MAIN_ACTIVITY_WAIT)):
         cards = dict.fromkeys(cards, False)
     return cards or None
 
