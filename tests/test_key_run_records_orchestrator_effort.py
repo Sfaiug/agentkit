@@ -34,6 +34,8 @@ class ARunRecordsItsOrchestratorsEffort(unittest.TestCase):
             rig = Rig(home, "widgets")
             akconfig.write(home, {"opus": {"effort": "high"}, "astra": {}})
             fakeadapter.install(home, claude=BLOCKED, codex="pass")
+            # Closed, not asleep, on purpose: this run's own end reopens its seat, and writes the
+            # row read below only after that.
             Seat(home, "acme", cwd=rig.path, planned=True, alive=False,
                  record={"efforts": {"opus": {"effort": "max"}}})
             task = taskfile.write(home, rig.path, "Add retry file")

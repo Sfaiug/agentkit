@@ -154,7 +154,7 @@ class PolicyNames(unittest.TestCase):
 
     def test_own_pr_limit_includes_fifty_and_refuses_fifty_one(self):
         gh = GitHub(self.home)
-        Seat(self.home, "acme", model="opus", cwd=self.rig.path, alive=False, planned=True)
+        Seat(self.home, "acme", model="opus", cwd=self.rig.path, asleep=True, planned=True)
         for lines, code, reviewed in ((50, 0, 1), (51, 2, 0)):
             with self.subTest(lines=lines):
                 branch = f"change-{lines}"
