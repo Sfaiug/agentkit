@@ -9,7 +9,7 @@ and whose it is to go on.  Then each task that has a verdict says it, indented: 
 ended reads its run as it stands now, a blocked one with the error its run recorded.  Blocks go
 newest started first; one that finished more than seven days ago is history, shown only with
 `--history`; and run from a seat, only that seat's jobs show.  A job whose result waits for its seat
-says so in every view, and why where its receipt does; with `--pending` only those jobs show,
+says so in every view, and why where it has one that says; with `--pending` only those jobs show,
 however old, and `--json` prints them too, each as it prints that job by its id.
 
 Black-box: runs and receipts are records written by hand where ak keeps them, and the program

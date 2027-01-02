@@ -133,7 +133,9 @@ class DeliveryJobLive(Sandbox):
             watch.seat_write(SEAT, closed_by_owner=None)
             with patch.object(orch, "watching", return_value=False):
                 self.tick()     # busy as a seat that could not be read is: nobody saw it open
-        self.assertEqual(pending(), ["hand-back waiting: session closed by the owner"])
+                self.assertEqual(pending(), ["hand-back waiting: session closed by the owner"])
+        # seen open, which its receipt has yet to hear
+        self.assertEqual(pending(), ["hand-back waiting: until its chat is free"])
         (later := config.JOBS / "job-later").mkdir()
         jobs.save_job(later, {"seat": "later", "finished_at": 9990, "handback_pending": "done"})
         with patch.object(watch, "pane_text", return_value="\u276f half a thought\n"):
@@ -145,9 +147,38 @@ class DeliveryJobLive(Sandbox):
                              watch.OWNER_CLOSED_REASON)
             shutil.rmtree(later)
             self.tick()     # opened again, and its composer holds its owner's text
-        self.assertEqual(pending(), ["hand-back waiting"])
+        self.assertEqual(pending(), ["hand-back waiting: until its chat is free"])
         self.tick()
         self.assert_told_once(job)
+
+    def test_its_line_says_what_keeps_it_from_an_open_seat(self):
+        self.end(self.merged("a"))
+        for look, why in (({"state": "at_prompt"}, "a merge it tells of is not live yet"),
+                          ({"state": "working"}, "its chat is in a turn"),
+                          ({"state": "at_prompt", "hooked": "working", "hooked_event": "UserPromptSubmit"},
+                           "its chat is in a turn"),
+                          ({"state": "draft"}, "its chat is in a turn"),
+                          ({"state": "asking"}, "its chat has a question open"),
+                          ({"state": "draft", "hooked": None}, "its chat holds unsent text"),
+                          ({"state": "draft", "server": True}, "until its chat is free"),
+                          ({"server": None}, "its chat cannot be reached yet"),
+                          ({"state": "at_prompt", "server": True, "unasked": {"text": "Ship it?"}},
+                           "its chat has a question to ask first"),
+                          ({"midturn": {"at": 1}}, "its chat goes on with its cut-off turn first"),
+                          ({"midturn": None, "usage_wait": True}, "until its chat is free"),
+                          ({"usage_wait": {"signed_out": True}}, "its session is out of usage"),
+                          ({"seat_paused": True}, "its session is paused"),
+                          ({"gone": True}, "its session is closed")):
+            watch.seat_write(SEAT, **look)
+            config.set_seat_paused(SEAT, "seat_paused" in look)
+            for view in ("", "--pending", "--history --plain", "job-acme --why", "job-acme --json", "--pending --json"):
+                with (self.subTest(why, view=view), redirect_stdout(io.StringIO()) as said,
+                      patch.object(orch, "watching", return_value="gone" not in look),
+                      patch.object(watch, "_main_route", return_value=(None, look.get("server", False)))):
+                    status.cmd_status(view.split())
+                    line = '"handback_wait_reason": "%s"' if "--json" in view else "\n  hand-back waiting: %s\n"
+                    self.assertIn(line % why, said.getvalue())
+            self.live("a")
 
     def test_past_the_health_window_its_line_is_typed(self):
         job = self.end(self.merged("a"), self.merged("b"))

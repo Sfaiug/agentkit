@@ -1,7 +1,7 @@
 """A Subscriptions page a login left comes up anew on a fresh clock, as it does when it opens;
-back from `Keep`, the page is drawn as it is.  The owner, 24 Nov 2026: a removed row fades out
-and a new one comes up, on every list, Subscriptions among them; a login removed on its own card
-is never on screen as it goes, so its page comes up anew instead (2 Dec 2026, "Keep as built").
+back from `no`, the page is drawn as it is.  The owner, 24 Nov 2026: a removed row fades out
+and a new one comes up, on every list, Subscriptions among them; once a login's row has faded its
+page comes up anew instead (2 Dec 2026, "Keep as built").
 
 Black-box: `AK_BIN` in a true-colour terminal on the held `AK_MOTION_CLOCK` of
 tests/test_key_a_removed_login_fades_out.py, measured as
@@ -55,9 +55,7 @@ class ASubscriptionsPageALoginLeftComesUpAnew(list_comes_up.ComesUp, unittest.Te
         self.at(removed.PICKED)
         settled(self.term, removed.ASKED)
         self.term.keys("Enter")
-        back = settled(self.term, lambda screen: "+ add a subscription" in screen
-                       and row_at(screen, "Claude I") is not None
-                       and row_at(screen, "Claude II") is not None)
+        back = settled(self.term, "⏎ remove")
         self.assertEqual(title("\n".join(plain(row) for row in back)), PAGE)
         for label in ("Claude I", "Claude II"):
             row = machines.row_of(back, label)
@@ -68,7 +66,8 @@ class ASubscriptionsPageALoginLeftComesUpAnew(list_comes_up.ComesUp, unittest.Te
         at_past = settled(self.term, PAGE)
         for label in ("Claude I", "Claude II"):
             row = machines.row_of(at_past, label)
-            self.assertEqual(back[row], at_past[row], label)
+            stood = len(plain(back[row]).partition(" remove")[0])   # the light lands there
+            self.assertEqual(back[row][:stood], at_past[row][:stood], label)
         self.assertEqual(akconfig.read(self.home)["providers"]["anthropic"]["accounts"],
                          ["default", "a1"])
 
