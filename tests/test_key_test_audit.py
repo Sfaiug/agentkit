@@ -26,7 +26,8 @@ class TestAudit(unittest.TestCase):
         self.addCleanup(self.home.close)
         self.rig = Rig(self.home)
         self.rig.git("config", "ak.repository", "0123456789ab")
-        self.times = self.home.write(".agentkit/state/test-times-0123456789ab.json", TIMES)
+        self.times = self.home.write(".agentkit/state/test-times-0123456789ab.json",
+                                     {**TIMES, "": {name: {"another version": 1} for name in TIMES}})
         self.db = self.home.path / ".agentkit/history.db"
         with sqlite3.connect(self.db) as connection:
             connection.executescript("""

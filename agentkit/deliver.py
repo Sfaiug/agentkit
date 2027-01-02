@@ -1482,7 +1482,8 @@ def _prior_times(lp, reviewed, env):
     """For older reviews, only a record predating the check can excuse an unproven peer."""
     from . import round_tests, suite_times, verification_patterns, verification_selection
 
-    project, raw = suite_times.snapshot(lp.wt, limit=verification_patterns.MAX_CHANGE_BYTES, env=env)
+    project, raw = suite_times.snapshot(lp.wt, limit=verification_patterns.MAX_CHANGE_BYTES, env=env,
+                                        ref=None)
     try:
         written = suite_times._path(project).lstat().st_ctime
     except FileNotFoundError:

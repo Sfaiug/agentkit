@@ -21,9 +21,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 import every_file
 import suite_shares
-from agentkit import (config, gate, gitcall, helper, history, land, landing_history,
+from agentkit import (config, gate, gitcall, helper, history, host, land, landing_history,
                       landing_report, nightly, suite_times, task as taskfile, transitions, turns,
-                      verification_result, worker)
+                      verification_result, watch, worker)
 from fixtures.live_runs import LiveRuns
 
 # name: (bytes, seconds it takes); by size test_big.py would fill a piece alone
@@ -683,6 +683,122 @@ class SilentLandings(LiveRuns):
 
         with patch.object(gitcall, "declared_suite", publish):
             self.assertFalse(suite_times.unreported(self.repo))
+
+
+class TimedVersions(LiveRuns):
+    """A time prices the version of the test file it measured, and lists the test for every one."""
+    NAME = "tests/test_api.py"
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / "tests/deep").mkdir(parents=True)
+        self.main = self.version("main")
+
+    def version(self, text, name=NAME):
+        (self.repo / name).write_text(text)
+        self.git(self.repo, "add", name)
+        self.git(self.repo, "commit", "-qm", text)
+        return self.git(self.repo, "rev-parse", "HEAD")
+
+    def keep(self, took, *names, at=None, cwd=None):
+        if at:
+            self.git(self.repo, "checkout", "-q", "--detach", at)
+        suite_times.keep(cwd or self.repo, "".join(
+            f"PASS  {name} ({took}s)\n" for name in names or [self.NAME]).encode())
+
+    def handed(self, ref="HEAD", cwd=None):
+        """What a runner reads, which has to be names and seconds alone."""
+        times = json.loads(suite_times.handed(cwd or self.repo, ref=ref) or "{}")
+        self.assertEqual(suite_times.read(json.dumps(times)), times)
+        return times
+
+    def prices(self, *refs):
+        return [self.handed(ref).get(self.NAME) for ref in refs]
+
+    def test_a_time_prices_its_own_version_until_three_others_were_timed(self):
+        record = suite_times._path(suite_times.snapshot(self.repo)[0])
+        record.write_text(json.dumps({self.NAME: 162}))
+        edit = self.version("pending edit")
+        self.assertEqual(self.prices(self.main, edit), [162, 162])      # from before versions
+        self.keep(14.5)
+        self.assertEqual(self.prices(self.main, edit), [None, 14.5])
+        record.unlink()
+        self.keep(162, at=self.main)
+        self.keep(14.5, at=edit)
+        further = self.version("further edit")
+        self.assertEqual(self.prices(self.main, edit, further), [162, 14.5, None])
+        timing = suite_times.snapshot(self.repo)
+        self.assertEqual((timing[1], suite_times.estimates(timing)), ("{}", {self.NAME: 14.5}))
+        self.keep(9)
+        self.keep(150, at=self.main)        # in its own place: the pending edit keeps its price
+        self.assertEqual(self.prices(self.main, edit, further, None), [150, 14.5, 9, 150])
+        last = self.version("one more edit")
+        self.keep(3)
+        self.assertEqual(self.prices(self.main, edit, further, last, None), [None, 14.5, 9, 3, 3])
+        with patch.object(host, "cpu_count", return_value=0.01):       # a ceiling of 6 seconds
+            self.assertEqual([suite_times.at_ceiling(self.repo, ref) for ref in (self.main, edit, last)],
+                             [False, True, False])
+        self.assertRaises(config.Error, suite_times.recorded, self.repo, "missing")
+        # each version timed for a file's target is handed its own price
+        command = """sed 's/ //g; s/.*/PASS  & (1s)/' "$AK_TIMES" """
+        self.assertEqual(suite_times.timed(self.repo, [(self.main, [self.NAME]), (edit, [self.NAME])], command),
+                         [{"{}": 1}, {'{"%s":14.5}' % self.NAME: 1}])
+
+    def test_every_spelling_keeps_its_own_label_and_files_git_names_no_blob_for_their_times(self):
+        tracked = [self.NAME, f"./{self.NAME}", "tests//test_api.py", "tests/./deep/../test_api.py",
+                   f"{self.NAME}::case"]
+        (self.repo / "tests/new.py").touch()
+        (self.repo / "link").symlink_to("tests")
+        self.version("a literal name", "tests/[ab]*.py")
+        (self.repo / "tests/link.py").symlink_to("test_api.py")
+        self.git(self.repo, "add", "link", "tests/link.py")
+        self.git(self.repo, "commit", "-qm", "links")
+        loose = ["tests/new.py", "tests/link.py", "link/test_api.py", str(self.repo / self.NAME)]
+        self.keep(5, "other.py")
+        self.git(self.repo, "rm", "-q", "other.py")     # the next times kept drop it
+        self.keep(5, *tracked, *loose, "tests/[ab]*.py")
+        unedited = dict.fromkeys([*loose, "tests/[ab]*.py"], 5)
+        every = unedited | dict.fromkeys(tracked, 5)
+        self.assertEqual(self.handed(), every)
+        (self.repo / "tests/link.py").unlink()
+        (self.repo / "tests/link.py").symlink_to("new.py")
+        self.git(self.repo, "add", "tests/link.py")
+        self.version("edited")
+        self.assertEqual((self.handed(), self.handed(None)), (unedited, every))
+
+    def test_a_partial_replay_without_a_default_branch_times_its_head_without_a_fetch(self):
+        self.git(self.repo, "config", "uploadpack.allowFilter", "true")
+        key, replay = suite_times.snapshot(self.repo)[0], self.root / "replay"
+        self.git(self.root, "clone", "-q", "--no-checkout", "--filter=tree:0", self.repo.as_uri(), replay)
+        self.git(replay, "checkout", "-q", "--detach")
+        self.git(replay, "config", "ak.repository", key)
+        self.git(replay, "symbolic-ref", "--delete", config.RULES_REF)
+        objects = self.git(replay, "count-objects", "-v")
+        self.keep(150, cwd=replay)
+        self.assertEqual(self.handed("HEAD^", replay), {})      # a tree only origin holds
+        self.assertEqual(self.git(replay, "count-objects", "-v"), objects)
+        edit = self.version("edit")
+        self.keep(2)
+        self.assertEqual((self.handed(cwd=replay), self.prices(self.main, edit)), ({self.NAME: 150}, [150, 2]))
+
+    def test_git_answers_before_the_shared_lock_and_only_where_versions_are_kept(self):
+        no_git = patch.object(subprocess, "Popen", side_effect=AssertionError("Git under the lock"))
+        with patch.object(watch, "state_lock", return_value=no_git) as lock:
+            self.keep(5)
+            lock.assert_called_once()
+        self.assertEqual(self.prices("HEAD"), [5])
+        with patch.object(gitcall, "git_bytes", side_effect=AssertionError("unneeded read")) as read:
+            self.assertEqual(self.prices(None), [5])
+            record = suite_times._path(suite_times.snapshot(self.repo, ref=None)[0])
+            versions = record.read_text()
+            for held in ({}, {"": 7}, {"": {"\ud800": {}, "a\0/b": 7}}):      # none, or damaged
+                record.write_text(json.dumps({self.NAME: 5, **held}))
+                self.assertEqual(self.prices("HEAD", None), [5, 5], held)
+            record.write_text(versions)
+            read.side_effect = config.Error("no such commit")
+            self.assertEqual(self.prices("HEAD"), [None])
+            read.side_effect = gitcall.Stopped("timeout")
+            self.assertRaises(gitcall.Stopped, self.handed)
 
 
 if __name__ == "__main__":

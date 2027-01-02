@@ -5,9 +5,12 @@ A suite's box throws its HOME writes away, so the times live in ak's state inste
 the lander's among them, keeps those its pieces printed (`passed`, wherever each piece ran), but a
 round's of the tests it chose from this record (`gate.run_done_when`'s `chosen`), and
 every piece of a suite gets one copy, taken as the suite starts, in the file AK_TIMES names, so
-all of them cut the same shares (tests/every_file.py)."""
+all of them cut the same shares (tests/every_file.py).  That copy prices only the versions of the
+test files its checkout holds (`timed_versions`): what picks or deals tests asks for the latest
+time of each instead, as a version nobody timed is still a test."""
 
 from bisect import bisect_left
+from functools import partial
 import io
 import json
 import math
@@ -16,7 +19,7 @@ import re
 import subprocess
 import tempfile
 
-from . import config, gitcall, history, host
+from . import config, gitcall, history, host, timed_versions
 
 TIMED = re.compile(r"PASS  (\S+) \(")
 PASSED = re.compile(TIMED.pattern + r"(\d+(?:\.\d+)?)s\)$")
@@ -36,10 +39,19 @@ def _path(project):
     return config.STATE / f"test-times-{project}.json"
 
 
-def snapshot(cwd, *, limit=None, env=None):
-    """The repository ID and its test times, shared by every piece of a split."""
+def snapshot(cwd, *, limit=None, env=None, ref="HEAD"):
+    """The repository ID and its test times, shared by every piece of a split: those of the test
+    files as the commit `ref` holds them, or with None each test's latest."""
     _, project = gitcall.repository_ids(cwd, env=env)
-    return project, _kept(project, limit)
+    return project, timed_versions.priced(
+        _kept(project, limit), ref and partial(timed_versions.blobs, cwd, ref=ref, env=env))
+
+
+def estimates(timing):
+    """{each recorded test: its seconds in the snapshot `timing`, else its latest}: for dealing
+    and listing tests, where a version not timed yet must not read as free or as no test."""
+    project, text = timing
+    return read(_kept(project)) | read(text)
 
 
 def _kept(project, limit=None):
@@ -53,10 +65,10 @@ def _kept(project, limit=None):
         return ""
 
 
-def handed(cwd, *, limit=None):
-    """The record of the repository `cwd` checks out, as the file AK_TIMES names holds it: ""
-    before any or beyond `limit` bytes."""
-    return snapshot(cwd, limit=limit)[1]
+def handed(cwd, *, limit=None, ref="HEAD"):
+    """The record of the repository `cwd` checks out, as the file AK_TIMES names holds it for
+    `ref` (`snapshot`): "" before any or beyond `limit` bytes."""
+    return snapshot(cwd, limit=limit, ref=ref)[1]
 
 
 # The owner, 25 Dec 2026: "I hypothetically run the AK system for one year and do 10,000 tasks for
@@ -70,12 +82,13 @@ def at_ceiling(cwd, base):
 
 
 def recorded(cwd, base):
-    """{each test file on `base` with a recorded time: its seconds}."""
+    """{each test file on `base` whose version there has a recorded time: its seconds}."""
     from . import prompts
-    times = by_file(read(handed(cwd)))
-    if not times:
+    text = _kept(gitcall.repository_ids(cwd)[1])
+    if not read(text):
         return {}
-    held = set(gitcall.git_bytes(cwd, "ls-tree", "-r", "--name-only", "-z", base).split("\0"))
+    held = timed_versions.listed(gitcall.git_bytes(cwd, "ls-tree", "-r", "-z", base))
+    times = by_file(read(timed_versions.priced(text, lambda _labels: held)))
     return {path: took for path, took in times.items()
             if path in held and prompts.test_named(path)}
 
@@ -167,11 +180,9 @@ def unreported(repo):
 def read(text):
     """{test ID: seconds} from a record's `text`; {} from anything else."""
     try:
-        times = json.loads(text)
+        return timed_versions.seconds(json.loads(text))
     except (ValueError, RecursionError):
         return {}
-    return {name: seconds for name, seconds in times.items()
-            if type(seconds) in (int, float) and seconds >= 0} if isinstance(times, dict) else {}
 
 
 def _lines(log, offset=0):
@@ -453,7 +464,6 @@ def timed(cwd, versions, command):
     found = []
     cwd = Path(cwd).absolute()
     source_env = gitcall.base_env(cwd)
-    _, times = snapshot(cwd, env=source_env)
     config.ensure_dirs()
     for ref, files in versions:
         only = [name for name in files if runner_path(name)]
@@ -461,6 +471,7 @@ def timed(cwd, versions, command):
             found.append({})
             continue
         sha = gitcall.git(cwd, "rev-parse", "--verify", f"{ref}^{{commit}}", env=source_env)
+        _, times = snapshot(cwd, env=source_env, ref=sha)
         with tempfile.TemporaryDirectory(prefix="timing-", dir=config.TMP) as tmp:
             checkout, log = Path(tmp) / "checkout", Path(tmp) / "timed.log"
             gitcall.clone_borrowing(cwd, checkout, "--no-checkout", env=source_env)
@@ -483,8 +494,8 @@ def timed(cwd, versions, command):
 
 
 def keep(cwd, log, requested=(), *, env=None, reports=None):
-    """Keep the latest times in `log` or the raw `reports` across attempts, dropping tests
-    whose files the checkout `cwd` no longer has."""
+    """Keep the latest times in `log` or the raw `reports` across attempts as those of the
+    versions at `cwd`'s HEAD, dropping tests whose files the checkout no longer has."""
     # A replacement spelling unique in one command may collide with another command's label.
     found = measured(log) if reports is None else resolve_labels(reports.copy())
     if requested:
@@ -501,14 +512,16 @@ def keep(cwd, log, requested=(), *, env=None, reports=None):
         return
     from . import watch
     try:
+        # Every session's state waits on that lock: Git answers before it is taken.
+        _, project = gitcall.repository_ids(cwd, env=env)
+        held = timed_versions.blobs(cwd, found, env=env)
         with watch.state_lock():
-            project, previous = snapshot(cwd, env=env)
             path = _path(project)
-            times = {name: seconds for name, seconds in (read(previous) | found).items()
-                     if (Path(cwd) / name.partition("::")[0]).is_file()}
+            times = timed_versions.added(_kept(project), found, held, lambda name: (
+                Path(cwd) / name.partition("::")[0]).is_file())
             path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as saved:
-                json.dump(times, saved, sort_keys=True)
+                saved.write(times)
             Path(saved.name).replace(path)
     except OSError:
         pass    # the pieces cut by size until a later suite keeps its times

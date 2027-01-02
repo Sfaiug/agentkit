@@ -1623,7 +1623,7 @@ def tests_status():
         raise (gitcall.Stopped if gitcall.stopped(code, err) else config.Error)(
             f"git rev-parse --show-toplevel failed: {err.strip()}")
     label = os.fsencode(Path(top.removesuffix("\n")).name)
-    times = suite_times.read(suite_times.handed(cwd))
+    times = suite_times.read(suite_times.handed(cwd, ref=None))
     reds, target, days = history.test_audit(label.decode(errors="surrogateescape"))
     rows = []
     for name in times.keys() | reds.keys():

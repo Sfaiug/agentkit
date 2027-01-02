@@ -387,7 +387,7 @@ class TidyRun(unittest.TestCase):
         self.times = {CART: 300, TAX: 200, LOGIN + "::a": 60, LOGIN + "::b": 40}
         for patcher in (patch.object(gate, "time", clock), patch.object(handback, "time", clock),
                         patch.object(host, "cpu_count", return_value=1), patch.object(
-                            suite_times, "handed", side_effect=lambda _: json.dumps(self.times))):
+                            suite_times, "_kept", side_effect=lambda *_: json.dumps(self.times))):
             self.stack.enter_context(patcher)
         self.commit({CART: "cart_total rounded", TAX: "cart_total tax", LOGIN: "session"}, "main")
         run.git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
