@@ -26,20 +26,23 @@ SUITE = "test ! -f broken.txt"
 
 
 class LanderWakes(Sandbox):
-    def setUp(self):
-        super().setUp()
+    def setUp(self, *, directory=REPO, repos=None):
+        super().setUp(directory=directory)
         self.stack.enter_context(patch.object(land, "start_line"))
         self.stack.enter_context(patch.dict(os.environ, {
             "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "AGENTKIT_SESSION": "",
             "AGENTKIT_RUN_DIR": "", "AK_RUN_ROLE": "", "AGENTKIT_DISCORD_WEBHOOK": "off",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
-        self.remote, self.owner, self.wt = make_repos(self.root)
-        (self.owner / "AGENTS.md").write_text(f"---\ntests: {SUITE}\nhealth: none\n---\n")
-        self.commit(self.owner, "declare suite")
-        run.git(self.owner, "push", "origin", "main")
-        run.git(self.wt, "fetch", "origin")
-        run.git(self.wt, "rebase", "origin/main")
+        if repos is None:
+            self.remote, self.owner, self.wt = make_repos(self.root)
+            (self.owner / "AGENTS.md").write_text(f"---\ntests: {SUITE}\nhealth: none\n---\n")
+            self.commit(self.owner, "declare suite")
+            run.git(self.owner, "push", "origin", "main")
+            run.git(self.wt, "fetch", "origin")
+            run.git(self.wt, "rebase", "origin/main")
+        else:
+            self.remote, self.owner, self.wt = repos(self.root)
         self.lp, self.directory, _ = make_loop(config.RUNS, self.wt, spent=3)
         self.lp.state["run_id"] = self.directory.name
         (self.directory / "task.md").write_text(
