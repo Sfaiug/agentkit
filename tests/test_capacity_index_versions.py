@@ -139,8 +139,11 @@ class IndexVersions(unittest.TestCase):
                         self.git(wt, "rm", "-q", "deleted.txt")
                     (wt / "other.txt").write_text("other\n")
                     worktrees.settle_run(state, directory, lambda _: None)
-                    self.assertFalse(wt.exists())
-                    if not merged:
+                    self.assertEqual(wt.exists(), merged)
+                    if merged:
+                        self.assertEqual((wt / "other.txt").read_text(), "other\n")
+                        self.assertTrue(self.git(self.repo, "branch", "--list", state["branch"]))
+                    else:
                         branch = state["branch"]
                         self.assertFalse(record.read_state(directory).get("checkout_kept"))
                         self.assertEqual(self.git(self.repo, "show", f"{branch}:other.txt"), "other")

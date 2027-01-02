@@ -483,8 +483,10 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     with gitcall.leftover_commit(wt, artifacts) as (head, _index):
                         self.assertEqual(run.git(wt, "rev-parse", f"{head}^{{tree}}"), expected)
                     if action == "settle":
+                        before = self.held(repo, wt)
                         self.settle(state)
-                        self.assertFalse(wt.exists(), self.logs)
+                        self.assertTrue(wt.exists(), self.logs)
+                        self.assertEqual(self.held(repo, wt), before)
                         continue
                     if action == "remove":
                         self.assertTrue(self.drop(state, keep_branch=True), self.logs)
@@ -661,7 +663,8 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                         run.git(wt, "ls-tree", "-r", "--name-only", "HEAD").splitlines(),
                         sorted(["app.py", "todo.md", *controls[case]]))
                     with patch("agentkit.browser.close_owned"):
-                        worktrees.settle_run(merged, self.record(merged), self.logs.append)
+                        delivered = {**merged, "delivery_sha": run.git(wt, "rev-parse", "HEAD")}
+                        worktrees.settle_run(delivered, self.record(delivered), self.logs.append)
                     self.assertFalse(wt.exists())
                     continue
                 before = (run.git(repo, "rev-parse", "ak/save"),
@@ -782,7 +785,13 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 if excluded or change:
                     self.assertEqual(snapshot(), before)
                 else:
-                    self.assertFalse(wt.exists(), self.logs)
+                    self.assertTrue(wt.exists(), self.logs)
+                    if replacement != "link":
+                        run.git(wt, "rm", "-qf", "report.csv")
+                        delivered = {**state, "delivery_sha": run.git(wt, "rev-parse", "HEAD")}
+                        with patch("agentkit.browser.close_owned"):
+                            worktrees.settle_run(delivered, self.record(delivered), self.logs.append)
+                        self.assertFalse(wt.exists(), self.logs)
 
     def assert_commits_staged_tree(self, repo, artifacts=()):
         staged = run.git(repo, "write-tree")
