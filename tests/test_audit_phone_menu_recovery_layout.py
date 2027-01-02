@@ -833,7 +833,7 @@ class Phone(Sandbox):
         if narrow:
             self.every_page(phone, screen, 12)
         # `c` lists the config, `i` and `r` are no keys and say nothing; its title, as a phone's
-        # first page of rows ends over the highlighted model's line, before `Models`
+        # first page of rows ends over the highlighted model's line
         phone.press("c")
         phone.until("agentkit · config", "esc back")
         phone.keys("Escape")

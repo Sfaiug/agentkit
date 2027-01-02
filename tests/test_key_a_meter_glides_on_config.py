@@ -80,7 +80,7 @@ class MeterGlidesOnConfig(MovingMeters, unittest.TestCase):
         self.at(home, 1003.2 + GLIDE / 2)
         self.between(term, (OWN, 30, 80), (OTHER, 40, 70))
         term.keys("Down")                           # half way: at once at the new readings
-        term.wait(lambda screen: "› Models" in screen and OWN.search(screen)[2] == "30"
+        term.wait(lambda screen: "› Subscriptions" in screen and OWN.search(screen)[2] == "30"
                   and OTHER.search(screen)[2] == "40", bound=10)
 
     def test_one_empty_counts_up_from_under_its_reading_and_one_emptied_is_at_once(self):

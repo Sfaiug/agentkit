@@ -59,7 +59,7 @@ class OnlyMark(Sandbox):
         self.cfg["models"]["other"] = dict(self.cfg["models"]["opus"])
         self.cfg["defaults"].update(orchestrator="other", workers=["opus"])
         before = copy.deepcopy(self.cfg)
-        rows, press = menu.model_lists(self.cfg, None)[1]("claude", ([], None))
+        rows, press = menu.model_lists(self.cfg, None)[0]("claude", ([], None))
         opus = next(row for row, _, name, _ in rows if name == "Opus 5.5")
         self.assertEqual(press(opus), "Opus 5.5 is the only orchestrator marked for new sessions: "
                                       "mark another first")

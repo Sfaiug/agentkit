@@ -4,7 +4,7 @@ each channel of it between the highlight's and the settled text's, and at rest t
 text's, on the highlight all the while.
 
 Black-box: the program `AK_BIN` names, in a person's terminal of 24-bit colour
-(tests/fixtures/akterm.py) in ak's black theme, opens `c`'s Models, its harnesses the fakes of
+(tests/fixtures/akterm.py) in ak's black theme, opens `c`'s Settings, its harnesses the fakes of
 tests/fixtures/fakeadapter.py.  Its motion clock injected (`AK_MOTION_CLOCK`) and held at each
 moment, so every frame then is the same, however late the host draws it.
 """
@@ -21,7 +21,7 @@ from fixtures.aklooks import looks, plain
 from fixtures.akterm import Terminal
 import test_key_a_screen_is_painted as painted
 
-LABEL = "Claude Code"
+LABEL = " 300 "       # the lines of a task, the setting lit as the page opens
 _, TEXT, LIT = painted.BLACK      # the black theme's text and highlight
 OPENED = 1000.0
 
@@ -58,18 +58,16 @@ class ALabelFadesIntoItsHighlight(unittest.TestCase):
         deadline = time.monotonic() + 30
         while True:
             rows = looks(self.term.screen(colours=True))
-            row = next((line for line in rows if plain(line).startswith(f"› {LABEL}")), [])
-            cells = [(rgb(shown, 38), rgb(shown, 48)) for _, shown in row[2:2 + len(LABEL)]]
+            row = next((line for line in rows if f"at most {LABEL}" in plain(line)), [])
+            at = plain(row).find(LABEL)
+            cells = [(rgb(shown, 38), rgb(shown, 48)) for _, shown in row[at:at + len(LABEL)]]
             if cells and test(cells):
                 return cells
             self.assertLess(time.monotonic(), deadline, f"never so: {cells}")
             time.sleep(0.05)
 
     def test_a_label_comes_up_out_of_its_highlight(self):
-        self.term.wait("esc leave")
-        self.term.keys("c", "j", "j", "j")
-        self.term.wait("› Models")
-        self.term.keys("Enter")
+        self.term.open("Settings")
         first = self.label(lambda cells: True)
         self.assertEqual(first, [(LIT, LIT)] * len(LABEL))
         self.at(OPENED + 0.05)          # part way through the page's coming up

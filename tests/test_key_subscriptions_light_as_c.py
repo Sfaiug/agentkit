@@ -48,7 +48,7 @@ class SubscriptionsLightAsC(unittest.TestCase):
         piped = self.home.tmux("pipe-pane", "-O", "-t", self.term.pane, f"cat >>{self.raw}",
                                server=SERVER)
         self.assertEqual(piped.code, 0, piped.err)
-        self.term.keys("c", "Down", "Down")
+        self.term.keys("c", "Down")
         self.term.wait("› Subscriptions")
         self.since = self.raw.stat().st_size
         self.term.keys("Enter")

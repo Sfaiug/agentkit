@@ -5,7 +5,7 @@ fetched sooner shows nothing -- a list asked again under rows already drawn, and
 much as a first list, and one landing as the screen is drawn is drawn at once; Esc during a glide
 goes back within 100 ms, and a `set` it leaves behind never draws over a later one.  A screen
 waiting on a fetch draws itself again on a resize, moves its rule on the clock's frames however
-fast keys come, and goes back on a click on `esc back`; a `Models` list, waiting on a catalog at
+fast keys come, and goes back on a click on `esc back`; a harness's list, its catalog asked at
 80 columns, is laid out again at 40: every line fits, and a click on the `esc back` drawn goes
 back.
 
@@ -162,7 +162,7 @@ for _ in range(int(os.environ["RULE_OPENS"])):
     print("<back>", flush=True)
 keyboard.give()
 """
-# The child for a catalog wait: `Models`, over a config whose one model runs an id 59
+# The child for a catalog wait: `c`, over a config whose one model runs an id 59
 # characters long, and a catalog that never answers; it says when it has gone back.
 CATALOG = CLOCK + r"""
 from agentkit import config
@@ -175,7 +175,8 @@ cfg = {"defaults": {"orchestrator": "acme", "workers": ["acme"]},
        "providers": {"anthropic": {"mode": "subscription"}}}
 keyboard = terminal.Keyboard()
 keyboard.take()
-menu.models_page(cfg, keyboard)
+config.save(cfg)                # `c` reads the file it is of
+menu.config_matrix(cfg, keyboard)
 print("<went back>", flush=True)
 keyboard.give()
 """
@@ -415,16 +416,14 @@ class RuleProgress(unittest.TestCase):
         screen.when("<went back>")
         self.assertEqual(screen.proc.wait(HUNG), 0, screen.text()[-2000:])
 
-    def test_a_models_list_waited_on_is_laid_out_again_at_forty_columns(self):
+    def test_a_harness_s_list_waited_on_is_laid_out_again_at_forty_columns(self):
         screen = Screen(self, opens=0, child=CATALOG)
         screen.when("Claude Code")
-        os.write(screen.master, b"\r")                  # claude's list: its catalog is asked
-        screen.when(GLIDE.pattern)
-        click_back_at_forty(self, screen)
-        screen.when("not read: esc and open it again")  # the list, saying so
+        os.write(screen.master, b"\x1b[A\r")            # its name's list: its catalog is asked
+        screen.when("close the list")
         after = len(screen.text())
-        os.write(screen.master, b"\x1b")                # the list closed, the page drawn again
-        screen.when(r"\x1b\[J", after)
+        click_back_at_forty(self, screen)
+        screen.when("models", after)            # Enter's word there: the list closed, `c` drawn again
         os.write(screen.master, b"\x1b")
         screen.when("<went back>")
         self.assertEqual(screen.proc.wait(HUNG), 0, screen.text()[-2000:])

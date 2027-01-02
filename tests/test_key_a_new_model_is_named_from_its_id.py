@@ -53,11 +53,12 @@ def row(screen, seat):
 
 def c_names(screen):
     """The `c` screen's harnesses and models, each by the name it shows, from its headings to
-    `Models`."""
+    `Subscriptions`."""
     shown = lines(screen)
     block = shown[next(n for n, line in enumerate(shown) if "orchestrates" in line.split()) + 1:]
     return [re.split(r" {2,}", line.lstrip("› ").strip())[0]
-            for line in block[:block.index("  Models")] if line]
+            for line in block[:next(n for n, line in enumerate(block)
+                                    if line.startswith("  Subscriptions "))] if line]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -81,7 +82,7 @@ class NamedFromItsId(unittest.TestCase):
         self.assertRegex(words(row(screen, "fix-api")), r"^›? \d+ fix-api Nova 7\.1 max ")
         self.assertRegex(words(row(screen, "acme-ask")), r"^›? \d+ acme-ask Opus 5\.5 xhigh ")
         term.keys("c")
-        screen = term.wait(lambda screen: "  Models" in lines(screen))
+        screen = term.wait(lambda screen: "\n  Subscriptions " in screen)
         self.assertEqual(c_names(screen), [name for harness, models in NAMED.items()
                                            for name in [harness, *(said for *_, said in models)]])
 
