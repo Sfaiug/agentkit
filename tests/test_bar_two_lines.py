@@ -1,7 +1,7 @@
 """A seat's status bar is two lines: what the seat is, then its tasks.
 
 Line one: its word as a chip, on its colour in the text that reads on it, bold for `! needs you`
--- the seat's name in bold, and its progress line.  Line two: each task in flight as its squares,
+-- the seat's name in bold, and its progress line.  Line two: how many tasks are at each stage,
 then what needs you that no chat shows (an expired login, a parked run), its buttons at its
 right end, their signs dim, their words muted.  Both, and tmux's message line and prompt, stand
 on the terminal's own colours; tmux's selection is in the theme, each in the one in force as the
@@ -111,12 +111,12 @@ class TwoLines(Sandbox):
         self.assertTrue(top.startswith(" #[fg=#000000,bg=#4da3ff] ● working #[default]"
                                        "        #[bold]fix-api"), top)
         # two of five done: the line in working's colour, then its count
-        bar = menu.last_column("working", 2, 5, statusbar.CELLS, tmux=True)
+        bar = menu.last_column("working", 2, 5, statusbar.BARS[0], tmux=True)
         self.assertTrue(top.endswith(f"fix-api#[nobold]   {bar}"), top)
         self.assertEqual(drawn(top), f"  ● working         fix-api   {drawn(bar)}")
-        self.assertEqual(drawn(self.options[statusbar.WHY]), "  ■□□")
-        self.assertEqual(drawn(self.options[statusbar.WHYS[0]]), "  ■□□   preparing")
-        self.assertNotIn("going", self.options[statusbar.WHYS[0]])      # never a task's name
+        # one building, never its name: right under that line, and from the left edge
+        self.assertEqual(drawn(self.options[statusbar.UNDER]), f"{' ' * 30} 1 {'─' * 22}")
+        self.assertEqual(drawn(self.options[statusbar.WHY]), f"  1 {'─' * 22}")
         self.assertEqual(drawn(self.options[statusbar.KEY]), "Ctrl-b m  menu ")
         self.assertEqual(self.options["set-titles-string"], "fix-api · working")
 
@@ -139,13 +139,12 @@ class TwoLines(Sandbox):
                          [f"  {reason}"] * len(statusbar.WHYS))
         self.going()
         statusbar.redress(self.seat, said)
-        self.assertEqual(drawn(self.options[statusbar.WHYS[0]]), f"  ■□□   {reason}   preparing")
-        self.assertEqual([drawn(self.options[option]) for option in statusbar.COMPACT],
-                         [f"  ■□□   {reason}", "  ■□□"] * 3)
+        self.assertEqual([drawn(self.options[option]) for option in statusbar.WHYS],
+                         [f"{' ' * 30} 1 {'─' * 22}   {reason}", f"  1 {'─' * 22}   {reason}", f"  1 {'─' * 20}"])
 
     def test_a_display_failure_is_harmless_and_a_stop_still_reaches_the_caller(self):
         self.going()
-        with patch.object(statusbar, "_details", side_effect=[RuntimeError, record.StopRequested]):
+        with patch.object(statusbar, "counts", side_effect=[RuntimeError, record.StopRequested]):
             statusbar.redress(self.seat, {"word": "working"})
             with self.assertRaises(record.StopRequested):
                 statusbar.redress(self.seat, {"word": "working"})
@@ -158,7 +157,7 @@ class TwoLines(Sandbox):
         self.plan(2, 5)
         statusbar.redress(self.seat, {"word": "working",
                                       "reason": "waiting · 3rd in line to land on main"})
-        bar = menu.last_column("working", 2, 5, statusbar.CELLS, tmux=True)
+        bar = menu.last_column("working", 2, 5, statusbar.BARS[0], tmux=True)
         self.assertTrue(self.options[statusbar.TOP].endswith(f"fix-api#[nobold]   {bar}"))
 
     def test_d_a_done_seat_offers_the_menu_key(self):
@@ -171,9 +170,10 @@ class TwoLines(Sandbox):
     def test_e_a_client_short_of_room_keeps_its_tasks(self):
         versions = statusbar.whys({"tasks": [(0, "moving")] * 101})
         self.assertEqual(len(versions), len(statusbar.WHYS))
-        self.assertTrue(all("■" in drawn(version) for version in versions), versions)
-        # the narrowest, which fits beside the key on a client 40 columns wide: one and a count
-        self.assertEqual(drawn(versions[-1]), "■□□  +100")
+        self.assertTrue(all("101" in drawn(version) for version in versions), versions)
+        # from the left edge, which fits beside the key on a client 40 columns wide
+        self.assertEqual(drawn(versions[-1]), f" 101 {'─' * 18}")
+        self.assertLessEqual(len(drawn(statusbar._indent(versions[-1]))) + statusbar._KEY_CELLS + 1, 40)
 
     def test_f_a_seat_dressed_with_one_line_gets_two_and_a_legacy_seat_is_never_written(self):
         watch.announce_state(self.seat, cfg=self.cfg)

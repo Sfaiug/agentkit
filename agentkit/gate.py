@@ -4721,7 +4721,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
               clean_start=None, git_env=None, append_summary=True, retrying=False,
-              split_attempts=None, snapshot=None, concurrent=False, finish_all=False, **kwargs):
+              split_attempts=None, snapshot=None, concurrent=False, finish_all=False, owed=None,
+              **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -4787,6 +4788,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     `spare_replay` is asked before the first such wave where confirmed failures leave it
     nothing to decide (`settled_by`), with all their tests: a function
     it answers is called as the wave is omitted, each of its pieces staying red as it first ended.
+    `owed`, a function, gives {each test the tree owes an answer: its seconds, None on no record}.  With it,
+    pieces red only by tests that passed run alone pass without going whole again once one more go passes all
+    of those that no piece has, whole files of the red ones among them (`unpassed`).
     `helper_free` is called at most once, as a helper's place that passed its pieces ends with
     none waiting, another piece still out and none known red: optional work may use the room.
     Only a stop it raises counts.
@@ -5083,12 +5087,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     yield callbacks
 
             def attempt(shard, only=None, first=False, there=None, turn=None, why=None,
-                        speculative=False):
+                        speculative=False, wavers=True):
                 """The piece of `shard`, or with `only` just those of its tests, as one share,
                 on the helper's `there` or on this host's `turn` (one taken when None), here for
                 `why` where its place gave one; a `first` go stopped for silence goes again, and
                 any go silence stops names as its failed tests what it had not ended
-                (`unfinished`)."""
+                (`unfinished`).  Without `wavers`, passing `only` shows none of them flaky."""
                 nonlocal starts, helper_starts, doubtful, can_account
                 run_record.stop_check(run_dir)
                 with writing:
@@ -5312,7 +5316,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 failed_alone.update(tests)
                             passed_alone.update(passes)
                             if flaky is not None:
-                                flaky.extend(test for test in [*only, *failed_alone, *reported]
+                                flaky.extend(test for test in [*(only if wavers else ()), *failed_alone, *reported]
                                              if test not in flaky and _in_tests(test, passed_alone))
                     if discard:
                         return None
@@ -5801,8 +5805,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # Failing again alone (ended by its runner, `ran_to_end`), or stopped for
                         # silence again before they ended, the tests the piece named confirm it
                         # red in a fraction of its time; one the shell or a signal ended confirms
-                        # nothing; passing, the whole piece decides, as a failure can need the
-                        # tests that ran before it, and a runner that stops at its first failure
+                        # nothing; passing, the whole piece decides (or `unpassed`), as a failure can
+                        # need the tests that ran before it, and a runner that stops at its first failure
                         # names none of those it never reached.  Red again by tests that passed
                         # alone too, it goes whole again, `WHOLE_AGAIN` times in all, while no
                         # other piece's red is confirmed: 10 of 11 such pieces were red by tests
@@ -5930,6 +5934,31 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         and not any(_in_tests(test, passed_alone) for test in tests)
                         and not any(_in_tests(test, tests) for test in passed_alone)) else []
 
+                def unpassed(which):
+                    """What `owed` still asks where each piece at `which` is red only by tests that passed run
+                    alone: the tests no go passed and all in those red tests' files, without the files of
+                    confirmed reds.  [] where that cannot be told, as beside a piece stopped for silence or
+                    memory (`last`), or would cost more than a piece, as it can after a runner that stops at
+                    its first failure."""
+                    reds = [repeated.get(index, named.get(index, results[index])) for index in which]
+                    failed = [test for *_, tests, _ in reds for test in tests]
+                    if owed is None or silenced or starved or steady(failed) or not all(
+                            tests and ran_to_end(code) and not killed for code, _, killed, tests, _ in reds):
+                        return []
+                    passed, costs = {}, owed()
+                    for go, test in printed:
+                        suite_times.add(passed, {test: go.kept.get(test)})
+                    passed = suite_times.resolve_labels(passed)
+                    again, red = (set(map(_test_file, tests)) for tests in (failed, sum(confirmed.values(), [])))
+                    rest = [test for test in costs if (path := _test_file(test)) and path not in red
+                            and (path in again or test not in passed)
+                            and suite_times.runner_path(test) and (Path(cwd) / path).is_file()]
+                    if not again <= {_test_file(test) for test in rest if costs[test] is not None} or (
+                            sum(costs[test] or 0 for test in rest) * count > sum(filter(None, costs.values()))):
+                        return []
+                    # One new in its file is on no record, and may fail only after the others there.
+                    return rest + [test for test in dict.fromkeys(failed) if not _in_tests(test, rest)]
+
                 def answer(index, ended=None):
                     try:
                         asked[index] = going[index].send(ended)
@@ -6006,6 +6035,24 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     whole = sorted(going)
                     if replay is not None:
                         whole.remove(pieces_left.early)
+                    if whole and (rest := unpassed(whole)) and not over():
+                        # A whole replay could show one thing more, a failure that needs other files
+                        # before it, and the next check deals those anew: of 106 pieces gone whole again
+                        # 99 passed and five failed by other flakes, and in five days they held one line's
+                        # changes for 7.7 hours (25 Dec 2026 to 2 Jan 2027).
+                        shards = [f"{index + 1}/{count}" for index in whole]
+                        if log is not None:
+                            log(f"AK_SHARD={', '.join(shards)} failed only by tests that passed run alone: "
+                                f"what no piece passed runs once more in its place, {len(rest)} of its tests")
+                        code, _, killed, _, ran = attempt(shards[0], rest, turn=True, wavers=False)
+                        if not code and not killed and set(rest) <= set(ran):
+                            for index, shard in zip(whole, shards):
+                                omitted[shard] = (
+                                    "its failed tests passed run alone, then with all in their files and every "
+                                    "test no piece had passed: its whole replay was omitted\n"
+                                    "what it printed: the failed output its flaky record below names")
+                                answer(index, (0, results[index][1], False, [], []))
+                            whole = []
                     spare = (whole and spare_replay and (tests := settled_by())
                              and spare_replay(tests))
                     if whole and before_replay is not None:
@@ -6263,7 +6310,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
                   stop_after=None, seen=None, missing=None, failed=None, git_env=None,
-                  split_attempts=None, retry_commands=True, snapshot=..., finish_all=False):
+                  split_attempts=None, retry_commands=True, snapshot=..., finish_all=False, owed=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -6357,8 +6404,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     `clean_timings`, a dict cleared on every use, gets after the whole list passes each
     unique, clean local full-landing split's `suite_times.inventory` tuple by command.
     `excluded` gets the seconds outside the ceiling and the cost of retrying the check,
-    spent waiting for turns and collecting those samples.  `before_replay` and `spare_replay` are
-    `_run_suite`'s, and so is `helper_free`, for the first run of the first command alone.
+    spent waiting for turns and collecting those samples.  `before_replay`, `spare_replay` and `owed`
+    are `_run_suite`'s, and so is `helper_free`, for the first run of the first command alone.
     With `night`, a failed night's tests on the target (`roundloop.check_fix_on_tip`, a `shard`
     and `only`), the whole of `silence` holds: a pace the suite's small pieces set would stop a
     list only slow.  Each go is held to what it reported by `run_suite`'s `replayed`, none
@@ -6510,7 +6557,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         known=own_known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
                         helper_free=helper_free, clean_start=clean_start, split_attempts=split_attempts,
-                        finish_all=finish_all,
+                        finish_all=finish_all, owed=owed,
                         **({"whole": ended} if whole_suite else {}),
                         **({"git_env": git_env} if git_env is not None else {}))
                     helper_free = None

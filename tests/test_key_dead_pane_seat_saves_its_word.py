@@ -51,7 +51,7 @@ def bar(home):
     terminal wide enough for the longest reason.  Read once the client has drawn and its frame
     has held still for a second, never once it shows the word: a bar left blank then fails at
     once, rather than when a wait for its word runs out."""
-    seen = Terminal(home, "-L", SOCKET, "attach", "-r", "-t", "=acme:", size=(160, 10),
+    seen = Terminal(home, "-L", SOCKET, "attach", "-r", "-t", "=acme:", size=(180, 10),
                     program=REAL_TMUX)
     shown, since, deadline = None, time.monotonic(), time.monotonic() + 30
     while True:

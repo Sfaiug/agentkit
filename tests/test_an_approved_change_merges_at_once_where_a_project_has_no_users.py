@@ -4,16 +4,18 @@ from contextlib import closing, contextmanager
 import fcntl
 import json
 import os
+from pathlib import Path
 import subprocess
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import (behind, change_rules, config, deliver, gate, gitcall, history, land, landing_history,
-                      prompts, record, round_tests, roundloop, run, suite_times, verification_delta,
-                      verification_patterns, watch)
+from agentkit import (behind, change_rules, config, deliver, gate, gitcall, helper, history, host,
+                      land, landing_history, prompts, record, round_tests, roundloop, run,
+                      suite_times, verification_delta, verification_patterns, watch)
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -571,7 +573,7 @@ class Join(JoinBench):
                     self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
                     self.assertEqual(go.call_count, ran)
 
-    def test_a_saved_full_pass_after_a_failed_selection_needs_all_it_chose_to_pass_again(self):
+    def test_a_saved_full_pass_after_a_failed_selection_needs_all_it_chose_to_pass_again_risky_or_not(self):
         new = "t/test_price.sh"
         lp = self.chose_limit("101", users="real", **{new: "true\n"})
         (self.owner / "t/limit.sh").write_text('test "$(cat price)" -ge "$(cat floor)"\n')
@@ -601,7 +603,7 @@ class Join(JoinBench):
             os.utime(self.receipt, ns=(at, at))
         for floor, act, ran, lands in (
                 ("99", lambda: None, chose, True), ("102", lambda: None, chose, False),
-                ("98", lambda: lp.state["review"].update(risk={"kind": "access", "why": "paid access"}), None, False),
+                ("98", lambda: lp.state["review"].update(risk={"kind": "access", "why": "paid access"}), chose, True),
                 ("97", lambda: named(new, "t/ok.sh"), [new, "t/ok.sh"], True),
                 ("96", lambda: named("t/limit.sh", "t/ok.sh"), None, False),    # without the test it adds
                 ("95", lambda: named(new, "t/link.sh"), None, False),           # a link when reviewed
@@ -650,6 +652,170 @@ class Join(JoinBench):
             with self.subTest(case), self.goes(lp) as go:
                 self.assertEqual(bool(deliver.join_line(lp, lp.upstream, lambda: True)), lands)
                 self.assertEqual([call.kwargs["only"] for call in go.call_args_list], ran)
+
+    def _failed_selection_batch(self):
+        """A change whose failed selection passed a whole batch, ready for a moved target."""
+        lp = self.chose_limit("101")
+        (self.owner / "t/limit.sh").write_text('test "$(cat price)" -ge "$(cat floor)"\n')
+        (self.owner / "floor").write_text("121")
+        self.integrate_target(lp)
+        self.assertFalse(self.ahead(lp, "./t/limit.sh", "t/limit.sh", "t/ok.sh", command=HANDED, exit=1, selected=None))
+        lp.state["review"].update(gitcall.commit_identity(lp.wt))
+        (self.owner / "floor").write_text("100")
+        self.advance()
+        self.parked(lp)
+        tree = lp.state["review"]["tree_sha"]
+        lp.state["waiting_on"].update(land=tree, after={})
+        land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=[HANDED])
+        return lp, json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
+
+    def test_a_long_moved_selection_runs_groups_side_by_side_and_proves_every_group(self):
+        lp, saved, head = self._failed_selection_batch()
+        prices = {"t/limit.sh": 1, "./t/limit.sh": 0.0, "t/ok.sh": 1}
+        snap = suite_times.snapshot(lp.wt)
+        for fault, floor in (("clean", "99"), ("miss", "98"), ("extra", "97"), ("flaky", "96"),
+                             ("missing", "95"), ("none", "94"), ("moved", "93"), ("red", "102"), ("lost", "92")):
+            lp.state = json.loads(saved)
+            run.git(lp.wt, "reset", "--hard", head)
+            self.drop_checks()
+            with closing(history._connect()) as db, db:
+                db.execute("DROP TRIGGER IF EXISTS drop_second")
+                if fault == "lost":
+                    db.execute("CREATE TRIGGER drop_second BEFORE INSERT ON checks "
+                               "WHEN NEW.kind='chosen-moved' AND NEW.split_id LIKE '%:2/2' "
+                               "BEGIN SELECT RAISE(FAIL, 'lost'); END")
+            (self.owner / "floor").write_text(floor)
+            (self.owner / "t/ok.sh").write_text(f"echo OK-{fault}\n")
+            self.advance()
+            counts, groups, seen_checks, seen_snaps = [], [], [], []
+            held, lock_check, original = threading.Barrier(2, timeout=30), threading.Lock(), gate.run_done_when
+
+            def invoke(*args, **kw):
+                if kw.get("checked", ("", "", ""))[2] != "chosen-moved":
+                    return original(*args, **kw)
+                with lock_check, (config.RUNS / deliver.turn_path(lp, lp.upstream).name).open("a") as lk:
+                    fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                counts.append(kw["checked"])
+                groups.append(kw["only"])
+                seen_checks.append(getattr(gitcall._RUN_CONTEXT, "check", None))
+                seen_snaps.append(getattr(gate._GATE_HELD, "times", None))
+                self.assertIs(kw["night"], True)
+                self.assertIs(kw["retry_commands"], False)
+                self.assertEqual(kw["shard"], "1/1")
+                held.wait()
+                res = step.REAL_DONE_WHEN(*args, **kw)
+                if "t/ok.sh" in kw["only"]:
+                    if fault == "miss":
+                        kw["seen"].clear()
+                    elif fault == "extra":
+                        kw["seen"].append("else.sh")
+                    elif fault == "flaky":
+                        kw["flaky"].append("t/ok.sh")
+                    elif fault == "missing":
+                        kw["missing"].append("t/ok.sh")
+                    elif fault == "none":
+                        return None, res[1]
+                    elif fault == "moved":
+                        (Path(args[1]) / "price").write_text("999")
+                return res
+
+            with (self.subTest(fault=fault),
+                  patch.object(gate, "run_done_when", side_effect=invoke),
+                  patch.object(suite_times, "snapshot", return_value=snap),
+                  patch.object(suite_times, "estimates", return_value=prices),
+                  patch.object(host, "cpu_count", return_value=2),
+                  patch.object(gate, "_piece_fits", return_value=True),
+                  patch.object(helper, "places", side_effect=AssertionError("helper offered")),
+                  patch.object(gate, "selected_piece", side_effect=AssertionError("helper used"))):
+                sent = deliver.join_line(lp, lp.upstream, lambda: True)
+            with closing(history._connect(readonly=True)) as db:
+                rows = list(db.execute("SELECT split_id, exit FROM checks WHERE kind='chosen-moved' ORDER BY rowid"))
+            self.assertEqual(len(counts), 2)
+            self.assertEqual(len(rows), 1 if fault == "lost" else 2)
+            self.assertEqual(len({r[0].split(":")[0] for r in rows}), 1)
+            self.assertEqual(sorted(sum((list(g) for g in groups), [])), ["./t/limit.sh", "t/limit.sh", "t/ok.sh"])
+            self.assertTrue(all(seen_checks) and seen_checks[0] is seen_checks[1])
+            self.assertEqual(seen_snaps, [snap, snap])
+            self.assertEqual(sent, fault == "clean")
+            self.assertEqual(list(lp.run_dir.glob("chosen-*.log")), [])
+            if sent:
+                self.assertEqual(lp.state["final_check"], {"where": "behind"})
+                combined = (lp.run_dir / f"moved-tests-{lp.state['review']['head_sha'][:12]}.log").read_text()
+                self.assertIn("OK-clean", combined)
+
+    def test_a_moved_selection_keeps_one_group_when_unsplittable_and_paces_or_stops_locally(self):
+        lp, saved, head = self._failed_selection_batch()
+        prices = {"t/limit.sh": 1, "./t/limit.sh": 0.0, "t/ok.sh": 1}
+        # Unknown times or one CPU keep the simple unsplit path (no splitting from name count alone).
+        for label, est, cpus, floor in (("unknown", {}, 2, "99"), ("one-cpu", prices, 1, "98")):
+            lp.state = json.loads(saved)
+            run.git(lp.wt, "reset", "--hard", head)
+            self.drop_checks()
+            (self.owner / "floor").write_text(floor)
+            self.advance()
+            with (self.subTest(label), self.goes(lp) as go,
+                  patch.object(suite_times, "estimates", return_value=est),
+                  patch.object(host, "cpu_count", return_value=cpus),
+                  patch.object(helper, "places", side_effect=AssertionError("helper offered"))):
+                self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+            go.assert_called_once()
+            self.assertEqual(len(go.call_args.kwargs["checked"]), 4)
+            self.assertEqual(go.call_args.kwargs["only"], ["./t/limit.sh", "t/limit.sh", "t/ok.sh"])
+            with closing(history._connect(readonly=True)) as db:
+                rows = list(db.execute("SELECT split_id, exit FROM checks WHERE kind='chosen-moved'"))
+            self.assertEqual(rows, [(None, 0)])
+        # Tight local capacity serializes split groups locally without offering them to helpers.
+        lp.state = json.loads(saved)
+        run.git(lp.wt, "reset", "--hard", head)
+        self.drop_checks()
+        (self.owner / "floor").write_text("97")
+        self.advance()
+        events, original = [], gate.run_done_when
+        def serial(*args, **kw):
+            if kw.get("checked", ("", "", ""))[2] != "chosen-moved":
+                return original(*args, **kw)
+            events.append("start")
+            res = step.REAL_DONE_WHEN(*args, **kw)
+            events.append("end")
+            return res
+        with (patch.object(gate, "run_done_when", side_effect=serial),
+              patch.object(suite_times, "estimates", return_value=prices),
+              patch.object(host, "cpu_count", return_value=2),
+              patch.object(gate, "_piece_fits", return_value=False),
+              patch.object(helper, "places", side_effect=AssertionError("helper offered")),
+              patch.object(gate, "selected_piece", side_effect=AssertionError("helper used"))):
+            self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(events, ["start", "end", "start", "end"])
+        # Interruption cleans up and leaves no second go on resume; zero budget fails closed.
+        lp.state = json.loads(saved)
+        run.git(lp.wt, "reset", "--hard", head)
+        (self.owner / "floor").write_text("96")
+        self.advance()
+        def interrupt(*args, **kw):
+            if kw.get("checked", ("", "", ""))[2] == "chosen-moved":
+                raise KeyboardInterrupt
+            return original(*args, **kw)
+        with (patch.object(suite_times, "estimates", return_value=prices),
+              patch.object(host, "cpu_count", return_value=2),
+              patch.object(gate, "_piece_fits", return_value=True),
+              patch.object(gate, "run_done_when", side_effect=interrupt),
+              self.assertRaises(KeyboardInterrupt)):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        self.assertEqual(list(lp.run_dir.glob("chosen-*.log")), [])
+        lp.state = record.read_state(lp.run_dir)
+        with (self.goes(lp) as go, patch.object(suite_times, "estimates", return_value=prices),
+              patch.object(host, "cpu_count", return_value=2)):
+            self.parked(lp)
+            go.assert_not_called()
+        lp.state = json.loads(saved)
+        run.git(lp.wt, "reset", "--hard", head)
+        lp.done_when_limit = 0
+        (self.owner / "floor").write_text("95")
+        self.advance()
+        with (patch.object(suite_times, "estimates", return_value=prices),
+              patch.object(host, "cpu_count", return_value=2),
+              patch.object(gate, "_piece_fits", return_value=True)):
+            self.parked(lp)
 
     def test_a_changed_chosen_test_needs_a_report_that_agrees(self):
         lp = self.chose_limit("101")

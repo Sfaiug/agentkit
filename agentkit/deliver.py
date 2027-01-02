@@ -1454,12 +1454,13 @@ def _pass_covers(lp, turn, verdict, tip):
             or _line_checks(lp, turn, verdict, tip) is not None)
 
 
-def _saved_line_pass(lp, tip, suite, own, *, retry=False):
+def _saved_line_pass(lp, tip, suite, own):
     """The chosen tests the target changed since the whole suite passed this approval on its line, None
     without a pass that stands. They run once more first (`_moved_tests_pass`): a busy target changes one
     within the hour, and while that ended the pass, three green checks landed 1 of 19 (2 Jan 2027).
-    With `retry`, all still there that a failed selection chose: it has no clean go to compare the target's
-    changes with."""
+    A failed selection left no clean go to compare the target's changes with: all it chose and that is
+    still there runs again.  That holds for a risky change too, as it has passed the whole suite: one waited
+    a day and a half, its target never still for as long as a whole check takes (2 Jan 2027)."""
     from . import verification_selection
     passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
     if not passed or passed != _approval(lp.state):
@@ -1479,7 +1480,8 @@ def _saved_line_pass(lp, tip, suite, own, *, retry=False):
     if not ("chosen_times" in lp.state or verification_selection.before_choice(lp.run_dir, reviewed, 0)
             or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json"))):
         return []
-    return _moved_tests(lp, tip, reviewed, suite if retry else None, tested, retry=retry)
+    moved = _moved_tests(lp, tip, reviewed, None, tested)
+    return _moved_tests(lp, tip, reviewed, suite, tested, retry=True) if moved is None else moved
 
 
 def _prior_times(lp, reviewed, env):
@@ -1615,26 +1617,22 @@ def _moved_tests_pass(lp, tip, suite, tests, *, run):
     if tests and not run and wait.get("behind") and here not in goes and {*before} <= {*tests}:
         raise _Reintegrate(f"the chosen tests to run again have not run on {tip[:12]}", tip)
     if run and tests and here not in goes:
-        from . import gate, suite_times
         goes = lp.state["moved_tests"] = {**goes, here: []}
         lp.write()
-        seen, missing, flaky = [], [], []
+        limit = 3600 * run_record.CEILING_HOURS if lp.done_when_limit is None else lp.done_when_limit
         with roundloop._ahead(lp), roundloop.replay_checkout(lp, base=head) as checkout:
             scratch = landing._scratch_env(checkout)
             refs = gitcall.git_bytes(checkout, "show-ref", "--head", env=scratch)
             if refs.partition("\n")[0] == f"{head} HEAD":
-                # `night` also turns a green exit red where the runner named any test as failed.
-                ok, _ = gate.run_done_when(
-                    [suite], checkout, lp.run_dir / f"moved-tests-{head[:12]}.log", set(), lp.done_when_limit,
-                    lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
-                    checked=(lp.run_dir, lp.rnd, "chosen-moved", head), shard="1/1", only=tests,
-                    seen=seen, missing=missing, flaky=flaky, night=True, retry_commands=False)
+                ok, *_ = roundloop._run_chosen_groups(
+                    lp, suite, tests, (lp.run_dir, lp.rnd, "chosen-moved", head),
+                    lp.run_dir / f"moved-tests-{head[:12]}.log", time.monotonic() + limit,
+                    fill=(), moved=checkout)
                 # A test can read files, the index or HEAD. The go could write the checkout's `.git`, so
                 # the run's own compares the first two, and HEAD and refs stand only where none changed.
                 exact, env = _exact_tree(lp)
                 env.update(GIT_WORK_TREE=str(checkout), GIT_INDEX_FILE=str(checkout / ".git/index"))
-                if (ok and not missing and not flaky and suite_times.selected_ran(tests, seen)
-                        and exact == tree and landing._clean_checkout(checkout, env)
+                if (ok is True and exact == tree and landing._clean_checkout(checkout, env)
                         and gitcall.git_bytes(checkout, "show-ref", "--head", env=scratch) == refs):
                     goes[here] = [head, *tests]
                     lp.write()
@@ -1699,11 +1697,10 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
                 return False, ""
             # The probe head can predate a conflict fix, and HEAD can be a later rebase.
             reviewed = lp.state["review"].get("reviewed_head_sha")
-            if (suite and (moved := _saved_line_pass(lp, tip, suite, own, retry=True)) is None
-                    and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
-                             and verification_result.suite_passed(
-                                 line, history.suite_repository(lp.state.get("repo")), suite)
-                             and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None)):
+            if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
+                              and verification_result.suite_passed(
+                                  line, history.suite_repository(lp.state.get("repo")), suite)
+                              and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None):
                 return False, ""
         # Only the line runs task # once checks.
         return (all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))

@@ -5,12 +5,13 @@ The owner's pick of 20 Oct 2026: a spent window is no question for him -- ak res
 when the usage comes back, or on another account sooner -- but no word for work going on, as
 nothing moves until then; so `○ out of usage  back 19:20` in red.  Under the pointer it read
 `✓ Wait for 19:20` and `→ Go on now with gpt-6.1-sol` until he had both removed, 12 Nov 2026.
-A run waiting for usage is a red square.  A harness upgrade does not wait for such a seat: no turn of it is in
+A run waiting for usage is counted in red.  A harness upgrade does not wait for such a seat: no turn of it is in
 flight.  A move to another account that failed is no wait that ends by itself, and stays his.
 Offline: a temporary HOME, no tmux.
 """
 
 from pathlib import Path
+import pickle
 import sys
 import time
 import unittest
@@ -19,7 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_close_and_info as pty  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, orch, terminal, transitions, update, usage, watch  # noqa: E402
+from agentkit import config, menu, orch, statusbar, terminal, update, usage, watch  # noqa: E402
 
 SEAT = "acme-api"
 SPENT = "anthropic out of usage until 2026-10-15 20:00"
@@ -154,16 +155,18 @@ class OutOfUsageRow(Sandbox):
             self.assertEqual(orch._switch_plan(self.cfg, SEAT, "astra", providers),
                              ("", "second"))      # asked by hand, the owner may spend them
 
-    # red without usage. [2, 14, 19, 23, 26 Oct 2026]
-    def test_a_run_waiting_for_usage_is_a_red_square(self):
-        run = (config.RUNS / "acme-run", {"state": "exhausted", "quota_dry": True,
-                                          "step": "reviewer", "launched_session": SEAT})
-        with patch.object(transitions, "runs_by_seat", return_value={SEAT: [run]}), \
-                patch.object(transitions, "going", return_value=True), \
-                patch.object(terminal, "colour_depth", return_value=24):
-            tasks = menu.seat_tasks(SEAT, records=[run], now=10000)
-            self.assertEqual([tuple(task) for task in tasks], [(1, "spent")])
-            self.assertIn("38;2;254;117;111m■■", menu.squares(tasks))
+    # red without usage, a reviewer or a login. [2, 14, 19, 23, 26 Oct 2026, 2 Jan 2027]
+    def test_a_run_nothing_can_run_is_counted_in_red(self):
+        for state, red in (({"state": "exhausted", "quota_dry": True}, 1),
+                           ({"state": "exhausted", "error": "API/transport errors"}, 1),
+                           ({"state": "waiting_login"}, 1),
+                           ({"state": "waiting_login", "login_back_at": 9990}, 0)):
+            with self.subTest(state):
+                run = dict(state, step="reviewer", launched_session=SEAT)
+                tasks = menu.seat_tasks(SEAT, records=[(config.RUNS / "acme-run", run)], now=10000)
+                tasks = pickle.loads(pickle.dumps(tasks))   # as a look's own process hands them on
+                self.assertEqual(statusbar.counts(tasks), ((0, 0, 0), (1 - red, red, 0), (0, 0, 0)))
+                self.assertIs(f"bg=#{RED}] 1 " in statusbar._task_text(tasks), bool(red))
 
 
 class OutOfUsageOnScreen(unittest.TestCase):

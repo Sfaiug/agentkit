@@ -1,9 +1,9 @@
-"""The `ak` screen draws no task's squares: a row counts its tasks, the seat's bar draws them.
+"""The `ak` screen draws no task's stage: a row counts its tasks, the seat's bar draws them.
 
 The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just have the
 'x task' indicator, and then when we open the seat it shows the actual task status".  So the line
-a row opens names its crew alone, the row counts `2 tasks`, and the seat's bar holds each task's
-squares, as `ak orch why` writes it and as a rename writes it again.  Black-box: `AK_BIN` from a
+a row opens names its crew alone, the row counts `2 tasks`, and the seat's bar holds how many are
+where, as `ak orch why` writes it and as a rename writes it again.  Black-box: `AK_BIN` from a
 pipe, where every row opens, and in a person's terminal (tests/fixtures/akterm.py) with the row
 highlighted and attached to the seat, beside tests/fixtures/akseat.py's seats and run records
 like those `ak run` writes; fails on `/bin/false`.

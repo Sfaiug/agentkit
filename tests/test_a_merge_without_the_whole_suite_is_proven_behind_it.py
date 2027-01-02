@@ -24,9 +24,9 @@ import test_lander_red_main as red_main
 from fixtures.landing import proven
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (activity, bar_tasks, behind, config, deliver, done_check, gate, gitcall, handback, helper, history, host,
-                      land, landing_history, menu, orch, parsed, record, run, status, statusbar,
-                      suite_times, terminal, turns, verification_result, watch, worker)
+from agentkit import (activity, bar_tasks, behind, config, deliver, delivery_latency, done_check, gate, gitcall,
+                      handback, helper, history, host, land, landing_history, menu, orch, parsed, record, run, status,
+                      statusbar, suite_times, terminal, turns, verification_result, watch, worker)
 
 START = land.start_line     # the fixture fakes it
 SUITE = red_main.SUITE
@@ -1349,8 +1349,8 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 self.assertIsNone(listed(current | other, run_dir=one))
             with patch.object(statusbar, "_write") as write:
                 statusbar.redress(session, {"word": "idle"})
-            self.assertEqual(write.call_args.kwargs["task_text"][0],
-                             menu.squares([waiting], tmux=True))
+            self.assertEqual(write.call_args.kwargs["task_text"],
+                             statusbar._task_text([waiting]))
             with (patch.object(terminal, "content_width", return_value=120),
                   patch.object(status, "_reap", side_effect=lambda _, s: s)):
                 for args in ([], ["--why"], ["--plain"]):
@@ -1439,6 +1439,123 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         behind.owe(self.turn, self.base, "one")
         with patch.object(activity, "progress", side_effect=MemoryError):
             land.check_line(self.turn)
+        self.assertEqual(self.owed(), [])
+
+    def _whole_pass(self, suite, seconds=1, name="green", *, line=None, repo=None, decision="check"):
+        prior = self.turn.parent / name
+        prior.mkdir(exist_ok=True)
+        project = repo or self.repo
+        history.start_run(prior.name, repo=project)
+        state = {"repo": str(project), "waiting_on": {"line": line or self.turn.name}}
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        identity = {"head_sha": self.base, "tree_sha": tree}
+        kind = "tip" if decision == "behind" else "landing"
+        with landing_history.check(prior, state, identity, decision, None,
+                                   shadow=(tree, tree, (suite,))) as result:
+            with history.check((prior, None, kind, self.base), suite, time.time()) as check:
+                check.update(exit=0)
+            result.outcome, result.marks = "pass", [0]
+            result.evidence = ([], [], [[0]])
+        with closing(history._connect()) as db, db:
+            db.execute("UPDATE landing_decisions SET started_at=started_at-? WHERE run_id=?",
+                       (seconds + 1, prior.name))
+            db.execute("UPDATE checks SET requested_at=requested_at-?, started_at=finished_at-? "
+                       "WHERE run_id=? AND command=?", (seconds + 1, seconds, prior.name, suite))
+
+    def _tip_rows(self, run_id):
+        with closing(history._connect(readonly=True)) as db:
+            return db.execute("SELECT command, exit FROM checks WHERE run_id=? AND kind='tip' ORDER BY rowid",
+                              (run_id,)).fetchall()
+
+    def test_a_short_whole_pass_keeps_the_tip_unsplit_through_retry_restart_and_repair(self):
+        suite = '[ -z "$AK_SHARD" ] || exit 0; ' + NAMED.replace("[ -f broken.txt ]", '! grep -qx 100 price.txt')
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n", "price.txt": "100\n"})
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        times = self.root / "times.log"
+        times.write_text("PASS  t_fine (999s)\n")
+        suite_times.keep(self.repo, times)
+        proven(self.repo, self.turn.name, suite)
+        self._whole_pass(suite, seconds=90)
+        history.start_run("price", repo=self.repo)
+        self.merge("price", **{"price.txt": "99\n"})
+        history.update_run("price", merge_sha=self.base)
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        now = [time.time()]
+        with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(delivery_latency, "TARGETS", (300, 90)),
+              patch.object(land.time, "time", side_effect=lambda: now[0]),
+              patch.object(verification_result, "suite_pass", wraps=verification_result.suite_pass) as reader):
+            land.check_line(self.turn)
+            self.assertEqual(reader.call_count, 1)
+            self.assertEqual(self._tip_rows("price"), [(suite, 1)] * 2)
+            self.assertEqual(self.owed(), ["price"])
+            self.assertTrue(land._red(self.turn, tree)[1]["probe"]["whole"])
+            land._code.cache_clear()    # retry across a process restart keeps the unsplit strategy
+            for step in range(1, len(turns.TRANSIENT_BACKOFF) + 1):
+                now[0] += turns.transient_delay(step) + 1
+                land.check_line(self.turn)
+            self.assertEqual(reader.call_count, 1)
+            self.assertEqual(len(self.prepared), 1)
+            self.assertEqual(self.owed(), ["price"])
+            self.assertEqual(self._tip_rows("price"), [(suite, 1)] * (2 * (len(turns.TRANSIENT_BACKOFF) + 1)))
+            history.start_run("repair-price", repo=self.repo)
+            self.merge("repair-price", **{"price.txt": "100\n"})
+            history.update_run("repair-price", merge_sha=self.base)
+            land.check_line(self.turn)
+            self.assertEqual(reader.call_count, 2)
+        self.assertEqual(self._tip_rows("repair-price"), [(suite, 0)])
+        self.assertEqual(self.owed(), [])
+        self.assertEqual(land.passed(self.turn, run.git(self.repo, "rev-parse", "HEAD^{tree}"))["unsplit"], [suite])
+
+    def test_a_tip_splits_without_matching_short_whole_proof_before_the_oldest_debt(self):
+        suite = '[ -z "$AK_SHARD" ] || exit 0; ' + NAMED
+        other = self.root / "other-repo"
+        run.git(self.root, "init", str(other))
+        run.git(other, "-c", "user.name=acme", "-c", "user.email=acme@localhost", "commit", "--allow-empty", "-m", "init")
+        for case in ("unproven", "split", "long", "other-line", "other-command", "other-repo", "after-debt"):
+            with self.subTest(case):
+                self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n", "case.txt": f"{case}\n"})
+                self.base = run.git(self.repo, "rev-parse", "HEAD")
+                history.path().unlink(missing_ok=True)
+                self.turn.with_suffix(".green").unlink(missing_ok=True)
+                if case == "split":
+                    proven(self.repo, self.turn.name, suite)
+                elif case == "long":
+                    self._whole_pass(suite, seconds=min(delivery_latency.TARGETS) + 1, name=f"g-{case}")
+                elif case == "other-line":
+                    self._whole_pass(suite, seconds=1, name=f"g-{case}", line="other")
+                elif case == "other-command":
+                    self._whole_pass(suite + " # other", seconds=1, name=f"g-{case}")
+                elif case == "other-repo":
+                    self._whole_pass(suite, seconds=1, name=f"g-{case}", repo=other)
+                name = f"price-{case}"
+                history.start_run(name, repo=self.repo)
+                self.merge(name, **{"broken.txt": "bad\n"})
+                history.update_run(name, merge_sha=self.base)
+                if case == "after-debt":
+                    self._whole_pass(suite, seconds=1, name=f"g-{case}")
+                with patch.object(gate, "derived_heavy_limit", return_value=2):
+                    land.check_line(self.turn)
+                rows = self._tip_rows(name)
+                self.assertEqual(sorted(rows), [(f"AK_SHARD={k}/2 {suite}", 0) for k in (1, 2)])
+                self.assertEqual(self.owed(), [])
+
+    def test_a_paused_split_red_keeps_its_split_strategy_despite_a_short_whole_pass(self):
+        suite = '[ -z "$AK_SHARD" ] || exit 0; ' + NAMED
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        self._whole_pass(suite, seconds=1)
+        history.start_run("price", repo=self.repo)
+        self.merge("price", **{"broken.txt": "bad\n"})
+        history.update_run("price", merge_sha=self.base)
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        land.note(self.turn, [], "price", red={tree: {
+            "probe": {"command": suite, "piece": "", "check": f"{suite}  # once", "sha": self.base, "text": "fail"},
+            "at": 0, "probes": 1}})
+        with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(turns, "transient_delay", return_value=0)):
+            land.check_line(self.turn)
+        self.assertEqual(sorted(self._tip_rows("price")), [(f"AK_SHARD={k}/2 {suite}", 0) for k in (1, 2)])
         self.assertEqual(self.owed(), [])
 
 

@@ -65,7 +65,7 @@ class BarTasks(Sandbox):
 
         with patch.object(os, "stat", once):
             self.assertIsNone(bar_tasks.read("acme"))
-            self.assertEqual([task.reason for task in bar_tasks.read("acme")], ["building", "reviewing"])
+            self.assertCountEqual([task.reason for task in bar_tasks.read("acme")], ["building", "reviewing"])
         self.assertEqual(seen, [mine])
         self.assertEqual(reader.found[mine.parent][0]["state"], "pass")
 
@@ -93,8 +93,8 @@ class BarTasks(Sandbox):
 
         def check(reason):
             for tasks in (bar_tasks.read("acme"), bar_tasks.by_seat(reader.split[2])["acme"]):
-                self.assertEqual([(task.run, task.reason) for task in tasks],
-                                 [("builder", "building"), ("parser", reason)])
+                self.assertCountEqual([(task.run, task.reason) for task in tasks],
+                                      [("builder", "building"), ("parser", reason)])
 
         with activity.scope(path.parent, "health", pid=None, merge_sha=sha, finished_at=9900,
                             interrupted_at=None):
@@ -140,8 +140,8 @@ class BarTasks(Sandbox):
         reader = self.warm()
         self.assertEqual(len(reader.split[1]), 3)
         for tasks in (bar_tasks.by_seat(reader.split[2])["acme"], bar_tasks.read("acme")):
-            self.assertEqual([(task.run, task.reason) for task in tasks],
-                             [("builder", "building"), ("deploy", "waiting for health")])
+            self.assertCountEqual([(task.run, task.reason) for task in tasks],
+                                  [("builder", "building"), ("deploy", "waiting for health")])
 
     def test_a_finish_during_the_scan_is_already_waiting(self):
         config.session_path("acme").write_text("{}")
@@ -159,10 +159,10 @@ class BarTasks(Sandbox):
             return listed
 
         with patch.object(record, "run_paths", finish):
-            self.assertEqual([task.reason for task in bar_tasks.read("acme")],
-                             ["waiting to retry", "waiting for health"])
+            self.assertCountEqual([task.reason for task in bar_tasks.read("acme")],
+                                  ["waiting to retry", "waiting for health"])
 
-    def test_grouped_and_fresh_reads_keep_menu_order_and_ownership(self):
+    def test_grouped_and_fresh_reads_keep_ownership(self):
         self.receipt("a", "queued")
         self.receipt("b", "running", step="reviewer")
         self.receipt("c", "running", step="executor", launched_session=None, session="before")
@@ -173,9 +173,9 @@ class BarTasks(Sandbox):
         reader = self.warm()
         config.session_path("before").write_text('{"renamed":"acme"}')
         groups = bar_tasks.by_seat(reader.split[2])
-        self.assertEqual({name: [task.run for task in tasks] for name, tasks in groups.items()},
-                         {"acme": ["c", "d", "a", "b"], "beta": ["e"]})
-        self.assertEqual([task.run for task in bar_tasks.read("acme")], ["c", "d", "a", "b"])
+        self.assertEqual({name: sorted(task.run for task in tasks) for name, tasks in groups.items()},
+                         {"acme": ["a", "b", "c", "d"], "beta": ["e"]})
+        self.assertEqual(sorted(task.run for task in bar_tasks.read("acme")), ["a", "b", "c", "d"])
 
     def test_bars_stir_tracks_confirmation_changes_errors_and_single_child_bound(self):
         self.addCleanup(signal.signal, signal.SIGCHLD, signal.signal(signal.SIGCHLD, signal.SIG_IGN))
@@ -220,13 +220,19 @@ class BarTasks(Sandbox):
             for expected, spec in enumerate((
                 ("acme", 1, "waiting", "r1", "waiting to land", 9900),
                 ("acme", 1, "moving", "r1", "waiting to land", 9900),
-                ("acme", 1, "moving", "r1", "running tests", 9900),
-                ("acme", 1, "moving", "r1", "running tests", 9800),
+                ("acme", 1, "spent", "r1", "usage exhausted", 9900),
+                ("acme", 0, "moving", "r1", "building", 9800),
                 ("beta", 1, "moving", "r1", "running tests", 9800), None,
             ), 4):
                 current = row(*spec) if spec else {}
                 bars.stir(listener)
                 settle(expected)
+                if expected == 5:       # reason or wait age alone never redraws
+                    for same in (("acme", 1, "moving", "r1", "running tests", 9900),
+                                 ("acme", 1, "moving", "r1", "running tests", 9800)):
+                        current = row(*same)
+                        bars.stir(listener)
+                        self.assertIsNone(bars.checking)
             lock.write_text("")
             os.utime(lock, ns=(100, 200))
             bars.stir(listener)
@@ -286,8 +292,11 @@ class TaskBar(unittest.TestCase):
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.05)
 
+        def made(name):
+            return len((seat.state / name).read_text())
+
         def shown(label):
-            wait(lambda: (label in opt("@ak_why_all")) if label else ("■" not in opt("@ak_why_all")))
+            wait(lambda: (label in opt("@ak_why_all")) if label else (not opt("@ak_why_all").strip()))
 
         seat.audit("""
 import time
@@ -299,16 +308,14 @@ def stat(path, *args, original=os.stat, **kw):
     if str(path).endswith("-fix-api/run.json"): sys.audit("open", str(path))
     return original(path, *args, **kw)
 def by_seat(records, original=bar_tasks.by_seat):
-    if os.path.exists("confirmed"): count("wakes")
+    count("wakes")
     return original(records)
 def reconcile(tasks, read, original=statusbar.reconcile_tasks):
     count("reconciles")
     if os.path.exists("expired") and not os.path.exists("missed"): count("missed"); return False
-    ok = original(tasks, read)
-    if ok and os.path.exists("older"): count("confirmed")
-    return ok
+    return original(tasks, read)
 os.stat, bar_tasks.by_seat, statusbar.reconcile_tasks, clock = stat, by_seat, reconcile, time.time
-time.time = lambda: clock() + (7200 if os.path.exists("expired") else 2400 if os.path.exists("older") else 0)
+time.time = lambda: clock() + (7200 if os.path.exists("expired") else 0)
 """)
         ended, sha = time.time() - 5400, "a" * 40
         landing = dict(run_id=run_dir.name, launched_session=events.NAME, state="waiting", pid=12345678,
@@ -316,7 +323,8 @@ time.time = lambda: clock() + (7200 if os.path.exists("expired") else 2400 if os
         seat.home.write(path, landing)
         looker_pid = seat.warm()
         seat.prompt()
-        shown("waiting to land")
+        grey, blue = "bg=#868d97] 1 ", "bg=#4da3ff] 1 "
+        shown(grey)
         before_forks, top = seat.forks(looker_pid)[0], opt("@ak_top")
         seat.home.write(seat.runs / "bad/run.json", dict(landing, launched_session="bad\0name"))
         seat.home.write(seat.runs / "broken/run.json", dict(state="pass", launched_session=events.NAME,
@@ -324,26 +332,26 @@ time.time = lambda: clock() + (7200 if os.path.exists("expired") else 2400 if os
         with check_activity.prepare([(run_dir, landing)]):
             with subprocess.Popen(["cat"], stdin=subprocess.PIPE) as child:
                 check_activity.on_child.get()(child.pid)
-                shown("running tests")
-            shown("waiting to land")
+                shown(blue)
+            shown(grey)
         self.assertEqual(opt("@ak_top"), top)
         seat.home.write(path, dict(run_id=run_dir.name, launched_session=events.NAME, state="pass",
                         merged=True, merge_sha=sha, repo=str(seat.home.root),
                         health={"command": "true"}, finished_at=ended), ago=5400)
-        shown("waiting for health 1h")
         with activity.scope(run_dir, "health", pid=None, merge_sha=sha, finished_at=ended, interrupted_at=None):
-            shown("checking health")
-        shown("waiting for health 1h")
-        (seat.state / "older").touch()
-        shown("waiting for health 2h")
-        wait(lambda: (seat.state / "confirmed").exists())
-        reconciles = len((seat.state / "reconciles").read_text())
-        wait(lambda: (seat.state / "wakes").exists() and len((seat.state / "wakes").read_text()) >= 3)
-        self.assertEqual(len((seat.state / "reconciles").read_text()), reconciles)
+            shown(blue)
+        shown(grey)
+
+        def rests():
+            wakes, reconciles = made("wakes"), made("reconciles")
+            wait(lambda: made("wakes") >= wakes + 3)
+            return made("reconciles") == reconciles
+
+        wait(rests)     # a bar confirmed as it stands costs no reconcile at the wakes after it
         self.assertEqual(seat.home.tmux("set-option", "-t", target, "@ak_told", "", ";",
                          "set-option", "-t", target, "@ak_why_all", "checking health").code, 0)
         (seat.state / "statusbar.lock").touch()
-        shown("waiting for health 2h")
+        shown(grey)
         (seat.state / "expired").touch()
         shown(None)
         self.assertTrue((seat.state / "missed").exists())

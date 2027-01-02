@@ -1534,12 +1534,15 @@ def _prove_tip(turn, held, log):
             _admitted(turn, held, runs)
             identity = gitcall.commit_identity(scratch, env=_scratch_env(scratch))
             batch = [merge["run"] for merge in left], len(left)
+            from . import gate
+            command = (_as_run(suite, red["probe"]) if red
+                       else gate.Unsharded(suite) if _short_whole(directory, state, suite, repo)
+                       else suite)
             with check_activity.prepare_behind(runs, left), landing_history.check(
                     directory, state, identity, "behind", batch,
                     shadow=(tree, tree, (suite,))) as attempt:
                 split_attempts = [] if ordinary else None
                 started = time.time()
-                command = _as_run(suite, red["probe"] if red else {})
                 ok, text, red = _check(directory, state, scratch, [command], directory / "target-probe.log",
                                        log, suite=suite, kind="tip", exits=[], parts=[], attempt=attempt,
                                        split_attempts=split_attempts)
@@ -1558,7 +1561,8 @@ def _prove_tip(turn, held, log):
                 with check_activity._optional():
                     behind.failed(turn, left)
                 return result
-            note(turn, [tree], directory.name, checks=[suite], red={tree: None})
+            note(turn, [tree], directory.name, checks=[suite], red={tree: None},
+                 unsplit=[suite] if _ran_whole(command) else ())
     more = behind.settle(turn, [merge["run"] for merge in owed])
     if checked and more:
         # A newer merge already waits. Count only idle time after this suite finished.
@@ -1567,14 +1571,24 @@ def _prove_tip(turn, held, log):
     log(f"{upstream} at {tip[:12]} settles the {len(left)} merged ahead of its whole suite")
 
 
+def _short_whole(directory, state, command, repo=None):
+    """Latest pass before this run: True if short and unsplit, False if split or long, else None."""
+    from . import delivery_latency, gate, history, verification_result
+    if not gate.names_shard(command):
+        return False
+    wait = state["waiting_on"]
+    found = verification_result.suite_pass(
+        wait["line"], history.suite_repository(repo or state["repo"]), command,
+        before=(directory.name, wait["joined"]))
+    if found is None:
+        return None
+    return not found["split"] and found["seconds"] <= min(delivery_latency.TARGETS)
+
+
 def _needs_whole(directory, state, command, repo=None):
     """Keep a suite whole until a pass before this run shows it split or over the median target."""
-    from . import delivery_latency, gate, history, verification_result
-    wait = state["waiting_on"]
-    return command in state.get("landing_whole", ()) or (
-        gate.names_shard(command) and not verification_result.suite_passed(
-            wait["line"], history.suite_repository(repo or state["repo"]), command,
-            before=(directory.name, wait["joined"]), split_above=min(delivery_latency.TARGETS)))
+    return (command in state.get("landing_whole", ())
+            or _short_whole(directory, state, command, repo) is not False)
 
 
 def _as_run(command, red):
@@ -1806,6 +1820,11 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             prices = times
         return keep if charge(times, tests) <= time.monotonic() - started - sum(excluded) else None
 
+    def owed():
+        # A test file the stack adds is on no record yet.
+        added = [path for path, old in suite_times.origins(scratch, checked_target[2]).items() if path != old]
+        return dict.fromkeys(prompts.changed_test_paths(None, named=False, changed=added)) | listed
+
     flaky = [] if flaky is None else flaky
     absent = [] if absent is None else absent
     checked = (directory, None, kind, identity["head_sha"])
@@ -1838,7 +1857,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             flaky=flaky, checked=checked, exits=exits, timings=timings, took=lengths,
             absent=absent, known={suite: over} if over else {}, blamed=lead or kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
-            finish_all=finish_all,
+            finish_all=finish_all, owed=owed if finish_all else None,
             spare_replay=spare_replay if len(cmds) == 1 and not (shard or only or over or finish_all) and (
                 kind == "landing" or kind == "tip" and attempt) else None,
             helper_free=helper_free,

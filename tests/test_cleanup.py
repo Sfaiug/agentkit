@@ -598,8 +598,8 @@ class Cleanup(Sandbox):
         self.assertIn(str(directory), {item["path"] for item in gc.gc_plan()})
         gc.gc(lambda _message: None)
         self.assertFalse(directory.exists())
-        # oblivion takes the branch with the record: nothing points at it anymore
-        self.assertFalse(self.branch_exists(branch))
+        # an unmerged pass keeps its branch even after its record expires
+        self.assertTrue(self.branch_exists(branch))
 
     def test_living_session_run_directory_is_kept(self):
         self.seat("living")

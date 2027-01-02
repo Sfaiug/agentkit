@@ -4,7 +4,6 @@ from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 import copy
 import fcntl
-import fnmatch
 from functools import partial
 import os
 import shutil
@@ -1021,11 +1020,8 @@ class _BranchMoved(ValueError):
     """The checkout went, but its branch now holds another commit."""
 
 
-def _junk_path(path):
-    parts = () if path.endswith("/") else path.split("/")
-    return bool(parts) and any(any(fnmatch.fnmatch(p + "/", pat) for p in parts[:-1])
-                               if pat.endswith("/") else fnmatch.fnmatch(parts[-1], pat)
-                               for pat in gitcall.JUNK)
+def _junk_path(path, *, mode=stat.S_IFREG, protected=None):
+    return retention.disposable_path(path, mode=mode, junk=gitcall.JUNK, protected=protected)
 
 
 def _expected_commit(state, repo, env):
@@ -1040,7 +1036,9 @@ def _expected_commit(state, repo, env):
 
 
 def _extra_entry(root, tracked):
-    """First non-directory entry under `root` outside `.git` not in `tracked` or regular junk."""
+    """First nested `.git` or non-directory entry under `root` outside top-level `.git`
+    not in `tracked` or regular junk."""
+    protected = retention._protected_patterns(gitcall.JUNK)
     stack = [""]
     while stack:
         rel = stack.pop()
@@ -1050,9 +1048,14 @@ def _extra_entry(root, tracked):
                     continue
                 path = f"{rel}/{entry.name}" if rel else entry.name
                 mode = entry.stat(follow_symlinks=False).st_mode
+                # A nested .git directory or gitfile may belong to another repository;
+                # reject it here without descending into it.
+                if entry.name == ".git":
+                    return path
                 if stat.S_ISDIR(mode):
                     stack.append(path)
-                elif path not in tracked and not (stat.S_ISREG(mode) and _junk_path(path)):
+                elif path not in tracked and not (
+                        stat.S_ISREG(mode) and _junk_path(path, mode=mode, protected=protected)):
                     return path
     return None
 

@@ -2326,7 +2326,7 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
     return _with_main(name, expected, deadline, on_known=read)
 
 
-def _asked(record, read, own=True):
+def _asked(record, read, own=True, deadline=None):
     """What `read(client, thread)` gives of that seat's thread, asked of its own app server through
     the connection its launch writes in the seat's home (tools/codex-seat.py `connected`), or
     None where that server cannot be asked.  `own` False asks past that thread, whether proven or not."""
@@ -2335,7 +2335,7 @@ def _asked(record, read, own=True):
     if not sock:
         return None
     try:
-        with contextlib.closing(Client(sock)) as client:
+        with contextlib.closing(Client(sock, deadline)) as client:
             return read(client, thread)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, config.Error):
         return None
@@ -2386,13 +2386,13 @@ def framed_draft(pane, *, for_enter=True):
     return re.sub(r"\s+", "", first + "".join(rows[at + 1:end])) if first else None
 
 
-def side_chat_open(record):
+def side_chat_open(record, deadline=None):
     """Whether its server has a side chat loaded: one open, shown or not, or closed within a minute (0.180.0)."""
     def source(client, thread):
         with contextlib.suppress(config.Error):     # unloaded since it was listed, or not said: no side chat
             return client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"].get("threadSource")
     return _asked(record, lambda client, _: "tui_side_chat" in (
-        source(client, thread) for thread in client.call("thread/loaded/list", {})["data"]), own=False)
+        source(client, thread) for thread in client.call("thread/loaded/list", {})["data"]), own=False, deadline=deadline)
 
 
 def goal(record):

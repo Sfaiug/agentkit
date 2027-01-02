@@ -10,6 +10,8 @@ from . import (config, deliver, delivery_latency, gate, gitcall, history, host, 
                suite_times, verification, verification_delta, verification_history, verification_inputs,
                verification_patterns, verification_result, verification_worker)
 
+SHARES = 2    # the smallest split, all `compare` tries
+
 
 def _exact(value):
     try:
@@ -237,27 +239,39 @@ def _spare(repo, row, log_path, price):
     tip = row.get("tip") if isinstance(row, Mapping) else None
     priced = price(target, tip) if type(target) is str and target and type(tip) is str and tip else None
     if priced:
-        command, files, _ = priced
-        with gate.spare_turn(repo, log_path, command) as env:
-            if env is not None and price(target, tip) == priced:
-                yield env, files, tip, target
-                return
+        command, files, version = priced
+        failure = None
+        try:
+            with gate.spare_turn(repo, log_path, command) as env:
+                try:
+                    if env is not None and price(target, tip) == priced:
+                        yield env, files, version, tip, target
+                        return
+                except BaseException as exc:
+                    failure = exc
+                    raise
+        except OSError:    # a turn that fails to release never hides a stop under it
+            if failure is not None:
+                raise failure
+            raise
     yield None
 
 
 @contextmanager
 def turn(repo, row, log_path, wall, cpu):
-    """(held spare-turn environment, files to report or None for AK_SHARD unset) while `row`'s
-    fetched default keeps one affordable measured command and those same files before and under
-    `gate.spare_turn`, else None."""
+    """(held spare-turn environment, files to report or None for AK_SHARD unset, `_priced`'s
+    unsharded price or None) while `row`'s fetched default keeps one affordable measured command
+    and those same files and price before and under `gate.spare_turn`, else None."""
     with _spare(repo, row, log_path, lambda target, tip: _priced(repo, target, tip, wall, cpu)) as slot:
-        yield slot and slot[:2]
+        yield slot and slot[:3]
 
 
-def compare(repo, row, wall, cpu):
-    """Compare two shares on one spare turn, charging a whole run for each and for the reference."""
+def compare(repo, row, wall, cpu, *, bound=None, observe=None):
+    """Compare two shares on one spare turn, charging a whole run for each and for the reference.
+    Nothing runs unless the unsharded price is still `bound`, where `turn` handed one out.
+    `observe` is `verification_worker.compare_partition`'s."""
     started = time.monotonic()
-    shares = 2
+    shares = SHARES
     ceiling = Fraction(max(delivery_latency.TARGETS))
     wall, cpu = (min(_exact(value) or 0, ceiling) for value in (wall, cpu))
     if not wall or not cpu:
@@ -267,7 +281,7 @@ def compare(repo, row, wall, cpu):
         if host.cpu_count() < shares:
             return None
         priced = _priced(repo, target, tip, wall / (shares + 1), cpu / (shares + 1))
-        if priced and priced[2]:
+        if priced and priced[2] and bound in (None, priced[2]):
             path, version, seconds, _ = priced[2]
             if seconds > min(delivery_latency.TARGETS) and _snap(path) == version:
                 return priced
@@ -275,12 +289,47 @@ def compare(repo, row, wall, cpu):
     try:
         with _spare(repo, row, None, price) as slot:
             if slot:
-                env, _, tip, target = slot
+                env, _, _, tip, target = slot
                 times = suite_times.handed(repo, limit=verification_delta.LIMIT, ref=tip)
                 remaining = float(wall) - (time.monotonic() - started)
                 if remaining > 0:
-                    return verification_worker.compare_partition(repo, tip, target, env, shares, times, remaining)
+                    return verification_worker.compare_partition(
+                        repo, tip, target, env, shares, times, remaining, observe=observe)
     except gitcall.Stopped:
         raise
     except (config.Error, OSError, TypeError, ValueError, RecursionError, subprocess.SubprocessError):
         return None
+
+
+def keep_partition(repo, price, report, deadline, cpu):
+    """Compare the whole that passed in `report` with its split, until `deadline` on the monotonic
+    clock, and keep what was seen as `partition` beside `price`, the unsharded price it ran under.
+
+    Only a measurement: nothing may credit a delivery with it. `commit` and `green_source` name
+    what it is about, as the default can move and the price be replaced later."""
+    path, version, _, green = price
+    row = dict(target=report["target"], tip=report["commit"])
+    attempts, summary = [], None
+
+    def observe(attempt):    # counts only: even hashed names have no reader here
+        attempts.append({"share": attempt["share"], "outcome": attempt["outcome"],
+                         "reported": attempt["reported"], "failures": len(attempt["labels"])})
+
+    try:
+        summary = compare(repo, row, deadline - time.monotonic(), cpu, bound=price, observe=observe)
+    finally:    # a stop goes on once what came before it is kept
+        if attempts:
+            kept = dict(commit=row["tip"], green_source=green, pieces=SHARES, attempts=attempts,
+                        outcome="pass" if summary else
+                        "fail" if any(each["outcome"] == "fail" for each in attempts) else "unknown")
+            if summary:
+                kept["reported"] = summary["reported"]
+            try:
+                with gate.watch.state_lock():
+                    # Every cost write replaces the file, even one leaving identical bytes.
+                    # Writing back what was read loses nothing when `write_suite_cost` cannot read.
+                    if _snap(path) == version and (
+                            cost := gate.read_suite_cost(path)).get("green_source") == green:
+                        gate.write_suite_cost(path, {**cost, "partition": kept})
+            except (config.Error, *verification._STORAGE_ERRORS):    # none may replace a stop
+                pass

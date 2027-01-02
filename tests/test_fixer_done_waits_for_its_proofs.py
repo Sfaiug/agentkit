@@ -138,6 +138,24 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
             hand_in.main(["done"])
         self.assertEqual(shell(state), before)
 
+    def test_a_proof_whose_json_exceeds_argv_limit_still_runs_in_a_copy(self):
+        self.env["PATH"] = os.environ["PATH"]
+        fixture = json.dumps([f"東京駅{i}" for i in range(6000)], ensure_ascii=False)
+        command = (f"printf '%s' {shlex.quote(fixture)} > sample.json; "
+                   "python3 -B -c \"import api, json; "
+                   "assert len(json.load(open('sample.json', encoding='utf-8'))) == 6000 and api.answer == 1\"")
+        self.assertLess(len(command.encode()), 131_072)
+        self.assertGreater(len(json.dumps(command)), 131_072)
+        self.findings = [self.finding(command)]
+        sample = self.workspace / "sample.json"
+        for answer, code in ((0, 2), (1, 0)):
+            self.start()
+            (self.workspace / "api.py").write_text(f"answer = {answer}\n")
+            sample.write_text("pending edit\n")
+            result = self.cli("done")
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(sample.read_text(), "pending edit\n")
+
     def test_a_proof_reads_the_working_file_even_with_stale_bytecode(self):
         path = self.workspace / "api.py"
         cache = self.workspace / "__pycache__" / f"api.{sys.implementation.cache_tag}.pyc"

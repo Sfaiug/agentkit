@@ -377,15 +377,15 @@ def _recent(db, line, before=None):
         (line, None if indexed else "check", batch_replay.LIMIT))
 
 
-def suite_passed(line, repository, command, *, landed=False, before=None, split_above=None):
-    """Has one recent landing or tip check passed this project's whole suite on this line?  With
-    `landed`, only the landing check of a run that has finished counts.  With `before`, a run's id
-    and when it joined the line, the pass must predate both the join and any valid start.
-    With `split_above`, the latest such pass must be split or take more than that many seconds."""
+def suite_pass(line, repository, command, *, landed=False, before=None):
+    """The latest recent landing or tip check that passed this project's whole suite on this line:
+    `{"split": True}` when split, `{"split": False, "seconds": elapsed}` when whole, or None.
+    With `landed`, only the landing check of a run that has finished counts.  With `before`, a
+    run's id and when it joined the line, the pass must predate both the join and any valid start."""
     if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
             and all(type(s) is str and len(s) <= TEXT and s.strip() and "\0" not in s
                     for s in (line, command))):
-        return False
+        return None
     digest = None if before else landing_history._command_digest([command])
     try:
         with _snapshot() as db:
@@ -408,13 +408,29 @@ def suite_passed(line, repository, command, *, landed=False, before=None, split_
                     row = db.execute(query, (rowid, line)).fetchone()
                     if row and (pieces := _passed_pieces(
                             db, row, line, repository, command, digest, last, now, landed)):
-                        if split_above is None or len(pieces) > 1:
-                            return True
+                        if len(pieces) > 1:
+                            return {"split": True}
                         *_, started, finished = pieces[0]
-                        return finished - started > split_above
+                        return {"split": False, "seconds": finished - started}
     except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError, TypeError):
         pass
-    return False
+    return None
+
+
+def suite_passed(line, repository, command, *, landed=False, before=None, split_above=None):
+    """Has one recent landing or tip check passed this project's whole suite on this line?  With
+    `landed`, only the landing check of a run that has finished counts.  With `before`, a run's id
+    and when it joined the line, the pass must predate both the join and any valid start.
+    With `split_above`, the latest such pass must be split or take more than that many seconds."""
+    found = suite_pass(line, repository, command, landed=landed, before=before)
+    if found is None:
+        return False
+    if split_above is None or found["split"]:
+        return True
+    try:
+        return found["seconds"] > split_above
+    except TypeError:
+        return False
 
 
 def _passed_pieces(db, row, line, repository, command, digest, last, now, landed):

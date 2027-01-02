@@ -258,6 +258,29 @@ class DeliveryReceipts(Sandbox):
                 self.assertEqual(verification_result.suite_passed(
                     "main", "a" * 12, SUITE, before=(name, joined)), min(start, joined) > 10000)
 
+    def test_suite_pass_reports_split_and_whole_elapsed_seconds(self):
+        project = "a" * 12
+        self.assertIsNone(verification_result.suite_pass("main", project, SUITE))
+        self.sealed_split()
+        self.assertEqual(verification_result.suite_pass("main", project, SUITE), {"split": True})
+        self.attempt("whole")
+        head, tree = "d" * 40, "e" * 40
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE runs SET suite_repository_id=? WHERE run_id='whole'", (project,))
+        with landing_history.check(self.root / "whole", {"waiting_on": {"line": "main"}},
+                                   {"tree_sha": tree, "head_sha": head}, "check", None,
+                                   shadow=("a" * 40, tree, (SUITE,))) as result:
+            with history.check(("whole", None, "landing", head), SUITE, 10000) as check:
+                check.update(exit=0)
+            result.outcome, result.marks = "pass", [0]
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE landing_decisions SET started_at=finished_at-10 WHERE run_id='whole'")
+            db.execute("UPDATE checks SET requested_at=finished_at-9, started_at=finished_at-5 WHERE run_id='whole'")
+        self.assertEqual(verification_result.suite_pass("main", project, SUITE), {"split": False, "seconds": 5.0})
+        self.assertFalse(verification_result.suite_passed("main", project, SUITE, split_above=5))
+        self.assertTrue(verification_result.suite_passed("main", project, SUITE, split_above=4.5))
+        self.assertFalse(verification_result.suite_passed("main", project, SUITE, split_above="bad"))
+
     def test_a_chosen_check_before_the_whole_suite_is_not_a_repeat_inside_it(self):
         self.attempt("land")
         project = "a" * 12

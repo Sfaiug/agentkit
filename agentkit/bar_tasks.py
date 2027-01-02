@@ -1,4 +1,4 @@
-"""Task squares for an attached seat, read in a disposable fork of the looker."""
+"""The tasks on an attached seat's bar, read in a disposable fork of the looker."""
 
 from pathlib import Path
 import time
@@ -60,7 +60,7 @@ def _project(records, resolved, only=None):
                 continue
             if (task := _task(directory, state, now, paths)) is not None:
                 groups.setdefault(name, []).append(task)
-        return {name: menu.ordered_tasks(tasks) for name, tasks in groups.items()}
+        return groups
     except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:
