@@ -211,10 +211,16 @@ class RepairArrivalLine(unittest.TestCase):
                     self.assertFalse((runs_dir / line.line).with_suffix(".checked").exists())
                     self.assertFalse(green.exists() and (json.loads(green.read_text()).get("trees") or json.loads(green.read_text()).get("red_stacks")))
                     self.assertEqual(line.land().code, 0)
-                    checks, _, answers, _, _ = state()
-                    self.assertEqual(checks[1][:2], ("check", 8))
-                    self.assertEqual((answers[-1], set(answers[:-1])) if mode == "changed" else set(answers),
-                                     ("fix", {"land"}) if mode == "changed" else {"land"})
+                    checks, attempts, answers, _, _ = state()
+                    last = "fail" if mode == "changed" else "pass"
+                    if checks[1][1] == 4:    # the red pass outlasted `land.CHECKED`: the next takes half
+                        self.assertEqual((checks[1:], answers), ([("check", 4, "pass")], ["land"] * 4 + ["waiting"] * 4))
+                        self.assertEqual(line.land().code, 0)
+                        checks, attempts, answers, _, _ = state()
+                        self.assertEqual(checks[2], ("check", 4, last))
+                    else:
+                        self.assertEqual(checks[1], ("check", 8, last))
+                    self.assertEqual((attempts.count("whole"), answers), (2, ["land"] * 7 + ["fix" if mode == "changed" else "land"]))
 
 
 class RepairArrivalRules(Sandbox):
