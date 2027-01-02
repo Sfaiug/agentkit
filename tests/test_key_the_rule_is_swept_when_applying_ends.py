@@ -146,12 +146,12 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
                 lambda s: pred(SGR.sub("", s)) and lit_cells(s.splitlines()[1], border) == lit,
                 why)
 
-        self.move_pointer_to(term, "Notifications")
-        stayed_lit(lambda s: any(l.startswith("› Notifications") for l in lines(s)),
-                   "pointer move onto Notifications did not keep the same cells lit")
-        term.keys("Up")
+        self.move_pointer_to(term, "Your runs")
+        stayed_lit(lambda s: any(l.startswith("› Your runs") for l in lines(s)),
+                   "pointer move onto Your runs did not keep the same cells lit")
+        term.keys("Down")
         stayed_lit(lambda s: any(l.startswith("› Subscriptions") for l in lines(s)),
-                   "Up on config did not keep the same cells lit")
+                   "Down on config did not keep the same cells lit")
         term.type("\x1b[<35;5;1M")
         stayed_lit(lambda s: "›" not in s and "a apply to current sessions" in key_line(s),
                    "pointer onto header did not keep the same cells lit")
@@ -170,7 +170,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
                          ("fable", ["fable"], ["opus"]))
         began = self.now + 1.0
         self.at(began)
-        self.apply_on(term, ("Up", "Right", "Right", "Enter", "Escape"),
+        self.apply_on(term, ("Up", "Up", "Right", "Right", "Enter", "Escape"),
                       "1 session  + 6 Astra medium")
         self.at(began + SWEEP / 2)
         again = self.wait_rule(

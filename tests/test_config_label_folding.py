@@ -143,6 +143,7 @@ class ConfigLabelFolding(Sandbox):
             opus_at = next(i for i, line in enumerate(drawn) if "Opus 5.5" in line)
             self.assertEqual([line.split()[0] for line in drawn[opus_at + 1:opus_at + 4]],
                              ["orchestrates", "builds", "reviews"])
+            self.assertIn("  Version test", drawn)
 
     def test_versions_and_aliases_fold_with_their_whole_names(self):
         cfg = copy.deepcopy(self.cfg)

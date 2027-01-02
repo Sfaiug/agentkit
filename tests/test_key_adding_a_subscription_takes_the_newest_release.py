@@ -36,7 +36,7 @@ def open_add(case, home):
     term.wait(lambda screen: MAIN_KEYS in lines(screen))
     term.keys("c")
     term.wait("› Fable 5.1")
-    term.keys("Down")                                 # onto `Subscriptions`
+    term.keys("Down", "Down")                         # past `Your runs`, onto `Subscriptions`
     term.wait("› Subscriptions")
     term.keys("Enter")
     term.wait(lambda screen: title(screen) == PAGE and "› Claude" in screen

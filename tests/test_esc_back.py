@@ -86,8 +86,8 @@ def mark_return(module, name):
 
 for module, name in ((menu, "config_matrix"),
                       (menu, "config_subscriptions"),
-                      (menu.notifications_page, "show"), (terminal, "field"), (menu, "config_audit"),
-                      (menu, "config_machines"), (menu.settings_page, "show"),
+                      (menu.settings_page.notifications_page, "show"), (terminal, "field"),
+                      (menu, "config_audit"), (menu, "config_machines"), (menu.settings_page, "show"),
                      (menu, "show_features"),
                      (menu, "new_session"),
                      (menu, "pause"), (terminal, "choose")):
@@ -251,8 +251,8 @@ class EscBack(unittest.TestCase):
         menu_ = Menu(self)
         menu_.screen()
         menu_.press(b"c", title("config"))
-        menu_.press(DOWN * 30 + UP * (len(menu.CONFIG_ROWS) - 1), lambda lines:
-                    title("config")(lines) and any(line.startswith("› Subscriptions") for line in lines))
+        menu_.press(DOWN * 30, lambda lines: title("config")(
+            lines) and any(line.startswith("› Subscriptions") for line in lines))
         subscriptions = title("config · subscriptions")
         menu_.press(ENTER, subscriptions)
         send = menu_.send
@@ -301,7 +301,7 @@ class EscBack(unittest.TestCase):
         menu_.screen()
         config_ = title("config")        # the highlighted seat's
         menu_.press(b"c", config_)
-        menu_.press(DOWN * 30 + UP * (len(menu.CONFIG_ROWS) - 1), lambda lines:
+        menu_.press(DOWN * 30, lambda lines:
                     config_(lines) and any(line.startswith("› Subscriptions") for line in lines))
         menu_.press(ENTER, title("config · subscriptions"))
         menu_.press(DOWN * 20, lambda lines: title("config · subscriptions")(lines) and any(
@@ -309,15 +309,14 @@ class EscBack(unittest.TestCase):
         menu_.press(ENTER, lambda lines: any(line.startswith("› Add  ") for line in lines))
         menu_.press(b"q" + ESC, lambda lines: any(line.startswith("› + add ") for line in lines))
         menu_.back("config_subscriptions", title("config · subscriptions"))
-        menu_.press(DOWN + ENTER, title("config · notifications"))
+        menu_.press(b"\t\t" + DOWN * 30 + ENTER, title("config · notifications"))
         menu_.press(ENTER, saves := lambda lines: "⏎ save" in lines[-1])     # under its step
         menu_.back("field", saves)
         menu_.back("show", title("config · notifications"))
         self.assertEqual(list(menu_.home.rglob("discord_*")), [])   # a `q` there writes nothing
-        menu_.press(b"\t", title("config · machines"))
+        menu_.back("show", title("config · settings"))      # each tab leaves `c`
+        menu_.press(b"c\t", title("config · machines"))
         menu_.back("config_machines", title("config · machines"))
-        menu_.press(b"c\t\t", title("config · settings"))      # a tab leaves `c`
-        menu_.back("show", title("config · settings"))
         self.assertEqual(list(menu_.home.rglob("config.toml")), [])   # nor a number
         menu_.press(b"c", config_)
         menu_.back("config_matrix", config_)

@@ -3,6 +3,7 @@
 from collections import Counter
 from contextlib import closing
 from fractions import Fraction
+import gc
 import json
 import re
 import sqlite3
@@ -191,6 +192,27 @@ class TablesAtEveryWidth(Sandbox):
                          ('"version":', '"version":1'), ("}]", "")):
             (self.root / "kept.json").write_text(text.replace(old, new, 1))
             self.assertEqual(kept_count._same_work(self.root / "kept.json") is None, bool(old), new)
+
+    def test_the_collector_waits_while_it_is_read_and_is_as_it_was_after(self):
+        """Half of Settings' first opening after a count went into garbage never there."""
+        team = {**dict.fromkeys(ledger.ROLES), "at": {
+            ("executor_lines", value): Counter({("plan", str(value)): 1}) for value in range(99)}}
+        file, sweeps = config.STATE / kept_count.SAME_WORK, []
+        saw = lambda phase, _info: sweeps.append(phase)
+        gc.callbacks.append(saw)
+        for undo, *args in ((gc.callbacks.remove, saw), (gc.enable,),
+                            (gc.set_threshold, *gc.get_threshold())):
+            self.addCleanup(undo, *args)
+        gc.set_threshold(10)
+        for turned, text, kept in ((gc.enable, None, ([team], 1)), (gc.disable, None, ([team], 1)),
+                                   (gc.enable, "{", None)):
+            kept_count.write_same_work([team], 1)
+            text and file.write_text(text)
+            turned()
+            was, at = gc.isenabled(), len(sweeps)
+            read = kept_count._same_work(file)
+            self.assertLess(len(sweeps) - at, 4)        # one may follow
+            self.assertEqual((read, gc.isenabled()), (kept, was))
 
     def test_hours_money_and_their_heading_stand_the_rest_goes_bars_held_up_tasks_go_through(self):
         took = lambda n, merged, hours, lost, *plan: Counter(

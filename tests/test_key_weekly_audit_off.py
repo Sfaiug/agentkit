@@ -1,8 +1,8 @@
 """`c` lists no weekly audit, and a tick opens no audit seat unless config.toml turns it on.
 
 The owner, 10 Nov 2026: "Remove the weekly audit feature for now. Dont delete it, but remove
-it."  Over a config.toml with no `[audit]` table `c` has no row for it, `Your runs` coming
-right under `Notifications`, and the tick a week after the last audit opens no seat; written
+it."  Over a config.toml with no `[audit]` table `c` has no row for it, `Subscriptions` coming
+right under `Your runs`, and the tick a week after the last audit opens no seat; written
 `[audit] on = true`, the same tick opens the `audit` seat as before, so nothing of it is gone.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, `c` in
 a tmux terminal through tests/fixtures/akterm.py with a fake harness logged in, and a tick is
@@ -53,7 +53,7 @@ class WeeklyAuditOff(unittest.TestCase):
         sessions = home.tmux("list-sessions", "-F", "#{session_name}").out.split()
         return sessions, (home.path / ".agentkit/state/session-audit.json").is_file()
 
-    def test_c_lists_your_runs_right_under_notifications_and_nothing_reads_audit(self):
+    def test_c_lists_subscriptions_right_under_your_runs_and_nothing_reads_audit(self):
         home = self.home(None)
         fakeadapter.install(home, claude="pass")
         term = Terminal(home, size=(100, 40), env={"NO_COLOR": "1"})
@@ -61,7 +61,7 @@ class WeeklyAuditOff(unittest.TestCase):
         term.keys("c")
         shown = [line.rstrip() for line in term.wait("Your runs").split("\n")]
         rows = [line.split()[0] for line in shown if line.startswith("  ") and line.strip()]
-        self.assertEqual(rows[rows.index("Notifications") + 1], "Your", shown)
+        self.assertEqual(rows[rows.index("Your") + 1], "Subscriptions", shown)
         self.assertFalse([line for line in shown if "audit" in line.lower()], shown)
 
     def test_a_tick_a_week_after_the_last_audit_opens_no_seat(self):

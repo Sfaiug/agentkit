@@ -135,7 +135,7 @@ class OneHighlight(unittest.TestCase):
         """`c` over acme, from the ak screen, the keys on Fable's first mark."""
         self.main(COLORTERM="truecolor")
         self.term.keys("c")
-        self.term.wait("Version ")      # git's answer landed: whole screens are compared
+        self.term.wait("tab next tab")
         return self.calm(lambda shown: starts(shown, "› Fable 5.1")
                          and any("esc back" in plain(line) for line in shown))
 
@@ -250,7 +250,7 @@ class OneHighlight(unittest.TestCase):
     def chatgpt(self):
         """Subscriptions from `c`, the keys on ChatGPT's line's first act, `ACT`."""
         self.config()
-        self.term.keys("Down", "Down", "Down")   # past Codex and 6 Astra
+        self.term.keys(*["Down"] * 4)   # past Codex, 6 Astra and Your runs
         self.calm(lambda shown: starts(shown, "› Subscriptions"))
         self.term.keys("Enter")
         self.calm(lambda shown: starts(shown, "› Claude"))
@@ -271,16 +271,16 @@ class OneHighlight(unittest.TestCase):
         self.assertEqual(shown[row - 1], keyed)
 
     def test_a_key_a_resize_moves_under_the_still_pointer_is_lit_as_it_next_lands_alone(self):
-        row = self.row(self.config(), "Notifications")[1]
+        row = self.row(self.config(), "Subscriptions")[1]
         self.term.type(point(1, row))
-        shown = self.calm(lambda shown: starts(shown, "› Notifications", row))
+        shown = self.calm(lambda shown: starts(shown, "› Subscriptions", row))
         col = self.row(shown, "esc back")[0]        # where a row's key line, `⏎ open`, has it
         self.term.type(point(col + 1, row))
-        self.calm(lambda shown: starts(shown, "› Notifications", row))
-        self.term.resize(WIDTH, row + 2)            # the key line rises under the still pointer
+        self.calm(lambda shown: starts(shown, "› Subscriptions", row))
+        self.term.resize(WIDTH, 20)     # without meters the key line rises under the still pointer
         shown = self.calm(lambda shown: "esc back" in plain(shown[row - 1]))
         self.assertEqual([plain(shown[at - 1]).split()[:2] for at in lit_rows(shown)],
-                         [["›", "Notifications"]])
+                         [["›", "Subscriptions"]])
         self.term.type(point(col + 2, row))
         shown = self.calm(lambda shown: col + 2 in lit_rows(shown).get(row, []))
         self.assertEqual(list(lit_rows(shown)), [row])

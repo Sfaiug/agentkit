@@ -101,11 +101,11 @@ class ConfigKeys(unittest.TestCase):
             "executor": {"fable": ["xhigh", "max"]}})
 
     def test_space_on_subscriptions_does_nothing_and_enter_opens_it(self):
-        self.term.keys("j", "j", "j")      # past Codex
+        self.term.keys(*"jjjj")      # past Codex and Your runs
         self.term.wait(shows("› Subscriptions", OPEN_KEYS))
-        self.term.keys("Space", "j")      # still on `c`: the highlight moves on from it
-        self.term.wait("› Notifications")
-        self.term.keys("k", "Enter")
+        self.term.keys("Space", "k")      # still on `c`: the highlight moves on from it
+        self.term.wait("› Your runs")
+        self.term.keys("j", "Enter")
         self.term.wait(lambda screen: screen.startswith("agentkit · config · subscriptions"))
 
 

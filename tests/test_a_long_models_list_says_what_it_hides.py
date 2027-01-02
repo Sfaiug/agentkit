@@ -62,25 +62,25 @@ class OnATerminal(unittest.TestCase):
         self.assertEqual(sum(at("Fable 5.1")), every)
 
     def test_a_row_cut_by_the_count_stays_under_the_pointer_and_takes_a_click(self):
-        term = Terminal(self._home(), size=(100, 39))
+        term = Terminal(self._home(), size=(100, 35))
         term.wait("esc leave")
         term.keys("c")
         line = lambda screen, text: next(
             (n for n, row in enumerate(screen.splitlines(), 1) if row.startswith(text)), 0)
-        before = line(term.wait(lambda s: line(s, "  Subs") and "↓ 2 more" in s), "  Subs")
-        term.type(f"\x1b[<35;5;{before}M")
-        self.assertEqual(line(term.wait(lambda s: line(s, "› Subs")), "› Subs"), before)
+        before = line(term.wait(lambda s: line(s, "  Model 11") and "↓ 2 more" in s), "  Model 11")
+        term.type(f"\x1b[<35;27;{before}M")
+        self.assertEqual(line(term.wait(lambda s: line(s, "› Model 11")), "› Model 11"), before)
         term.type("\x1b[<35;1;1M")
-        term.wait(lambda screen: line(screen, "  Subs") == before)
+        term.wait(lambda screen: line(screen, "  Model 11") == before)
         term.type(f"\x1b[<35;5;{before - 1}M")
-        term.wait(lambda screen: line(screen, "  Subs") == before and "↓ 2 more" in screen)
+        term.wait(lambda screen: line(screen, "  Model 11") == before and "↓ 2 more" in screen)
         term.keys("Escape")
         term.wait("esc leave")
         term.press("acme-fix", "models")
         term.wait("Fable 5.1")
         term.resize(24, 17)
         narrow = term.wait(lambda screen: len(screen.splitlines()[1]) == 24
-                           and "Opus 5.5" in screen and "↓" in screen).splitlines()
+                           and all(word in screen for word in ("Opus 5.5", "↓", "orche"))).splitlines()
         opus = next(n for n, row in enumerate(narrow, 1) if "Opus 5.5" in row)
         builds = opus + 2
         col = next(n for n, ch in enumerate(narrow[builds - 1], 1) if ch in "■□")

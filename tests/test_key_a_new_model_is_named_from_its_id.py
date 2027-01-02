@@ -53,12 +53,12 @@ def row(screen, seat):
 
 def c_names(screen):
     """The `c` screen's harnesses and models, each by the name it shows, from its headings to
-    `Subscriptions`."""
+    `Your runs`."""
     shown = lines(screen)
     block = shown[next(n for n, line in enumerate(shown) if "orchestrates" in line.split()) + 1:]
     return [re.split(r" {2,}", line.lstrip("› ").strip())[0]
             for line in block[:next(n for n, line in enumerate(block)
-                                    if line.startswith("  Subscriptions "))] if line]
+                                    if line.startswith("  Your runs"))] if line]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

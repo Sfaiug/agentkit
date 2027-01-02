@@ -310,7 +310,7 @@ class AddOpenCodeProvider(unittest.TestCase):
     def test_clicking_ascii_enter_key_opens_and_adds(self):
         screen = Screen(self, child=CHILD, text=ONE, env={"LANG": "C", "LC_ALL": "C"})
         screen.press(b"", lambda lines: "Subscriptions" in str(lines))
-        screen.press(DOWN, lambda lines: "> Subscriptions" in str(lines))
+        screen.press(DOWN * 2, lambda lines: "> Subscriptions" in str(lines))
         screen.press(ENTER, lambda lines: "+ add a subscription" in str(lines))
         screen.press(DOWN, lambda lines: "> + add a subscription" in lines)
         screen.press(ENTER, lambda lines: "another provider" in str(lines))

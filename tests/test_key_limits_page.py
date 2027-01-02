@@ -193,7 +193,7 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.assertEqual(akconfig.read(self.home)["rescope_findings"], 5)
 
     def test_a_save_that_fails_changes_nothing_and_says_why(self):
-        term, _ = self.c()
+        term, before = self.c()
         given = (self.home.path / ".agentkit/config.toml").read_bytes()
         (blocked := self.home.path / ".agentkit/config.tmp").mkdir()
         self.addCleanup(blocked.rmdir)
@@ -202,6 +202,9 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.assertEqual([shown[3], *rows(shown)[4:6]], [
             SAID[0].replace("[300]", " 300 "), "› ○ tasks of 201 to 250 lines",
             "  ● tasks of 251 to 300 lines"])
+        at = next(n for n, line in enumerate(before) if line.startswith("  Notifications "))
+        self.assertEqual(shown[at], before[at])     # what it says is under it, for the version
+        self.assertNotIn("  Version", "\n".join(shown))
         self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), given)
 
     def test_at_40_cells_sentences_wrap_at_words_and_a_number_too_long_for_a_line_is_cut(self):

@@ -9,8 +9,9 @@ import itertools
 import math
 from fractions import Fraction
 
-from . import config, kept_count, menu, money, own, same_work, terminal
+from . import config, kept_count, menu, money, notifications_page, own, same_work, terminal
 
+PAGE = "Notifications"      # the row under any setting's table: where ak tells its owner
 ITSELF, PAUSE = "orchestrator_lines", "continue_safety_pause"
 ORDER = ("executor_lines", ITSELF, "review_rounds", "extra_rounds", "rescope_findings", PAUSE)
 CHOICES = {True: "goes on by itself", False: "waits for me"}
@@ -276,21 +277,23 @@ def show(cfg):
     """`c`'s tab Settings until Esc: the sentences (`_said`), a rule and the table (`_table`) of the
     setting a key or a press last went to.  Enter, Space, a click or ↓ off the last sentence lights
     the row in force; Enter and Space save a lit row at once, a click the row it is on, which
-    blinks where the ● moved to it; Esc and ↑ go back to the setting's sentence."""
+    blinks where the ● moved to it; Esc and ↑ go back to the setting's sentence.  Under any setting's
+    table `PAGE`, which Enter or a click opens, and agentkit's build: `Version` alone until git, asked
+    once a visit off this thread, answers."""
     terminal.keep_lit()       # one is always lit: the pointer off them all keeps it so
     here, top, note, flash, clock = ("row", ORDER[0]), 0, "", None, menu.motion.Clock(page=True)
-    key = here[1]
+    key, build = here[1], menu.Fetch(menu.update.agentkit_version)
     while True:
         cfg = menu._reread(cfg)
         held = {**config.host_policy(cfg), PAUSE: cfg.get(PAUSE) is True}     # mistyped is off
-        width = terminal.layout_width()
+        width, page = terminal.layout_width(), ("row", key, PAGE)
         paid = money.currency(cfg)
         tables = _tables(cfg, held, kept_count.same_work())
         sign = menu.usage.SIGNS[paid] if terminal.utf8() else paid
         drawn = {one: (_beside if one == ITSELF else _table)(one, tables, held, width, sign)
                  for one in ORDER}
         values = [value for value, *_ in tables[key][0]]
-        if len(here) == 3 and here[2] not in values:        # gone under a reread
+        if len(here) == 3 and here[2] not in (PAGE, *values):       # gone under a reread
             here = ("row", key, held[key])
         lit = None if terminal.away() else here
         body, places = _said(held, lit[1] if lit and len(lit) == 2 else None, width)
@@ -298,23 +301,44 @@ def show(cfg):
         for value, line in zip(values, drawn[key][1]):
             places[len(body)] = (row := ("row", key, value)), []
             body.append(terminal.highlight(line) if lit == row else line)
-        body += [""] * (max(sum(map(len, each)) for each in drawn.values())
-                        - sum(map(len, drawn[key])))
-        was = here
+        told = [(notifications_page.value(), "muted")]
+        line, spots = menu.page_body([(page, PAGE, told)], lit)
+        going = build.is_alive if build.is_alive() else None
+        # what a press says stands in the build's place until the next key, as on Models
+        foot = menu.note_lines(note or ("Version" if going else f"Version {build.answer() or '?'}"))
+        under = line if note else [*line, *foot]
+        # on the same lines under every table, as far as a page no longer than its screen goes
+        tall = max(sum(map(len, each)) for each in drawn.values()) - sum(map(len, drawn[key])) + 1
+        spare = menu.page_room((), terminal.keys(
+            "esc back", space="choose", enter=None, tab=True)) - len(body) - len(line) - len(foot)
+        body += [""] * max(1, min(tall, spare))
+        places.update((len(body) + at, spot) for at, spot in spots.items())
+        body += under
+        was, on_page = here, here == page
+        if on_page and not terminal.pointer():
+            top = len(body)     # the build in view with that row, where the page has room for both
         act, here, _, top = menu.matrix_key(
             "config · settings", body, places,
-            [*(("row", one) for one in ORDER), *(("row", key, value) for value in values)],
-            here, top, note, terminal.keys("esc back", space="choose", enter=None, tab=True),
-            timeout=menu.STIR, clock=clock, flash=flash)
+            [*(("row", one) for one in ORDER), *(("row", key, value) for value in values), page],
+            here, top, note, terminal.keys("esc back", space=None if on_page else "choose",
+                                           enter="open" if on_page else None, tab=True),
+            timeout=menu.STIR, clock=clock, flash=flash, going=going)
         flash = None
-        if act is None:       # the pointer on its way to a row passes other sentences: it brings
-            here = was if len(was) > len(here) else here    # no table, and leaves a lit row lit
+        # the pointer on its way to a row passes other sentences: it brings no table, and leaves a
+        # lit row of the one there lit
+        if act is None:
+            here = was if len(was) > len(here) and not on_page else here
             continue
         note, press = "", act in ("space", "enter")
+        if act == "back" and (len(was) == 2 or on_page):
+            return
+        if here == page:
+            if act == "enter":
+                clock.forget()
+                notifications_page.show()
+            continue
         if press and menu._stale(cfg):
             raise menu.Changed
-        if act == "back" and len(was) == 2:
-            return
         if act == "back" or not press and len(was) > len(here):       # ↑ off the first row
             here = ("row", key)
         elif press and len(here) == 2 or not press and len(here) > len(was):    # ↓ onto the rows

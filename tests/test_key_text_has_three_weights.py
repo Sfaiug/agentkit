@@ -157,8 +157,10 @@ class TextHasThreeWeights(unittest.TestCase):
             self.assert_in(theme, "muted", look(rows, "config", on="agentkit"), "the header's name")
             self.assert_in(theme, "muted", look(rows, "not connected", on="Notifications"),
                            "a row's value")
-        menu.keys("c")
-        self.rest(menu, lambda text: "› " in text and "Notifications" in text, OPENED + 20, c)
+        menu.keys("c", "Tab", "Tab")
+        self.rest(menu, "  Notifications  ", OPENED + 20, c)
+        menu.keys("Tab")
+        menu.wait(lambda text: "› " in text and "Subscriptions" in text, 30)
 
         def pointed(text):    # the highlighted row
             return next((line for line in text.split("\n")

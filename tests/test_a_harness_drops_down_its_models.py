@@ -197,7 +197,7 @@ def late(*a):
     return catalog(*a)
 config.catalog = late
 # a login""")
-        screen = Screen(self, child=child, session=None, rows=13, text=TWO)
+        screen = Screen(self, child=child, session=None, rows=12, text=TWO)
         lines = screen.press(UP + ENTER, shown)
         row = max(number for number, line in enumerate(lines, 1) if "│" in line)
         screen.press(f"\x1b[<35;6;{row}M".encode())

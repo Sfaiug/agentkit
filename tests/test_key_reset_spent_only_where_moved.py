@@ -65,7 +65,7 @@ class ResetSpentOnlyWhereMoved(unittest.TestCase):
     def subscriptions(self):
         self.term.keys("c")
         self.term.wait("  Subscriptions")
-        self.term.keys(*["Down"] * 3)                 # past the two models and Codex
+        self.term.keys(*["Down"] * 4)                 # past the two models, Codex and Your runs
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
         return self.term.wait(lambda screen: PAGE in screen and "› Gemini " in screen)

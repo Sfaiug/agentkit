@@ -1,5 +1,5 @@
 """Notifications' steps for Discord name who a card pings and which webhook it goes to; its row on
-`c` says Discord. Offline.
+`c`'s tab Settings says Discord. Offline.
 
 The name is learned from Discord itself, with no bot: a delivered card's receipt, the created
 message, carries the mentioned user in `mentions`. A local webhook answers the way Discord does,
@@ -80,8 +80,11 @@ class DiscordRow(unittest.TestCase):
             (config.SECRETS / name).write_text(value + "\n")
 
     def row(self):
-        """The Notifications row's value, as the `c` screen draws it."""
-        lines, _ = menu.config_body(config.load())
+        """The Notifications row's value, as the tab Settings draws it."""
+        lines = []
+        with patch.object(menu, "matrix_key", side_effect=lambda _title, body, *_a, **_kw: (
+                lines.extend(body), ("back", None, None, 0))[1]):
+            menu.settings_page.show(config.load())
         return next(re.fullmatch(r"  Notifications +(.*)", line).group(1) for line in lines
                     if line.startswith("  Notifications "))
 
@@ -91,7 +94,7 @@ class DiscordRow(unittest.TestCase):
         out = io.StringIO()
         with patch.object(terminal, "read_key", side_effect=[*keys, Key("esc"), Key("esc")]), \
                 redirect_stdout(out):
-            menu.notifications_page.show()
+            menu.settings_page.notifications_page.show()
         return terminal.ANSI.sub("", out.getvalue())
 
     def deliver(self):
@@ -151,7 +154,7 @@ class DiscordRow(unittest.TestCase):
                 patch.object(terminal, "field", side_effect=field), \
                 patch.object(terminal, "read_key",
                              side_effect=lambda *_a, **_kw: Key("esc" if rows else "enter")):
-            menu.notifications_page.show()
+            menu.settings_page.notifications_page.show()
         keys = len(terminal.key_line(terminal.keys("esc back", enter="open")))
         for body in frames:
             self.assertLessEqual(2 + len(body) + 1 + keys, 8, body)
