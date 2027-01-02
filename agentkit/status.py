@@ -122,12 +122,12 @@ def job_handback_waiting(job):
     Unlike a run's (`handback_waiting`), it shows without a reason too: a seat can be in a turn
     for hours, and nothing else under the job says its result was not handed over.
     """
-    return (handback_waiting(job) or "hand-back waiting") if job.get("handback_pending") else ""
+    return (handback_waiting(jobs.saying_why(job)) or "hand-back waiting") if job.get("handback_pending") else ""
 
 
 def job_row(directory, job):
-    """A job as `--json` prints it: its receipt, and where that and its log are."""
-    return {**job, "paths": {"record": str(jobs.receipt_path(directory)),
+    """A job as `--json` prints it: its receipt, why its result waits, and where that and its log are."""
+    return {**jobs.saying_why(job), "paths": {"record": str(jobs.receipt_path(directory)),
                              "logs": str(directory / "log.txt")}}
 
 
@@ -1313,8 +1313,7 @@ def cmd_status(argv):
             "usage: ak run status [ID] [--history] [--why] [--plain] [--json] [--tests] [--pending]")
     wanted = args[0] if args else None
     receipts = [(d, jobs.read_job(d)) for d in jobs.job_dirs()]
-    receipts = [(d, jobs.saying_why(job)) for d, job in receipts
-                if job and isinstance(job.get("tasks"), list)]
+    receipts = [(d, job) for d, job in receipts if job and isinstance(job.get("tasks"), list)]
     # A seat reads its own work after a compaction or a resume, not the whole host's;
     # `ak orch list` tallies every seat's, and any run still shows by its id.
     caller = config.current_session()
@@ -1337,8 +1336,7 @@ def cmd_status(argv):
     if wanted:
         for directory, job in receipts:
             if directory.name == wanted:
-                waiting = job_handback_waiting(job)
-                if pending and not waiting:
+                if pending and not job.get("handback_pending"):
                     print("[]" if machine else "no pending result")
                     return 0
                 if machine:
@@ -1356,7 +1354,7 @@ def cmd_status(argv):
                     if task.get("verdict_line"):
                         line += f"  {task['verdict_line']}"
                     print(line)
-                if waiting:
+                if waiting := job_handback_waiting(job):
                     print(f"  {waiting}")
                 print(f"  record/log: {jobs.receipt_path(directory)} {directory}/log.txt")
                 return 0
@@ -1423,7 +1421,7 @@ def cmd_status(argv):
     receipts.sort(key=lambda pair: _date(pair[1].get("started_at")) or 0, reverse=True)
     if pending:
         found = [(d, s) for d, s in found if handback_waiting(s)]
-        receipts = [(d, job) for d, job in receipts if job_handback_waiting(job)]
+        receipts = [(d, job) for d, job in receipts if job.get("handback_pending")]
     found.sort(key=lambda pair: status_key(pair, machine), reverse=True)
     if machine:
         rows = [job_row(d, job) for d, job in receipts] if pending and not wanted else []

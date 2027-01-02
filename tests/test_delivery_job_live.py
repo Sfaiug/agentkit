@@ -153,8 +153,11 @@ class DeliveryJobLive(Sandbox):
         self.end(self.merged("a"))
         for look, why in (({"state": "at_prompt"}, "its last merge is not live yet"),
                           ({"state": "working"}, "its chat is in a turn"),
+                          ({"state": "at_prompt", "hooked": "working", "hooked_event": "UserPromptSubmit"},
+                           "its chat is in a turn"),
+                          ({"state": "draft"}, "its chat is in a turn"),
                           ({"state": "asking"}, "its chat has a question open"),
-                          ({"state": "draft"}, "its chat holds unsent text"),
+                          ({"state": "draft", "hooked": None}, "its chat holds unsent text"),
                           ({"state": "draft", "server": True}, "until its chat is free"),
                           ({"usage_wait": {"signed_out": True}}, "its session is out of usage"),
                           ({"seat_paused": True}, "its session is paused"),

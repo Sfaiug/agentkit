@@ -7090,10 +7090,13 @@ def holds_line(name):
         return "its session is paused"
     if usage_out(name):
         return "its session is out of usage"
-    state = seat_read(name).get("state")
+    found = seat_read(name)
+    state = found.get("state")
+    if state != "asking" and not _composer_open(orch.seat_harness(config.resolved_record(name) or {}), found):
+        return "its chat is in a turn"      # its hook's turn too, under a composer drawn open
     if state == "draft" and _main_route(name, None)[1]:
         state = None        # its harness's server takes a line past any text (`_offer_main`)
-    return {"working": "its chat is in a turn", "asking": "its chat has a question open",
+    return {"asking": "its chat has a question open",
             "draft": "its chat holds unsent text"}.get(state, "until its chat is free")
 
 

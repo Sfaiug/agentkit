@@ -137,7 +137,7 @@ def job_tells(job, state):
     return not (job.get("finished_at") and (state.get("finished_at") or 0) > job["finished_at"])
 
 
-def waits_live(job):
+def waits_live(job, read=record.read_state):
     """Whether an ordered job's line of every task delivered waits for a merge it tells of to go
     live (`watch.awaiting_live`) while its seat's plan has no open line: that line is the seat's
     only word of its going live (`in_order`), so typed now it wakes a seat with nothing to do
@@ -146,7 +146,7 @@ def waits_live(job):
     if (not (job.get("opts") or {}).get("--in-order") or job.get("handback_typed")
             or any(task["state"] in JOB_UNDELIVERED for task in job["tasks"])):
         return False
-    states = (record.read_state(config.RUNS / task["run_id"])
+    states = (read(config.RUNS / task["run_id"])
               for task in job["tasks"] if task.get("run_id"))
     # awaiting_live first: it alone reads a record's finished_at only as a number
     if not any(state and watch.awaiting_live(state) and job_tells(job, state) for state in states):
@@ -166,7 +166,7 @@ def saying_why(job):
         with suppress(config.Error, OSError, ValueError, KeyError, TypeError):
             seat = config.resolve_session(job["seat"])
             return {**job, "handback_wait_reason":
-                    "its last merge is not live yet" if waits_live(job) else
+                    "its last merge is not live yet" if waits_live(job, record.saved) else
                     watch.holds_line(seat) if handback.launcher_watched(seat) else "its session is closed"}
     return job
 
