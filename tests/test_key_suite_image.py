@@ -23,6 +23,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
+from fixtures.akline import proven
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
@@ -54,13 +55,15 @@ def front(image):
 
 
 def staged(case, files):
-    """A Home whose config names the Mac, and the repository with `files` on main."""
+    """A Home whose config names the Mac, and the repository with `files` on main,
+    whose suite passed in pieces before: its first whole check would leave AK_SHARD unset."""
     case.home = home = Home()
     case.addClassCleanup(home.close)
     case.kept = home.root / "mac"
     case.kept.mkdir()
     home.fake("ssh", f"#!{sys.executable}\nKEPT = {str(case.kept)!r}\n{SSH}")
     case.rig = Rig(home, "widgets", files=files)
+    proven(case.rig, SUITE)
     GitHub(home).grant(case.rig.slug, "WRITE")
     akconfig.write(home, ["opus", "astra"], settings={"suite_helper": "acme-mac"})
     fakeadapter.install(home, claude=["work", NOTES], codex="pass")
