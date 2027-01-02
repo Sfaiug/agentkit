@@ -1056,7 +1056,9 @@ class SelectionEvidence(Selection):
             "t/3.sh": "cat note", "t/4.sh": "cat TAX_RULES", "t/5.sh": 'echo "*.tsv"',
             "t/6.sh": "self.tax_rules; obj.io()", "t/7.sh": "import a.b\n",
             "t/8.sh": 'echo ".*"; echo "*.c"; echo "../src/*.tsv"',
-            "t/9.sh": "my_floor floor2 1floor a\n",
+            "t/9.sh": "my_floor floor2 1floor a self.gitignore gitignore\n",
+            "t/dot1.sh": "cat .gitignore", "t/dot2.sh": "cat src/.eslintrc.json",
+            "t/dot3.sh": "cat .ESLINTRC",
             "t/bin.sh": "plain\0bytes",
             "t/sat.sh": " ".join(f'"p{i}_*.txt"' for i in range(4)),
             "t/fit.sh": '"p0_*.txt" "p0_*.txt" "p1_*.txt" "p2_*.txt"',
@@ -1074,6 +1076,10 @@ class SelectionEvidence(Selection):
                              {"t/6.sh", "t/7.sh", "t/bin.sh", "t/sat.sh"})
             self.assertEqual(v.affected(self.wt, tree, names, {"sub/.env", "sub/unit.c"}),
                              {"t/8.sh", "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {".gitignore"}),
+                             {"t/8.sh", "t/dot1.sh", "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {"src/.eslintrc.json"}),
+                             {"t/8.sh", "t/dot2.sh", "t/dot3.sh", "t/bin.sh", "t/sat.sh"})
             self.assertEqual(v.affected(self.wt, tree, names, {"floor"}), {"t/bin.sh", "t/sat.sh"})
             self.assertEqual(v.affected(self.wt, tree, names, {os.fsdecode(b"src/old_\xe9.old")}),
                              {non_utf8, "t/bin.sh", "t/sat.sh"})

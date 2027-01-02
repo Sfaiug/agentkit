@@ -27,6 +27,7 @@ _QUOTED = re.compile(
 )
 _NAME_PATTERN = re.compile(r"[^/]*\.[A-Za-z0-9]{2,}")
 _MODULE_NAME = re.compile(rb"[A-Za-z0-9_][A-Za-z0-9._-]*")
+_FILENAME_TOKEN = re.compile(rb"(?<!\.)\.*[A-Za-z0-9_][A-Za-z0-9._-]*")
 _ASCII_WORD = re.compile(rb"[A-Za-z0-9_]+")
 _QUOTED_NAME = re.compile(rb"""(['"`])([A-Za-z0-9_][A-Za-z0-9._-]*+)(?=\1)""")
 _ASSIGNMENT = re.compile(rb"(?<![.\w-])([A-Za-z_]\w*+)[ \t]*+=[ \t]*+([A-Za-z_]\w*+)(?![.\w])")
@@ -255,13 +256,13 @@ def _changed_tokens(changed):
         base = posixpath.basename(path)
         for name in (base, posixpath.splitext(base)[0]):
             raw = name.encode("ascii", "replace").lower()
-            if _MODULE_NAME.fullmatch(raw):
+            if _FILENAME_TOKEN.fullmatch(raw):
                 wanted.add(raw)
     return wanted, {name for name in wanted if _ASCII_WORD.fullmatch(name)}
 
 
 def _names_any(blob, wanted, words):
-    for match in _MODULE_NAME.finditer(blob):
+    for match in _FILENAME_TOKEN.finditer(blob):
         token = match[0].lower()
         if token in wanted:
             return True
