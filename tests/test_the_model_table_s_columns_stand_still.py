@@ -135,7 +135,7 @@ class EffortCells(unittest.TestCase):
         with patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(adapters)}), \
                 patch.object(config, "STATE", adapters / "state"):    # not the owner's ~/.agentkit
             self.assertEqual(menu.effort_levels(entry, None), ["low", "medium", "high"])  # unlisted
-            config.catalog("acme")                      # as `Models` asks it
+            config.catalog("acme")                      # as a harness's list asks it
             self.assertEqual(menu.effort_levels(entry, None), ["none"])
 
     def test_a_wide_word_shimmers_whole_from_its_first_cell(self):

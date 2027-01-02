@@ -1,4 +1,4 @@
-"""`[models.*]` (`c` -> Models) alone turns a model on or off for a run.  A configured model
+"""`[models.*]` (`c`) alone turns a model on or off for a run.  A configured model
 whose release `models_off` holds, made by a company outside `companies`, is picked for its role,
 reviews as the pair a launch takes, marks its provider (`ak usage --json`) and opens a seat (`ak
 orch NAME --model it --dry-run`); Python ak's `matrix` defines no `off`, `OFF` or `refuse_off`.

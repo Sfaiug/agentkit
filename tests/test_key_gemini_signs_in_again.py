@@ -48,7 +48,7 @@ class GeminiSignsInAgain(unittest.TestCase):
                              ready=lambda screen: "c config" in screen and "Gemini II" in screen)
         term.keys("c")
         term.wait("› 4 Hydrogen")
-        term.keys("Down", "Down")          # past `Models`
+        term.keys("Down")
         term.wait("› Subscriptions")
         term.keys("Enter")
         # tmux may be read part way through a draw: the rows asserted are the ones waited for

@@ -31,7 +31,7 @@ from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
 from fixtures.hookdrive import conversation
 
-ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
+ACCOUNT_LINE = ("Your turn was cut off when its usage ran out or its login ended, and it can go on now. "
                 "Continue that turn and finish it; do not start over.")
 REFUSED = {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_limit_reached",
            "message": {"role": "assistant", "content": [

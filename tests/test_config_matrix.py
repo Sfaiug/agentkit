@@ -354,7 +354,6 @@ class Matrix(unittest.TestCase):
         self.assertEqual(row(lines, "opus")[1].split(), ["Opus", "5.5", *("■", "xhigh") * 3])
         self.assertEqual(row(lines, "haiku")[0], row(lines, "opus")[0] + 1)   # under Claude
         tail = [line.strip() for line in lines]
-        self.assertIn("Models", tail)
         self.assertTrue(any(re.fullmatch("Subscriptions +6 logins", line) for line in tail), tail)
         self.assertTrue(any(line.startswith("Notifications") and line.endswith("not connected")
                             for line in tail), tail)
@@ -622,10 +621,10 @@ class Matrix(unittest.TestCase):
     def test_enter_on_notifications_runs_its_step_and_version_is_no_stop(self):
         screen = Screen(self, session=None)
         lines = screen.frame()
-        # past every model, `Models` and `Subscriptions`
+        # past every model and `Subscriptions`
         models = lines[headings(lines) + 1:next(n for n, line in enumerate(lines)
-                                                if line.strip() == "Models")]
-        down = sum(1 for line in models if line.strip()) + 1    # its harnesses' names too
+                                                if line.strip().startswith("Subscriptions"))]
+        down = sum(1 for line in models if line.strip())    # its harnesses' names too
         lines = screen.press(DOWN * down, lambda lines: highlighted(lines).startswith("› Notifications"))
         self.assertEqual(lines[-1], OPEN_KEYS)
         mark = len(screen.text())
@@ -666,8 +665,7 @@ class Matrix(unittest.TestCase):
         self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])      # and on the last
         self.assertNotIn("6 Astra cannot build: not logged in", "\n".join(lines))  # till a key
         # Wait for selection: the row is already visible on the first Up redraw.
-        lines = screen.press(UP * 5, lambda lines: highlighted(lines) == "› Models")
-        self.assertEqual(highlighted(lines), "› Models")
+        lines = screen.press(UP * 4, lambda lines: highlighted(lines).startswith("› Subscr"))
         self.assertLessEqual(len(lines), 23)
         screen.leave()
 
@@ -699,8 +697,8 @@ with closing(""", 1)
                 (16, 40, "fix-api", CHILD, 0, "› Fable"),
                 (12, 40, "fix-api", noted, 3, "› Opus"),
                 (15, 40, None, noted, 3, "› Opus"),
-                (12, 46, None, CHILD, 33, "› Settings"),        # a value on two lines
-                (15, 44, None, CHILD, 33, "› Settings")):
+                (12, 46, None, CHILD, 32, "› Settings"),        # a value on two lines
+                (15, 44, None, CHILD, 32, "› Settings")):
             with self.subTest(rows=rows, cols=cols, lit=lit):
                 screen = Screen(self, workers=["opus"], rows=rows, cols=cols, session=session,
                                 child=child)

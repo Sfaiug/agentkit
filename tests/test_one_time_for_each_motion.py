@@ -96,7 +96,7 @@ class OneTime(Screens):
             self.assert_takes(seen, self.cells(seen(REST)[0], "¶ Deploy", ".+"), 0.14, 0.15)
         with self.subTest("the rows of a page `c` opens"):
             seen = self.seen(self.moments(0.14, 0.15, REST),
-                             lambda: menu.models_page(self.cfg, Keyboard()))
+                             lambda: menu.settings_page.show(self.cfg))
             self.assert_takes(seen, self.under(seen), 0.14, 0.15)
 
     def test_a_cell_filling_takes_100_ms(self):

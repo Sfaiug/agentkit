@@ -146,12 +146,12 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
                 lambda s: pred(SGR.sub("", s)) and lit_cells(s.splitlines()[1], border) == lit,
                 why)
 
-        self.move_pointer_to(term, "Models")
-        stayed_lit(lambda s: any(l.startswith("› Models") for l in lines(s)),
-                   "pointer move onto Models did not keep the same cells lit")
-        term.keys("Down")
+        self.move_pointer_to(term, "Notifications")
+        stayed_lit(lambda s: any(l.startswith("› Notifications") for l in lines(s)),
+                   "pointer move onto Notifications did not keep the same cells lit")
+        term.keys("Up")
         stayed_lit(lambda s: any(l.startswith("› Subscriptions") for l in lines(s)),
-                   "Down on config did not keep the same cells lit")
+                   "Up on config did not keep the same cells lit")
         term.type("\x1b[<35;5;1M")
         stayed_lit(lambda s: "›" not in s and "a apply to current sessions" in key_line(s),
                    "pointer onto header did not keep the same cells lit")
@@ -170,7 +170,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
                          ("fable", ["fable"], ["opus"]))
         began = self.now + 1.0
         self.at(began)
-        self.apply_on(term, ("Up", "Up", "Right", "Right", "Enter", "Escape"),
+        self.apply_on(term, ("Up", "Right", "Right", "Enter", "Escape"),
                       "1 session  + 6 Astra medium")
         self.at(began + SWEEP / 2)
         again = self.wait_rule(
@@ -190,14 +190,14 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         self.at(self.now + SWEEP / 2)
         self.wait_rule(term, lambda r: lit_cells(r, border), "no light before reopening the page")
         began = self.now
-        term.keys("Down", "Down", "Down", "Right", "Enter", "Escape", "a")    # Models, past Codex
+        term.keys("Down", "Down", "Down", "Right", "Enter", "Escape", "a")    # 6 Astra's efforts
         term.wait("⏎ apply to 1")
         self.assertEqual(lit_cells(self.rule(term), border), {})
         term.keys("Escape")
         term.wait(lambda screen: "a apply to current sessions" in key_line(screen))
         self.assertEqual(lit_cells(self.rule(term), border), {})
         self.at(began + SWEEP / 2)
-        self.move_pointer_to(term, "Models")
+        self.move_pointer_to(term, "Subscriptions")
         self.assertEqual(lit_cells(self.rule(term), border), {})
 
         # With motion off (NO_COLOR and 8-colour terminal), Apply lights no cell.
@@ -214,7 +214,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
                 self.apply_on(off)
                 self.assertEqual(lit_cells(self.rule(off), off_border), {})
                 self.at(began + SWEEP / 2)
-                self.move_pointer_to(off, "Models")
+                self.move_pointer_to(off, "Subscriptions")
                 self.assertEqual(lit_cells(self.rule(off), off_border), {})
 
 

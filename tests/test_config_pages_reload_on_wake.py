@@ -1,4 +1,4 @@
-"""Models, Weekly audit and Settings, the pages `c` opens, and Subscriptions show
+"""A harness's list on `c`, and Weekly audit, Settings and Subscriptions, pages it opens, show
 config.toml as another process saved it while they were open, on the draw the warm server's word
 wakes (`menu._HubWake`); `c` back holds it too, so its next save keeps it.  What a page made of
 the read before goes with it: an open list closes, a field's save is refused (`menu.Changed`) as
@@ -48,6 +48,7 @@ class ReloadOnWake(Sandbox):
         super().setUp()
         config.save(self.cfg)
         for target, name, value in ((update, "agentkit_version", lambda: "abc1234"),
+                                    (config, "catalog", lambda *_a: []),
                                     (usage, "collect", lambda *_a, **_kw: usage.Readings({}))):
             self.stack.enter_context(patch.object(target, name, side_effect=value))
         self.first = menu.config_models(self.cfg)[0]
@@ -79,7 +80,8 @@ class ReloadOnWake(Sandbox):
     def test_each_page_draws_the_file_saved_while_it_was_open_and_c_back_keeps_it(self):
         dropped = list(self.cfg["providers"])[-1]
         for row, change, shown, kept in (
-                (("row", "Models"), lambda: config.add_model(config.load(), dict(ADDED), "Acme 1"),
+                (("harness", "claude"),
+                 lambda: config.add_model(config.load(), dict(ADDED), "Acme 1"),
                  lambda text, _: "Acme 1" in text,
                  lambda cfg: any(entry["model"] == ADDED["model"]
                                  for entry in cfg["models"].values())),
@@ -96,7 +98,7 @@ class ReloadOnWake(Sandbox):
                  lambda cfg: dropped not in cfg["providers"])):
             with self.subTest(row[1]):
                 title, text, rows, _ = self.woken(row, change)
-                self.assertEqual(title, f"config · {row[1].lower()}")
+                self.assertEqual(title, "config" + f" · {row[1].lower()}" * (row[0] == "row"))
                 self.assertTrue(shown(text, rows), text)
                 self.assertTrue(kept(config.load()))             # `c`'s save kept the edit
 

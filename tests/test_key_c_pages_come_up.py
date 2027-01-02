@@ -1,7 +1,8 @@
-"""The pages `c` opens come up and move as `c` does: `Models` opening is written a frame whose
-header has `agentkit` and only part of `config · models` before the frame with all of it, and
-Space on Weekly audit's `On` is written the half-way mark, `●` in the ink `○` had, before the new
-one.  The light along the rule of one that waits is, 2.0 s on, where it was: it takes a breath.
+"""The pages `c` opens come up and move as `c` does: `Subscriptions` opening is written a frame
+whose header has `agentkit` and only part of `config · subscriptions` before the frame with all of
+it, and Space on Weekly audit's `On` is written the half-way mark, `●` in the ink `○` had, before
+the new one.  The light along the rule of one that waits is, 2.0 s on, where it was: it takes a
+breath.
 
 The owner's ask of 27 Oct 2026, every screen moving as the main menu does.  Black-box: the
 program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) with its colours,
@@ -13,8 +14,9 @@ written however late the host's load makes it; what the pane is written is read 
 by itself.
 """
 
+import fcntl
+import os
 import re
-import shlex
 import sys
 from pathlib import Path
 import time
@@ -25,8 +27,8 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 
-NAME = " · config · models"
-NOTE = "takes it in or out of the config"      # under the rows of `Models` alone
+NAME = " · config · subscriptions"
+NOTE = "add a subscription"      # under the rows of `Subscriptions` alone
 HEADER = re.compile(r"agentkit([^\x1b\n]*?) +\d\d:\d\d")    # each header written, its name
 SGR = re.compile(r"\x1b\[[\d;]*m")     # a header's name and clock in their own colour
 
@@ -36,7 +38,7 @@ class CPagesComeUp(unittest.TestCase):
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
-        self.claude = fakeadapter.install(self.home, claude="pass", codex="pass")["claude"]
+        fakeadapter.install(self.home, claude="pass", codex="pass")
         akconfig.write(self.home, {"fable": {"harness": "claude", "effort": "xhigh"},
                                    "astra": {"harness": "codex", "effort": "high"}})
         self.clock = self.home.root / "clock"
@@ -44,7 +46,7 @@ class CPagesComeUp(unittest.TestCase):
         self.opened()
         self.term.wait("esc leave")
         self.term.keys("c", "j", "j", "j")     # past Codex and 6 Astra
-        self.term.wait("› Models")
+        self.term.wait("› Subscriptions")
 
     def opened(self, page=None):
         """A terminal of its own on the clock, ak's menu or `page` (akterm.Terminal), what its
@@ -75,7 +77,7 @@ class CPagesComeUp(unittest.TestCase):
             assert time.monotonic() < deadline, f"never written {until!r}; written:\n{out!r}"
             time.sleep(0.05)
 
-    def test_models_comes_up_its_name_writing_itself_out(self):
+    def test_subscriptions_comes_up_its_name_writing_itself_out(self):
         self.term.keys("Enter")
         # the page's first frame writes it top down: its header, then under its rows its note
         out = SGR.sub("", self.written(NOTE))
@@ -115,16 +117,15 @@ class CPagesComeUp(unittest.TestCase):
             time.sleep(0.05)
 
     def test_the_light_on_the_rule_of_a_wait_is_where_it_was_2_s_on(self):
-        held = self.claude.dir / "models.held"      # its catalog waits while this is there
-        self.claude.script.write_text(self.claude.script.read_text().replace("exec ", (
-            f'[ "$1" = models ] && while [ -e {shlex.quote(str(held))} ]; do sleep 0.05; '
-            "done\nexec "), 1))
-        self.term.keys("Enter")
-        self.term.wait("› Claude Code")
-        held.touch()
-        self.addCleanup(held.unlink, missing_ok=True)
-        self.term.keys("Enter")         # the wait begins now, on the clock as it stands, 1000
-        self.term.wait("reading the models claude offers")
+        self.term.keys("Escape")
+        self.term.open("Settings")
+        self.term.keys("Enter", "Up")
+        self.term.wait("› ○ tasks of 201 to 250 lines")
+        held = os.open(self.home.path / ".agentkit", os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)        # the lock its save takes
+        self.term.keys("Space")         # the wait begins now, on the clock as it stands, 1000
+        self.term.wait("saving config")
         was = self.lit(0.8, lambda head: head is not None)     # none while the clock stood
         between = self.lit(1.3, lambda head: head not in (None, was))
         self.assertEqual(self.lit(2.8, lambda head: head not in (None, between)), was)

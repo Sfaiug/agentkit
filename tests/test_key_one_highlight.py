@@ -250,7 +250,7 @@ class OneHighlight(unittest.TestCase):
     def chatgpt(self):
         """Subscriptions from `c`, the keys on ChatGPT's line's first act, `ACT`."""
         self.config()
-        self.term.keys("Down", "Down", "Down", "Down")   # past Codex, 6 Astra and `Models`
+        self.term.keys("Down", "Down", "Down")   # past Codex and 6 Astra
         self.calm(lambda shown: starts(shown, "› Subscriptions"))
         self.term.keys("Enter")
         self.calm(lambda shown: starts(shown, "› Claude"))
