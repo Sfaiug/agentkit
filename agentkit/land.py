@@ -2872,10 +2872,10 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                              red_stacks={tree: answer["fix"]})
                 if proof:       # one that brings checks of its own needs them in a whole one
                     proof.members, before = {}, {suite}
-                    for member, saved, _, _, brings, *_ in [*under, *stacks[:index + 1]]:
+                    for member, saved, scratch, landed, brings, *_ in [*under, *stacks[:index + 1]]:
                         if before.issuperset(brings):
                             proof.members[member.name] = deliver._approval(saved)
-                        before.update(brings)
+                        before.add(gitcall.declared_at(scratch, landed, "tests"))
                     keep(proof)
 
             rebuild, target_red, stale, short = False, False, False, False

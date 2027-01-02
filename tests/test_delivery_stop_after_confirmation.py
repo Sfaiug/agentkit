@@ -213,14 +213,19 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
 
     def test_a_full_check_over_delivering_prefix_keeps_its_prefix_members(self):
         (self.line.rig.path / ".git" / "release").touch()
+
+        def once(n):        # both owe the same command, each on its own
+            task = self.line.members[n - 1] / "task.md"
+            task.write_text(task.read_text().replace("\ntrue\n", "\ntrue # once\n"))
+
         for name in ("first", "plain", "once"):
             self.line.member({f"{name}.txt": "x"})
-        task = self.line.members[2] / "task.md"
-        task.write_text(task.read_text().replace("\ntrue\n", "\ntrue # once\n"))
+        once(3)
         waiting = [(m / "run.json").read_text() for m in self.line.members]
         self.assertEqual(self.line.land().code, 0)
         for name in ("fourth", "fifth"):
             self.line.member({f"{name}.txt": "x"})
+        once(4)
         waiting += [(m / "run.json").read_text() for m in self.line.members[3:]]
         self.assertEqual(self.line.land().code, 0)
         self.assertEqual(set(self.line.verdict(5)["after"]), {"fix-1", "fix-2", "fix-3", "fix-4"})
@@ -229,8 +234,8 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
             (member / "run.json").write_text(text)
         before = self.line.whole()
         self.assertEqual(self.line.land().code, 0)
-        self.assertEqual([n for n in (2, 3, 4, 5) if self.line.verdict(n).get("behind")], [2, 4, 5])
-        self.assertFalse({"land", "fix"} & self.line.verdict(3).keys())
+        self.assertEqual([n for n in (2, 3, 4, 5) if self.line.verdict(n).get("behind")], [2, 5])
+        self.assertFalse({"land", "fix"} & {key for n in (3, 4) for key in self.line.verdict(n)})
         self.assertEqual(self.line.whole(), before)
 
     def test_a_saved_full_check_never_covers_under_a_cached_red(self):
