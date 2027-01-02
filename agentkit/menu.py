@@ -6948,7 +6948,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     fresh = None                      # the login just added, until its question is answered
     goes = ()                         # what `yes` takes, as its row said it when it asked
     clock, placed = motion.Clock(page=True), {}
-    widest = terminal.keys("+ add", "esc back", enter="change the price")
+    removing = terminal.keys("+ add", "esc back", enter="remove")
     while True:
         was, cfg = cfg, _reread(cfg)
         if cfg is not was and here[0] == "sub":     # read again: the highlight stays on its login
@@ -6967,7 +6967,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # another window's save makes `yes` take more or less than was said
         asks = on[1] if opened and on and on[0] in ("yes", "no") and opened[0] == whose else None
         if asks and (terminal.away() or cfg is not was and what_goes(cfg, *whose)[1] != goes
-                     or page_room((), widest) < 0):     # it would scroll from under a click
+                     or page_room((), removing) < 0):     # it would scroll from under a click
             asks, on = None, asks
         terminal.keep_lit(asks)         # the pointer off every row leaves it asked
         at = None if terminal.away() else here
@@ -7120,16 +7120,14 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              "change the " * (priced and on[0] == "price") + act_word(on)
                              if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
-        # shows, gliding there. Reserve one line if the keys can wrap, the frame's spare line
-        # holding the second. When Add wraps, its keys always fit on the spare line alone.
+        # shows, gliding there. The spare line holds the keys' second line or Add's second line.
         picks = here == tables.OPEN and on in acts      # each choice a row, `on` the one lit
-        wraps = len(spots) == 1 and len(terminal.key_line(widest)) > 1
         try:
             act, moved, clicked, top = matrix_key(
                 "config · subscriptions", body, places, [*ids[:-1], *choices] if picks else ids,
                 on if picks else here, top, said, keys, timeout=STIR, marks=0,
-                room_keys="esc back" if wraps else "", clock=clock, moves=moves, wake=hub.fd,
-                placed=placed,
+                room_keys="" if len(spots) > 1 else "esc back", clock=clock, moves=moves,
+                wake=hub.fd, placed=placed,
                 flash=(here, choices.index(on)) if flash and on in acts else None)
         except over.Pressed as pressed:
             (what, login), = pressed.args

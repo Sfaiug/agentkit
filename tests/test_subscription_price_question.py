@@ -196,7 +196,7 @@ class SubscriptionPriceQuestion(Sandbox):
         buttons = {"add": "+ add a subscription", "keep": "is what I pay", "other": "another price"}
         add = lambda c, *_: c["providers"]["anthropic"]["accounts"].append("new") or config.save(c)
         self.cfg["providers"]["anthropic"]["accounts"] = [*first]
-        for wide, (plan, cost, keys, paid) in itertools.product((60, 80), (
+        for wide, (plan, cost, keys, paid) in itertools.product((51, 60, 80), (
                 ("max 5x", 90, "enter", None), ("max 5x", 90, "right enter 9 5 enter", 95),
                 ("free", 0, "enter", None), ("pro", 18, "enter", None),
                 ("max 5x", 90, "left enter right enter", None),
@@ -238,6 +238,7 @@ class SubscriptionPriceQuestion(Sandbox):
                 self.assertIn("€ a month", shown())       # what is asked about
                 self.assertEqual("% used before" in shown(), wide > 60 and not keys)     # nor covered by it
                 for k in f"{keys} esc".split():
+                    rows = lines[:-1]
                     if k in ("120", "90"):
                         wide = int(k)
                         yield terminal.Key("resize")
@@ -250,6 +251,8 @@ class SubscriptionPriceQuestion(Sandbox):
                         yield terminal.Key("char", k) if len(k) == 1 else terminal.Key(k)
                     if k == "left":
                         self.assertNotIn("⏎", lines[-1])     # on the login itself
+                    if k == "right":     # at 51 columns only the price answer wraps the key line
+                        self.assertEqual(lines[:-1], rows)
                     if k in ("up", "down", "add", "right"):
                         self.assertIn(asks, shown())
                     if k == "other":
@@ -258,7 +261,7 @@ class SubscriptionPriceQuestion(Sandbox):
                         self.assertIn("  + add a subscription", lines)
             with self.subTest(wide=wide, plan=plan, keys=keys), redirect_stdout(io.StringIO()), \
                     patch.multiple(terminal, frame=drawn, read_key=Mock(side_effect=keyed()),
-                                   width=lambda: wide), \
+                                   width=lambda: wide, height=lambda: 13), \
                     patch.object(menu, "_add_picked", add), \
                     patch.object(logins, "renewed", lambda *_: self.write_state(
                         {**first, "new": (None if paid else plan, None)}, [])):
