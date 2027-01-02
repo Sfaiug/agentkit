@@ -888,12 +888,10 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
         if current is None:     # no cleanup line to call settle
             settle()
         def work_proof(record_state):
-            # Require proof before removing an existing merged or not_needed checkout, and after
-            # cleanup even if the tree vanished; keep explicit cancellation (stopped) and missing
-            # checkouts that never ran cleanup on their existing paths.
+            # Require proof before releasing a merged or not_needed checkout or branch;
+            # keep explicit cancellation (stopped) outside this gate.
             return (keep_cleanup_work and not keep_branch
-                    and (merged_delivery(record_state) or record_state.get("state") == "not_needed")
-                    and (bool(locked) or bool(cleaned) or not tree_missing(run_dir / "cleanup.log")))
+                    and (merged_delivery(record_state) or record_state.get("state") == "not_needed"))
 
         if told or not _same_ending(state, current):
             keep_branch = _branch_stays(told or state, current, run_dir)
@@ -905,8 +903,9 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
                 removed = _take_checkout(current, wt, log, keep_branch, locked=locked,
                                          only_if=only_if, receipt=current, automatic=automatic,
                                          on_deleted=on_deleted, keep_cleanup_work=work_proof(current))
-                if "branch_removed" in current:
-                    state["branch_removed"] = current["branch_removed"]
+                for key in ("branch_removed", "branch_kept"):
+                    if key in current:
+                        state[key] = current[key]
                 return removed
         _check_preservation(state, current, wt, need_branch=keep_branch)
         if not keep_branch and not cleaned and (run_dir / "cleanup.log").exists():
@@ -1051,15 +1050,20 @@ def _extra_entry(root, tracked):
     return None
 
 
-def _cleanup_env(state, wt):
-    repo, branch = state.get("repo"), run_record.text(state, "branch")
-    if not isinstance(repo, str) or not repo or not branch:
-        raise ValueError("cannot verify checkout")
+def _proof_env():
     params = (f"'core.hooksPath={os.devnull}' 'core.splitIndex=false' "
               "'core.fsmonitor=false' 'advice.sparseIndexExpanded=false'")
     if inherited := os.environ.get("GIT_CONFIG_PARAMETERS"):
         params = f"{inherited} {params}"
-    extra = {"GIT_CONFIG_PARAMETERS": params, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
+    return {"GIT_CONFIG_PARAMETERS": params, "GIT_NO_REPLACE_OBJECTS": "1",
+            "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0"}
+
+
+def _cleanup_env(state, wt):
+    repo, branch = state.get("repo"), run_record.text(state, "branch")
+    if not isinstance(repo, str) or not repo or not branch:
+        raise ValueError("cannot verify checkout")
+    extra = _proof_env()
     return (repo, branch, {**gitcall.project_env(repo), **extra},
             {**gitcall.base_env(wt), **extra, "GIT_WORK_TREE": str(wt.absolute())})
 
@@ -1159,11 +1163,6 @@ def _take_checkout(state, wt, log, keep_branch, *,
         tip = run.git(repo, "rev-parse", "--verify", f"refs/heads/{branch}", env=env)
         if not tip:
             raise ValueError("could not confirm the run branch")
-    elif keep_cleanup_work and not locked and not keep_branch:
-        repo_env = {**gitcall.project_env(repo), "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
-        tip_now = run.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False, env=repo_env)
-        if tip_now and tip_now != _expected_commit(source, repo, repo_env):
-            raise ValueError("cleanup left commits on the branch")
 
     def verify_repo(*, commit=None):
         # A readable layout alone cannot tell whether Git can still open it.
@@ -1222,25 +1221,54 @@ def _take_checkout(state, wt, log, keep_branch, *,
                 return _refuse(state, wt, log, "it changed during removal", run_dir)
         removed_tree = True
 
-    def kept():
+    def mark_kept():
         # Record only exceptions to the ending. A missing checkout cannot vouch for a
-        # possibly reused branch name.
-        if (locked and receipt is not None and not receipt.get("branch_removed")
+        # possibly reused branch name unless this pass verified the branch itself.
+        if (receipt is not None and not receipt.get("branch_removed")
                 and run_record.branch_gone(receipt)):
             receipt["branch_kept"] = state["branch_kept"] = branch
+
+    def kept(*, verified=bool(locked)):
+        if verified:
+            mark_kept()
         return True
 
     if keep_branch or (not locked and automatic):
         return kept()
     check_removal()
+    branch_present = False
+    if not locked and keep_cleanup_work:
+        base_verify = verify
+
+        def verify(*, commit=None):
+            nonlocal branch_present
+            base_verify(commit=commit)
+            if commit is None:
+                return
+            branch_present = True
+            proof_env = {**gitcall.project_env(repo), **_proof_env()}
+            if gitcall.git(repo, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}",
+                           env=proof_env) != commit:
+                raise ValueError("could not confirm the run branch")
+            expected = _expected_commit(source, repo, proof_env)
+            base_verify(commit=commit)
+            if commit != expected:
+                raise _BranchMoved("the branch moved past its settled commit")
     try:
         dropped = drop_local_branch(repo, branch, log, verify=verify)
     except _BranchMoved as exc:
         if not (automatic or keep_cleanup_work):
             raise
         log(f"WARN kept branch {branch}: {exc}")
-        return kept()
+        return kept(verified=True)
+    except (OSError, ValueError, config.Error) as exc:
+        if not branch_present:
+            raise
+        mark_kept()
+        return _refuse(state, wt, log, exc, run_dir)
     if dropped is False and not locked:
+        if branch_present:
+            mark_kept()
         return _refuse(state, wt, log, "could not release its branch", run_dir)
     if dropped is True:
         # A later deletion also overrides retention implied by the original ending.

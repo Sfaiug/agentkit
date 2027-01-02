@@ -20,7 +20,8 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import SHM, Sandbox
-from agentkit import browser, config, file_blocks, gc, gitcall, land, orch, retention, run, stop, worktrees
+from agentkit import (browser, config, file_blocks, gc, gitcall, land, orch, retention, run,
+                      status, stop, transitions, worktrees)
 from agentkit import record as run_record
 
 DAY = 86400
@@ -892,6 +893,101 @@ class GcSweep(Sandbox):
                         worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
                     self.assertTrue((directory / "cleanup.log").is_file())
                     self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+
+    def test_settle_missing_checkout_keeps_unconfirmed_branch_and_reports_honestly(self):
+        head = self.git(self.repo, "rev-parse", "HEAD")
+        redundant = {"state": "not_needed", "merged": False, "verdict": None,
+                     "not_needed": "fixed", "delivery_sha": None, "base_sha": head}
+        with patch.object(browser, "close_owned"):
+            for name, extra, remove_kind in (
+                    ("merged-rm", {}, "worktree"),
+                    ("redundant-rm", redundant, "worktree"),
+                    ("merged-rmtree", {}, "rmtree"),
+                    ("redundant-packed", redundant, "packed")):
+                with self.subTest(case=name):
+                    directory, wt, branch = self.receipt(name, self.repo, **extra)
+                    (wt / "tracked").write_text(f"extra {name}\n")
+                    self.git(wt, "commit", "-qam", "local only")
+                    if remove_kind == "rmtree":
+                        shutil.rmtree(wt)
+                    else:
+                        self.git(self.repo, "worktree", "remove", str(wt))
+                    if remove_kind == "packed":
+                        self.git(self.repo, "pack-refs", "--all", "--prune")
+                    logs = []
+                    for _ in range(2):
+                        worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                    worktrees._drop_told(run_record.read_state(directory), logs.append, directory)
+                    with run_record.recovery_lock(directory):
+                        worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                    with run_record.recovery_lock(directory):
+                        worktrees._drop_told(run_record.read_state(directory), logs.append, directory)
+                    self.assertFalse((directory / "cleanup.log").exists())
+                    self.assertFalse((self.repo / ".git/worktrees" / wt.name).exists())
+                    self.assertTrue(self.branch_exists(self.repo, branch))
+                    self.assertEqual(self.git(self.repo, "show", f"{branch}:tracked"), f"extra {name}")
+                    self.assertTrue(any(f"WARN kept branch {branch}:" in line for line in logs), logs)
+                    saved = run_record.read_state(directory)
+                    self.assertFalse(run_record.branch_gone(saved))
+                    self.assertEqual(status.workspace_location(saved, False), "removed; branch/PR retained")
+                    self.assertEqual(transitions.change_on(branch, self.repo), directory.name)
+                    # A clean retry once the branch matches its settled commit releases it and updates status.
+                    self.git(self.repo, "branch", "-f", branch, head)
+                    if remove_kind == "packed":
+                        self.git(self.repo, "pack-refs", "--all", "--prune")
+                    with run_record.recovery_lock(directory):
+                        worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                    self.assertFalse(self.branch_exists(self.repo, branch))
+                    settled = run_record.read_state(directory)
+                    self.assertTrue(run_record.branch_gone(settled))
+                    self.assertEqual(status.workspace_location(settled, False), "removed; branch removed")
+                    self.assertIsNone(transitions.change_on(branch, self.repo))
+
+            # Uncertainty fails closed and keeps reporting truthful: unresolvable expected commit,
+            # branch moving during verification, and staged work in a leftover registration.
+            directory, wt, branch = self.receipt(
+                "missing-expected", self.repo, state="not_needed", merged=False, verdict=None,
+                not_needed="fixed", delivery_sha=None, base_sha=None, base="missing-target")
+            self.git(self.repo, "worktree", "remove", str(wt))
+            worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            self.assertFalse(run_record.branch_gone(run_record.read_state(directory)))
+
+            directory, wt, branch = self.receipt("moving-tip", self.repo)
+            self.git(self.repo, "worktree", "remove", str(wt))
+            (self.repo / "tracked").write_text("late commit\n")
+            self.git(self.repo, "add", "tracked")
+            late = self.git(self.repo, "commit-tree", self.git(self.repo, "write-tree"),
+                            "-p", head, "-m", "late")
+            self.git(self.repo, "reset", "--hard", "-q", "HEAD")
+            expected = worktrees._expected_commit
+
+            def race(state, repo, env):
+                result = expected(state, repo, env)
+                self.git(self.repo, "update-ref", f"refs/heads/{branch}", late, head)
+                return result
+
+            with patch.object(worktrees, "_expected_commit", side_effect=race):
+                worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+            self.assertEqual(self.git(self.repo, "rev-parse", branch), late)
+            self.assertFalse(run_record.branch_gone(run_record.read_state(directory)))
+
+            directory, wt, branch = self.receipt("missing-staged", self.repo)
+            self.stage_only(wt)
+            shutil.rmtree(wt)
+            worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+            admin = self.repo / ".git/worktrees" / wt.name
+            self.assertTrue(self.branch_exists(self.repo, branch) and (admin / "index").is_file())
+            self.assertEqual(self.git(self.repo, f"--git-dir={admin}", "show", ":tracked"), "only staged")
+
+            # Intentional stop still drops a missing checkout's advanced branch.
+            directory, wt, branch = self.receipt("stopped-missing", self.repo, state="running", merged=False)
+            (wt / "tracked").write_text("discard on stop\n")
+            self.git(wt, "commit", "-qam", "local only")
+            self.git(self.repo, "worktree", "remove", str(wt))
+            with patch.object(stop, "_stop_processes"), patch.object(stop.transitions, "history_finish"):
+                stop.end(directory, keep=False, why="stopped")
+            self.assertFalse(self.branch_exists(self.repo, branch))
 
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))
