@@ -145,6 +145,9 @@ if sys.path[0] == "":
     sys.path[0] = os.path.dirname(os.path.realpath(script)) if script else os.getcwd()
 import pytest
 
+def binding(alias):
+    return alias.asname or alias.name.split(".")[0]
+
 def may_hide_cases(node, observed):
     # A skip leaves no module to inspect. Even a loaded module tells us nothing
     # about bindings in a branch taken only by the other interpreter.
@@ -155,8 +158,7 @@ def may_hide_cases(node, observed):
         if not observed and isinstance(node, ast.ImportFrom):
             if node.level or origin not in ("pytest", "__future__"):
                 return True
-        return any(alias.name.split(".")[0] in ("*", "unittest")
-                   or (alias.asname or alias.name.split(".")[0]) == "load_tests"
+        return any(alias.name.split(".")[0] in ("*", "unittest") or binding(alias) == "load_tests"
                    for alias in node.names)
     # Local bindings inside a function or class are not module attributes.
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -196,67 +198,129 @@ def optional_module(statement):
             and not handler.name and len(handler.body) == 1):
         return None
     alias = entry.names[0]
-    name = alias.asname or alias.name.split(".")[0]
     fallback = handler.body[0]
     if isinstance(fallback, ast.Pass) or (
             isinstance(fallback, ast.Assign) and len(fallback.targets) == 1
-            and isinstance(fallback.targets[0], ast.Name) and fallback.targets[0].id == name
+            and isinstance(fallback.targets[0], ast.Name) and fallback.targets[0].id == binding(alias)
             and isinstance(fallback.value, ast.Constant) and fallback.value.value is None):
-        return name
+        return alias
 
-def optional_cases(tree, module, optional):
-    # A mark or parameter can mention the optional module without exporting a case.
-    marks, data = set(), set()
-    for name, value in vars(module).items():
-        if value is pytest:
-            marks.add(name + ".mark")
-            data.update((name + ".param", name + ".fixture"))
-        elif value is pytest.mark:
-            marks.add(name)
-        elif value is pytest.param or value is pytest.fixture:
-            data.add(name)
+def optional_cases(tree, optional):
+    # Imports also publish the module on its parent package and in sys.modules.
+    def package(name):
+        return any(item.name == name or item.name.startswith(name + ".") for item in optional)
 
-    def names(expr):
-        if isinstance(expr, ast.Call):
-            if ast.unparse(expr.func) in data or (
-                    isinstance(expr.func, ast.Attribute) and ast.unparse(expr.func.value) in marks):
-                expr = expr.func
-        return {part.id for part in ast.walk(expr) if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Load)}
-
-    # Trace bases, decorators and module aliases back through helpers. The other
-    # interpreter may have the module even when pytest saw the fallback.
-    needed = set()
-    definitions = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+    sources = {binding(item) for item in optional}
+    modules = set()
+    imports = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            for base in node.bases + node.keywords:
-                needed.update(names(base))
-        if isinstance(node, definitions):
-            for decorator in node.decorator_list:
-                needed.update(names(decorator))
-    # Keep both definitions of a helper in different branches, but not its locals.
-    helpers = {}
-    pending = list(tree.body)
-    while pending:
-        node = pending.pop()
-        if isinstance(node, definitions):
-            helpers.setdefault(node.name, []).append(node)
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
-        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        prefix = "" if isinstance(node, ast.Import) else "." * node.level + (node.module or "") + "."
+        for item in node.names:
+            name = binding(item)
+            origin = prefix + (item.name if item.asname else name)
+            if origin == "sys":
+                modules.add(name + ".modules")
+            if origin == "sys.modules":
+                modules.add(name)
+            if package(origin):
+                sources.add(name)
+            if node in tree.body:
+                imports[name] = origin if imports.get(name, origin) == origin else None
+
+    # Only a plain pytest import identifies a mark on both interpreters. An
+    # arbitrary factory may return a different decorator on the unittest Python.
+    def imported(expr):
+        if isinstance(expr, ast.Name):
+            return imports.get(expr.id) or ""
+        if isinstance(expr, ast.Attribute):
+            return imported(expr.value) + "." + expr.attr
+        return ""
+
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    helpers = {}
+    eager = []
+    aliases = {node.targets[0]: node.value for node in tree.body
+               if isinstance(node, ast.Assign) and len(node.targets) == 1}
+    pending = [(tree, True)]
+    while pending:
+        node, top = pending.pop()
+        eager.append(node)
+        if isinstance(node, functions + (ast.ClassDef,)):
+            helpers.setdefault(node.name, []).append(node)
+            if top:
+                imports[node.name] = None
+            top = False
+        if top and isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            if node.id in imports or node not in aliases:
+                imports[node.id] = None
+        # Class bodies run now. Only the defaults, annotations and decorators
+        # of a function run before it is called.
+        pending.extend((child, top) for child in ast.iter_child_nodes(node)
+                       if not (isinstance(node, functions) and isinstance(child, ast.stmt)))
+    for target, value in aliases.items():
+        if isinstance(target, ast.Name):
+            imports[target.id] = imported(value) if target.id not in imports else None
+
+    # A parameter or skip condition can mention the module. Calls and walrus
+    # bindings inside the data still execute and can publish a case themselves.
+    data = set()
+    for node in eager:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if (isinstance(node.value, (ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Compare))
-                    and all(isinstance(target, ast.Name) for target in targets)):
+            if (all(isinstance(target, ast.Name) for target in targets)
+                    and (isinstance(node.value, (ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Compare))
+                         or isinstance(node.value, ast.Call) and imported(node.value.func) == "pytest.param")):
+                data.add(node.value)
                 for target in targets:
                     helpers.setdefault(target.id, []).append(node.value)
+        if isinstance(node, ast.Call):
+            func = imported(node.func)
+            if func in ("pytest.param", "pytest.fixture") or func.rpartition(".")[0] == "pytest.mark":
+                data.update(node.args)
+                data.update(node.keywords)
+        elif node in data and not isinstance(node, ast.NamedExpr):
+            data.update(ast.iter_child_nodes(node))
+
+    def names(nodes):
+        # Both traversals visit a lookup before its receiver. A literal key
+        # can rule out a lookup of the optional module.
+        keys = {}
+        for node in nodes:
+            if isinstance(node, ast.Subscript):
+                keys[node.value] = node.slice
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "get" and node.args:
+                    keys[node.func.value] = node.args[0]
+            key = keys.get(node)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                name = node.id
+            elif isinstance(node, ast.Attribute) and node.attr == "modules" and isinstance(node.value, ast.Name):
+                name = node.value.id + ".modules"
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.args
+                  and node.func.id in ("globals", "locals", "vars")):
+                if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                    yield key.value
+                else:
+                    yield from sources
+                continue
             else:
-                needed.update(names(node.value))
-        pending.extend(ast.iter_child_nodes(node))
+                continue
+            if name in modules:
+                if not isinstance(key, ast.Constant) or isinstance(key.value, str) and package(key.value):
+                    yield from sources
+            else:
+                yield name
+
+    needed = {"__getattr__", "__dir__"}
+    needed.update(names(node for node in eager if node not in data))
     while needed:
         name = needed.pop()
-        if name in optional:
+        if name in sources:
             return True
         for helper in helpers.pop(name, ()):
-            needed.update(names(helper))
+            needed.update(names(ast.walk(helper)))
     return False
 
 def pytest_only(path, module):
@@ -295,12 +359,12 @@ def pytest_only(path, module):
             if shadowed:
                 return False
         elif may_hide_cases(statement, module is not None):
-            name = optional_module(statement) if module is not None else None
-            if not name:
+            alias = optional_module(statement) if module is not None else None
+            if not alias:
                 return False
-            optional.add(name)
+            optional.add(alias)
         previous = statement
-    return not optional or not optional_cases(tree, module, optional)
+    return not optional or not optional_cases(tree, optional)
 
 class Observation:
     stopped = finished = False
