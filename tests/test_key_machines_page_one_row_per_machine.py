@@ -17,6 +17,7 @@ while drawing.
 
 from pathlib import Path
 import json
+import os
 import re
 import socket
 import sys
@@ -442,8 +443,9 @@ class AddedInItsLine(unittest.TestCase):
         peers = ran.NEW, ("studio", True, "linux", 1)
         self.status.write_text(ran.status(*peers))
         self.let_in(*peers)
-        self.go, self.looked = self.home.root / "go", self.home.root / "looked"
-        self.home.fake("tailscale", f"#!/bin/sh\necho >>{self.looked}\n"
+        self.go, self.looked, self.pid = (self.home.root / name for name in ("go", "looked", "pid"))
+        self.addCleanup(self.go.touch)
+        self.home.fake("tailscale", f"#!/bin/sh\necho $$ >{self.pid}\necho >>{self.looked}\n"
                        f"until [ -e {self.go} ]; do sleep 0.1; done\nexec cat {self.status}\n")
         self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
         self.term.open("Machines")
@@ -477,6 +479,14 @@ class AddedInItsLine(unittest.TestCase):
         self.assertIn("\n› studio ", self.term.screen())
         self.assertEqual(akconfig.read(self.home)["machines"],
                          {"acme-known": {}, f"ak@studio.{ran.NET}": {}})
+        self.go.unlink()
+        self.pid.unlink()
+        self.term.keys("+")
+        self.over(self.LOOKING, "⏎ add")
+        self.term.wait(lambda _: self.pid.exists() and self.pid.read_text().strip())
+        self.term.keys("Escape", "Escape", "Escape", "Escape")
+        self.assertEqual(self.term.exit_code(), 0)
+        os.kill(int(self.pid.read_text()), 0)   # left without waiting for the network look-up
 
     def test_a_click_opens_it_and_adds_one_and_its_address_is_typed_where_it_stands(self):
         self.go.touch()
@@ -486,7 +496,9 @@ class AddedInItsLine(unittest.TestCase):
         self.term.wait(lambda s: "   studio   type its address" in s and "⏎ save" in s)
         self.term.type("a" * 60 + "-end")
         self.term.resize(40, 16)        # the end of what is typed stays in sight, as the top does
-        self.term.wait(lambda s: s.startswith("agentkit") and "aaa-end\n\n  A new" in s)
+        self.term.wait(lambda s: re.search(
+            r"^agentkit.*\n.*\n  Found .*\n.*\n.*aaa-end\n\n  A new .*\n"
+            r"    /bin/sh (.*\n){3}.{30,39}…\n\n  ⏎ save", s))
         self.term.keys("Escape")        # too short for all of the line to run: what fits under it
         self.term.wait(lambda s: re.search(r"^agentkit.*\n.*\n› Found .*\n.*\n\n  A new .*\n"
                                            r"    /bin/sh (.*\n){4}.{30,39}…\n\n  ↑", s))

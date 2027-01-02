@@ -238,10 +238,16 @@ def show(read, add):
 
     def behind(lines, places, at_row):      # the page with a field on line `at_row`: its row
         note = menu.note_lines(under)       # a word said keeps its line
-        first, room = menu.matrix_page(lines, places, here, top, note, widest, keyed=keyed(places))
+        at_top = (min(line for line, (row, _) in places.items() if row == here)
+                  if here == table.OPEN else top)
+        first, room = menu.matrix_page(lines, places, here, at_top, note, widest, keyed=keyed(places))
         note += [""] * (len(terminal.key_line(usual)) - len(terminal.key_line(keys)))  # as high
         terminal.frame(TITLE, [*lines[first:first + room], *note], keys)
         return terminal.top() + at_row - first
+
+    def columns(line):      # one entry per screen column, so wide characters align with column indices
+        return [part for ch in terminal.cell_texts(line)
+                for part in (ch, *[""] * (terminal.cells(ch) - 1))]
     keys = terminal.keys("esc back", enter="save", move=False)      # over a field
     widest = terminal.keys("+ add", "esc back", enter="make home")
     while True:
@@ -359,7 +365,7 @@ def show(read, add):
                 typed = terminal.cell_texts(line)
                 while terminal.cells(text := "".join(typed)) >= max(1, width - begins):
                     typed.pop(0)        # too long for the line: its end
-                lines[at_row] = "".join(terminal.cell_texts(lines[at_row])[:begins]) + text
+                lines[at_row] = "".join(columns(lines[at_row])[:begins]) + text
                 return behind(lines, places, at_row), begins + 1 + (0 if empty else terminal.cells(text))
             name = what
             if what == ADDRESS:
@@ -381,8 +387,7 @@ def show(read, add):
                 if not lines[at_row].startswith(f"  {row[0]}"):
                     name = min(name, machines.MAX_NAME)
                 end = 3 + max(terminal.cells(line), name)
-                cells = [part for text in terminal.cell_texts(lines[at_row])    # one a column
-                         for part in (text, *[""] * (terminal.cells(text) - 1))]
+                cells = columns(lines[at_row])
                 rest = max(end, next((n for n in range(end - 2, len(cells)) if all(
                     terminal.plain(cell, spaced=True) == " " for cell in cells[n:n + 2])),
                     len(cells)))        # past a text it would cut in two

@@ -95,6 +95,25 @@ class MachinesLiveSync(Sandbox):
                 (s := terminal._starts(["h", "r", *u[:n], "", "  keys"]))[3].endswith("…")
                 and s.get(3 + n) == "" for n in range(1, len(u))))
 
+    def test_wide_name_before_address_field_leaves_no_placeholder_and_aligns_cursor(self):
+        drawn, got, acts = [], [], iter(("+", "click", "back", "back"))
+        looked = SimpleNamespace(is_alive=lambda: False, answer=lambda: (["ak@studio.net"], ""))
+        def key(*args, **_kw):
+            act = next(acts)
+            return act, args[4], (1 if act == "click" else None), 0
+        def field(_p, _ph, around, **_kw):
+            got.append(around("me@box", False))
+            return terminal.ESC
+        with (patch.object(menu, "Fetch", lambda _: looked), patch.object(machines, "join_line", str),
+              patch.object(machines, "label", lambda *_a, **_kw: "工作站"),
+              patch.object(menu, "matrix_key", key), patch.object(terminal, "field", field),
+              patch.object(terminal, "frame", lambda _t, body, _k, **_kw: drawn.append(body))):
+            menu.config_machines(menu._held[0])
+        line = terminal.plain(next(l for body in drawn for l in body if "me@box" in l), spaced=True)
+        self.assertIn("工作站   me@box", line)
+        self.assertNotIn("xme@box", line)
+        self.assertEqual(got[0][1], terminal.cells(line) + 1)
+
 
 if __name__ == "__main__":
     unittest.main()

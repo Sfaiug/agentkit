@@ -7,7 +7,6 @@ checks.
 """
 
 from collections import namedtuple
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 import fcntl
 import json
@@ -19,6 +18,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -707,15 +707,35 @@ def _start(command, *, pass_fds=()):
 
 @contextmanager
 def _asking(commands):
-    # Drain each pipe as it runs, so a long ssh banner cannot hold up an answer.
-    def read(proc):
-        with proc:
-            return _answer(proc, deadline)
+    # Drain each pipe as it runs, so a long ssh banner cannot hold up an answer; daemon threads
+    # so a background look-up left running never holds Python at exit (ThreadPoolExecutor does).
+    deadline, procs = time.monotonic() + TIMEOUT, [_start(command) for command in commands]
+    got = [None] * len(procs)
 
-    deadline = time.monotonic() + TIMEOUT
-    procs = [_start(command) for command in commands]
-    with ThreadPoolExecutor(max(1, len(procs))) as pool:
-        yield pool.map(read, procs), deadline
+    def read(n, proc):
+        try:
+            with proc:
+                got[n] = True, _answer(proc, deadline)
+        except BaseException as exc:
+            got[n] = False, exc
+
+    workers = [threading.Thread(target=read, args=(n, proc), daemon=True)
+               for n, proc in enumerate(procs)]
+    for worker in workers:
+        worker.start()
+
+    def replies():
+        for n, worker in enumerate(workers):
+            worker.join()
+            ok, value = got[n]
+            if not ok:
+                raise value
+            yield value
+    try:
+        yield replies(), deadline
+    finally:
+        for worker in workers:
+            worker.join()
 
 
 def _backing(deadline):
