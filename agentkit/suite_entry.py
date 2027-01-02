@@ -401,8 +401,10 @@ SourceFileLoader.path_stats = checked_stats
 top = {top}
 del sys.argv[1:]
 try:
+    # Like unittest.main, choose the filter before discovery and apply it between imports and setUp.
+    warning_filter = None if sys.warnoptions else "default"
     suite = {discover}("{start}", top_level_dir=top)
-    result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
+    result = unittest.TextTestRunner(verbosity=2, resultclass=Results, warnings=warning_filter).run(suite)
 except SystemExit:
     sys.exit(1)
 {require_pass}if result.stopped or result.shouldStop:

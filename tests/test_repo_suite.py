@@ -546,12 +546,12 @@ class Pending(unittest.TestCase):
                                       capture_output=True).returncode
 
         for base, prefix in (("TestCase", ""), ("IsolatedAsyncioTestCase", "async ")):
+            case = f"class Charge(unittest.{base}):\n    {prefix}def test_fee(self): return False\n"
+            self.assertTrue(passes("warnings.simplefilter('error')\n" + case), base)
             for action in ("error", "ignore"):
                 with self.subTest(base=base, action=action):
-                    source = (f"class Charge(unittest.{base}):\n"
-                              f"    def setUp(self): warnings.simplefilter({action!r}, DeprecationWarning)\n"
-                              f"    {prefix}def test_fee(self): return False\n")
-                    self.assertEqual(passes(source), action == "ignore")
+                    setup = f"    def setUp(self): warnings.simplefilter({action!r}, DeprecationWarning)\n"
+                    self.assertEqual(passes(case + setup), action == "ignore")
         self.assertTrue(passes("""def check():
     warnings.simplefilter('error', DeprecationWarning)
     return 17
