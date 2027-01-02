@@ -26,9 +26,9 @@ JOB_TERMINAL = ("merged", "passed", "failed", "blocked", "skipped", "stopped")
 # A task whose work never landed: the job ends nonzero. A blocked or stopped one keeps its own
 # word on the log and the status block; a skipped one never started.
 JOB_UNDELIVERED = ("failed", "blocked", "stopped", "skipped")
+MERGE_NOT_LIVE = "a merge it tells of is not live yet"     # why a line waits (`waits_live`)
 # A job's line waiting on its record for its seat's next prompt: the line, why it waits, the mark
 # of its typing.  Whatever answers it strikes them as one; `card_sent` says how.
-MERGE_NOT_LIVE = "a merge it tells of is not live yet"     # why a line waits (`waits_live`)
 LINE_SAID = dict.fromkeys(("handback_pending", "handback_typed", "handback_wait_reason"))
 # ... and the tasks a resume has answered of those it tells of (`answer_job_line`), which a line
 # marked handed back keeps: its harness can still be drawing it, for a resume to withdraw.

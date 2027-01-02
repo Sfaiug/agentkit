@@ -133,7 +133,9 @@ class DeliveryJobLive(Sandbox):
             watch.seat_write(SEAT, closed_by_owner=None)
             with patch.object(orch, "watching", return_value=False):
                 self.tick()     # busy as a seat that could not be read is: nobody saw it open
-        self.assertEqual(pending(), ["hand-back waiting: session closed by the owner"])
+                self.assertEqual(pending(), ["hand-back waiting: session closed by the owner"])
+        # seen open, which its receipt has yet to hear
+        self.assertEqual(pending(), ["hand-back waiting: until its chat is free"])
         (later := config.JOBS / "job-later").mkdir()
         jobs.save_job(later, {"seat": "later", "finished_at": 9990, "handback_pending": "done"})
         with patch.object(watch, "pane_text", return_value="\u276f half a thought\n"):
@@ -144,8 +146,6 @@ class DeliveryJobLive(Sandbox):
             self.assertEqual(jobs.read_job(self.job_dir)["handback_wait_reason"],
                              watch.OWNER_CLOSED_REASON)
             shutil.rmtree(later)
-            # open again, which its receipt has yet to hear
-            self.assertEqual(pending(), ["hand-back waiting: until its chat is free"])
             self.tick()     # opened again, and its composer holds its owner's text
         self.assertEqual(pending(), ["hand-back waiting: until its chat is free"])
         self.tick()
