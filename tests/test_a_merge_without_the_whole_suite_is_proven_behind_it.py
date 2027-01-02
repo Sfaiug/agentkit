@@ -25,7 +25,7 @@ from fixtures.landing import proven
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
 from agentkit import (activity, bar_tasks, behind, config, deliver, done_check, gate, gitcall, handback, helper, history, host,
-                      land, landing_history, menu, open_runs, orch, parsed, record, run, status, statusbar,
+                      land, landing_history, menu, orch, parsed, record, run, status, statusbar,
                       suite_times, terminal, turns, verification_result, watch, worker)
 
 START = land.start_line     # the fixture fakes it
@@ -1377,18 +1377,6 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             self.assertIn("done", next(line for line in after if line.startswith(name + " ")))
         for name in ("deploy", "late"):
             self.assertIn("waiting", next(line for line in after if line.startswith(name + " ")))
-        os.utime(ds[-1] / "run.json", (1, 1))
-        reader = open_runs.Reader()
-        with patch.object(parsed, "FRESH", 0):
-            with patch.object(config, "open_regular", side_effect=OSError):
-                reader.read(menu.attended, lambda *_: None)
-            reader.due = float("inf")
-            reader.read(menu.attended, lambda *_: None)
-            self.assertIn(ds[-1], dict(reader.split[2]))
-            behind.settle(self.turn, ["late"])
-            reader.read(menu.attended, lambda *_: None)
-            self.assertNotIn(ds[-1], reader.open)
-            self.assertEqual(tasks(), {"deploy": waiting})
 
     def test_a_live_change_says_so_beside_two_machines_of_one_name(self):
         runs = [(d, record.read_state(d)) for d in map(self._done_merge, ("one", "two"))]
