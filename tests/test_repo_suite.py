@@ -1443,6 +1443,8 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                      "@keep\nclass Bulk: pass\n",
                      with_prices + "globals().update(Bulk=getattr(extra, 'Charge', None))\n",
                      with_prices + "bases = []\nbases += [extra.Charge] if extra else []\nclass Bulk(*bases): pass\n",
+                     with_prices + "import legacy\nbases = []\nif extra is not None:\n    bases.append(legacy.Charge)\n"
+                     "class Bulk(*bases): pass\n",
                      with_prices + "class Setup:\n    global Bulk\n    Bulk = getattr(extra, 'Charge', None)\n",
                      with_prices + "match getattr(extra, 'Charge', None):\n    case Bulk: pass\n",
                      with_prices + "def publish():\n    if extra: globals()['Bulk'] = extra.Charge\nDATA = [publish()]\n",
@@ -1459,13 +1461,15 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                      with_prices + "import sys, pytest\ndef marks():\n"
                      f"    if {old}:\n        class M:\n            def wrap(self, mod): return lambda cls: mod.Charge\n"
                      "        return M()\n    return pytest.mark\nmark = marks()\n@mark.wrap(extra)\nclass Bulk: pass\n",
-                     with_prices + "import sys\nBulk = getattr(sys.modules.get('acme_plugin'), 'Charge', None)\n",
-                     with_prices + "import sys\nBulk = getattr(sys.modules.get('legacy'), 'Charge', None)\n",
-                     with_prices + "import sys\nBulk = getattr(vars(sys)['modules'].get('acme_plugin'), 'Charge', None)\n",
-                     with_prices + f"import sys, pytest\nif {old}:\n    class Marks:\n"
-                     "        def parametrize(self, name, mods): return lambda f: mods[0].Charge\n"
-                     "    setattr(pytest, 'mark', Marks())\n"
-                     "@pytest.mark.parametrize('mod', [extra])\ndef test_plugin(mod): pass\n",
+                     *(with_prices + f"import sys\nBulk = getattr({lookup}, 'Charge', None)\n"
+                       for lookup in ("sys.modules.get('acme_plugin')", "sys.modules.get('legacy')",
+                                      "sys.modules['sys'].modules.get('legacy')", "vars(sys)['modules'].get('acme_plugin')")),
+                     *(with_prices + f"import sys, pytest\npatch = setattr\nif {old}:\n    class Marks:\n"
+                       "        def parametrize(self, name, mods): return lambda f: mods[0].Charge\n"
+                       f"    {call}({owner}, 'mark', Marks())\n"
+                       "@pytest.mark.parametrize('mod', [extra])\ndef test_plugin(mod): pass\n"
+                       for call, owner in (("setattr", "pytest"), ("patch", "pytest"),
+                                           ("setattr", "sys.modules['pytest']"))),
                      "from prices import price\nimport acme as pkg\ntry:\n    import acme.plugin as ignored\n"
                      "except ImportError:\n    pass\nBulk = getattr(getattr(pkg, 'plugin', None), 'Charge', None)\n",
                      branch + "class Bulk(legacy.Charge): pass\n",

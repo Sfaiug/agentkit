@@ -208,16 +208,19 @@ def optional_module(statement):
 def optional_cases(tree, optional):
     # A dotted import also publishes its module on the parent package.
     sources = {binding(item) for item in optional}
-    system, required, writes = set(), set(), set()
-    imports = {}
+    system, required, reads = set(), set(), set()
+    imports, lookups = {}, {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Global):
             imports.update(dict.fromkeys(node.names))
-        if isinstance(node, ast.Attribute) and (node.attr == "__dict__" or not isinstance(node.ctx, ast.Load)):
-            writes.add(node.value)
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in ("setattr", "delattr", "vars") and node.args):
-            writes.add(node.args[0])
+        if (isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
+                and node.attr != "modules" and not node.attr.startswith("__")):
+            reads.add(node.value)
+        if isinstance(node, ast.Subscript):
+            lookups[node.value] = node, node.slice
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "get" and node.args:
+                lookups[node.func.value] = node, node.args[0]
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
         prefix = "" if isinstance(node, ast.Import) else "." * node.level + (node.module or "") + "."
@@ -247,8 +250,12 @@ def optional_cases(tree, optional):
     helpers = {}
     eager = []
     decorators = set()
-    aliases = {node.targets[0]: node.value for node in tree.body
-               if isinstance(node, ast.Assign) and len(node.targets) == 1}
+    aliases = {}
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if all(isinstance(target, ast.Name) for target in targets):
+                aliases.update(dict.fromkeys(targets, node.value))
     pending = [(tree, True)]
     while pending:
         node, top = pending.pop()
@@ -269,70 +276,75 @@ def optional_cases(tree, optional):
         # of a function run before it is called.
         pending.extend((child, top) for child in ast.iter_child_nodes(node)
                        if not (isinstance(node, functions) and isinstance(child, ast.stmt)))
+    namespaces = ("pytest", "pytest.mark")
     for target, value in aliases.items():
-        if isinstance(target, ast.Name):
-            imports[target.id] = imported(value) if target.id not in imports else None
-    modified = any(imported(owner) in ("pytest", "pytest.mark") for owner in writes)
+        imports[target.id] = imported(value) if target.id not in imports else None
+        if imports[target.id] in namespaces:
+            reads.add(value)
 
     # Only module bindings can be followed by name. Class attributes can
     # instead be consumed by a decorator or metaclass through its namespace.
     containers = (ast.List, ast.Tuple, ast.Dict, ast.Set)
     factories = ("pytest.mark.parametrize", "pytest.fixture", "pytest.mark.skipif")
-    marks = set()
-    data = set()
-    for node in tree.body:
-        if isinstance(node, (ast.Assign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            func = imported(node.value.func) if isinstance(node.value, ast.Call) and not modified else ""
-            if (all(isinstance(target, ast.Name) for target in targets)
-                    and (isinstance(node.value, containers) or func in factories or func == "pytest.param")):
-                data.add(node.value)
-                for target in targets:
-                    helpers.setdefault(target.id, []).append(node.value)
-                    if func in factories:
-                        marks.add(target.id)
+
+    def literal_data(node):
+        return isinstance(node, containers) or (
+            isinstance(node, ast.Compare) and all(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops))
+
+    # Even a known cache entry can lead back to sys.modules or pytest.
+    # Treat a plain binding like other data and follow any subsequent use.
+    cache = {value: owner.value for owner, (value, key) in lookups.items()
+             if isinstance(owner, ast.Attribute) and imported(owner) == "sys.modules"
+             and isinstance(key, ast.Constant) and key.value in required}
+    marks, data = set(), set()
+    for target, value in aliases.items():
+        func = imported(value.func) if isinstance(value, ast.Call) else ""
+        if literal_data(value) or value in cache or func in factories or func == "pytest.param":
+            data.add(cache.get(value, value))
+            helpers.setdefault(target.id, []).append(value)
+            if func in factories:
+                marks.add(target.id)
 
     # Follow only literal data. Other operators can invoke user code even
     # inside a parameter list or skip condition.
     for node in eager:
         if node in decorators and isinstance(node, ast.Name) and node.id in marks and len(helpers[node.id]) == 1:
             data.add(node)
-        if isinstance(node, ast.Call) and not modified:
+        if isinstance(node, ast.Call):
             func = imported(node.func)
             if ((node in decorators or node in data) and func in factories
                     or node in data and func == "pytest.param"):
                 data.update(node.args)
                 data.update(node.keywords)
-        elif isinstance(node, ast.Compare) and all(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops):
-            data.update(ast.iter_child_nodes(node))
-        elif node in data and isinstance(node, containers + (ast.keyword,)):
+        elif node in data and (literal_data(node) or isinstance(node, ast.keyword)):
             data.update(ast.iter_child_nodes(node))
 
+    # Passing the pytest namespace to arbitrary code can replace a factory,
+    # regardless of the spelling of the mutator. Recheck the exempt arguments.
+    arguments = {node.id for node in data if isinstance(node, ast.Name)}
+
     def names(nodes):
-        # An optional import may populate any cache key, including a transitive
-        # dependency. Only an unconditional import accounts for a known key.
-        keys, safe = {}, set()
         for node in nodes:
-            if isinstance(node, ast.Subscript):
-                keys[node.value] = node.slice
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr == "get" and node.args:
-                    keys[node.func.value] = node.args[0]
-            key = keys.get(node)
-            literal = isinstance(key, ast.Constant) and isinstance(key.value, str)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.args:
-                if node.func.id in ("globals", "locals", "vars"):
-                    if literal:
-                        yield key.value
-                    else:
-                        yield from sources
-            if isinstance(node, ast.Attribute) and not node.attr.startswith("__"):
-                if node.attr != "modules" or literal and key.value in required:
-                    safe.add(node.value)
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                if node.id in system and node not in safe:
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.args
+                    and node.func.id in ("globals", "locals", "vars")):
+                _, key = lookups.get(node, (None, None))
+                if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
                     yield from sources
-                yield node.id
+                    continue
+                name = key.value
+                origin = imports.get(name)
+            elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+                name = node.id if isinstance(node, ast.Name) else None
+                origin = imported(node)
+            else:
+                continue
+            if node not in reads:
+                if origin in namespaces:
+                    yield from arguments
+                if name in system:
+                    yield from sources
+            if name:
+                yield name
 
     needed = {"__getattr__", "__dir__"}
     needed.update(names(node for node in eager if node not in data))
