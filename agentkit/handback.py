@@ -421,11 +421,13 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
             return
         gone = transitions.worktree_gone(state)
         way = _way_on(state, run_dir, gone)
+        opening = result_opening(run_dir, state, cfg, way)
         if gone and relaunch:
             parts += [f"relaunch: {relaunch}", ""]
-        elif way and not _at_budget(state):
+        elif way and way.removeprefix("continue: ") not in opening.partition("\nNext: ")[2]:
+            # a parked merge's opening has no Next, and its reason may quote another run's resume
             parts += [way, ""]
-        save_result(run_dir, result_opening(run_dir, state, cfg, way) + "\n" + "\n".join(parts))
+        save_result(run_dir, opening + "\n" + "\n".join(parts))
 
 
 def run_project(state):
