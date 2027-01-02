@@ -25,7 +25,8 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import worker
+# Load piece_activity before tests patch subprocess.Popen with a function; it subclasses Popen.
+from agentkit import piece_activity, worker  # noqa: F401
 
 
 def fresh_id():
