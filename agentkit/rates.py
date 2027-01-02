@@ -66,9 +66,8 @@ class Usage:
 
 
 def lacking(unrated, valued):
-    """Whether an amount says so that it leaves out the `unrated` of its tokens, as a hundredth or more
-    has no rate yet: on 31 Dec 2026 four rows of ten were marked for a thousandth of theirs, and a mark
-    that says nothing hides the one that does."""
+    """Mark amounts missing at least a hundredth of their tokens. On 31 Dec 2026 four rows
+    of ten were marked for a thousandth of theirs, hiding the marks that mattered."""
     return unrated > 0 and 100 * unrated >= unrated + valued
 
 

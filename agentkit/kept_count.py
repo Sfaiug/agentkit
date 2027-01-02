@@ -15,9 +15,8 @@ from . import config, history, ledger, owner, parsed, rates
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
 AGE, VERSION, NICE, _UNSET = 3600, 8, 19, object()
 HOURS = ("build", "review")
-# Of what launches took, kept exact, as two whole numbers: a change's share of its seat's tokens,
-# rounded, fell short of the hundredth that marks a price (`rates.lacking`).  Hours so exact would
-# take hundreds of digits.
+# Rounding a change's share of its seat's tokens can lose the mark at exactly a hundredth.
+# Keep only those sums as fractions. Exact hours would take hundreds of digits.
 TOKENS = ("unrated", "rated")
 MOST = 10 ** 18         # more than runs take of anything: a larger number is no count
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
@@ -123,7 +122,8 @@ def write(plans, own_teams, worked, at=None, before=None, tests=None):
 
 def write_same_work(teams, at_once):
     kept = lambda key, v: v.as_integer_ratio() if key in TOKENS else _num(v)
-    teams = [{**t, "at": [[*key, [[k, kept(k, v)] for k, v in sums.items()]] for key, sums in t["at"].items()]} for t in teams]
+    teams = [{**t, "at": [[*key, [[k, kept(k, v)] for k, v in sums.items()]]
+                          for key, sums in t["at"].items()]} for t in teams]
     _put(config.STATE / SAME_WORK, {"version": VERSION, "teams": teams, "at_once": _num(at_once)})
 
 
@@ -136,11 +136,13 @@ def same_work():
 
 
 def _same_work(path):
-    def amount(key, n):
+    def amount(n, key=None):
         # by its key, never its own type: a Fraction and a Decimal of one key do not add up
         if key in TOKENS:
             above, below = n
-            n = Fraction(above, below)      # of whole numbers alone, else a TypeError
+            if not ledger._whole(above) or not ledger._whole(below, 1):
+                raise ValueError
+            n = Fraction(above, below)
         elif type(n) not in (int, Decimal):
             raise ValueError
         if not -MOST < n < MOST:
@@ -154,10 +156,10 @@ def _same_work(path):
         with suppress(KeyError, TypeError, ValueError, AttributeError, ArithmeticError,
                       RecursionError):
             raw = json.loads(path.read_bytes(), parse_float=Decimal)
-            at_once = Fraction(amount("at_once", raw["at_once"]))
+            at_once = Fraction(amount(raw["at_once"]))
             teams = [{**{role: team[role] and dict(team[role]) for role in ledger.ROLES}, "at": {
                 (setting, value): Counter({
-                    tuple(key) if type(key) is list else key: amount(key, took)
+                    tuple(key) if type(key) is list else key: amount(took, key)
                     for key, took in sums})
                 for setting, value, sums in team["at"]}} for team in raw["teams"]]
             if raw["version"] == VERSION and at_once > 0 and all(

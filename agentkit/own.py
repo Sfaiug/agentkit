@@ -388,6 +388,7 @@ class UsageAmounts:
     # the count is shown as well: "Money and share only".
 
     MARK = "*"
+    NOTE = f"{MARK} Usage leaves out tokens with no rate yet"
 
     def __init__(self, paid):
         self.paid = paid
@@ -396,7 +397,8 @@ class UsageAmounts:
     def marked(self, amount, row, roles):
         """`amount` with the `MARK` where it leaves out tokens `roles` took (`lacking`)."""
         used = [row["usage"][role] for role in roles]
-        if not lacking(*(sum(getattr(part, kind).total() for part in used) for kind in ("unrated", "valued"))):
+        if not lacking(sum(part.unrated.total() for part in used),
+                       sum(part.valued.total() for part in used)):
             return amount
         self.missing.update(model for part in used for model in part.unrated)
         return amount + self.MARK
@@ -407,8 +409,7 @@ class UsageAmounts:
         names = sorted({terminal.plain(config.model_label("", model or "")) or "an unknown model"
                         for model in self.missing})
         plans = dict.fromkeys(plan_name(cfg, *plan) for plan in self.unpriced)
-        return [*[f"{self.MARK} Usage leaves out tokens with no rate yet for {', '.join(names)}."]
-                * bool(names),
+        return [*[f"{self.NOTE} for {', '.join(names)}."] * bool(names),
                 *[f"no amount: no price in {menu.CURRENCY_NAMES[self.paid['currency']]} for "
                   f"{', '.join(plans)} (c, Subscriptions)"] * bool(plans)]
 

@@ -66,7 +66,7 @@ class FourSentencesOverOneTable(unittest.TestCase):
         `small`, at 50 and 40 too, beside as many changes of its own as an orchestrator."""
         took = lambda n, merged, lines, hours: [
             ["launches", n], ["merged", merged], ["lines", lines], ["hours", hours],
-            ["lost", hours / 2], [["openai", "pro"], 9], ["rated", [1000, 1]],
+            ["lost", hours / 2], [["openai", "pro"], 9], ["rated", [1000 - unrated, 1]],
             ["unrated", [unrated, 1]]]
         at = [["executor_lines", 300, took(20, 10, 2500, 60)],
               ["executor_lines", 250, took(20, 16, 3200, 32)],
@@ -170,13 +170,16 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.assertIn("50%", rows(shown)[0])
 
     def test_a_price_says_where_it_leaves_out_a_hundredth_of_the_usage(self):
+        note = "  * Usage leaves out tokens with no rate yet."
         for unrated, mark in (20, "*"), (9, ""):
             self.kept(small=True, unrated=unrated, at_once=2)
             term, shown = self.c()
-            self.assertEqual((rows(shown)[5].split()[-1], shown.count("  * Usage leaves out tokens with no rate yet.")),
-                             (f"1.66{mark}", len(mark)))
+            self.assertEqual(rows(shown)[5].split()[-1], f"1.66{mark}")
+            self.assertEqual(shown.count(note), bool(mark))
             term.keys("Right")
-            self.assertIn(f"  0.26{mark}  ", " ".join(rows(lines(term.wait("merged after")))))
+            shown = lines(term.wait("merged after"))
+            self.assertIn(f"  0.26{mark}  ", " ".join(rows(shown)))
+            self.assertEqual(shown.count(note), bool(mark))
 
     def test_the_orchestrator_s_changes_of_each_size_stand_beside_a_builder_s(self):
         self.kept(small=True, at_once=2)

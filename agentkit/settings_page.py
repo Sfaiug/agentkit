@@ -7,7 +7,6 @@ import copy
 import functools
 import itertools
 import math
-import re
 from fractions import Fraction
 
 from . import config, kept_count, menu, money, notifications_page, own, rates, same_work, terminal
@@ -141,14 +140,30 @@ def _figures(price, rows, groups, setting, teams, *of):
     return figures
 
 
+def _widths(sides, sign):
+    """Space for hours and money across the given tables, including any price mark."""
+    got = [row for _, table in sides for row in table if type(row) is tuple]
+    return (max((len(own.fixed(row[3], 1)) for row in got), default=0) + 2,
+            max(map(len, [sign, *(row[5] for row in got)])))
+
+
+def _note(width, sides):
+    """Explain only the marks beside prices that fit on the screen."""
+    if not any(type(row) is tuple and row[5].endswith(own.UsageAmounts.MARK)
+               for _, table in sides for row in table):
+        return []
+    return [terminal.styled("  " + line, "dim")
+            for line in terminal.wrap(own.UsageAmounts.NOTE + ".", width - 2)]
+
+
 def _table(key, tables, held, width, sign):
-    """(heading, rows) of setting `key`'s table as lines of `width`, every column where it stands
-    whichever limit's it is: narrower, the bars go, then `tasks of`, held up, tasks and go through."""
-    rows, [(whose, table)] = tables[key]
-    got = [figures for _, sides in tables.values() for _, every in sides for figures in every
-           if type(figures) is tuple]
-    hours = max((len(own.fixed(figures[3], 1)) for figures in got), default=0) + 2
-    price = max(map(len, [sign, *(figures[5] for figures in got)]))
+    """(heading, rows, note) as lines of `width`, columns aligned across limits. Narrower, the
+    bars go, then `tasks of`, held up, tasks, go through and finally the money."""
+    rows, sides = tables[key]
+    (whose, table), = sides
+    hours, price = _widths((side for _, every in tables.values() for side in every), sign)
+    if hours + 2 + price > width - 4 - len("finished"):     # keep room for the first heading
+        sign, price = "", 0
     # the last column holds hours and money, why there are none, or that none is counted yet
     least = max(hours + 2 + price, 13)
     kept, last = [0, 1, 2], max(least, (whose == "") * (16 + price))
@@ -195,8 +210,8 @@ def _table(key, tables, held, width, sign):
         else:
             text = terminal.styled(figures, "dim")
         lines.append(line(_named(value == held[key], terminal.pad(said[name], first - 2)), numbers,
-                          text, terminal.styled(end, "muted")))
-    return heading, lines
+                          text, terminal.styled(end, "muted") if price else ""))
+    return heading, lines, _note(width, sides) if price else []
 
 
 def _beside(key, tables, held, width, sign):
@@ -205,8 +220,10 @@ def _beside(key, tables, held, width, sign):
     the bars go, then the money, the hours and the builder's side."""
     rows, sides = tables[key]
     names = min(2 + max(terminal.cells(name) for _, name in rows), width // 2)
+    hours, price = _widths(sides, sign)
+    hours, price = max(13, hours + 2), max(10, price + 2)
     for first, bar, count in ((26, 12, 3), (names, 12, 3), *((names, 0, n) for n in (3, 2, 1))):
-        rooms = (bar + 5 if bar else 13, 13, 10)[:count]
+        rooms = (bar + 5 if bar else 13, hours, price)[:count]
         if both := 10 + first + 2 * sum(rooms) <= width:
             break
     line = lambda name, texts: ("  " + name + "  " + "".join(
@@ -227,12 +244,12 @@ def _beside(key, tables, held, width, sign):
                 if not idle:
                     bars = map(terminal.styled, bars, ("accent", "border"))
                 got = "".join((*bars, _percent(got[1]).rjust(rooms[0] - bar), *(
-                    f"{own.fixed(got[3], 1)} h".rjust(13), got[5].rjust(10))[:count - 1]))
+                    f"{own.fixed(got[3], 1)} h".rjust(hours), got[5].rjust(price))[:count - 1]))
             texts.append(terminal.styled(got, "dim") if idle else got)
         name = terminal.pad(name, first - 2)
         lines.append(line(_named(value == held[key], terminal.styled(name, "muted") if over
                                  else name), texts))
-    return heading, lines
+    return heading, lines, _note(width, sides) if count == 3 else []
 
 
 def _sentences(held):
@@ -292,22 +309,19 @@ def show(cfg):
         paid = money.currency(cfg)
         tables = _tables(cfg, held, kept_count.same_work())
         sign = menu.usage.SIGNS[paid] if terminal.utf8() else paid
-        drawn = {one: [*(_beside if one == ITSELF else _table)(one, tables, held, width, sign)]
+        drawn = {one: (_beside if one == ITSELF else _table)(one, tables, held, width, sign)
                  for one in ORDER}
-        for table in drawn.values():
-            marked = any(re.search(rf"\d{re.escape(own.UsageAmounts.MARK)}", terminal.plain(line)) for line in table[1])
-            table.append([terminal.styled("  " + line, "dim") for line in terminal.wrap(
-                f"{own.UsageAmounts.MARK} Usage leaves out tokens with no rate yet.", width - 2)] * marked)
+        heading, rows, notes = drawn[key]
         values = [value for value, *_ in tables[key][0]]
         if len(here) == 3 and here[2] not in (PAGE, *values):       # gone under a reread
             here = ("row", key, held[key])
         lit = None if terminal.away() else here
         body, places = _said(held, lit[1] if lit and len(lit) == 2 else None, width)
-        body += ["", terminal.styled(terminal.share_parts(0, width)[1], "border"), *drawn[key][0]]
-        for value, line in zip(values, drawn[key][1]):
+        body += ["", terminal.styled(terminal.share_parts(0, width)[1], "border"), *heading]
+        for value, line in zip(values, rows):
             places[len(body)] = (row := ("row", key, value)), []
             body.append(terminal.highlight(line) if lit == row else line)
-        body += drawn[key][2]
+        body += notes
         told = [(notifications_page.value(), "muted")]
         line, spots = menu.page_body([(page, PAGE, told)], lit)
         going = build.is_alive if build.is_alive() else None
