@@ -45,6 +45,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
@@ -52,7 +53,7 @@ from functools import cache, partial
 from pathlib import Path
 
 from . import (asks, behind, command_help, config, hand_in, harness, history, macbridge, notify, owner,
-               plan, record, seat_tokens, staffing, transitions, usage, worker)
+               plan, record, review_space, seat_tokens, staffing, transitions, usage, worker)
 from .look import one_look
 from .turns import shell_foreground_note
 
@@ -496,34 +497,56 @@ def _at(project, commit):
     return f"{run_field(project)} at {commit}"
 
 
-def finished_code(merged, branches):
+def finished_code(merged, branches, *, cancelled=None):
     """Pin each project's default branch on the main thread (it handles SIGTERM), then
     give each attempted turn its own clean checkouts.  A project long gone must not keep
     a seat from being done.  Keep settings and Git diagnostics out of the prompt."""
     commits, checkouts, missing = {}, {}, []
+    sizes = Counter()
     for project in filter(None, dict.fromkeys(record.text(run, "project", "repo") for run in merged)):
         try:
             branch = plan.default_branch(Path(project))
-            commits[project], _, checkouts[project] = branches.enter_context(branch)
+            commits[project], _, checkout = branches.enter_context(branch)
         except (config.Error, OSError, ValueError):
             missing.append(f"  - {run_field(project)}: default branch unavailable")
+            continue
+        try:
+            sizes.update(checkout.blob_sizes())
+        except (config.Error, OSError, ValueError):
+            missing.append(f"  - {run_field(project)}: could not estimate checkout size")
+        else:
+            checkouts[project] = checkout
 
     # Git reads sibling worktree registrations even while another add or remove is changing them.
     worktrees = threading.Lock()
 
+    def check_stop():
+        if cancelled is not None and cancelled.is_set():
+            raise SystemExit     # no fallback model on shutdown
+
+    def log(message):
+        print(f"ak orch check: {message}", file=sys.stderr)
+
     @contextmanager
     def for_turn():
+        check_stop()
+        if not checkouts:
+            yield "\n".join(missing) or "  none merged", {}
+            return
         shown, trees, stack = missing.copy(), {}, ExitStack()
         try:
-            for project, checkout in checkouts.items():
-                try:
-                    with worktrees:
-                        trees[project] = stack.enter_context(checkout())
-                except (config.Error, OSError, ValueError):
-                    shown.append(f"  - {run_field(project)}: checkout failed")
-                else:
-                    shown.append(f"  - {trees[project]}: {_at(project, commits[project])}")
-            yield "\n".join(shown) or "  none merged", trees
+            with review_space.for_trees(sizes, log, check_stop):
+                for project, checkout in checkouts.items():
+                    try:
+                        with worktrees:
+                            check_stop()
+                            trees[project] = stack.enter_context(checkout())
+                    except (config.Error, OSError, ValueError):
+                        shown.append(f"  - {run_field(project)}: checkout failed")
+                    else:
+                        shown.append(f"  - {trees[project]}: {_at(project, commits[project])}")
+            check_stop()
+            yield "\n".join(shown), trees
         finally:
             with worktrees:
                 stack.close()
@@ -535,14 +558,18 @@ def at_once(turns, stop):
     """Each of `turns` run, at most TURNS going: their futures, all ended.  A check told to end
     meanwhile stops them and waits for each to release its checkouts."""
     with ThreadPoolExecutor(TURNS) as pool:
-        going = [pool.submit(turn) for turn in turns]
+        going = []
         try:
+            for turn in turns:
+                going.append(pool.submit(turn))
             for turn in going:
                 turn.exception()
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
-            while not all(turn.done() for turn in going):
+            while True:
                 stop()      # again, as a turn still starting has no process to end yet
+                if all(turn.done() for turn in going):
+                    break
                 time.sleep(FOLLOW)
             raise
     return going
@@ -794,7 +821,13 @@ def gaps(cfg, name, launch, *, asks_only=False):
             folders = [Path(tmp, "looks", str(look)) for look in range(len(looks))]
             for folder in folders:      # all before the first turn, whose box hides only what is there
                 folder.mkdir(parents=True)
-            pinned, for_turn = finished_code([runs[run] for run in merged], branches)
+            cancelled = threading.Event()
+
+            def stop():
+                cancelled.set()     # a turn waiting for room has no process to kill
+                worker.kill_marked(marker)
+
+            pinned, for_turn = finished_code([runs[run] for run in merged], branches, cancelled=cancelled)
             shown = {"name": name, "workspace": workspace, "pictures": pictures_text}
             for (team, others, n), look in zip(looks, folders):
                 mine, checked = (numbers[len(numbers) * n // count:len(numbers) * (n + 1) // count]
@@ -818,7 +851,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
                 ask = partial(ASK.format, mine=asks.spans(mine) or "none open", opening=opening,
                               beyond=beyond, others=OTHERS if count > 1 else "")
                 turns.append(partial(weighed, team, others, look, ask, {"lines": quotes, "mine": mine}))
-            ended = at_once(turns, lambda: worker.kill_marked(marker))
+            ended = at_once(turns, stop)
             ran = {model: config.model(cfg, model) for model in dict(sorted(outs))}
             models = [config.model_id(entry) for entry in ran.values()]
             identity = (", ".join(ran) or None,
