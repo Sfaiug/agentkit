@@ -1,7 +1,7 @@
 """Space on a row of `config · your runs` whose mark it flips (a builder's or reviewer's marked or
 unmarked, an orchestrator's row taking the one orchestrator mark), or a click on that mark,
-flashes that row as drawn on the accent for motion.FADE, every line of it as wide as drawn
-(layout_width, and every folded line on 40 cells), its characters and all else as before, before
+flashes that row as drawn on the accent for motion.FADE, as wide as drawn
+(layout_width), its characters and all else as before, before
 the page counts for the team so marked; past the flash the page is as it is after that press.
 Space on the orchestrator drawn in use changes nothing and flashes nothing (pinned in-process in
 tests/test_a_press_that_changes_nothing_blinks_nothing.py too).  config.toml stays byte for byte
@@ -17,13 +17,19 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
-from fixtures.aklooks import plain
+from fixtures.aklooks import plain as drawn
 from fixtures.akterm import SERVER, Terminal
 import test_key_a_press_that_changes_a_value_flashes as value_flashes
 from test_key_models_own_tables import NOVA, home_of
 from test_key_one_highlight import click
 from test_key_your_runs_highlight import COLOURED
-from test_key_your_runs_screen import AT_100, BOLT_40, TEAMS
+from test_key_your_runs_screen import AT_100, TEAMS
+
+
+def plain(row):
+    """A line's text; a table row's as its cells one space apart, from its mark on."""
+    text = drawn(row)
+    return " ".join(text[2:].split()) if text[2:3] in [*"●○■□"] else text
 
 
 def banded(text):
@@ -97,15 +103,6 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.term.keys(key)
         self.shows(lambda rows: self.at(self.now + 1) or banded(target)(rows))
         return self.settled()
-
-    def blinks_rows(self, before, line_numbers, cells):
-        """Wait for `cells` of each row in `line_numbers` on the accent, their characters and all
-        else as `before`."""
-        but = lambda rows: [[char if number in line_numbers and cell in cells else (char, look)
-                             for cell, (char, look) in enumerate(line)]
-                            for number, line in enumerate(rows)]
-        self.shows(lambda rows: but(rows) == but(before) and all(
-            self.accent in rows[n][cell][1] for n in line_numbers for cell in cells))
 
     def end_blink(self, row):
         """Move the clock past the blink on `row` and settle."""
@@ -197,27 +194,16 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.assertTrue(plain(restored[bolt]).startswith("■ Bolt 3 max"))
         self.assertTrue(any(AT_100[0] in plain(row) for row in restored))
 
-    def test_folded_row_flashes_every_line_and_wide_row_flashes_as_wide_as_drawn(self):
-        # on 40 cells Bolt spans 4 folded lines: every line flashes across all 40 cells
-        before = self.opened(("Down", banded(f"○ {NOVA}")), ("Down", banded("■ Bolt 3 max")),
-                             size=(40, 50))
-        bolt = self.row_of(before, "■ Bolt 3 max")
-        self.assertEqual([plain(row).rstrip() for row in before[bolt:bolt + 4]], BOLT_40)
-        self.term.keys("Space")
-        self.blinks_rows(before, range(bolt, bolt + 4), range(40))
-        after = self.past(bolt, self.reach_space("□ Bolt 3 max"))
-        bolt_after = self.row_of(after, "□ Bolt 3 max")
-        self.assertEqual([plain(row).rstrip() for row in after[bolt_after:bolt_after + 4]],
-                         ["□ Bolt 3 max", *BOLT_40[1:]])
-        self.assertTrue(any("Marked together   64 tasks" in plain(row) for row in after))
-        # on 130 cells layout_width is 120: only columns 1..120 flash, never 121..130
-        wide = self.opened(("Down", banded(f"○ {NOVA}")), ("Down", banded("■ Bolt 3 max")),
-                           size=(130, 30))
-        bolt = self.row_of(wide, "■ Bolt 3 max")
-        self.term.keys("Space")
-        self.blinks(wide, bolt, range(120))
-        after_wide = self.past(bolt, self.reach_space("□ Bolt 3 max"))
-        self.assertTrue(any(plain(row).startswith("□ Bolt 3 max") for row in after_wide))
+    def test_a_row_flashes_as_wide_as_it_is_drawn(self):
+        for width, band in ((40, 40), (130, 120)):      # layout_width is 120: never 121..130
+            before = self.opened(("Down", banded("○ Acme")), ("Down", banded("■ Bolt 3 max")),
+                                 size=(width, 30))
+            bolt = self.row_of(before, "■ Bolt 3 max")
+            self.term.keys("Space")
+            self.blinks(before, bolt, range(band))
+            after = self.past(bolt, self.reach_space("□ Bolt 3 max"))
+            self.assertTrue(any(plain(row).startswith("□ Bolt 3 max") for row in after))
+            self.assertTrue(any("Marked together   64 tasks" in plain(row) for row in after))
 
 
 if __name__ == "__main__":

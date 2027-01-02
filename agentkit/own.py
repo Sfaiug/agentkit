@@ -303,16 +303,13 @@ def aligned(texts, widths):
                      for text, column in zip(texts, widths)).rstrip()
 
 
-def table(heading, heads, rows, room, widths, folded):
-    """A table headed `heading` of `rows`, (name, its texts under `heads`) each, on `room` cells
-    at `widths`: its head, then each row's lines, folded where `folded`, as `lines` folds one."""
+def table(heading, heads, rows, widths):
+    """A table headed `heading` of `rows`, (name, its texts under `heads`) each, at `widths`: its
+    head, then each row's line."""
     word, (name, *sized) = terminal.styled(heading, "bold"), widths
-    if folded:
-        return [word, *([*hung(label, room), *told(zip(heads, texts), room)]
-                        for label, texts in rows)]
     return [word + " " * (name + 2 - terminal.cells(heading))
             + terminal.styled(aligned(heads, sized), "muted"),
-            *([f"{terminal.pad(label, name)}  {aligned(texts, sized)}".rstrip()]
+            *(f"{terminal.pad(label, name)}  {aligned(texts, sized)}".rstrip()
               for label, texts in rows)]
 
 
@@ -325,11 +322,9 @@ def lines(own, cfg, room, amounts, at=None):
     are sized once for the
     three tables, to stand under each other, with the share as a bar after
     `merged` where any row says one and every table fits with it (dropped first when the
-    width is short), each other column for its own; where a table passes
-    the edge every row folds, no column headed: its model's line, then its numbers indented, each
-    after its column's name, wrapped between two of them.  The lines, and the row each line of a
-    row is of, {line: (role, its number in `own[role]`)}; row `at` is highlighted, every line of
-    it (`highlighted`)."""
+    width is short), each other column for its own.  The lines, and the row each line of a
+    row is of, {line: (role, its number in `own[role]`)}; row `at` is highlighted
+    (`highlighted`).  None where a table passes the edge even without its bars."""
     shown = []
     marks = ("●○", "■□") if terminal.utf8() else ("*.", "#-")
     places = {}
@@ -348,14 +343,13 @@ def lines(own, cfg, room, amounts, at=None):
     # where a table has a row saying its share, give it a bar cell after `merged` if every
     # table still fits (a table with none reserves none); drop all bars first when width is short
     spare = {role: room - sum(sized) - 2 * (len(sized) - 1) for role, sized in widths.items()}
-    folded = min(spare.values()) < 0
+    if min(spare.values()) < 0:
+        return None
     barred = {role for role, rows in tables.items() if any(texts[1] for _, texts in rows)}
-    if folded or any(spare[role] < TENTHS + 2 for role in barred):
+    if any(spare[role] < TENTHS + 2 for role in barred):
         barred.clear()
     for role, rows in tables.items():
         heads, sized = headed[role], widths[role]
-        if folded:      # an amount names its own currency
-            heads = [*heads[:-1], ""]
         if role in barred:
             heads = (*heads[:2], "", *heads[2:])
             sized = (*sized[:3], TENTHS, *sized[3:])
@@ -364,14 +358,13 @@ def lines(own, cfg, room, amounts, at=None):
                                  "accent" if row["in_use"] else "dim"),
                              *texts[2:]))
                     for (label, texts), row in zip(rows, own[role])]
-        head, *drawn = table(WORDS[role], heads, rows, room, sized, folded)
+        head, *drawn = table(WORDS[role], heads, rows, sized)
         shown += ["", head]
-        for number, (first, *rest) in enumerate(drawn):
-            entry = own[role][number]
-            kind = "accent" if entry["in_use"] else "dim"
-            row = [terminal.styled(first[0], kind) + first[1:], *rest]
-            places.update((len(shown) + line, (role, number)) for line in range(len(row)))
-            shown += [highlighted(line) if at == (role, number) else line for line in row]
+        for number, line in enumerate(drawn):
+            kind = "accent" if own[role][number]["in_use"] else "dim"
+            line = terminal.styled(line[0], kind) + line[1:]
+            places[len(shown)] = role, number
+            shown.append(highlighted(line) if at == (role, number) else line)
     return shown, places
 
 
@@ -563,39 +556,3 @@ def named(cfg, row):
                             config.model_label(row["harness"] or "", row["model"]))
     return menu.named({"name": label if terminal.plain(label) else row["model"],
                        "effort": None if row["effort"] == "none" else row["effort"]})
-
-
-def indented(text, room):
-    """Wrap two cells in, giving up indentation before splitting a word that fits."""
-    widest = max((size for size in map(terminal.cells, text.split()) if size <= room), default=0)
-    lead = " " * min(2, room - widest)
-    return [lead + line for line in terminal.wrap(text, room - len(lead))]
-
-
-def told(said, room):
-    """A folded row's (column's name, its text) pairs, each text after its name, two cells in and
-    as many to a line as fit: the indent gives way before a number is parted from its name, and
-    one too wide for the screen goes on at its words on lines of its own, two in, the indent
-    giving way before a word that fits the screen is cut, never past `room`."""
-    lines, joins = [], False    # whether the last line takes another pair
-    for head, text in said:
-        part = f"{terminal.styled(head, 'muted')} {text}" if head else text
-        if not text:
-            continue
-        if joins and terminal.cells(f"{lines[-1]}  {part}") <= room:
-            lines[-1] += "  " + part
-        elif terminal.cells(part) <= room:
-            lines.append(" " * min(2, room - terminal.cells(part)) + part)
-            joins = lines[-1].startswith("  ")
-        else:
-            lines += indented(part, room)
-            joins = False
-    return lines
-
-
-def hung(text, room):
-    """`text` on lines of `room` cells, those after the first two in where each word fits there:
-    a word that fits the screen is never cut (docs/cli-design.md)."""
-    first, *rest = terminal.wrap(text, room)
-    lead = "  " if all(terminal.cells(word) <= room - 2 for word in text.split()) else ""
-    return [first, *(lead + line for line in terminal.wrap(" ".join(rest), room - len(lead)))]

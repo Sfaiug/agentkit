@@ -335,7 +335,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
             {**(prior or receipt), "run_id": run_dir.name, "title": title,
              "task": str(task_path)}), log, on_dependency)
     if not prior and (why := reserved_check_refusal(receipt, cmds, task_path)):
-        raise config.Error(why)
+        raise Refused(why)
     jobs.forget_owner_words(log)
     if prior:
         state = stamp_origin(prior)
@@ -379,16 +379,16 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         except (TypeError, ValueError):
             n_rounds = -1
         if n_rounds < 0 or (n_rounds == 0 and not run_record.review_off(receipt)):
-            raise config.Error(f"{task_path}: rounds must be a positive integer (got {raw_rounds!r})")
+            raise Refused(f"{task_path}: rounds must be a positive integer (got {raw_rounds!r})")
         method = (meta.get("merge") or "squash").lower()
         if method not in MERGE_METHODS:
-            raise config.Error(f"{task_path}: merge must be one of "
-                               f"{', '.join(MERGE_METHODS)} (got {meta.get('merge')!r})")
+            raise Refused(f"{task_path}: merge must be one of "
+                          f"{', '.join(MERGE_METHODS)} (got {meta.get('merge')!r})")
         from_branch = (meta.get("from") or "").strip()
         # refused at launch too (`preflight`); here again, as the branch can go while the run waits
         why = from_refusal(task_path, from_branch, repo, opts["--no-worktree"])
         if why:
-            raise config.Error(why)
+            raise Refused(why)
         change = None
         if scratch:
             # nothing to branch from: the run gets a workspace of its own, and whatever it
@@ -443,7 +443,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                                                  change=change, exclude=run_dir,
                                                  what=f"branch {from_branch}")
                     if why:
-                        raise config.Error(f"{task_path}: {why}")
+                        raise Refused(f"{task_path}: {why}")
             if opts["--no-worktree"]:
                 wt, branch = repo, gitcall.current_branch(repo, env)
                 log(f"no worktree: working directly in {wt} on {branch}")
@@ -1826,7 +1826,7 @@ def refused(run_dir, exc, log, cfg, printed=False):
     its seat told -- by the `ak run` the seat typed itself when `printed`, which prints the
     refusal where it was asked (`printed_at_launch`), else by a hand-back."""
     state = mark_state(run_dir, "error", str(exc), log)
-    record_result(run_dir, state, log, cfg)
+    record_result(run_dir, state, log, cfg, again=not isinstance(exc, Refused))
     if printed:
         printed_at_launch(run_dir, state, log)
     else:
@@ -1840,7 +1840,7 @@ def refused_in_line(run_dir, exc, cfg, validate):
     lines, handed = [], []
     with _own_receipt(run_dir, validate):
         state = mark_state(run_dir, "error", str(exc), lines.append, redress=False)
-        record_result(run_dir, state, lines.append, cfg)
+        record_result(run_dir, state, lines.append, cfg, again=False)
 
     def ended(current):
         if not current or current.get("state") != "error" or not same_attempt(state, current):
@@ -1971,8 +1971,9 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
 
 
 class Refused(config.Error):
-    """A rule refusing the launch (`preflight`), where any other error is a read that failed:
-    only a rule refuses a launch already waiting for its slot (`judge_queued`)."""
+    """A rule refusing the launch (`preflight`, and the run again as it starts), where any other
+    error is a read that failed: only a rule refuses a launch already waiting for its slot
+    (`judge_queued`), and its result names no relaunch (`record_result`)."""
 
 
 @_run_env_if_pr
@@ -3188,7 +3189,8 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
             reason = repr(exc)
             log(f"error: {reason}")
         state = mark_state(run_dir, "error", reason, log)
-        record_result(run_dir, state, log, cfg)   # the hand-back names it; it has to exist
+        # the hand-back names it; it has to exist
+        record_result(run_dir, state, log, cfg, again=not isinstance(exc, Refused))
         announce(state, run_dir, log, cfg)
         stop_after_finally = True
         if isinstance(exc, config.Error):
@@ -3641,7 +3643,9 @@ def fix_own_pr(cfg, run_dir, url, state, opts, log):
                 lp.executor = state["executor"] = state["own_orchestrator"]
             log(f"--- {'landing fixer' if state.get('landing_fix') else f'round {lp.rnd}/{lp.rounds}: fixer'} "
                 f"{lp.executor} (findings on PR #{number})")
+            planned = plan_context(run_session(state))      # a fix may bear on more than its finding
             lp.context = (fix_body(state, current.get("body"), lp.cmds, number)
+                          + (planned and f"\n\n{planned}The review judges this PR against them.")
                           + repo_rules(lp.wt, state["base_sha"]))
             fix = (f"{lp.context}\n\n{overridden_section(lp.state, with_log=True)}"
                    f"## Reviewer findings to fix\n{without_followups(lp.findings)}")
@@ -3748,11 +3752,11 @@ def review_pr_round(cfg, run_dir, url, opts, log):
     info = pr_view(url)
     prior = run_record.read_state(run_dir) or {}
     if info.get("state") != "OPEN":
-        raise config.Error(f"{url} is {info.get('state', '?')}, not open")
+        raise Refused(f"{url} is {info.get('state', '?')}, not open")
     is_own, orchestrator, writer_effort = pr_writer(cfg, prior, session_at_launch, info["author"])
     if is_own and not orchestrator:
-        raise config.Error("no session record names the writer of this PR; "
-                           "review of the seat's own PR needs its orchestrator")
+        raise Refused("no session record names the writer of this PR; "
+                      "review of the seat's own PR needs its orchestrator")
     summaries = prior.get("round_summaries", []) if is_own else []
     # a landing fix (`fail_pr_landing`) is re-reviewed in the round whose PASS it repairs, which
     # enters no round history and spends no round, however the budget stands -- on a head the
@@ -3780,7 +3784,7 @@ def review_pr_round(cfg, run_dir, url, opts, log):
             lp.state["head_sha"] = info["headRefOid"]
             return pr_review_failed(lp, why)
         if why:
-            raise config.Error(why)
+            raise Refused(why)
     advancing = bool((prior.get("own_pr_wait") or (summaries and (
                          summaries[-1]["verdict"] == "FAIL" or prior.get("review_stale"))))
                      and prior.get("head_sha") != info["headRefOid"])
@@ -3818,7 +3822,7 @@ def review_pr_round(cfg, run_dir, url, opts, log):
         # while queued or between rounds
         why = own_pr_base_refusal(repo, number, base)
         if why:
-            raise config.Error(why)
+            raise Refused(why)
     jobs.forget_owner_words(log)
     fetch_pr(repo, number, base, log)
     git(repo, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}")
@@ -3849,7 +3853,9 @@ def review_pr_round(cfg, run_dir, url, opts, log):
                  f"{(info.get('body') or '(no description)').strip()}\n\n")
     body = (f"# {title}\n\n## Goal\nJudge {url} by {info['author']} against this repository: "
             f"its AGENTS.md, README, tests and conventions. {wrote}"
-            + planned + done_when_block(cmds))
+            + (planned and f"{planned}An outcome on this repository that this PR claims to deliver "
+               "but misses is a finding whose proof is that line's check, run with `--run`.\n\n")
+            + done_when_block(cmds))
     (run_dir / "task.md").write_text(f"---\nrepo: {repo}\nrounds: {n_rounds}\n---\n{body}")
     state = stamp_origin({**(run_record.read_state(run_dir) or {}), "run_id": run_dir.name,
              "title": title, "task": str(run_dir / "task.md"),

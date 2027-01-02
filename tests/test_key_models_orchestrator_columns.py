@@ -63,7 +63,6 @@ class ModelsOrchestratorColumns(unittest.TestCase):
                  ("pine", 19, 19, led_by("pine"))]
         with with_seat_work(teams, checks) as home:
             wide = shown(home)
-            folded = shown(home, 40)
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(as_json.code, 0, as_json.err)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
@@ -73,7 +72,6 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             f"● {NOVA} high     {row}          3.3     –  –",
             f"○ Alto high{' ' * 17}{row}          0.4     –  –",
             f"○ Sage high{' ' * 17}{row}            –     –  –", ""])
-        self.assertIn("  time –  –", folded)
         self.assertEqual({row["model"]: (row["checks"], row["gaps"])
                           for row in json.loads(as_json.out)["own"]["orchestrator"]},
                          {"nova": (20, 66), "alto": (20, 7), "sage": (9, 0), "pine": (20, 60)})

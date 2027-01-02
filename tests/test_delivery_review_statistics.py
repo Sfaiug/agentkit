@@ -1,5 +1,6 @@
 """Your runs distinguishes no false alarm from too few findings, even with issues on every task."""
 
+import re
 import unittest
 
 from fixtures.akbin import REAL_TMUX
@@ -20,18 +21,13 @@ class DeliveryReviewStatistics(unittest.TestCase):
             ("crux", 20), ("echo", 20), ("gale", 19)) for n in range(handed)]
         home = home_of(teams, findings=findings)
         self.addCleanup(home.close)
-        term = Terminal(home, size=(40, 60), env=ENV)
+        term = Terminal(home, size=(120, 40), env=ENV)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
         term.open("Your runs")
-        screen = term.wait(your_runs_drawn)
-        # Keep each pair together whether the row folds before or after its issue count.
-        shown = lines(screen.replace("  issues ", "\n  issues ")
-                      .replace("\n  false alarms ", "  false alarms ")
-                      .replace("  broke later ", "\n  broke later "))
-        self.assertEqual([line for line in shown if line.startswith("  issues ")], [
-            "  issues 4.0  false alarms 15%",
-            "  issues 4.0  false alarms 0%",
-            "  issues 4.0  false alarms –"])
+        shown = lines(term.wait(your_runs_drawn))
+        head, *rows = shown[next(n for n, line in enumerate(shown) if "false alarms" in line):][:4]
+        self.assertEqual([re.split("   *", line)[-5:-3] for line in (head, *rows)], [
+            ["issues", "false alarms"], ["4.0", "15%"], ["4.0", "0%"], ["4.0", "–"]])
 
 
 if __name__ == "__main__":

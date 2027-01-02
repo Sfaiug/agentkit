@@ -1,5 +1,5 @@
 """`Your runs` on `c` opens `config · your runs`: `ak models`'s
-lines for new seats' team now, folded to the screen's width, asking
+lines for new seats' team now, as many columns as the screen's width holds, asking
 no board, the highlighted first row kept on a page too short for them.
 Black-box: `AK_BIN` in a terminal over TEAMS, with a dead proxy; fails against /bin/false."""
 
@@ -18,7 +18,7 @@ import test_key_a_seats_own_changes_take_their_share_of_its_usage as owned
 from test_key_models_json_week_meters import DAY, HOUR, THEN
 from test_key_models_json_counts_tasks_by_team import history, run
 import test_key_models_own_tables as tables
-from test_key_models_own_tables import FOLDED, NOVA, OWN, home_of, used_home
+from test_key_models_own_tables import AT_40 as OWN_40, NOVA, OWN, home_of, used_home
 from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ in the team or not   esc back"
@@ -29,16 +29,15 @@ HEAD_40 = HEAD.replace("config · ", "")     # what gives way to the rest of it
 # gale building 20 tasks, 10 live: each enough for a row here
 TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}),
          ("gale", 20, 10, OWN_TEAMS[2][3]), OWN_TEAMS[3]]
-# `ak models` on 100 cells and on 40 over TEAMS, as the screen draws it
+# `ak models` on 100 cells and on 40 over TEAMS, as the screen draws it but for the lit row's `›`
 AT_100 = [*OWN[:4],
           f"○ {NOVA} low      20     25%            –     –  –",
           *OWN[4:7],
           f"□ gale high{' ' * 17}20     50%                35%      2.1  2.0 h  –",
           *OWN[7:]]
-AT_40 = [*FOLDED[:2], "", *FOLDED[2:7], f"○ {NOVA} low", "  tasks 20  merged 25%  missed asks –", "  time –  –",
-         *FOLDED[7:13], "□ gale high", "  tasks 20  merged 50%",
-         "  passed 1st review 35%  reviews 2.1", "  time 2.0 h  –", *FOLDED[13:]]
-NOVA_40, BOLT_40, CRUX_40, ECHO_40 = AT_40[5:8], AT_40[13:17], AT_40[23:27], AT_40[27:31]
+AT_40 = [*OWN_40[:2], "", *OWN_40[2:5], "  ○ Acme…     low        25%         –",
+         *OWN_40[5:8], "  □ gale      high       50%         –", *OWN_40[8:]]
+NOVA_40, BOLT_40, CRUX_40, ECHO_40 = (AT_40[n:n + 1] for n in (5, 9, 13, 14))
 KEYS_40 = "  esc back"      # the last of the two lines KEYS takes there
 FULL_40 = (40, len(AT_40) + 7)
 
@@ -46,7 +45,8 @@ FULL_40 = (40, len(AT_40) + 7)
 def body_lines(shown):
     """The lines from the team's to the last before the key line's, one line or two."""
     end = max((i for i in range(2, len(shown)) if not shown[i] and any(shown[i:])), default=2)
-    return shown[2 + (shown[2:3] == [""]):end]
+    # and the lit row without its `›`, as `ak models` prints it
+    return [line.replace("›", " ", 1) for line in shown[2 + (shown[2:3] == [""]):end]]
 
 
 def counted(term, team, rows, *keys):
@@ -64,7 +64,7 @@ last_line = lambda shown: next((l for l in reversed(shown) if l), "")
 
 def your_runs_drawn(screen, keys=ORCH_KEYS):
     """True once `config · your runs` has drawn its tables and cleared any taller page below."""
-    return "REVIEWER" in screen and last_line(lines(screen)) == keys
+    return re.search(r"\n(REVIEWER|  reviews) ", screen) and last_line(lines(screen)) == keys
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -96,13 +96,13 @@ class YourRunsScreen(unittest.TestCase):
             part = lines(term.wait(want))
             self.assertTrue(part[0].startswith(HEAD), part[0])
             self.assertEqual((body_lines(part), last_line(part)), (body, ORCH_KEYS))
-        # a click on `Your runs` opens it too, and it folds at 40 cells
+        # a click on `Your runs` opens it too, and on 40 cells each row stays one line
         term, c_shown = self.open_c((40, 50))     # c shows its `Your runs` row on 50 lines
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
         term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
-        folded = lines(term.wait(your_runs_drawn))
-        self.assertTrue(folded[0].startswith(HEAD_40), folded[0])
-        self.assertEqual(body_lines(folded), AT_40)
+        phone = lines(term.wait(your_runs_drawn))
+        self.assertTrue(phone[0].startswith(HEAD_40), phone[0])
+        self.assertEqual(body_lines(phone), AT_40)
 
 
 class TeamFirst(unittest.TestCase):
@@ -118,10 +118,32 @@ class TeamFirst(unittest.TestCase):
         opened = rows(term.wait(your_runs_drawn))
         self.assertEqual(len(opened), 6)
         for said, *keys in (("64 tasks ", "Down", "Down", "Down", "Space"),
-                            ("20 tasks ", "Up", "Space")):      # gale's alone
+                            ("20 tasks ", "Up", "Space"),       # gale's alone
+                            ("no tasks yet", "Down", "Down", "Down", "Space", "Up", "Space")):
             term.keys(*keys)
             marked = term.wait(lambda shown: f"  Marked together   {said}" in shown)
             self.assertEqual(rows(marked), opened, said)
+
+
+class ARowStaysOneLine(unittest.TestCase):
+    setUp = YourRunsScreen.setUp
+
+    def laid(self, width, *heads, bars=False):
+        """`ak models` on `width` cells: six rows of one line, with their `bars` or without, the
+        builders' table under `heads`, what the three share at one place."""
+        shown = self.home.ak("models", env={**ENV, "COLUMNS": str(width)}).out.splitlines()
+        tops = [line for line in shown if re.match("  (orchestrates|builds|reviews) ", line)]
+        self.assertEqual(re.split("   *", tops[1].strip())[1:], [*heads], width)
+        self.assertEqual(any("━" in line for line in shown), bars, width)
+        for head in {"tasks", "merged", "time", "$"} & {*heads}:
+            self.assertEqual(len({line.rindex(head) for line in tops}), 1, (width, head))
+        self.assertEqual(sum(line[2:3] in [*"●○■□"] for line in shown), 6, width)
+
+    def test_narrower_a_role_s_own_columns_go_then_the_bars_the_tasks_and_the_time(self):
+        self.laid(90, "tasks", "merged", "reviews", "time", "$", bars=True)
+        self.laid(80, "tasks", "merged", "time", "$", bars=True)
+        self.laid(64, "tasks", "merged", "time", "$")
+        self.laid(40, "merged", "$")
 
 
 class EndsWithItsTables(owned.WeekMeters):
