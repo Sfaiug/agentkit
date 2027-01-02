@@ -1631,6 +1631,28 @@ def _moved_tests_pass(lp, tip, suite, tests, *, run):
     return passed
 
 
+def ahead_users(lp, tip):
+    """The target's users where its health contract and release kit allow merging ahead."""
+    def grep(stamp):
+        code, error = gitcall.git_out(lp.wt, "grep", "-qFi", stamp, tip, "--")
+        if error or code not in (0, 1):
+            raise config.Error("cannot read the target's release stamps")
+        return code == 0
+
+    try:
+        users = worker.users_declared(lp.wt, tip)
+        if users not in ("real", "none") or _missing_health(lp, tip):
+            return None
+        # A host running the old release kit would never take these merges.
+        if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
+            return None
+        return users
+    except gitcall.Stopped:
+        raise
+    except (config.Error, OSError, ValueError):
+        return None
+
+
 def _merges_ahead(lp, tip, line, *, checked=False, run=False):
     """Whether the review's checks let it merge ahead of the suite on `tip`. With `run`, the chosen
     tests the target changed since run first (`_moved_tests_pass`).
@@ -1639,23 +1661,13 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
     real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
     from . import verification_result
 
-    def grep(stamp):
-        code, error = gitcall.git_out(lp.wt, "grep", "-qFi", stamp, tip, "--")
-        if error or code not in (0, 1):
-            raise config.Error("cannot read the target's release stamps")
-        return code == 0
-
     def tests(ref):
         # declared_suite can borrow the checkout's tests line for a target without
         # one, making a first suite look unchanged.
         return gitcall.declared_at(lp.wt, ref, "tests") or None
 
     try:
-        users = worker.users_declared(lp.wt, tip)
-        if users not in ("real", "none") or _missing_health(lp, tip):
-            return False, ""
-        # A host running the old release kit would never take these merges.
-        if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
+        if not (users := ahead_users(lp, tip)):
             return False, ""
         suite = tests(tip)
         own = tests(lp.state["review"]["tree_sha"])
@@ -2001,7 +2013,17 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 if "rewrite" in wait:
                     _finish_rewrite(lp, interrupted=True)
                     lp.write()
-                if (not wait.get("behind")
+                if wait.get("behind") and wait.get("tested"):
+                    # The whole suite ran before a culprit left. Even on the same tip this
+                    # delivery owes the suite and must qualify on the saved check's tree.
+                    kept = _line_checks(lp, turn, wait, tip)
+                    if (not kept or kept.get("line_tree") != wait["tested"]
+                            or not roundloop.current_review(lp) or not _predecessors_landed(wait)):
+                        wait.pop("behind")
+                        return rejoin_line(lp, upstream, "the stack's check no longer covers this change",
+                                           checked_turn=turn)
+                    lp.state.update(kept, line_pass=_approval(lp.state), line_head=lp.state["review"]["head_sha"])
+                elif (not wait.get("behind")
                         and _merges_ahead(lp, tip, turn.name,
                                           checked=(kept := _line_checks(lp, turn, wait, tip)) is not None)[0]
                         and roundloop.current_review(lp) and _predecessors_landed(wait)):
