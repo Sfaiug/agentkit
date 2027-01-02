@@ -49,6 +49,31 @@ class Charge(unittest.TestCase):
         self.assertEqual(4, 4)
     def test_b(self): self.assertEqual(99, 100)
 """
+# Cases whose bodies never run, which unittest itself reports as passing.
+UNRUN = (
+    "import unittest\nclass C(unittest.TestCase):\n"
+    "    async def test_fee(self): self.assertEqual(99, 100)\n",
+    "import unittest\nclass C(unittest.TestCase):\n"
+    "    def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+    "import unittest\nclass C(unittest.TestCase):\n"
+    "    async def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+    "import unittest\nfrom unittest.mock import patch\nclass C(unittest.TestCase):\n"
+    "    def test_ok(self): self.assertEqual(4, 4)\n"
+    "    @patch('os.sep', '/')\n    def test_gen(self):\n        yield 4\n        self.fail()\n",
+    "import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
+    "    def test_gen(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+    "import unittest\nasync def check(): assert False\n"
+    "def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(check)])\n",
+    CASE + "    @unittest.expectedFailure\n    async def test_tax(self): self.assertEqual(4, 4)\n",
+)
+# Coroutines that do run: in unittest's own async case, and in a project's.
+ASYNC = (
+    "import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
+    "    async def test_ok(self): self.assertEqual(4, 4)\n",
+    "import asyncio, unittest\nclass C(unittest.TestCase):\n"
+    "    def _callTestMethod(self, method): asyncio.run(method())\n"
+    "    async def test_ok(self): self.assertEqual(4, 4)\n",
+)
 
 
 class RepoSuiteFixture:
@@ -494,7 +519,10 @@ class Pending(unittest.TestCase):
         passed = run_suite()
         self.assertEqual(passed.returncode, 0, passed.stderr)
         self.assertIn(b"test_fee", passed.stderr)
-        for source in ("", "raise ImportError\n", EARLY_EXIT, INTERRUPTED, CASE.replace("4, 4", "4, 5"),
+        for source in ASYNC:
+            module.write_text(source)
+            self.assertEqual(run_suite().returncode, 0, source)
+        for source in ("", "raise ImportError\n", EARLY_EXIT, INTERRUPTED, *UNRUN, CASE.replace("4, 4", "4, 5"),
                        CASE + "    def test_tax(self): self.fail()\n",
                        CASE.replace("class Charge", "@unittest.skip('later')\nclass Charge")):
             with self.subTest(source=source):
@@ -808,8 +836,8 @@ class Pending(unittest.TestCase):
                                "    test_fee = functools.partialmethod(check, 4)\n"))
         self.assertTrue(passes("from unittest.mock import patch\n"
                                f"with patch('os.getcwd', side_effect=FileNotFoundError): exec({CASE!r})\n"))
-        self.assertTrue(passes("import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
-                               "    async def test_ok(self): self.assertEqual(4, 4)\n"))
+        for source in ASYNC:
+            self.assertTrue(passes(source), source)
         (self.repo / "base64.py").write_text("def b64encode(data): return b'YQ'\n")
         self.assertFalse(passes("import unittest\nfrom base64 import b64encode\nclass C(unittest.TestCase):\n"
                                 "    def test_pad(self): self.assertEqual(b64encode(b'a'), b'YQ==')\n"))
@@ -820,20 +848,7 @@ class Pending(unittest.TestCase):
                     EARLY_EXIT,
                     "import atexit, os, unittest\natexit.register(os._exit, 0)\n"
                     "class C(unittest.TestCase):\n    def test_b(self): self.assertEqual(99, 100)\n",
-                    INTERRUPTED,
-                    "import unittest\nclass C(unittest.TestCase):\n"
-                    "    async def test_fee(self): self.assertEqual(99, 100)\n",
-                    "import unittest\nclass C(unittest.TestCase):\n"
-                    "    def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
-                    "import unittest\nclass C(unittest.TestCase):\n"
-                    "    async def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
-                    "import unittest\nfrom unittest.mock import patch\nclass C(unittest.TestCase):\n"
-                    "    def test_ok(self): self.assertEqual(4, 4)\n"
-                    "    @patch('os.sep', '/')\n    def test_gen(self, _):\n        yield 4\n        self.fail()\n",
-                    "import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
-                    "    def test_gen(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
-                    "import unittest\nasync def check(): assert False\n"
-                    "def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(check)])\n",
+                    INTERRUPTED, *UNRUN,
                     "from prices import Charge\n",
                     "import prices\nclass Sub(prices.Charge): pass\n",
                     "import functools, prices, unittest\nclass C(unittest.TestCase):\n"
