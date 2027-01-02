@@ -127,6 +127,7 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         waiting = [run.read_text() for run in runs]
         self.assertEqual(self.line.land().code, 0)
         kept = [(self.line.members[0].parent / self.line.line).with_suffix(end) for end in (".checked", ".green")]
+        kept[0].write_text(json.dumps({**json.loads(kept[0].read_text()), "code": "0" * 40}))
         waiting[0] = waiting[0].replace('"waiting"', '"stopped"')
         for again in ([2, 3], [3], []):     # each pass, those ahead left or came back with nobody ahead of them
             for run, text in zip(runs, waiting):
@@ -135,7 +136,8 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
             self.assertEqual([n for n in (2, 3) if self.line.verdict(n).get("behind")], again)
             if again:
                 checked, receipts = (json.loads(path.read_text()) for path in kept)
-                self.assertEqual(receipts["trees"][self.line.verdict(3)["land"]]["at"], checked["at"])
+                entry = receipts["trees"][self.line.verdict(3)["land"]]
+                self.assertEqual((entry["at"], entry["code"]), (checked["at"], "0" * 40))
                 self.assertEqual(self.line.whole(), 1)
         self.assertEqual((self.line.whole(), {"land"} <= self.line.verdict(2).keys()), (2, True))
 

@@ -2952,7 +2952,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     probeable = set(commands(top)) - cold
                     carried[:] = [part for part in carried if part["command"] in probeable]
                     parts = None
-                    if rerun and stacks[top][3:] not in answers:
+                    if rerun and not (rebuild or target_red or stopped()) and stacks[top][3:] not in answers:
                         parts = _run_again(stacks, rerun, carried, suite) if suite in probeable else None
                         if parts is None:
                             rebuild = go_whole()
