@@ -23,7 +23,7 @@ class YourRunsSaysBrokeLater(unittest.TestCase):
             shown = home.ak("models", env={**ENV, "COLUMNS": str(WIDE)})
             self.assertEqual(shown.code, 0, shown.err)
             lines = shown.out.splitlines()
-            start = next(i for i, line in enumerate(lines) if line.startswith("REVIEWER"))
+            start = next(i for i, line in enumerate(lines) if line.startswith("  reviews"))
             head, crux, echo = lines[start:start + 3]
             self.assertIn("false alarms  broke later", head)
             at = head.index("broke later")

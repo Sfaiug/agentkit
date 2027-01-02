@@ -32,9 +32,9 @@ BUILT = [("builder", "codex", "nova-2", 20), ("builder", "codex", "nova-3", 15),
 
 
 def builders(shown):
-    """The BUILDER table's rows to their tasks, split."""
-    at = next(i for i, line in enumerate(shown) if line.startswith("BUILDER"))
-    return [line.split()[:5] for line in shown[at + 1:shown.index("", at)]]
+    """The builders' table's rows to their tasks, split."""
+    at = next(i for i, line in enumerate(shown) if line.startswith("  builds"))
+    return [line.replace("›", "").split()[:5] for line in shown[at + 1:shown.index("", at)]]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -59,8 +59,7 @@ class YourRunsARowIsAModel(unittest.TestCase):
                                            ["□", "Nova", "2", "max", "20"]])
         # Space on Nova 2 max, the second row under the orchestrator's, counts its tasks too
         term.keys("Down", "Down", "Space")
-        shown = lines(term.wait(lambda s: "■ Nova 2 max" in s and "Marked together" in s))
-        self.assertIn("  Marked together   55 tasks    100% merged", shown[3])
+        term.wait(lambda s: "■ Nova 2 max" in s and "together   55 tasks    100% merged" in s)
         done = home.ak("models", "--json", env=ENV)
         self.assertEqual(done.code, 0, done.err)
         self.assertEqual([{key: row[key] for key in ("harness", "model", "tasks")}

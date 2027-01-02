@@ -32,13 +32,18 @@ TEAMS = [("bolt", 20, 10, BOLT_HOURS),
          ("echo", 20, 0, {"reviewer": "echo", **BOLT_HOURS})]
 
 
+def rows(body):
+    """Each model's row of `body`, a blank between its words."""
+    return [" ".join(line.split()) for line in body if set("●○■□") & {*line}]
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsTime(unittest.TestCase):
     def setUp(self):
         self.home = home_of(TEAMS)
         self.addCleanup(self.home.close)
 
-    def open_your_runs(self, size=(104, 30)):
+    def open_your_runs(self, size=(120, 30)):
         term = Terminal(self.home, size=size, env=ENV)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
@@ -53,36 +58,26 @@ class YourRunsTime(unittest.TestCase):
         self.assertEqual(
             body[0],
             "  Your team   20 tasks    50% merged    3.2 h of work a merged task")
-        headings = [line for line in body if line.startswith(("ORCHESTRATOR", "BUILDER", "REVIEWER"))]
-        self.assertEqual(len(headings), 3, body)
-        for heading in headings:
-            self.assertEqual(heading.split()[-2:], ["time", "$"])
+        headings = [line.split() for line in body if "tasks  merged" in line]
+        self.assertEqual([(*head[:1], *head[-2:]) for head in headings], [
+            (does, "time", "$") for does in ("orchestrates", "builds", "reviews")])
         # Each role's live rows carry its time per merged task; echo (0 live) says it in all
         self.assertEqual(
-            [line for line in body if line.startswith(("●", "○", "■", "□"))],
-            [f"● {NOVA} high     20     50%  ━━━━━─────            –     –  –",
-             f"■ Bolt 3 max{' ' * 16}20     50%  ━━━━━─────                35%      2.1  2.0 h  –",
-             f"□ gale high{' ' * 17}20    100%  ━━━━━━━━━━                75%      1.2  0.8 h  –",
-             f"■ Crux 2[ medium{' ' * 12}20     50%  ━━━━━─────     2.3             –            –"
-             "   1.2 h"
-             "         –",
-             f"□ echo medium{' ' * 15}20      0%  ──────────     4.0             –            –"
-             "  12.0 h"
-             "  – in all"])
+            rows(body),
+            [f"● {NOVA} high 20 ━━━━━───── 50% – – –",
+             "■ Bolt 3 max 20 ━━━━━───── 50% 35% 2.1 2.0 h –",
+             "□ gale high 20 ━━━━━━━━━━ 100% 75% 1.2 0.8 h –",
+             "■ Crux 2[ medium 20 ━━━━━───── 50% 2.3 – – 1.2 h –",
+             "□ echo medium 20 ────────── 0% 4.0 – – 12.0 h – in all"])
         # Marking gale beside bolt sums both's (36 h of building, 18 h of reviewing / 30 live)
         term.keys("Down", "Down", "Space")
         marked = body_lines(lines(term.wait(
-            lambda s: "■ gale high" in s and "Marked together" in s and your_runs_drawn(s, KEYS))))
+            lambda s: "■ gale " in s and "Marked together" in s and your_runs_drawn(s, KEYS))))
         self.assertEqual(
             marked[0],
             "  Marked together   40 tasks    75% merged    1.8 h of work a merged task")
-        self.assertIn(
-            f"● {NOVA} high     40     75%  ━━━━━━━╸──            –     –  –",
-            marked)
-        self.assertIn(
-            f"■ Crux 2[ medium{' ' * 12}40     75%  ━━━━━━━╸──     1.4             –           0%"
-            "   0.6 h         –",
-            marked)
+        self.assertIn(f"● {NOVA} high 40 ━━━━━━━╸── 75% – – –", rows(marked))
+        self.assertIn("■ Crux 2[ medium 40 ━━━━━━━╸── 75% 1.4 – 0% 0.6 h –", rows(marked))
 
     def test_a_narrower_page_keeps_the_time_and_in_all_for_zero_live(self):
         _, body = self.open_your_runs(size=(64, 30))

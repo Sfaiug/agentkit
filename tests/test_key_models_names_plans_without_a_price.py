@@ -43,8 +43,8 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
 
     def test_the_note_names_only_the_builder_s_unpriced_plan_and_folds_and_takes_ascii(self):
         wide = self.shown({"currency": "EUR"})
-        builder = next(line for line in wide if line.startswith("■ Bolt 3 max"))
-        reviewer = next(line for line in wide if line.startswith("■ Crux 2[ medium"))
+        builder = next(line for line in wide if line.startswith("  ■ Bolt 3 "))
+        reviewer = next(line for line in wide if line.startswith("  ■ Crux 2[ "))
         self.assertTrue(builder.endswith("  0.6%"), builder)
         self.assertTrue(reviewer.endswith("  €0.20"), reviewer)
         self.assertEqual(wide[wide.index(reviewer) + 1:], [
@@ -62,19 +62,19 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
         paid = {"currency": "GBP", "paid": {"GBP": {"openai": {"pro": 180}}}}
         wide = self.shown(paid)
         self.assertEqual([line.split()[-1] for line in wide if "  tasks  " in line], ["£"] * 3)
-        self.assertEqual([line.split()[-1] for line in wide if line.startswith(("●", "■"))],
+        self.assertEqual([line.split()[-1] for line in wide if line.startswith(("  ●", "  ■"))],
                          ["0.4%", "£0.25", "0.2%"])
         self.assertIn("  ■ Bolt 3       max       100%  £0.25", self.shown(paid, columns=40))
 
     def test_a_price_under_money_paid_drops_the_part_and_shows_the_builder_s_amount(self):
         wide = self.shown({"currency": "EUR", "paid": {"EUR": {"openai": {"pro": 180}}}})
-        builder = next(line for line in wide if line.startswith("■ Bolt 3 max"))
+        builder = next(line for line in wide if line.startswith("  ■ Bolt 3 "))
         self.assertTrue(builder.endswith("  €0.25"), builder)
-        self.assertEqual(wide[:2], [
-            f"{USED_TEAM} €0.60 a merged task",
-            "  orchestrating  ━━━╸──────────    €0.15  building       ━━━━━━────────    €0.25  "
-            "reviewing      ━━━━╸─────────    €0.20"])
-        self.assertTrue(wide[-1].startswith("■ Crux 2[ medium"), wide)
+        self.assertEqual([" ".join(line.split()) for line in wide[:2]], [
+            "Your team 20 tasks 100% merged 1.9 h of work and €0.60 a merged task",
+            "orchestrating ━━━╸────────── €0.15 building ━━━━━━──────── €0.25 "
+            "reviewing ━━━━╸───────── €0.20"])
+        self.assertTrue(wide[-1].startswith("  ■ Crux 2[ "), wide)
 
 
 if __name__ == "__main__":

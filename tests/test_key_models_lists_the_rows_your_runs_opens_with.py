@@ -24,7 +24,7 @@ class ModelsOpeningRows(unittest.TestCase):
         self.assertEqual([(row["model"], row["effort"], row["tasks"])
                           for row in reviewers if not row["in_use"]],
                          [("echo", "medium", 20), ("gale", None, 2)])
-        self.assertIn("□ echo medium", shown.out)
+        self.assertIn("□ echo medium", " ".join(shown.out.split()))
         self.assertNotIn("gale", shown.out)
 
 

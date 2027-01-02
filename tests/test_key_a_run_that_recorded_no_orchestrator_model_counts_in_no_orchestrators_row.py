@@ -35,9 +35,9 @@ class NoRecordedOrchestratorModel(unittest.TestCase):
         done = home.ak("models", env={**ENV, "COLUMNS": "120"})
         self.assertEqual(done.code, 0, done.err)
         self.assertIn("Your team   25 tasks    100% merged", done.out)
-        self.assertRegex(done.out, r"(?m)^● Nova 2 high +20 ")
-        self.assertRegex(done.out, r"(?m)^■ Bolt 3 max +25 ")
-        self.assertRegex(done.out, r"(?m)^■ Crux 2 medium +25 ")
+        self.assertRegex(done.out, r"(?m)^  ● Nova 2 high +20 ")
+        self.assertRegex(done.out, r"(?m)^  ■ Bolt 3 max +25 ")
+        self.assertRegex(done.out, r"(?m)^  ■ Crux 2 medium +25 ")
 
 
 if __name__ == "__main__":

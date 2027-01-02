@@ -22,9 +22,9 @@ from test_key_models_own_tables import MODELS, NOVA, WIDE, used_home
 TEAM = ["  Your team   20 tasks    0% merged    38.0 h of work and $13.39 in all",
         "  orchestrating  ━━───────  $3.23 in all  building       ━━━╸─────  $5.54 in all  "
         "reviewing      ━━━──────  $4.62 in all"]
-ROWS = [f"● {NOVA} high 20 0% ────────── – 8.0 h $3.23 in all",
-        "■ Bolt 3 max 20 0% ────────── 0% 3.0 20.0 h $5.54 in all",
-        "■ Crux 2[ medium 20 0% ────────── 4.0 – – 10.0 h $4.62 in all"]
+ROWS = [f"● {NOVA} high 20 ────────── 0% – 8.0 h $3.23 in all",
+        "■ Bolt 3 max 20 ────────── 0% 0% 3.0 20.0 h $5.54 in all",
+        "■ Crux 2[ medium 20 ────────── 0% 4.0 – – 10.0 h $4.62 in all"]
 
 
 class YourRunsRowNoneMergedSaysItsTotal(unittest.TestCase):
@@ -41,7 +41,7 @@ class YourRunsRowNoneMergedSaysItsTotal(unittest.TestCase):
         shown = done.out.splitlines()
         self.assertEqual(shown[:shown.index("")], TEAM)
         self.assertEqual([" ".join(line.split()) for line in shown
-                          if line.startswith(("●", "■"))], ROWS)
+                          if line.startswith(("  ●", "  ■"))], ROWS)
 
 
 if __name__ == "__main__":
