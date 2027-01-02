@@ -25,6 +25,10 @@ _BATCH_SIZE = 32    # Resolving ^{tree} can keep commit messages until Git exits
 _REGULAR = ("100644 blob", "100755 blob")
 
 
+class _Unsupported(ValueError):
+    """A readable tree whose layout or size names no flat suite, unlike Git trouble."""
+
+
 def window(checkout, checkpoint, tip, limit):
     """[(commit, tree), ...] on tip's first-parent line after checkpoint up to tip, oldest
     first: a merged branch counts once, as its merge.  [] when checkpoint is tip.
@@ -149,9 +153,12 @@ def subject(checkout, commit):
     return _stored(checkout, commit, rules=True)
 
 
-def tree_suite(git, tree):
-    """The suite command `subject` finds in this root tree, read through the caller's `git`."""
+def tree_suite(git, tree, native=False):
+    """The suite command `subject` finds in this root tree, read through the caller's `git`,
+    or with `native` only the plain Python half beside a native Node script."""
     try:
+        if native:
+            return _flat_suite(git, cache(lambda oid: _listing(git, oid)), tree, native=True)
         found = _subject(git, tree)
     except ValueError:
         return None
@@ -206,8 +213,10 @@ def _listing(git, tree):
     # early on out-of-order trees, and ls-tree on an OID peels commits and tags.
     stored = _checked(git, "cat-file", "--batch-check=%(objecttype) %(objectsize)", input=f"{tree}\n".encode())
     size = re.fullmatch(rb"tree ([0-9]+)\n", stored)
-    if not size or int(size[1]) > TREE_BYTES:
+    if not size:
         raise ValueError("unreadable Git tree")
+    if int(size[1]) > TREE_BYTES:
+        raise _Unsupported("Git tree too large")
     entries = _entries(_checked(git, "ls-tree", "-z", "--full-tree", tree), tree)
     if any("/" in name for name in entries):
         raise ValueError("invalid single-level tree entry")
@@ -226,7 +235,7 @@ def _entries(listed, tree):
         if name in entries or not local_objects._oid(oid, len(tree)):
             raise ValueError("invalid tree entry")
         if entry not in (*_REGULAR, "120000 blob", "040000 tree", "160000 commit"):
-            raise ValueError("unsupported tree entry")
+            raise _Unsupported("unsupported tree entry")
         entries[name] = entry, oid
     return entries
 
@@ -246,8 +255,15 @@ def _candidates(git, listing, tree, paths):
     return {path: data[oid] for path, oid in blobs.items()}
 
 
-def _flat_blobs(listing, tree):
-    """Each file's blob by path. A Go module has one level of folders, as its suite allows."""
+def _flat_blobs(listing, tree, native):
+    """Each file's blob by path, without those a native Node script accounts for.
+    A Go module has one level of folders, as its suite allows."""
+    if native:
+        # Most Node projects hold no Python tests: learn that without walking all their folders.
+        entry, oid = _tree_entry(listing, tree, "tests")
+        tests = listing(oid) if entry == "040000 tree" else ()
+        if not any(map(suite_entry.is_python_test, (*listing(tree), *(f"tests/{name}" for name in tests)))):
+            return {}
     go = "go.mod" in listing(tree)
     blobs, folders, room = {}, [("", tree)], TREE_BYTES
     while folders:
@@ -260,22 +276,26 @@ def _flat_blobs(listing, tree):
             if not go and prefix not in ("", "tests/"):
                 room -= len(path) + len(oid)
             if entry in _REGULAR:
-                files[path] = oid
+                if not (native and suite_entry.is_native_node(path)):
+                    files[path] = oid
             elif entry == "040000 tree" and not (go and prefix):
                 folders.append((path + "/", oid))
             else:
-                raise ValueError("unsupported project layout")
+                raise _Unsupported("unsupported project layout")
             if room < 0:
-                raise ValueError("too many paths")
+                raise _Unsupported("too many paths")
         # Each folder costs two Git processes: a large project with a competing file stops here.
         if not go and suite_entry.unittest_paths(files) is None:
-            raise ValueError("competing suite")
+            raise _Unsupported("competing suite")
         blobs.update(files)
     return blobs
 
 
-def _flat_suite(git, listing, tree):
-    blobs = _flat_blobs(listing, tree)
+def _flat_suite(git, listing, tree, native=False):
+    try:
+        blobs = _flat_blobs(listing, tree, native)
+    except _Unsupported:
+        return None
     paths = suite_entry.unittest_paths(blobs)
     if not paths:
         return None
@@ -288,7 +308,7 @@ def _flat_suite(git, listing, tree):
     for oid, line in zip(oids, headers.splitlines(keepends=True), strict=True):
         header = re.fullmatch(rb"([0-9a-f]+) blob ([0-9]+)\n", line)
         if not header or header[1] != oid.encode():
-            return None
+            raise ValueError("unreadable Git blob")
         sizes[oid] = int(header[2])
     if sum(sizes[blobs[path]] for path in paths) > RULE_BYTES:
         return None
@@ -299,11 +319,13 @@ def _flat_suite(git, listing, tree):
     for path in paths:
         oid = blobs[path]
         if stream.readline() != f"{oid} blob {sizes[oid]}\n".encode():
-            return None
+            raise ValueError("unreadable Git blob")
         sources[path] = stream.read(sizes[oid])
         if stream.read(1) != b"\n":
-            return None
-    return suite_entry.flat_suite(sources) if not stream.read(1) else None
+            raise ValueError("truncated Git blob")
+    if stream.read(1):
+        raise ValueError("unexpected Git output")
+    return suite_entry.flat_suite(sources)
 
 
 def _omits_tests(text):
@@ -350,7 +372,7 @@ def _subject(git, tree):
             return None
     try:
         command = suite_entry.discover(lambda *paths: _candidates(git, listing, tree, paths),
-                                       lambda: _flat_suite(git, listing, tree),
+                                       lambda native=False: _flat_suite(git, listing, tree, native),
                                        mode=lambda path: _tree_entry(listing, tree, path)[0].partition(" ")[0])
     except ValueError:
         return None

@@ -3169,7 +3169,8 @@ def suite_at_tip(wt, oid, env, text):
         return line
     env = {**env, **LOCAL_OBJECTS}
     return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
-                                lambda: _flat_suite(wt, oid, env),
+                                lambda native=False: (_background_suite(wt, oid, env, native=True) if native
+                                                      else _flat_suite(wt, oid, env)),
                                 mode=lambda path: git(wt, "ls-tree", "-z", "--full-tree", oid, "--", path,
                                                       env={**env, **EXACT_PATHS}).partition(" ")[0])
 
@@ -3201,9 +3202,10 @@ def _flat_suite(wt, oid, env):
     return suite_entry.flat_suite(sources)
 
 
-def _background_suite(wt, oid, env):
+def _background_suite(wt, oid, env, native=False):
     """The background check refuses some trees and rules that launch reads. Only tests/test_*.py
-    projects already rely on the difference, so for any other module name its rules decide."""
+    projects already rely on the difference, so for any other module name its rules decide. With
+    `native`, only its tree limits do, for the Python half beside a native Node script."""
     from . import verification_history     # verification_history imports this module
 
     # Each read below stops on anything Git says on stderr, where a trace would go too. Git's own
@@ -3226,7 +3228,8 @@ def _background_suite(wt, oid, env):
                 shown(f"cannot read {oid} in {wt}: {diagnostic(err.strip(), env) or 'missing objects'}"))
         return subprocess.CompletedProcess(args, 0, out, b"")
 
-    return verification_history.tree_suite(read, git(wt, "rev-parse", "--verify", f"{oid}^{{tree}}", env=env))
+    return verification_history.tree_suite(read, git(wt, "rev-parse", "--verify", f"{oid}^{{tree}}", env=env),
+                                           native)
 
 
 def _suite_at(wt, ref, env, *, checkout=False):

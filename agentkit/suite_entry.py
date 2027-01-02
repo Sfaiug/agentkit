@@ -774,9 +774,9 @@ def discover(read, fallback=None, *, mode=None):
         match = re.fullmatch(r"#!\s*(?:/(?:usr/)?bin/|/usr/bin/env\s+)(bash|sh)\s*", first)
         if match and "\0" not in body and not all(map(_SHELL_PLACEHOLDER.fullmatch, body.split("\n"))):
             commands.append(f"{match[1]} {path}")
-    # The native Node runner cannot collect pytest tests. Other scripts may already run both.
-    if commands == [NODE_TEST] and _python_suite(files) == CONFIGURED_PYTEST:
-        return f"{NODE_TEST} && {CONFIGURED_PYTEST}"
+    # The native Node runner cannot collect Python tests. Other scripts may already run both.
+    if commands == [NODE_TEST] and (python := _python_suite(files, fallback and (lambda: fallback(native=True)))):
+        return f"{NODE_TEST} && {python}"
     if commands:
         return commands[0] if len(commands) == 1 else None
     return _python_suite(files, lambda: _make_test(read, mode) or (fallback and fallback()))
@@ -880,6 +880,7 @@ _GO_PLATFORM = re.compile(
 # A build tag line or go.mod's ignore leaves tests out, and whether they belong is a guess.
 _GO_BUILD_TAG = re.compile(rb"^(?:\xef\xbb\xbf)?[^\S\n]*//(?:go:build|[^\S\n]*\+build)\b", re.M)
 _GO_TEST_FUNCTION = re.compile(rb"^func[ \t]+Test(?!Main\b|[a-z])\w*[ \t]*\(", re.M)
+_PYTHON_TEST = re.compile(r"(?:tests/)?(?:test_\w+|\w+_test)\.py", re.ASCII)
 _JS_SUFFIXES = (".js", ".cjs", ".mjs")
 _JS_NAME = r"[^\W_][\w-]*"
 # Node collects every module in test/, but only these names in the root and tests/.
@@ -887,6 +888,15 @@ _JS_TEST = re.compile(rf"(?:(?:tests?/)?(?:test|test-{_JS_NAME}|{_JS_NAME}[._-]t
                       re.ASCII)
 _JS_RUNNER = r"(?:jest|vitest|mocha|ava|jasmine|cypress|playwright|bun|deno|tape)\b"
 _JS_OTHER_IMPORT = re.compile(rf"""\b(?:from|require|import)(?:\s*\()?\s*['"]@?{_JS_RUNNER}""")
+
+
+def is_python_test(path):
+    return bool(_PYTHON_TEST.fullmatch(path))
+
+
+def is_native_node(path):
+    """Whether a project's plain `node --test` script already accounts for this file."""
+    return path in ("package.json", "package-lock.json") or path.endswith(_JS_SUFFIXES)
 
 
 def unittest_paths(paths):
@@ -899,7 +909,7 @@ def unittest_paths(paths):
     for path in paths:
         if path.rpartition("/")[2] in (*_KEPT, "py.typed"):
             continue
-        if re.fullmatch(r"(?:tests/)?(?:test_\w+|\w+_test)\.py", path, re.ASCII):
+        if is_python_test(path):
             modules.append(path)
             continue
         if path.startswith("tests/"):
