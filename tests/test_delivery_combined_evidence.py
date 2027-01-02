@@ -140,6 +140,59 @@ class CombinedEvidence(unittest.TestCase):
         listing = rig.git("-C", str(repo), "rev-list", "--objects", "--missing=print", "--no-walk", old)
         self.assertIn("?" + rig.git("rev-parse", f"{old}:gone"), listing)
 
+    def test_a_partial_clone_asks_the_remotes_git_would_for_the_pinned_tree_in_one_batch(self):
+        home = self.enterContext(Home())
+        rig = Rig(home)
+        rig.origin("config", "uploadpack.allowFilter", "true")
+        old = rig.commit({"gone": "earlier"})
+        files = {f"dir/{n}": f"body {n}" for n in range(10)}
+        rig.commit({"gone": None, **files})
+        upload = home.refuse("upload-pack", LOG + 'exec git-upload-pack "$@"\n')
+        empty = home.path / "empty.git"
+        rig.git("init", "-q", "--bare", str(empty))
+        name = "up.stream"
+
+        def only_extension(git):  # as Git before 2.21 wrote it
+            git("config", "extensions.partialClone", name)
+            git("config", "--unset", f"remote.{name}.promisor")
+            git("config", "--unset", f"remote.{name}.partialclonefilter")
+
+        def another_first(git):
+            git("config", "extensions.partialClone", name)
+            git("remote", "add", "fork", empty.as_uri())
+            git("config", "remote.fork.promisor", "true")
+            git("config", "remote.fork.uploadpack", shlex.quote(str(upload)))
+
+        cases = (("blob:none", lambda git: None, 3), ("tree:0", lambda git: None, 4),
+                 ("blob:none", only_extension, 3), ("blob:none", another_first, 4))
+        for n, (kind, change, connections) in enumerate(cases):
+            with self.subTest(case=n):
+                repo = home.path / f"code/partial-{n}"
+                rig.git("clone", "-q", "--no-checkout", "-o", name, f"--filter={kind}",
+                        rig.bare.as_uri(), str(repo))
+
+                def git(*args):
+                    return rig.git("-C", str(repo), *args)
+
+                git("remote", "add", "origin", rig.bare.as_uri())
+                for remote in (name, "origin"):
+                    git("config", f"remote.{remote}.uploadpack", shlex.quote(str(upload)))
+                change(git)
+                before = len(home.calls("upload-pack"))
+                with ExitStack() as stack:
+                    _, for_turn = done_check.finished_code([{"project": str(repo)}], stack)
+                    with for_turn() as (message, trees):
+                        self.assertIn(str(repo), trees, message)
+                        tree = trees[str(repo)]
+                        self.assertEqual({path: (tree / path).read_text() for path in files}, files)
+                # Fetch the branch (without trees, Git loads the root in a second connection), find
+                # the default, then one batch from each remote asked.
+                self.assertEqual(len(home.calls("upload-pack")) - before, connections)
+                # The old commit's tree, or its blob where the clone holds trees, stays unfetched.
+                lacking = f"{old}:gone" if kind == "blob:none" else f"{old}^{{tree}}"
+                listing = git("rev-list", "--objects", "--missing=print", "--no-walk", old)
+                self.assertIn("?" + rig.git("rev-parse", lacking), listing)
+
     def test_a_tree_without_a_size_is_reported_and_never_checked_out(self):
         rig = Rig(self.enterContext(Home()))
         projects = [{"project": str(path)} for path in (rig.path, self.root / "gone")]
