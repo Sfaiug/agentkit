@@ -37,9 +37,12 @@ from . import (config, guard, host, record as run_record, retention, review_spac
                suite_entry, task as taskfile, worker)
 
 
-# what a test run, a build or an editor drops next to the work, and no reviewer should ever see
+# what a test run or a build drops next to the work: no commit takes it and cleanup may remove it
 JUNK = ("__pycache__/", "*.pyc", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/",
-        "node_modules/", ".DS_Store", "*.swp")
+        "node_modules/", ".DS_Store")
+# what git hides; being hidden is no leave to remove: an editor's recovery file can be the only
+# copy of a draft
+EXCLUDED = (*JUNK, "*.swp")
 
 
 # what the suites leave inside the checkout when a test is killed mid-way: every sandbox
@@ -2138,7 +2141,7 @@ def exclude_junk(wt, log):
         # Git splits exclude rules on LF only and trims one CR per line; text mode's universal
         # newlines turn a lone CR into LF, dropping the separator and misreading embedded CRs.
         lines = {line.removesuffix(b"\r") for line in raw.split(b"\n")}
-        missing = [pat for pat in JUNK if pat.encode() not in lines]
+        missing = [pat for pat in EXCLUDED if pat.encode() not in lines]
         if not missing:
             return
         # Only create `info/` inside an existing git directory, never `.git` itself if it vanished.

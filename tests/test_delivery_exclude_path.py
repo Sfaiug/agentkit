@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall
+from agentkit import config, gitcall, retention, worktrees
 
 
 class ExcludePath(unittest.TestCase):
@@ -133,7 +133,7 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
                 self.assertEqual(parent_exclude.read_bytes(), parent_before)
                 self.assertTrue(after.startswith(b"local.txt\n*.pyc\n#"), after)
                 self.assertEqual(after.splitlines().count(b"*.pyc"), 1)
-                for pat in gitcall.JUNK:
+                for pat in gitcall.EXCLUDED:
                     self.assertIn(pat.encode(), after.splitlines())
                 self.assertEqual(len(logs), 1)
                 self.assertIn(str(child_exclude), logs[0])
@@ -165,6 +165,32 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
                     gitcall.exclude_junk(target, logs.append)
                 self.assertEqual(parent_exclude.read_bytes(), parent_before)
                 self.assertEqual(logs, [])
+
+    def test_a_hidden_recovery_file_keeps_its_checkout_and_a_cache_does_not(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(HOME=str(root), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        repo, wt = root / "acme", root / "linked"
+
+        def git(cwd, *args):
+            return subprocess.run(["git", "-C", cwd, *args], check=True, text=True,
+                                  stdout=subprocess.PIPE).stdout.strip()
+
+        git(root, "init", "-q", "-b", "main", repo)
+        git(repo, "-c", "user.name=Acme", "-c", "user.email=acme@example.test",
+            "commit", "-qm", "initial", "--allow-empty")
+        git(repo, "worktree", "add", "-q", "-b", "fix-api", wt)
+        gitcall.exclude_junk(wt, lambda _: None)
+        head = git(wt, "rev-parse", "HEAD")
+        for name, disposable in (("module.pyc", True), (".draft.swp", False)):
+            with self.subTest(name=name):
+                (wt / name).write_bytes(b"only copy")
+                self.assertEqual(git(wt, "status", "--porcelain"), "")
+                # the scheduled collector's proof, then normal completion's
+                self.assertEqual(retention.clean_worktree(repo, wt, {}, gitcall.JUNK),
+                                 disposable and head)
+                self.assertIs(worktrees._junk_path(name), disposable)
 
     def test_lost_git_dir_after_path_lookup_is_not_recreated(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
