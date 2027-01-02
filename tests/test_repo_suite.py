@@ -1383,20 +1383,44 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
 
         self.assertTrue(passes(suite_entry.MAKE_TEST))
         self.assertFalse(passes(command))
-        module.write_text("import enum\nfrom prices import price\nclass Kind(enum.Enum): FEE = 1\n"
-                          "def test_fee(): assert price(4) == 4\n")
+        module.write_text("import enum\nfrom prices import price\nfrom typing import TYPE_CHECKING\n"
+                          "if TYPE_CHECKING:\n    from decimal import Decimal\n"
+                          "class Kind(enum.Enum): FEE = 1\ndef test_fee(): assert price(4) == 4\n")
         optional = module.with_name("test_optional.py")
         skip = "import pytest\nextra = pytest.importorskip('acme_optional')\n"
         optional.write_text(skip)
         self.assertTrue(passes(command))
+        optional.write_text("from prices import price\nfrom typing import Any, TYPE_CHECKING\n"
+                            "if TYPE_CHECKING:\n    import pathlib\n    from decimal import Decimal\n"
+                            "def test_extra(): assert price(4) == 4\n")
+        self.assertTrue(passes(command))
+        shadow = module.with_name("typing.py")
+        shadow.write_text("TYPE_CHECKING = True\n")
+        self.assertFalse(passes(command))
+        shadow.unlink()
         (self.repo / "src/legacy.py").write_text(case)
         imported = "from legacy import Charge\n"
         # Pytest can skip before or after binding a case, or take the other branch.
         old = f"sys.prefix == {str(unit)!r}"
         branch = f"import sys, legacy\nif {old}:\n    "
+        tc = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    "
         for body in (imported, imported + "import pytest\npytest.skip('later', allow_module_level=True)\n",
-                     skip + imported, branch + "class Bulk(legacy.Charge): pass\n",
+                     skip + imported, skip + tc + "from decimal import Decimal\n",
+                     branch + "class Bulk(legacy.Charge): pass\n",
                      branch + "Bulk = legacy.Charge\n", branch + "def load_tests(*args): raise AssertionError\n",
+                     "from prices import price\nTYPE_CHECKING = True\nif TYPE_CHECKING:\n    from legacy import Charge\n",
+                     "from prices import price\nfrom typing import TYPE_CHECKING\nTYPE_CHECKING = True\n"
+                     "if TYPE_CHECKING:\n    from legacy import Charge\n",
+                     "from prices import price\nfrom typing import TYPE_CHECKING\nimport os\n"
+                     "if TYPE_CHECKING:\n    from decimal import Decimal\n",
+                     "from prices import price\n" + tc + "from decimal import Decimal\nelse:\n    from legacy import Charge\n",
+                     "from prices import price\nfrom typing import TYPE_CHECKING, Any as TYPE_CHECKING\n"
+                     "if TYPE_CHECKING:\n    from decimal import Decimal\n",
+                     "from prices import price\n" + tc + "from decimal import Decimal\n    Amount = Decimal\n",
+                     "from prices import price\n" + tc + "from unittest import TestCase\n",
+                     "from prices import price\n" + tc + "from legacy import load_tests\n",
+                     f"from prices import price\nimport sys, typing\nif {old}:\n    typing.TYPE_CHECKING = True\n"
+                     + tc + "from legacy import Charge\n",
                      f"import sys, legacy\nclass Bulk(legacy.Charge if {old} else object): pass\n",
                      f"import sys, legacy\nclass Bulk({old} and legacy.Charge or object): pass\n",
                      f"import sys, legacy\ndef bulk():\n    class Bulk(legacy.Charge if {old} else object): pass\n"
