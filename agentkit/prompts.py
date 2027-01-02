@@ -949,8 +949,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             against = [*row.get("upheld_against", ()), *(
                 [each["evidence"].get("run"), each["evidence"].get("quote")]
                 for each in dispute_rows(lp) if each["finding"] == row)]
-            first = {key: row[key] for key in ("kind", "what", "why", "evidence")}
-            row = {"first": first, **row, "upheld_against": against, "line": line,
+            row = {"first": {**row["evidence"], "why": row["why"]}, **row, "upheld_against": against, "line": line,
                    "finding_id": history.finding_id(row)}
             # the reviewer's own copy of it, in its words wherever it may stand, by its proof, is that
             # finding still: it keeps both, and giving it up gives up each report of it (`history`)
