@@ -950,9 +950,11 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                               if now["returncode"] == 0 and not now.get("killed")
                               else replay_word(row, now, failing)})
                 continue
-            # Count a blocking proof the reviewer also submitted at this site only once.
-            if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
-                   and each["path"] == row["path"] and each["line"] in sites for each in handed):
+            # Count a blocking proof the reviewer also submitted at this site only once. Where it
+            # proved more findings than they handed in, one they left out goes on blocking.
+            again = [each["what"] for each in handed if each["evidence"].get("run") == now["run"]
+                     and each["kind"] == "finding" and each["path"] == row["path"] and each["line"] in sites]
+            if row["what"] in again or len(again) >= sum(other["run"] == now["run"] for _, other, _ in replayed):
                 continue
             # the next fixer weighs it against base as the first one did, unless main moved since
             kept = {key: value for key, value in row["evidence"].items()

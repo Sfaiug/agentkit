@@ -511,6 +511,24 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.records("finding"), [])
         self.assertEqual(self.records("follow-up"), [("api.py", 2, "")])
 
+    def test_one_of_two_faults_a_command_shows_handed_in_again_leaves_the_other_blocking(self):
+        both = probe('api.mode == api.flag == "fixed"')
+        mode, flag = finding("api.py:1", "mode is wrong", both), finding("api.py:2", "flag is wrong", both)
+        self.assertEqual(self.review(mode, flag), "FAIL")
+        self.write('mode = "wrong"\nflag = "wrong"\nextra = 1\n', "Rewrite both, badly")
+        self.assertEqual(self.review(flag), "FAIL")
+        self.assertEqual([row[:2] for row in self.records("finding")], [("api.py", 2), ("api.py", 1)])
+        self.dispute("api.py", 2, "flag is wrong", probe("True"))
+        self.assertEqual(self.review(["concede", "api.py:2", "Allowed"]), "FAIL")
+        self.assertEqual([row[:2] for row in self.records("finding")], [("api.py", 1)])
+        # both handed in again, in other words, are no more than two
+        self.setUp()
+        self.assertEqual(self.review(mode, flag), "FAIL")
+        self.write('mode = "wrong"\nflag = "wrong"\nextra = 1\n', "Rewrite both, badly")
+        self.assertEqual(self.review(finding("api.py:1", "mode still reads wrong", both),
+                                     finding("api.py:2", "flag still reads wrong", both)), "FAIL")
+        self.assertEqual([row[:2] for row in self.records("finding")], [("api.py", 1), ("api.py", 2)])
+
     def test_a_finding_is_upheld_at_its_moved_line(self):
         run.history.start_run("gate-fixture", repo="acme")
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
