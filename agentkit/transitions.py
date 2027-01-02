@@ -1944,6 +1944,10 @@ def _include_path(source, base, entry, get_prefix):
     return None
 
 
+class _Rewritten(config.Error):
+    """Git's files were written anew while they, or an answer under them, were read."""
+
+
 def _read_git_pointer(base, path, file_id, wt, prefix=b"gitdir: "):
     """Follow a Git pointer file (`.git` or `commondir`) without losing symlink hops."""
     ptr_id = file_id(path, optional=True)
@@ -1955,7 +1959,7 @@ def _read_git_pointer(base, path, file_id, wt, prefix=b"gitdir: "):
     except (OSError, ValueError, config.Error):
         raise config.Error(f"cannot read Git directory in {wt}") from None
     if linfo_id != ptr_id[1][2]:
-        raise config.Error("origin changed")
+        raise _Rewritten("origin changed")
     return ptr_id, target, file_id(target, optional=True)
 
 
@@ -2135,7 +2139,7 @@ def _origin_settings(wt, env, *, for_push):
     if (any(file_id(path, optional=True) != before for path, before in files.items())
             or git_pointers()[0] != pointers
             or (onbranch is not None and _onbranch_changed(wt, onbranch))):
-        raise config.Error("origin changed")
+        raise _Rewritten("origin changed")
     return url, destination, configured, files, onbranch, (*pointers, worktree)
 
 
@@ -2152,15 +2156,23 @@ def _push_source(env, url):
                     f"GIT_CONFIG_VALUE_{n + 1}": source}
 
 
-def _packed_terminal(before, after):
-    b, a = before[4], after[4]
-    return (b is not None and a is not None and before[:4] == after[:4] and before[5] == after[5]
-            and b[:6] == a[:6] and b[2] == "files" and b[6][:-1] == a[6][:-1]
-            and b[6][-1][:2] == (b[3], "file") and a[6][-1][:2] == (a[3], "absent"))
+def _steady(read, tries=3):
+    """What `read` gives, asked again where Git's files were written anew meanwhile (`_Rewritten`): worktrees
+    share one config, and a branch started, tracked or deleted in any of them writes that anew."""
+    for _ in range(tries):
+        try:
+            return read()
+        except _Rewritten:
+            pass
+    raise config.Error("origin changed")
 
 
 def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
     """Read origin's exact branch tip, optionally fetching its objects without publishing a ref."""
+    return _steady(lambda: _origin_branch_sha(wt, ref, for_push=for_push, fetch=fetch))
+
+
+def _origin_branch_sha(wt, ref, *, for_push, fetch):
     from . import deliver  # here, not at the top: deliver imports transitions
     if not isinstance(wt, (str, os.PathLike)) or not str(wt):
         raise config.Error("missing checkout")
@@ -2170,21 +2182,20 @@ def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
     if not deliver._head_ref(branch):
         raise config.Error(f"invalid origin ref: {ref!r}")
 
-    env, head, repacked = gitcall.base_env(wt), f"refs/heads/{branch}", False
-    origin = _origin_settings(wt, env, for_push=for_push)
+    env, head = gitcall.base_env(wt), f"refs/heads/{branch}"
+    origin = _steady(lambda: _origin_settings(wt, env, for_push=for_push))
     url, destination = origin[:2]
     source, read_env = ("origin", env) if url == destination else _push_source(env, destination)
 
     def same_origin():
-        nonlocal repacked
-        current = _origin_settings(wt, env, for_push=for_push)
+        current = _steady(lambda: _origin_settings(wt, env, for_push=for_push))
         if current != origin:
-            repacked = not fetch and not repacked and _packed_terminal(origin, current)
-            raise config.Error("origin changed")
+            raise (_Rewritten if current[:3] == origin[:3] else config.Error)("origin changed")
 
     def advertised():
         try:
-            rc, sha, _ = deliver.remote_tip(wt, source, head, env=read_env, before_retry=same_origin)
+            rc, sha, _ = deliver.remote_tip(wt, source, head, env=read_env,    # a failed try has no answer to void
+                                            before_retry=lambda: _steady(same_origin, 1))
         except gitcall.Stopped:
             raise gitcall.Stopped(f"git ls-remote stopped in {wt}") from None
         same_origin()
@@ -2196,13 +2207,7 @@ def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
             raise config.Error(f"cannot read a commit for {ref} from origin")
         return sha
 
-    try:
-        tip = advertised()
-    except config.Error:
-        if not repacked:
-            raise
-        origin = _origin_settings(wt, env, for_push=for_push)
-        tip = advertised()
+    tip = advertised()
     if not fetch:
         return tip
 
@@ -2214,7 +2219,8 @@ def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
     # A tracking ref can be another worktree's alias, even if it was direct a moment ago.
     try:
         rc, out = gitcall.fetch(wt, "origin", "--no-write-fetch-head", "--no-tags", "--no-prune",
-                                "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", head, env=env, before_retry=confirm)
+                                "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", head, env=env,
+                                before_retry=lambda: _steady(confirm, 1))
     except gitcall._FetchTimeout:
         raise
     except gitcall.Stopped:

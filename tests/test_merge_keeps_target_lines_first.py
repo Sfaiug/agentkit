@@ -418,8 +418,8 @@ class ExactTargetLanding(unittest.TestCase):
                                     if fetched and p == ref_path and p.exists() else None, op(p, *a, **kw))[1]
         with patch.object(gitcall, "fetch", lambda *a, **kw: (fetch(*a, **kw), fetched.append(True))[0]), \
                 patch("builtins.open", pack):
-            self.assertFalse(roundloop.integrate(self.lp, "origin/main"))
-        self.assertEqual((self.lp.state["merge_failed"], "target_sha" in self.lp.state), (True, False))
+            self.assertTrue(roundloop.integrate(self.lp, "origin/main"))
+        self.assertEqual((ref_path.exists(), self.lp.state["merge_failed"]), (False, False))
         # Packing on the second loose-ref read under deliver.land's lock re-confirms and delivers.
         self.lp.state["merge_failed"] = False
         run.git(self.wt, "update-ref", "refs/heads/ak/test", run.git(self.wt, "rev-parse", "HEAD"))
