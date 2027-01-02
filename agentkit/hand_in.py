@@ -161,7 +161,11 @@ def item_text(row, site=None):
             restored += ", as an earlier review ran it, maybe with older tests" if older else ""
             text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
     if "since" in evidence:
-        text += f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since"
+        # a replay does not re-run `since`, and tests or checks may have changed meanwhile
+        text += (f"\nBlocking: an earlier review saw its proof pass on {evidence['since']}, "
+                 "reviewed before, as the checks stood then"
+                 if row.get("replayed") else
+                 f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since")
     elif (row["kind"] == "finding" and row.get("handed") == "follow-up" and base and not older
           and base["returncode"] == 0 and not base.get("killed")):      # base may fail it by a later replay
         text += "\nBlocking: its proof passes on base and fails on this commit, so this change caused it"

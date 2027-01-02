@@ -205,7 +205,8 @@ def record_findings(lp, review_dir, submitted, verdict=None):
     findings = submitted.findings
     sites = dict.fromkeys(
         f"{row['path']}:{row['line']}" for row in findings
-        if "commit" in (proof := row["evidence"]) and "base" in proof and "since" not in proof
+        if "commit" in (proof := row["evidence"]) and "base" in proof
+        and ("since" not in proof or row.get("replayed"))
         and hand_in.proof_failed(proof) and hand_in.proof_failed(proof["base"]))
     if sites:
         text += ("\n## For the fixer\n"

@@ -250,6 +250,27 @@ class BlockingGate(unittest.TestCase):
         # one the reviewer itself calls old is tried on base alone
         self.assertEqual(self.review(["follow-up", "api.py:3", "extra is odd", "callers read it", "--run", odd]), "PASS")
 
+    def test_a_replay_qualifies_an_earlier_commits_pass_as_historical(self):
+        check, cmd = self.wt / "test_extra.py", "python3 -S test_extra.py"
+        check.write_text("import api\nassert api.extra == 2\n")
+        self.write('mode = "draft"\nflag = "branch"\nextra = 2\n', "Set extra")
+        reviewed = self.head
+        self.assertEqual(self.review(finding("api.py:1", "mode wrong", self.mode_fixed)), "FAIL")
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix mode, revert extra")
+        self.assertEqual(self.review(finding("api.py:3", "extra reverted", cmd)), "FAIL")
+        self.assertIn(f"Blocking: its proof passes on {reviewed}, reviewed before, so it broke since", self.lp.findings)
+        self.assertNotIn("## For the fixer", self.lp.findings)
+        # a replay does not re-run `since`, so it qualifies that earlier pass as historical and warns when both fail
+        check.write_text("import api\nassert api.extra == 3\n")
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 2\n', "Restore extra and update expected value")
+        self.assertEqual(self.review(), "FAIL")
+        self.assertNotIn(f"its proof passes on {reviewed}", self.lp.findings)
+        self.assertIn(
+            f"Blocking: an earlier review saw its proof pass on {reviewed}, reviewed before, as the checks stood then",
+            self.lp.findings)
+        self.assertIn("## For the fixer", self.lp.findings)
+        self.assertIn("api.py:3", self.lp.findings.split("## For the fixer", 1)[1])
+
     def test_an_old_fault_a_restored_test_shows_again_is_no_fix_of_the_change(self):
         test, unit = self.wt / "test_api.py", "python3 -S -m unittest test_api || exit 7"
         run.git(self.wt, "checkout", "-qb", "tested", self.base)
