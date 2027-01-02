@@ -1857,7 +1857,7 @@ exit 0'''),
         (self.root / "ran").write_text("a.py\n")
         a, b = r"PASS  a.py (0.1s)\n", r"PASS  b.py (0.2s)\n"
         ran = "printf '{}' >\"$AK_RAN\"".format
-        one, both, long = ran(r"a.py\n"), ran(r"a.py\r\nb.py\n"), "x" * 5000
+        one, both, long = ran(r"a.py\n"), ran(r"a.py\r\nb.py\n"), "x" * 9000
         cases = [
             (both, a + b, 1), (ran(r"a.py\na.py::case\n"), r"PASS  a.py (0.0s)\n", 1),
             (both, fr"caf\351\n{long}\nPASS  {long}\n" + a + b + long, 1),
