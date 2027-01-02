@@ -60,7 +60,7 @@ def _project(records, resolved, only=None):
                 continue
             if (task := _task(directory, state, now, paths)) is not None:
                 groups.setdefault(name, []).append(task)
-        return {name: menu.ordered_tasks(tasks) for name, tasks in groups.items()}
+        return groups
     except (record.StopRequested, gitcall.Stopped):
         raise
     except Exception:

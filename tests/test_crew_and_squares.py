@@ -87,7 +87,7 @@ class CrewAndSquares(Sandbox):
             run("other", state="running", step="executor", launched_session="other-seat"),
         ]
         self.assertEqual(menu.seat_tasks(SEAT, records, NOW), [
-            (0, "moving"), (0, "waiting"), (1, "moving"), (2, "moving"), (2, "waiting")])
+            (0, "moving"), (1, "moving"), (2, "moving"), (0, "waiting"), (2, "waiting")])
 
     def test_a_running_loop_that_only_waits_is_waiting(self):
         """Its pid on a transient wait not yet over, a suite turn or another delivery's turn."""
@@ -103,7 +103,7 @@ class CrewAndSquares(Sandbox):
             run("g4-delivery", state="running", step="merge", **owner, delivery_wait=pid),
         ]
         self.assertEqual(menu.seat_tasks(SEAT, records, NOW),
-                         [(0, "moving"), (0, "waiting"), (0, "waiting"), (2, "waiting")])
+                         [(0, "waiting"), (0, "moving"), (0, "waiting"), (2, "waiting")])
         with patch.object(record, "process_active", side_effect=[True, False]):
             self.assertEqual(menu.own_tasks([records[-1]], NOW), [(2, "waiting")])
 
