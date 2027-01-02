@@ -660,23 +660,68 @@ class GcSweep(Sandbox):
         self.assertTrue(any("index unavailable" in line for line in logs), logs)
         worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
         self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
-        # Clean controls, pre-existing ignored/submodules, metadata/junk rewrites, unreadable dirs, and deletions remove.
-        declared, meta_files = None, ((".pytest_cache/lastfailed", b"old"), ("out/deps/app-1", b"built"))
+        # Pre-existing drafts, ignored files, deletions, and unverified submodule stores stay through retries.
+        declared = None
+        for name, state, merged, cmd, setup in (
+                ("pre-draft", "pass", True, f'echo "$PWD" >> "{runs}"; true', "draft"),
+                ("pre-ignored", "not_needed", False, f'echo "$PWD" >> "{runs}"; true', "ignored"),
+                ("pre-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; true', "submodule"),
+                ("pre-sub-commit", "pass", True, f'echo "$PWD" >> "{runs}"; true', "sub-commit"),
+                ("deinit-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; git submodule deinit -f --all', "sub-commit"),
+                ("deleted-committed", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf build dist', "build")):
+            with self.subTest(preexisting=name):
+                runs.unlink(missing_ok=True)
+                if cmd != declared:
+                    self._declare_cleanup(cmd)
+                    declared = cmd
+                extra = ({"verdict": None, "not_needed": "done", "delivery_sha": None,
+                          "base_sha": self.git(self.repo, "rev-parse", "HEAD")}
+                         if state == "not_needed" else {})
+                directory, wt, branch = self.receipt(name, self.repo, state=state, merged=merged, **extra)
+                if setup == "draft":
+                    (wt / "notes").write_text("only copy")
+                elif setup == "ignored":
+                    (wt / "ignored").mkdir()
+                    (wt / "ignored/out.o").write_text("only copy")
+                elif setup == "build":
+                    (wt / "build").mkdir()
+                    (wt / "build/out.o").write_bytes(b"x")
+                else:
+                    self.git(wt, *sub, "update", "-q", "--init")
+                    if setup == "sub-commit":
+                        folder = wt / "config"
+                        self.git(folder, "switch", "-qc", "private")
+                        (folder / "draft").write_text("local only")
+                        self.git(folder, "add", "draft")
+                        self.git(folder, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                                 "commit", "-qm", "new")
+                        self.git(folder, "switch", "-q", "--detach", "HEAD~1")
+                        self.assertEqual(self.git(wt, "status", "--porcelain"), "")
+                for _ in range(2):
+                    worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                self.assertTrue((directory / "cleanup.log").is_file() and runs.read_text().splitlines() == [str(wt)])
+                self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+                if setup == "draft":
+                    self.assertEqual((wt / "notes").read_text(), "only copy")
+                elif setup == "ignored":
+                    self.assertEqual((wt / "ignored/out.o").read_text(), "only copy")
+                elif setup == "sub-commit":
+                    git_dir = self.repo / ".git/worktrees" / wt.name / "modules/config"
+                    self.assertEqual(self.git(git_dir, "show", "private:draft"), "local only")
+        # Clean controls, junk rewrites, unreadable dirs removed by cleanup, and removed generated files remove.
+        junk_files = ((".pytest_cache/lastfailed", b"old"),)
         for name, state, merged, cmd, extra, files in (
                 ("clean-pass", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf __pycache__ scratch.tmp', {},
                  (("__pycache__/mod.pyc", b"pyc"), ("scratch.tmp", b"temp\n"), ("other.pyc", b"pyc"))),
                 ("clean-not-needed", "not_needed", False, f'echo "$PWD" >> "{runs}"; true',
                  {"verdict": None, "not_needed": "done", "delivery_sha": None}, ()),
-                ("ignored-build", "pass", True, f'echo "$PWD" >> "{runs}"; true', {}, (("ignored/out.o", b"built"),)),
-                ("with-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; true', {}, "submodule"),
-                ("deinit-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; git submodule deinit -f --all', {}, "submodule"),
+                ("removed-ignored", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf ignored out', {},
+                 (("ignored/out.o", b"built"), ("out/deps/app-1", b"built"))),
                 ("private-data", "pass", True, f'echo "$PWD" >> "{runs}"; chmod -R u+rwx data && rm -rf data', {}, "private"),
-                ("deleted-hard-link", "pass", True, f'echo "$PWD" >> "{runs}"; rm -f out/app', {}, meta_files),
-                ("rewritten-junk", "pass", True, f'echo "$PWD" >> "{runs}"; printf new > .pytest_cache/lastfailed', {}, meta_files),
-                ("restored-tracked", "pass", True, f'echo "$PWD" >> "{runs}"; printf tmp > tracked && git checkout -q -- tracked', {}, meta_files),
-                ("chmod-worktree", "pass", True, f'echo "$PWD" >> "{runs}"; chmod -R u+w .', {}, meta_files),
-                ("emptied-folder", "pass", True, f'echo "$PWD" >> "{runs}"; rm -f build/*', {}, (("build/out.o", b"x"),)),
-                ("deleted-committed", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf build dist', {}, (("build/out.o", b"x"),))):
+                ("rewritten-junk", "pass", True, f'echo "$PWD" >> "{runs}"; printf new > .pytest_cache/lastfailed', {}, junk_files),
+                ("restored-tracked", "pass", True, f'echo "$PWD" >> "{runs}"; printf tmp > tracked && git checkout -q -- tracked', {}, junk_files),
+                ("chmod-worktree", "pass", True, f'echo "$PWD" >> "{runs}"; chmod -R u+w .', {}, junk_files),
+                ("emptied-folder", "pass", True, f'echo "$PWD" >> "{runs}"; rm -f build/*', {}, (("build/out.o", b"x"),))):
             with self.subTest(clean=name):
                 runs.unlink(missing_ok=True)
                 if cmd != declared:
@@ -686,9 +731,7 @@ class GcSweep(Sandbox):
                 if state == "not_needed":
                     extra = {**extra, "base_sha": self.git(self.repo, "rev-parse", "HEAD")}
                 directory, wt, branch = self.receipt(name, self.repo, state=state, merged=merged, **extra)
-                if files == "submodule":
-                    self.git(wt, *sub, "update", "-q", "--init")
-                elif files == "private":
+                if files == "private":
                     (wt / "data").mkdir()
                     (wt / "data" / "PG_VERSION").write_text("16")
                     (wt / "data").chmod(0)
@@ -697,8 +740,6 @@ class GcSweep(Sandbox):
                     for rel, data in files:
                         (wt / rel).parent.mkdir(parents=True, exist_ok=True)
                         (wt / rel).write_bytes(data)
-                    if files is meta_files:
-                        os.link(wt / "out/deps/app-1", wt / "out/app")
                 worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
                 self.assertTrue((directory / "cleanup.log").is_file() and runs.read_text().splitlines() == [str(wt)])
                 self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
@@ -839,7 +880,7 @@ class GcSweep(Sandbox):
                     worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
                     expect = case != "clean"
                     self.assertEqual((wt.is_dir(), self.branch_exists(sparse_repo, branch)), (expect, expect))
-            # Projects that ran a cleanup command keep their existing behaviour.
+            # Projects that ran a cleanup command use the same settlement proof.
             for name, cmd in (("index-lock", "touch $(git rev-parse --git-path index.lock)"),
                               ("head-lock", "touch $(git rev-parse --git-path HEAD.lock)"),
                               ("ita-gone", "touch gen && git add -N gen && rm gen"),
@@ -847,9 +888,10 @@ class GcSweep(Sandbox):
                 with self.subTest(after_cleanup=name):
                     self._declare_cleanup(cmd)
                     directory, wt, branch = self.receipt(f"after-{name}", self.repo)
-                    worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                    for _ in range(2):
+                        worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
                     self.assertTrue((directory / "cleanup.log").is_file())
-                    self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+                    self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
 
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))
