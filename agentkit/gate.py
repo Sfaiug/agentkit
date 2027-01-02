@@ -4321,7 +4321,7 @@ def check_cheaper(argv):
     argv = argv[2 * given:]
     changed = gitcall.git_bytes(here, "diff", "--name-only", "--no-renames", "-z", f"{tip}...HEAD")
     files = sorted({*argv, *filter(prompts.test_named, changed.split("\0"))})
-    sides, took = [], []
+    ready, sides, took = [], [], []
     with tempfile.TemporaryDirectory(prefix="cheaper-") as scratch:
         checkout = Path(scratch, "checkout")
         roundloop._check_checkout(here, checkout, tip)
@@ -4337,6 +4337,9 @@ def check_cheaper(argv):
                    **{path.name.removeprefix(f"{side}-"): str(path) for path in (only, *told)}}
             # a branch that took each of its files out has nothing to run
             command = (gitcall.declared(root, "tests") or "false") if asked else "true"
+            ready.append((side, root, asked, told, env, command))
+        # Only once both sides' files are written: a write that fails leaves no suite running.
+        for side, root, asked, told, env, command in ready:
             log = Path(scratch, f"{side}.log")
             with log.open("wb") as output:
                 proc = subprocess.Popen(["bash", "-c", command], cwd=root, env=env, stdout=output,
