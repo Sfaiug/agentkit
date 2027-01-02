@@ -181,6 +181,8 @@ class FreshReviewerCopy(unittest.TestCase):
             file.truncate(64 * mib)
         exclude = repo / ".git/info/exclude"
         exclude.write_bytes(b"")
+        # Ignored, the payload costs its working file alone.
+        (repo / ".gitignore").write_text("payload\n")
 
         # Even with an empty exclude file, Git's own files exceed 32 KiB above the 6 MiB payload.
         self.wait_then_clone(
@@ -208,6 +210,75 @@ class FreshReviewerCopy(unittest.TestCase):
                 repo, 1, lambda: self.room(32),
                 lambda ready, _r: self.assertEqual((ready / ".git/info/exclude").read_bytes(),
                                                    exclude.read_bytes()))
+
+    def test_first_snapshot_reserves_only_what_git_stores_anew(self):
+        repo, mib, git = self.make_repo(), 1024**2, gitcall.git
+        (repo / ".git/info/exclude").write_text("cache\n")
+        folder = repo / "data\nset"
+        folder.mkdir()
+        data, cache = folder / os.fsdecode(b"new\xff"), repo / "cache"
+        data.write_bytes(os.urandom(mib))
+        cache.write_bytes(os.urandom(mib))
+        (repo / "data.link").symlink_to(cache)
+        nested = repo / "nested"
+        git(self.root, "clone", "-q", str(repo), str(nested))
+        (nested / "big").write_bytes(os.urandom(mib))
+
+        def price():
+            """Bytes reserved, never under what the ready copy takes."""
+            held, step, index = [], gitcall.reviewer_changes, (repo / ".git/index").read_bytes()
+
+            def snapshot(*args):
+                held.append(self.reserved())
+                return step(*args)
+
+            with patch.object(gitcall, "reviewer_changes", snapshot), \
+                    gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+                used = sum(p.lstat().st_blocks * 512 for p in (copy, *copy.rglob("*")))
+            self.assertLessEqual(used, held[0])
+            self.assertEqual((repo / ".git/index").read_bytes(), index)
+            return held[0]
+
+        self.room(100)
+        untracked = price()
+        git(repo, "add", "--", data.relative_to(repo), "data.link", "work.txt")
+        git(repo, "commit", "-q", "-m", "data")
+        clean = price()
+        # One new blob: not the cache, the link's target or the nested repository's files.
+        self.assertTrue(mib < untracked - clean < 1.5 * mib, (untracked, clean))
+        # Touched is not changed, and telling so leaves the source's index as it was.
+        os.utime(data, (1, 1))
+        self.assertEqual(price(), clean)
+        data.write_bytes(os.urandom(mib))
+        self.assertGreater(price(), clean + mib)
+        # The snapshot starts from HEAD, where no index flag hides the edit.
+        git(repo, "update-index", "--assume-unchanged", "--", data.relative_to(repo))
+        self.assertGreater(price(), clean + mib)
+        git(repo, "update-index", "--no-assume-unchanged", "--", data.relative_to(repo))
+        git(repo, "commit", "-qam", "edited")
+        self.assertLess(price(), clean + mib / 2)
+
+        # Many small files: each has an object, and its directory and index entries.
+        for number in range(600):
+            (folder / f"{number:04d}").write_text(f"{number}\n")
+        price()
+        shutil.rmtree(folder)
+        price()
+
+        # What Git can't tell counts as changed: a failed listing, or ignore rules the copy lacks.
+        listing = gitcall._listing
+
+        def fails(wt, *args, **kwargs):
+            if "status" in args:
+                raise config.Error("unreadable")
+            return listing(wt, *args, **kwargs)
+
+        with patch.object(gitcall, "_listing", fails):
+            self.assertGreater(price(), clean + mib)
+        (repo / ".git/info/exclude").write_text("")
+        (self.root / "ignore").write_text("cache\n")
+        git(repo, "config", "core.excludesFile", str(self.root / "ignore"))
+        self.assertGreater(price(), clean + mib)
 
     def test_linked_worktree_reserves_shared_and_own_git_metadata_without_siblings(self):
         repo = self.make_repo()
