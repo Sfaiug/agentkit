@@ -1386,8 +1386,7 @@ class RealUsers(JoinBench):
         run.git(lp.wt, "add", "culprit.txt")
         tested = run.git(lp.wt, "write-tree")
         run.git(lp.wt, "rm", "-f", "culprit.txt")
-        lp.state["waiting_on"].update(land=tree, tested=tested, after={}, behind=True)
-        land.note(turn, [tree], lp.run_dir.name, checks=["true"], tested=tested)
+        lp.state["waiting_on"].update(land=tree, tested=tested, after={}, behind=True, checks=["true"])
 
         def merge():
             head = run.git(lp.wt, "rev-parse", "HEAD")

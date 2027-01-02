@@ -85,13 +85,11 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         tested = (storage / "tested").read_text().strip()
         receipts = (self.line.members[0].parent / self.line.line).with_suffix(".green")
         trees = json.loads(receipts.read_text())["trees"]
-        self.assertNotIn(tested, trees)
+        self.assertEqual(trees, {})
         for n in (1, 3):
             wait = self.line.verdict(n)
             self.assertTrue(wait["behind"])
             self.assertEqual(wait["tested"], tested)
-            self.assertEqual(trees[wait["land"]]["tested"], tested)
-            self.assertNotIn("delivery", trees[wait["land"]])
         self.assertEqual(self.line.verdict(3)["after"], {"fix-1": self.line.verdict(1)["land"]})
 
     def test_a_requeued_member_keeps_its_own_full_pass(self):
@@ -123,6 +121,24 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         for n in (1, 2):
             self.assertEqual(self.line.verdict(n)["fix"]["tests"], [f"t/{n}"])
         self.assertTrue(self.line.verdict(3)["behind"])
+        self.assertEqual(self.line.whole(), 1, self.line.runs())
+
+    def test_a_culprit_beside_the_targets_own_red_leaves_alone(self):
+        self.line.rig.commit({"t/3": RAN + "exit 1\n"})
+        for files in ({"first.txt": "x"}, {"api.txt": "bad"}, {"last.txt": "x"}):
+            self.line.member(files)
+        # A PR in front starts no repair of the target.
+        pull = self.line.members[0] / "run.json"
+        pull.write_text(json.dumps({**json.loads(pull.read_text()), "review_pr": "https://github.com/acme/app/pull/7"}))
+        for marker in ("ran-2", "release"):
+            (self.line.rig.path / ".git" / marker).touch()
+        done = self.line.land()
+        self.assertEqual(done.code, 0, done.out + done.err)
+        first, culprit, last = map(self.line.verdict, (1, 2, 3))
+        self.assertEqual(culprit["fix"]["tests"], ["t/1"])
+        self.assertEqual([(w["behind"], w["tested"]) for w in (first, last)], [(True, last["tested"])] * 2)
+        receipts = json.loads((self.line.members[0].parent / self.line.line).with_suffix(".green").read_text())
+        self.assertEqual((receipts["trees"], [red["tests"] for red in receipts["red"].values()]), ({}, [["t/3"]]))
         self.assertEqual(self.line.whole(), 1, self.line.runs())
 
     def test_the_culprit_deleted_the_test_another_change_breaks(self):

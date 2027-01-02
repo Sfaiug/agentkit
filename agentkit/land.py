@@ -2081,8 +2081,8 @@ def _check_tests(directory, state, scratch, tree, command, piece, tests, log, ov
                                shard=piece or None, only=tests, absent=absent, exits=exits, over=over,
                                attempt=attempt)
         _put_back(scratch, identity["head_sha"])
-        if (ok or absent) and not (required and absent):
-            attempt.outcome = "pass"
+        if (ok or absent or "over" in red) and not (required and absent):
+            attempt.outcome = "over" if "over" in red else "pass"
             return {"land": tree}
         if not red.get("tests"):
             # gate.unnamed turns a zero into a 1. Only the original exits distinguish silence.
@@ -2477,7 +2477,7 @@ def _recheck_hold(turn, members, repo, tip, target_tree, log, ready, held, input
 
 def _run_again(stacks, rerun, carried, suite):
     """The last check's red parts plus every recorded test without a pass on this file."""
-    if any(s[3] == rerun.tree for s in stacks) or not any(s[4] == (suite,) for s in stacks):
+    if any(s[3] == rerun.tree and not s[5] for s in stacks) or not any(s[4] == (suite,) for s in stacks):
         return None
     scratch, tree = stacks[-1][2:4]
     files = set(gitcall.git_bytes(scratch, "ls-tree", "-r", "-z", "--name-only", tree).split("\0")[:-1])
@@ -2520,7 +2520,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
     # Only PRs may repair a missing health contract.
     task = next((s for _, s in members if not s.get("review_pr")), state)
     target = SimpleNamespace(wt=repo, target=upstream, state=task)
-    ahead_of_suite = len(members) > 1 and not over and deliver.ahead_users(target, tip)
+    ahead_of_suite = len(members) > 1 and deliver.ahead_users(target, tip)
 
     def target_moved():
         if _fetch_target(state)[3] in {
@@ -2604,6 +2604,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                () if holding else tuple(over["tests"])))
             if not stacks:
                 break
+            # A PR gets no repair run of the target (`_repair`): a member with a task asks first.
+            asks = min((s[:2] for s in stacks), key=lambda m: bool(m[1].get("review_pr") or m[1].get("repair")))
             suite = gitcall.declared_suite(stacks[0][2], ref=tip)
             if limit is None:
                 limit = gate.whole_checks_that_fit(suite)
@@ -2688,7 +2690,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 # A rerun cannot replace a whole pass or answer # once commands.
                 # Their whole check in turn must preserve the rerun receipts.
                 if behind:
-                    covered = [s for s in covered if s[4] == (suite,) and s[3:] not in answers]
+                    covered = [s for s in covered if s[4] == (suite,)
+                               and (s[3:] not in answers or "over" in answers[s[3:]])]
                 else:
                     covered = [s for s in covered if not answers.get(s[3:], {}).get("behind")]
                 delivery = None
@@ -2707,15 +2710,16 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                             and len(set(batch_members)) == len(batch_members)
                             and not any(stack[3:] in keys for stack in stacks[index + 1:])):
                         delivery = {"members": batch_members, "trees": batch_trees}
-                # landed over the target's red, proven green by none: each tree holds that red
-                note(turn, [] if failed else [stack[3] for stack in covered], directory.name,
+                # Landed over the target's red or ahead of the suite, a tree is proven green by none.
+                note(turn, [] if failed or behind else [stack[3] for stack in covered], directory.name,
                      checks=checks, tested=tested, at=at, code=code, unsplit=unsplit,
                      red=failed and {stack[3]: {"as": over["tree"]} for stack in covered
                                      if stack[3] != over["tree"]},
                      delivery=delivery)
                 for _, _, _, tree, own, excused in covered:
                     answers[tree, own, excused] = {**green_answer(tree, tested),
-                                          **({"behind": True} if behind else {}),
+                                          **({"behind": True, "tested": tested, "checks": list(checks)}
+                                             if behind else {}),
                                           **({"over": failed} if failed else {})}
 
             if batched:
@@ -2743,6 +2747,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     short = True
                 elif "land" in answer:
                     cover(index, checks, tree, failed=answer.get("over"))
+                    if "over" in answer and ahead_of_suite:
+                        cover(index, [suite], tree, behind=True)
                 else:
                     if failed is None:
                         carried[:] = answer.pop("parts")
@@ -2844,7 +2850,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 last red whole check confirmed, or each of the target's own reds costs a whole suite
                 more to find (four at one target, 1 Jan 2027).  They are only leads: one failing
                 there again joins the target's red, and any other answer says nothing of anyone."""
-                member, saved, scratch = stacks[0][:3]
+                (member, saved), scratch = asks, stacks[0][2]
                 for part in carried:
                     if (part["command"] != suite or set(part["tests"]) & set(tests)
                             or not _may_probe_tip(saved, part["tests"])):
@@ -2858,7 +2864,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                covered=batch(0)[1])
 
             def decide():
-                nonlocal target_red
+                nonlocal target_red, over, rebuild
                 if target_red:
                     return
                 for index, (member, saved, scratch, tree, checks, excused) in enumerate(stacks):
@@ -2895,14 +2901,21 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                             return
                         _put_back(scratch, tip)
                         ended = []
-                        if not _probe_tip(turn, member, saved, scratch, tip, upstream,
+                        if not _probe_tip(turn, *asks, scratch, tip, upstream,
                                           target_tree, _as_run(suite, fix), piece, log,
                                           tip_green, tests, excused, cut=fix.get("interrupted"),
                                           covered=batch(index)[1], ended=ended):
-                            target_red = True
                             if (ended and not fix.get("interrupted")
-                                    and not saved.get("review_pr")):
+                                    and not asks[1].get("review_pr")):
                                 probe_siblings(tests)
+                            root, known = _red(turn, target_tree)
+                            own = set((known or {}).get("tests", ()))
+                            if rerun and own - set(over["tests"] if over else ()):
+                                # Its repair's alone: everyone else lands over it, from this check.
+                                over = {"tree": root, "tests": known["tests"], "run": known.get("run")}
+                                rebuild = True
+                            else:
+                                target_red = True
                             return
                     if "fix" in answer:
                         # Only this green-to-red transition identifies a culprit.

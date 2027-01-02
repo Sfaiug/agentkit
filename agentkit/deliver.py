@@ -2015,14 +2015,14 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                     lp.write()
                 if wait.get("behind") and wait.get("tested"):
                     # The whole suite ran before a culprit left. Even on the same tip this
-                    # delivery owes the suite and must qualify on the saved check's tree.
-                    kept = _line_checks(lp, turn, wait, tip)
-                    if (not kept or kept.get("line_tree") != wait["tested"]
+                    # delivery owes the suite and must qualify on that check's tree.
+                    if (gitcall.declared_suite(lp.wt, ref=tip) not in wait["checks"]
                             or not roundloop.current_review(lp) or not _predecessors_landed(wait)):
                         wait.pop("behind")
                         return rejoin_line(lp, upstream, "the stack's check no longer covers this change",
                                            checked_turn=turn)
-                    lp.state.update(kept, line_pass=_approval(lp.state), line_head=lp.state["review"]["head_sha"])
+                    lp.state.update(line_checks=wait["checks"], line_tree=wait["tested"],
+                                    line_pass=_approval(lp.state), line_head=lp.state["review"]["head_sha"])
                 elif (not wait.get("behind")
                         and _merges_ahead(lp, tip, turn.name,
                                           checked=(kept := _line_checks(lp, turn, wait, tip)) is not None)[0]
