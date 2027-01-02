@@ -2,7 +2,7 @@
 
 from contextlib import ExitStack, closing
 from fractions import Fraction
-import fcntl, json, os, sqlite3, subprocess, sys, threading, time, unittest
+import fcntl, itertools, json, os, sqlite3, subprocess, sys, threading, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -170,6 +170,7 @@ class KeptCountAndOpen(Sandbox):
     def test_the_main_menu_reads_both_counts_so_no_page_waits_for_them(self):
         """Settings took up to 160 ms to open on a busy host, most of it to read its count."""
         files, read_bytes, read = {kept_count.FILE, kept_count.SAME_WORK}, Path.read_bytes, []
+        poll, before, looked = menu.Live.poll, [], threading.Event()
         kept_count.write(*sample_count(self.cfg)[1:])
         kept_count.write_same_work([], 1)
 
@@ -177,15 +178,19 @@ class KeptCountAndOpen(Sandbox):
             read.append((file.name, threading.current_thread() is threading.main_thread()))
             return read_bytes(file)
 
+        def look(live):      # at every run: on a busy host the first takes seconds
+            before.append({name for name, _ in read})
+            looked.set()
+            return poll(live)
+
         live = menu.Live(self.cfg)
         self.addCleanup(live.close)
         with patch.object(menu.orch, "listing", return_value=[]), patch.object(Path, "read_bytes", reads), \
-                patch.object(menu.orch, "tmux_out", return_value=(0, "")), patch.object(kept_count.parsed, "FRESH", 0):
+                patch.object(menu.orch, "tmux_out", return_value=(0, "")), patch.object(kept_count.parsed, "FRESH", 0), \
+                patch.object(menu.Live, "poll", look):
             live.watch([[], None])
-            for _ in range(3000):
-                if {(name, False) for name in files} <= {*read}:
-                    break
-                time.sleep(0.01)
+            self.assertTrue(looked.wait(30))
+            self.assertLessEqual(files, before[0])
             self.assertIn("20 tasks", "\n".join(self.open_page()))
             with patch.object(terminal, "read_key", return_value=terminal.Key("esc")), \
                     patch.object(terminal, "taken", return_value=True), \
@@ -194,6 +199,27 @@ class KeptCountAndOpen(Sandbox):
             live.close()
         self.assertEqual({name for name, drawing in read if name in files and drawing}, set())
         self.assertEqual({name for name, drawing in read if name in files}, files)
+
+    def test_a_count_no_one_can_read_keeps_no_run_back_but_a_menu_left_meanwhile_does(self):
+        steps = ["wait", "read", "same_work", "poll"]
+        for leave, step in itertools.product(("away", "close"), steps):
+            live, took = menu.Live(self.cfg), []
+            self.addCleanup(live.close)
+
+            def take(name):
+                if name in took:            # the next round: this one is over
+                    return live.close()
+                took.append(name)
+                if name == step:
+                    getattr(live, leave)()
+                if name in ("read", "same_work"):
+                    raise RuntimeError
+            with patch.object(live.watching, "wait", lambda: take("wait")), \
+                    patch.object(kept_count, "read", lambda: take("read")), \
+                    patch.object(kept_count, "same_work", lambda: take("same_work")), \
+                    patch.object(live, "poll", lambda: take("poll")):
+                live._watch()
+            self.assertEqual(took, steps[:steps.index(step) + 1], leave)
 
     def test_how_long_a_test_takes_each_machine_is_read_by_itself(self):
         with patch.object(matrix, "counted", return_value=(None, {}, {}, [], {}, [])), \
