@@ -483,8 +483,10 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     with gitcall.leftover_commit(wt, artifacts) as (head, _index):
                         self.assertEqual(run.git(wt, "rev-parse", f"{head}^{{tree}}"), expected)
                     if action == "settle":
+                        before = self.held(repo, wt)
                         self.settle(state)
-                        self.assertFalse(wt.exists(), self.logs)
+                        self.assertTrue(wt.exists(), self.logs)
+                        self.assertEqual(self.held(repo, wt), before)
                         continue
                     if action == "remove":
                         self.assertTrue(self.drop(state, keep_branch=True), self.logs)
