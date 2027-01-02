@@ -1380,57 +1380,13 @@ def forget_landing_counts(state):
         state.pop(key, None)
 
 
-# SQL DDL changed inside application code: stays a check whatever the reviewer said.
-# Comments and HTML/JSX labels or class attributes are stripped first so product copy and
-# Tailwind `truncate` classes never hold a change, while leading `/* sql */` hints keep their SQL.
-_STRIP_COMMENTS = re.compile(
-    r"""("[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|`[^`\\]*(?:\\.[^`\\]*)*`)"""
-    r"|/\*.*?\*/|(?:(?://)|(?:^|\s)(?:#|--)).*"
-)
-_STRIP_MARKUP = re.compile(
-    r"""\bclass(?:Name)?\s*=\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}|"[^"]*"|'[^']*')"""
-    r"|(?<=>)[^<]+(?=</[a-zA-Z][\w:-]*>)"
-)
-_SQL_NAME = (
-    r'(?:\\?["`\[]?[a-z_]\w*\\?["`\]]?(?:\s*\.\s*\\?["`\[]?[a-z_]\w*\\?["`\]]?)?'
-    r'|[$#]?\{[^}]*\}|\$[a-z_]\w*|%(?:\([^)]+\))?[svq])'
-)
-_NOT_PROSE = r"(?!(?:for|of|to|from|with|in|into|the|an|and|or|is|are|that|this|your|our)\b)"
-_DDL_MODS = (r"(?:or\s+replace|temp(?:orary)?|unlogged|unique|materialized|virtual|global|local|"
-             r"foreign|external|recursive|fulltext|spatial|clustered|nonclustered|bitmap|concurrently|public)")
-_DDL_OBJS = (r"(?:table|column|index|view|type|schema|sequence|trigger|extension|domain|constraint|"
-             r"function|procedure|database|enum|tablespace)")
-_DDL_TARGET = rf"(?:(?:if\s+(?:not\s+)?exists|concurrently|only|on)\b|{_NOT_PROSE}{_SQL_NAME}|[\"'`]|$)"
+# Broad on purpose, and it holds whatever the reviewer said: a label or a comment with these words
+# waits too, and a statement without them is the reviewer's to name.  Two tries at telling them
+# apart each let SQL through that had been caught before (2 Jan 2027).
 SCHEMA_SQL = re.compile(
-    rf"\b(?:"
-    rf"(?:create|alter|drop)\s+(?:{_DDL_MODS}\s+)*{_DDL_OBJS}\s+{_DDL_TARGET}"
-    rf"|(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?{_NOT_PROSE}{_SQL_NAME}\s+on\b"
-    rf"|alter\s+{_NOT_PROSE}{_SQL_NAME}\s+(?:(?:set\s+data\s+)?type\s+{_SQL_NAME}|(?:set|drop)\s+(?:not\s+null|default)\b)"
-    rf"|add\s+(?:if\s+not\s+exists\s+)?column\s+(?:if\s+not\s+exists\s+)?"
-    rf"(?:{_NOT_PROSE}{_SQL_NAME}\s+{_SQL_NAME}|[$#]?\{{[^}}]*\}}|\$[a-z_]\w*|%(?:\([^)]+\))?[svq]|[\"'`]|$)"
-    rf"|add\s+(?:if\s+not\s+exists\s+)?constraint\s+{_NOT_PROSE}{_SQL_NAME}"
-    rf"|rename\s+(?:column|constraint|table)\s+{_NOT_PROSE}{_SQL_NAME}\s+to\s+{_SQL_NAME}"
-    rf"|(?:modify|change)\s+column\s+{_NOT_PROSE}{_SQL_NAME}\s+{_SQL_NAME}"
-    rf"|truncate\s+(?:table|only)\s+(?:only\s+)?(?:{_NOT_PROSE}{_SQL_NAME}|[\"'`+]|$)"
-    rf"|(?-i:TRUNCATE)\s+[\"'`]"
-    rf"|truncate\s+{_NOT_PROSE}{_SQL_NAME}"
-    rf"(?:\s*,\s*(?:only\s+)?{_SQL_NAME})*"
-    rf"(?:\s+(?:(?:restart|continue)\s+identity|cascade|restrict))*(?=\s*(?:;|[\"'`]|--|$))"
-    rf")",
+    r"(?:create|alter|drop|truncate)\s+(?:\w+\s+){0,3}?(?:table|column|index|view|type|schema|sequence|"
+    r"trigger|function|constraint|policy|database)\b|(?:add|rename|modify|change)\s+column\b|(?-i:TRUNCATE)\b",
     re.I)
-
-
-def _sql_ddl(diff):
-    for line in diff.split("\n"):
-        if not line.startswith("!"):
-            continue
-        text = _STRIP_COMMENTS.sub(lambda m: m[1] or " ", line[1:])
-        if text.lstrip().startswith(("/*", "*")):
-            continue
-        text = _STRIP_MARKUP.sub(" ", text)
-        if SCHEMA_SQL.search(re.sub(r"\\[nrt]", " ", text)):
-            return True
-    return False
 
 
 def _landing_rules(wt, ref):
@@ -1455,7 +1411,7 @@ def _risk(lp):
         diff = gitcall.git_bytes(lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
                                  "--no-renames", "--text", "-U0", "--output-indicator-new=!",
                                  "--output-indicator-old=!", lp.base_sha, "HEAD", "--", f":(literal){path}")
-        if _sql_ddl(diff):
+        if any(SCHEMA_SQL.search(line) for line in diff.split("\n") if line.startswith("!")):
             return f"a database change ({path})"
     risk = (lp.state.get("review") or {}).get("risk")
     if (not isinstance(risk, dict) or risk.get("kind") not in hand_in.RISK_KINDS

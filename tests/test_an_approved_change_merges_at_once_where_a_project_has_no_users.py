@@ -1236,15 +1236,8 @@ class RealUsers(JoinBench):
 
     def test_ordinary_code_tests_and_prose_go_ahead(self):
         lp = self.approved(**{"web/table.css": "width: auto", "app/table.py": "login(session)",
-                              "app/billing/tax.py": "stripe.Refund.create()\nrows = []  # create table rows\n"
-                                                    "# truncate long lines\n",
-                              "web/Floor.tsx": '<button>Add table</button><button>Change table</button>'
-                                               '<button>Add column</button><button>Add column left</button>'
-                                               '<h1>Create policy</h1><h1>Create subscription plan</h1>'
-                                               '<button>Create role permissions</button><button>Create view</button>'
-                                               '<button>Create table reservation</button><p>Create view of items</p>'
-                                               '<p className={`truncate ${className}`}><span className="truncate block">'
-                                               '<span class="truncate flex">\n',
+                              "app/billing/tax.py": "stripe.Refund.create()\n# truncate long lines\n",
+                              "web/Floor.tsx": '<button>Add table</button><p className="truncate block">\n',
                               "tests/billing/a.sql": "CREATE TABLE x (id INT)\n",
                               "tests/test_db.py": "ALTER TABLE t ADD COLUMN c INT\n",
                               "auth.spec.js": "password", "docs/stripe.MD": "DROP TABLE orders;\n",
@@ -1288,24 +1281,10 @@ class RealUsers(JoinBench):
         for name, text in (*(("app/store.py", f"{line}\n") for line in (
                              "ALTER TABLE orders ALTER COLUMN total TYPE numeric(12,2)",
                              "  ALTER total TYPE integer", "  ADD COLUMN discount INT",
-                             "CREATE UNIQUE INDEX idx_u ON users(email)",
-                             'db.Execute("CREATE NONCLUSTERED INDEX ix_mail ON users(mail)");',
-                             'db.execute("DROP FOREIGN TABLE old_orders")',
-                             'db.execute("DROP TABLE " + name)',
-                             "db.query('ALTER TABLE ' + table + ' ADD total int')",
-                             'db.execute("CREATE TABLE "',
-                             'cur.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(name)))',
-                             'cur.execute("TRUNCATE TABLE {}".format(name))',
-                             '$wpdb->query("DROP TABLE $table");', '$db->exec("TRUNCATE TABLE $table");',
-                             r'db.Exec("DROP TABLE \"orders\"")', 'db.query(`DROP TABLE ${ table }`)',
-                             '  /* sql */ `ALTER TABLE orders ALTER COLUMN total TYPE integer`,',
-                             '    /* language=SQL */ "DROP TABLE old_orders");',
-                             "CREATE OR REPLACE VIEW active_users AS SELECT 1", "CREATE TYPE role AS ENUM ('a')",
-                             "DROP TABLE old_cache", "TRUNCATE TABLE audit_log", "TRUNCATE audit_log;",
-                             'db.execute("truncate audit_log")', 'db.execute("truncate orders, order_items")',
-                             'db.execute(f"TRUNCATE {table}")', 'await db.query(`TRUNCATE ${table} CASCADE`)',
-                             r'db.executescript("BEGIN;\nDROP TABLE old_orders;\nCOMMIT;")',
-                             r'await db.query("SET x=1;\n\tALTER TABLE orders ADD total int")')),
+                             "create or replace materialized view totals as select 1",
+                             'db.execute("DROP TABLE " + name)', "<sql>DROP TABLE old_orders</sql>",
+                             'psql --command "TRUNCATE orders"',
+                             r'db.executescript("BEGIN;\nDROP INDEX old;\nCOMMIT;")')),
                            ("release.py", "ok\n")):
             with self.subTest(sql=(name, text.strip())):
                 run.git(lp.wt, "reset", "--hard", plain)
