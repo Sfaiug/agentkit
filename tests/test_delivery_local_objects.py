@@ -788,16 +788,24 @@ class LocalObjects(Sandbox):
             git(self.source, "commit", "-qm", "rule", env=gitcall.STAMP)
             return git(self.source, "rev-parse", "HEAD")
 
-        def compare(oid, total=2, text=times, limit=120):
+        def compare(oid, total=2, text=times, limit=120, observe=None):
             with patch.object(worker, "boxed", wraps=worker.boxed) as runs:
-                result = vw.compare_partition(self.source, oid, "origin/main", env, total, text, limit)
+                result = vw.compare_partition(self.source, oid, "origin/main", env, total, text, limit, observe=observe)
             self.assertEqual((env, list(config.TMP.iterdir())), (held, []))
             self.assertTrue(all(run.kwargs["offline"] for run in runs.call_args_list))
             return result, [run.kwargs["env"].get("AK_SHARD") for run in runs.call_args_list], runs
 
+        observed = []
+
+        def mutate(attempt):
+            observed.append(attempt["share"])
+            attempt["labels"].append("changed")
+            attempt.clear()
+
         good = version()
-        result, shares, runs = compare(good)
+        result, shares, runs = compare(good, observe=mutate)
         self.assertEqual(shares, [None, "1/2", "2/2"])
+        self.assertEqual(observed, shares)
         self.assertEqual({key: result[key] for key in ("kind", "outcome", "reported", "labels")},
                          {"kind": "split", "outcome": "pass", "reported": 2, "labels": []})
         self.assertEqual(result.keys(), {"kind", "outcome", "reported", "labels", "summed_seconds", "box_cpu_seconds"})
@@ -805,14 +813,28 @@ class LocalObjects(Sandbox):
         self.assertTrue(120 > limits[0] > limits[1] > limits[2] > 0, limits)
         self.assertEqual(len({run.kwargs["cwd"] for run in runs.call_args_list}), 3)
 
+        reference = dict(share=None, outcome="pass", reported=2, labels=[])
+        first = dict(share="1/2", outcome="pass", reported=1, labels=[])
+        failed = [hashlib.sha256(b"test_tax").hexdigest()]
+        fail = '; echo test_tax > "$AK_FAILED"; exit 1'
+        for change, expected in (
+                (dict(whole=both + fail), [dict(share=None, outcome="fail", reported=2, labels=failed)]),
+                (dict(two=tax + fail), [reference, first, dict(share="2/2", outcome="fail", reported=1, labels=failed)]),
+                (dict(two=fee), [reference, first, dict(share="2/2", outcome="pass", reported=1, labels=[])]),
+                (dict(one="true"), [reference, dict(share="1/2", outcome="unknown", reported=0, labels=[])]),
+                (dict(whole=f'{both}; echo test_tax >> "$AK_RAN"'),
+                 [dict(share=None, outcome="unknown", reported=None, labels=[])])):
+            with self.subTest(change):
+                trace = []
+                result, shares, _ = compare(version(**change), observe=trace.append)
+                self.assertEqual((result, shares, trace), (None, [item["share"] for item in expected], expected))
+
         # Each ends at the first run after which no later one could make the split match.
         for change, boxes in (
-                (dict(two=fee), 3), (dict(two="echo test_other > \"$AK_RAN\""), 3), (dict(two="true"), 3),
-                (dict(two=f"{tax}; exit 1"), 3), (dict(two=f'{tax}; echo test_tax > "$AK_FAILED"; exit 1'), 3),
+                (dict(two="echo test_other > \"$AK_RAN\""), 3), (dict(two="true"), 3), (dict(two=f"{tax}; exit 1"), 3),
                 (dict(whole='printf "%s\\n" test_fee test_tax test_price > "$AK_RAN"'), 3),
-                (dict(one=both), 2), (dict(one="echo test_other > \"$AK_RAN\""), 2), (dict(one="true"), 2),
+                (dict(one=both), 2), (dict(one="echo test_other > \"$AK_RAN\""), 2),
                 (dict(whole="true"), 1), (dict(whole=fee), 1), (dict(whole=f"{both}; exit 1"), 1),
-                (dict(whole=f'{both}; echo test_tax >> "$AK_RAN"'), 1),
                 (dict(then='echo test_tax > "$AK_FLAKY"'), 1), (dict(then='echo test_tax > "$AK_NOT_THERE"'), 1),
                 (dict(then='echo test_tax > "$AK_FAILED"'), 1), (dict(then="echo x > dir/test"), 1)):
             with self.subTest(change):
@@ -892,8 +914,16 @@ class LocalObjects(Sandbox):
         bad += [dict(limit=limit) for limit in (True, 0, -1, float("nan"), float("inf"), max(delivery_latency.TARGETS) + 1, None)]
         for request in bad:
             self.assertEqual(compare(good, **request)[:2], (None, []), request)
-        with patch.object(worker, "boxed", side_effect=gitcall.Stopped("stop")), self.assertRaises(gitcall.Stopped):
-            vw.compare_partition(self.source, good, "origin/main", env, 2, times, 120)
+
+        def stop_share(*args, **kw):
+            if "AK_SHARD" in kw["env"]:
+                raise gitcall.Stopped("stop")
+            return boxed(*args, **kw)
+
+        trace = []
+        with patch.object(worker, "boxed", stop_share), self.assertRaises(gitcall.Stopped):
+            compare(good, observe=trace.append)
+        self.assertEqual(trace, [reference])
 
     def test_verification_worker_shows_a_worktree_view_without_creating_a_host_worktree(self):
         private_wt, linked_wt, missing = self.root / "private-wt", self.root / "linked-wt", self.root / "missing"
