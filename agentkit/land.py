@@ -890,11 +890,17 @@ def _blame_tip(directory, state, scratch, tip, suite, piece, tests, log, *, batc
 def _repair(turn, directory, state, tree, red, log):
     """Keep the probe before launch: a crash can reuse its repair receipt without a suite.
 
-    A PR's own seat is its fixer, as for its review findings: a PR never gets a repair run,
-    and is handed the red target as its own landing finding -- its next head is checked on
-    its own merits, so one that repairs the target lands (see `check_line`).
+    A PR's own seat is its fixer, as for its review findings: a PR never gets a repair run. One that
+    asked with a task in its line has that task start it: first there by chance, it mends nothing.
+    Alone with PRs, it is handed the red target as its own landing finding -- its next head is
+    checked on its own merits, so one that repairs the target lands (see `check_line`).
     """
     if state.get("review_pr"):
+        for other, task in line(turn):
+            if (not (task.get("review_pr") or task.get("repair"))
+                    and (name := _start_repair(task, other, red["probe"], log))):
+                note(turn, [], other.name, red={tree: {**red, "run": name}})
+                return name
         path = directory / "target-red.log"
         path.write_text(red["probe"]["text"] + "\n")
         with record.recovery_lock(directory):

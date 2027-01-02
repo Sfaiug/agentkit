@@ -504,6 +504,20 @@ class RedMain(unittest.TestCase):
         self.assert_parked(before)
         self.wake.assert_not_called()
 
+    def test_a_pr_first_in_line_leaves_the_targets_red_to_a_task_behind_it(self):
+        pull, task = self.member(), self.member("later", joined=2)
+        with record.record(pull) as state:
+            state.update(review_pr="https://github.com/acme/app/pull/7")
+        self.advance(**{"broken.txt": "target breakage\n"})
+        before = {directory: (directory / "run.json").read_bytes() for directory in (pull, task)}
+        with patch.object(run, "pr_view", return_value={}):
+            land.check_line(self.turn)
+            self.exhaust()
+            land.check_line(self.turn)
+        self.assertEqual(len(self.prepared), 1)
+        self.assert_parked(before)
+        self.wake.assert_not_called()
+
     def test_a_pr_mending_the_target_is_checked_past_a_repair_that_cannot_start(self):
         first = self.member()
         self.advance(**{"broken.txt": "target breakage\n"})
