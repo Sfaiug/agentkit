@@ -219,6 +219,16 @@ class QuestionsDuringWork(Sandbox):
             self.assertEqual(notify.main(["settled", FIRST]), 0)
         self.asks(FIRST)            # taken back, and asked anew beside the other, whose alert stands
         self.assertEqual((len(self.carded()), typed(FIRST, SECOND)), (10, 11))
+        self.assertEqual(typed(FIRST, SECOND), 11)
+        self.asks(SECOND)           # the one that joined stands as told of too, said again minutes later
+        self.assertEqual(typed(SECOND), 11)
+        message = self.now + 0.5
+        self.asks("Which port?")    # asked before that message is read, which leaves it alone
+        with self.clock(1), self.sees("working", self.fact("working")):
+            self.assertTrue(notify.answered(SEAT, self.now, typed=message))
+            self.assertEqual(notify.main(["settled", "Which port?"]), 0)
+        self.asks(SECOND)
+        self.assertEqual(len(self.carded()), 11)
         self.status = "disabled"
         self.assertEqual([typed("Which schema for acme?") for _ in "ab"], [12, 13])      # nobody was told
         self.assertEqual(notify.terminal_notice.call_count, 13)

@@ -822,7 +822,7 @@ class CodexLiveQuestions(Sandbox):
         types(), pair("i"), look(8, "queued"), look(9, "queued")
         for posts, over in ((9, lambda: types(replies=[codex.question_id("i", 0)])),
                             (10, lambda: notify.main(["settled", "Which port?"]))):
-            over(), look(posts)     # answered or taken back, and asked anew beside the one alerted: nobody was told of it
+            over()      # answered or taken back, and asked anew beside the one alerted: nobody was told of it
             watch.keep_questions(SEAT, [("Which port?", codex.question_id(f"j{posts}", 0))]), look(posts, "queued")
             types(), pair(f"k{posts}"), look(posts, "queued"), look(posts + 1, "queued")
         types(), notify.answer_typed(log=str)
@@ -830,6 +830,19 @@ class CodexLiveQuestions(Sandbox):
         with notify.session_lock(SEAT):
             notify._said(SEAT, "needs", "Which port?")      # not at once, and in the chat, before a tick ended the card's alert
         look(11, "worked-on"), look(12, "worked-on")
+
+        def port(call):
+            watch.keep_questions(SEAT, [("Which port?", codex.question_id(call, 0))])
+        types(), port("l"), look(12), look(12)
+        types(), self.looked("worked-on", advance=5), port("m"), look(12), look(12)     # off the screen before that message is read
+        types(), notify.answer_typed(log=str)
+        self.now += 70
+        port("n"), types(), port("o"), look(12), look(13)       # the one before it was not at once, and no alert told of it
+        watch.seat_write(SEAT, unasked=None)
+        types(), pair("p"), look(13, "queued"), look(14, "queued")
+        watch.seat_write(SEAT, unasked=watch._kept(watch.questions_kept(watch.seat_read(SEAT)["unasked"])[1:]))
+        look(14), port("q"), look(14, "queued")     # gone without a word, and asked anew beside the other
+        types(), pair("r"), look(14, "queued"), look(15, "queued")
         watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
         types(), notify.answer_typed(log=str)
 
