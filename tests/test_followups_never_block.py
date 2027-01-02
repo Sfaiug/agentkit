@@ -207,6 +207,18 @@ class Weighed(unittest.TestCase):
                 self.assertNotEqual(row["evidence"]["base"]["returncode"], 0)
                 self.assertIn(printed, row["evidence"]["base"]["output"])
 
+    def test_a_number_the_fix_changed_still_tells_an_earlier_finding_from_base(self):
+        (self.wt / "rows.py").write_text("shown = 0\n")
+        self.commit("Show the rows")
+        since, self.head = self.head, run.git(self.wt, "rev-parse", "HEAD")
+        self.lp.cmds = ["python3 rows.py"]
+        command = "if grep -q branch api.py; then echo 2 rows; exit 7; fi; test -f rows.py || { echo 1 rows; exit 7; }"
+        row = {**followup("api.py:1", "rows are missing", command), "kind": "finding"}
+        row["evidence"].update(output="3 rows\n", commit=since)
+        submitted = prompts.weigh_review(self.lp, hand_in.Review([{"kind": "done"}]), self.head, since=since,
+                                         replayed=prompts.replay_findings(self.lp, [row], self.head))
+        self.assertEqual(submitted.records[0]["evidence"]["base"]["returncode"], 0)
+
     def test_a_follow_up_the_change_caused_blocks_in_a_later_round_too(self):
         for rnd in (2, 3):
             with self.subTest(round=rnd):

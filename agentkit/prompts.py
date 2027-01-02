@@ -627,8 +627,8 @@ def proof_before(lp, command, log_path, revision, head, cited=None, proof=None, 
     very product that broke: `revision` runs without any first, and failing as `proof` and `again` do it
     has that fault.  Else those it has not are laid over too, and a pass decides (15 findings in 8 of 445
     runs were weighed wrongly, Dec 2026), else the first of these that could run.  Only where none could
-    start is any file of `revision`'s own replaced, first by all tests, then by all files a check names:
-    a mix of both versions says nothing of `revision`."""
+    start is any other file of `revision`'s own replaced, first by all tests, then by all files a check
+    names: a mix of both versions says nothing of `revision`."""
     named, tests = tests_between(lp, revision, head), tests_between(lp, revision, head, named=False)
     # a folder on one side and a file on the other are one place
     own = [f"{path}/" for path in {*changed_paths(lp, head, "--diff-filter=a", since=revision)} - {*tests}]
@@ -989,10 +989,11 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
                    and each["path"] == row["path"] and each["line"] in sites for each in handed):
                 continue
-            # the next fixer weighs it against base as the first one did, wherever main stands by now
+            # the next fixer weighs it against base as the first one did, wherever main stands by now; its
+            # earlier run may be of another commit: what that printed otherwise can be the fix's doing
             base = {} if lp.scratch else {"base": {"sha": lp.base_sha, **proof_before(
                 lp, now["run"], lp.round_dir / f"replay-{index}-base.log", lp.base_sha, head,
-                cited=row["path"], proof=now, again=row["evidence"])}}
+                cited=row["path"], proof=now, again=now)}}
             extra.append({**row, "kind": "finding", "evidence": {**row["evidence"], **now, **base}, "replayed": (
                 "still failing; it blocks until its proof passes"
                 + ("; the fix changed its line" if touched else ""))})
