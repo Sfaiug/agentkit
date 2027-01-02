@@ -5554,6 +5554,24 @@ def config_meters(cfg, at=None, moves=None):
     return [*meters, detail], spots
 
 
+def page_more(body, places, top, room):
+    """What the blank line under a page says of a `body` too long for it: `↑` or `↓` with how many
+    rows are wholly out of view there, or none where only text is, `↓ 4 more`; "" where the models
+    table is on it, which says it itself (page_said)."""
+    if page_least(body, places):
+        return ""
+
+    def rows(lines):
+        return {row for line in lines for row in rows_on(places, line, drawn=True)}
+    said, inside = [], rows(range(top, top + room))
+    for arrow, out in zip("↑↓" if terminal.utf8() else "^v", (
+            range(top), range(top + room, len(body)))):
+        if any(terminal.plain(body[line]) for line in out):
+            gone = len(rows(out) - inside)
+            said.append(f"  {arrow} {f'{gone} ' if gone else ''}more")
+    return terminal.styled("".join(said), "dim")
+
+
 def page_room(under, keys, lead=None):
     """The lines a matrix screen has for its rows over `under`, lines of its own, and its key line,
     a box having none: under 1 where those and what is OVER them leave none."""
@@ -5567,8 +5585,8 @@ LISTS = ("effort", "listed", "login")    # what a row of an open list is
 def page_least(body, places):
     """The lines a page of `body` needs to show any row of it whole between page_said's two, a
     list's under what it hangs from; 0 where no models table is on it.  On fewer the page is a
-    short one: its last line is the counts' alone, and a row taller than the rest of it keeps its
-    first line at the top (page_shown)."""
+    short one: its last line is the counts' alone outside a box, and a row taller than the rest
+    of it keeps its first line at the top (page_shown)."""
     lines = Counter(row for line in places for row in rows_on(places, line))
     listed = any(row[0] in ("model", *LISTS) for row in lines)     # a list may cover every model
     hung = drop_list.hung(body)      # while a list is open, only its one-line rows move under `hung`
@@ -5588,7 +5606,7 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
     rows, never turns it."""
     room = page_room(under, keys, lead)
     short = room < page_least(body, places)
-    room = max(2, room - 1) if short and room > 1 else max(1, room)
+    room = max(2, room - 1) if short and room > 1 and not terminal.BOX else max(1, room)
     # A page too short for every row follows `here` rather than keep its top, which a review of
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
@@ -5621,11 +5639,13 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
     return min(clear or tops, key=lambda at: abs(at - top)), room
 
 
-def rows_on(places, line):
+def rows_on(places, line, drawn=False):
     """The rows on `line` of a page: its own, and each cell's that is one (terminal.under), but
-    the one beside a list open (drop_list.BESIDE)."""
+    the one beside a list open (drop_list.BESIDE).  A cell over no column keeps lines together
+    for paging but does not show its row there (`drawn`)."""
     row, cells = places.get(line) or (None, ())
-    return {row, *(cell[3] for cell in cells if len(cell) > 3)} - {None, drop_list.BESIDE}
+    return {row, *(cell[3] for cell in cells if len(cell) > 3 and (
+        not drawn or cell[0] <= cell[1]))} - {None, drop_list.BESIDE}
 
 
 class Heads(str):
@@ -5648,6 +5668,8 @@ def page_said(body, places, top, room, here=None):
         return {row for line in range(first, end) if line not in but for row in rows_on(places, line)}
     # the keys move in an open list alone, so its rows are all that is counted
     counted = {row for row in rows(0, end) if row[0] in LISTS} or rows(0, end)
+    if terminal.BOX:     # keep the model's name over its marks, without counts
+        counted = set()
     hung = drop_list.hung(body)
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
@@ -5667,7 +5689,7 @@ def page_said(body, places, top, room, here=None):
     nameless = above - {places[line][0] for line in hung}
     said = {line - top: "" for line in range(top, last + short)
             if places.get(line, (None,))[0] in nameless}
-    if short:
+    if short and counted:
         said[room] = up + down
     else:
         said.update({0: up + names[len(up):]} if lead else {})
@@ -5784,8 +5806,6 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     below = [*under, *said]
     top, room = matrix_page(body, places, here, top, below, sized, lead, keyed)
     shown, visible = page_shown(body, places, here, top, room)
-    if terminal.BOX:        # no line to spare for a short page's counts
-        shown = shown[:max(1, page_room(below, sized))]
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
     first, head, (_, heads, led) = terminal.top(), terminal.OVER, terminal.OVER.drawn()
@@ -5796,9 +5816,13 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if began is not None and clock is None:
         clock = motion.Clock()
     lines = [*shown, *under, *said]
+    more = "" if terminal.BOX else page_more(body, places, top, room)
+    if more and lines[len(shown):len(shown) + 1] == [""]:       # a blank of its own follows
+        lines[len(shown)], more = more, ""
     if decorate:
         decorate(lines, visible)
     spots = terminal.frame(title, lines, keys, first=lead, said=page_rule(body, places, here, top, room),
+        more=more,
         places={**heads, **visible},
         drawn=clock and (lambda: clock.drawn([*led, *moves], lambda line: first + line if line < 0
                                              else first + len(shown) + line - len(body)
@@ -5832,7 +5856,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         if spot.what is not None:
             head.at = spot.what if spot.what in meters else None
             if not head.at:
-                here, column = spot.what, None if isinstance(spot.cell, tuple) else spot.cell
+                here, column = spot.what, None if isinstance(spot.cell, (str, tuple)) else spot.cell
+                if act == "click" and spot.cell in ("←", "→"):      # to the word past it
+                    return None, here, spot.name, top
         if act == "point":
             return None, here, column, top
         if spot.what is None:         # a key-line item does what its key does

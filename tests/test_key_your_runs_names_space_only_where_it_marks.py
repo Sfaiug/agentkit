@@ -116,8 +116,8 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         def on(row):
             """Whether the highlight is on `row` alone, the key line under it naming Space."""
             shown, lit = read(term.screen(colours=True))
-            return lit == [row] and shown[shown.index(row) + 1:][:3] == [
-                "", KEYS[:-len(KEYS_40) - 1], KEYS_40]
+            return lit == [row] and shown[shown.index(row) + 2:][:2] == [
+                KEYS[:-len(KEYS_40) - 1], KEYS_40]
         # 40 by 7 and 40 by 6 hold one body line: the first of each of the 5 rows under it
         named = [line for line in AT_40 if line[2:3] in tuple("○■□")]
         for height, key, rows in ((7, "Down", named), (6, "Up", named[-2::-1])):
