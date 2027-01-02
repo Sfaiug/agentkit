@@ -184,7 +184,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             for n, run_id in enumerate(ids):
                 home.write(f".agentkit/runs/{run_id}/run.json", {
                     "run_id": run_id, "launched_session": SEAT, "state": "pass", "merged": True,
-                    "finished_at": now - n, "details": ["a\nb", {"name": "☀"}]})
+                    "finished_at": now - n, "tree_stopped": [None, None],
+                    "details": ["a\nb", {"name": "☀"}]})
             done = home.run(sys.executable, "-c", limited, AK, "run", "status", "--history", "--json",
                             env={"AGENTKIT_SESSION": SEAT})
             self.assertEqual(done.code, 0, done.err)
