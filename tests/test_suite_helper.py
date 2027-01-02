@@ -2138,7 +2138,7 @@ class HelperMac(unittest.TestCase):
         # Read together or each alone, only LF and CRLF end a name.
         (out / "ran").write_bytes(b"b\r\na\n \t\nb\n x \r\xff\ncas\xc3\xa9.py\ntest_\xef\xbf\xbd.py\n"
                                   + "c\u2028d\x85e\vf\r".encode())
-        ran = ["b", "a", " x \r\udcff", "cas\xe9.py", "test_\ufffd.py", "c\u2028d\x85e\vf\r"]
+        ran = ["b", "a", "b", " x \r\udcff", "cas\xe9.py", "test_\ufffd.py", "c\u2028d\x85e\vf\r"]
 
         def select(code, flaky=False, killed=False, connections=1):
             with patch.object(helper, "start", return_value=(away, "")), \
