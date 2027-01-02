@@ -38,8 +38,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander
 import test_merge_train
 from fixtures.landing import proven
-from agentkit import (config, gate, gitcall, helper, history, land, local_objects, record, release_batch, run, turns,
-                      verification, verification_history, verification_isolation)
+from agentkit import (config, delivery_latency, gate, gitcall, helper, history, land, local_objects, record,
+                      release_batch, run, turns, verification, verification_history, verification_isolation,
+                      verification_result)
 
 # t_fine then t_tax, or just those AK_ONLY lists; t_tax fails on a tree holding broken.txt.
 NAMED = ('if [ -n "$AK_ONLY" ]; then tests=$(cat "$AK_ONLY"); else tests="t_fine t_tax"; fi; '
@@ -220,6 +221,7 @@ class RedNarrowedByItsFailedTests(NarrowFixture, unittest.TestCase):
 
 
 HIDING = ('flag=hidden; if [ -n "$AK_SHARD" ]; then flag=broken; elif [ -f ../outage ]; then exit 1; fi; '
+          'if [ -f times.txt ]; then cat times.txt; fi; '
           + NAMED.replace("broken.txt", "$flag.txt") + " # price")
 
 
@@ -243,12 +245,40 @@ class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
             return self.wait(member), sorted(db.execute(
                 "SELECT command, exit FROM checks WHERE run_id=? AND kind='landing'", (name,)))
 
+    def whole_seconds(self, seconds):
+        with closing(history._connect()) as db, db:
+            db.execute("UPDATE landing_decisions SET started_at=started_at-? WHERE run_id='good'", (seconds + 1,))
+            db.execute("UPDATE checks SET requested_at=requested_at-?, started_at=finished_at-? "
+                       "WHERE run_id='good' AND command=?", (seconds + 1, seconds, HIDING))
+
+    def test_a_short_whole_pass_keeps_the_next_change_from_hiding_a_failure(self):
+        wait, rows = self.landed("good", **{"times.txt": "PASS  t_fine (999s)\n"})
+        self.assertIn("land", wait)
+        self.assertEqual(rows, [(HIDING, 0)])
+        self.whole_seconds(1)
+        self.assertTrue(verification_result.suite_passed(self.turn.name, history.suite_repository(self.repo), HIDING))
+        wait, rows = self.landed("later", **{"hidden.txt": "99"})
+        self.assertNotIn("land", wait)
+        self.assertEqual((wait["fix"]["failed"], rows), (["t_tax"], [(HIDING, 1)] * 2))
+
+    def test_a_whole_pass_at_the_median_target_supersedes_an_older_split(self):
+        proven(self.repo, self.turn.name, HIDING)
+        good = self.join("good", time.time())
+        with record.record(good) as state:
+            state["landing_whole"] = [HIDING]
+        land.check_line(self.turn)
+        self.assertIn("land", self.wait(good))
+        with patch.object(delivery_latency, "TARGETS", (300, 90)):
+            self.whole_seconds(90)
+            self.assertEqual(self.landed("later", **{"later.txt": "ok"})[1], [(HIDING, 0)])
+
     def test_a_split_is_trusted_only_once_its_own_command_passed_whole_on_the_line(self):
         wait, rows = self.landed("bad", **{"hidden.txt": "99\n"})
         self.assertEqual((wait["fix"]["piece"], wait["fix"]["failed"], rows), ("", ["t_tax"], [(HIDING, 1)] * 2))
         first = self.member("first", joined=time.time(), once="test -f base.txt", **{"a.txt": "a"})
         self.assertCountEqual(self.landed("good", **{"good.txt": "ok"})[1], [("test -f base.txt", 0), (HIDING, 0)])
         self.assertEqual(release_batch.pending(self.wait(first)["land"], self.turn, time.time())[:2], (1, 2))
+        self.whole_seconds(min(delivery_latency.TARGETS) + 1)
         split = [(f"AK_SHARD={k}/2 {HIDING}", 0) for k in (1, 2)]
         self.assertEqual(self.landed("later", **{"later.txt": "x\n"})[1], split)
         fresh = HIDING + " # fresh"     # owes a whole pass of its own
