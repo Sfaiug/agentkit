@@ -295,6 +295,9 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
             ("link-inside-cache", lambda: ((wt / "node_modules/.bin").mkdir(parents=True),
                                            (wt / "node_modules/.bin/tool").symlink_to(outside_file)),
              wt / "node_modules"),
+            ("gitignore-in-cache", lambda: ((wt / "node_modules/pkg").mkdir(parents=True),
+                                            (wt / "node_modules/pkg/.gitignore").write_bytes(b"*.log\n")),
+             wt / "node_modules"),
         )
         for label, setup, entry in positives:
             with self.subTest(positive=label):
@@ -304,7 +307,7 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
                 finally:
                     clear(entry)
 
-        # Negative controls: wrong entry kinds, symlinks at the cache name, FIFOs, and drafts under file-named dirs.
+        # Negative controls: wrong entry kinds, symlinks at the cache name, FIFOs, drafts, and nested .git entries.
         negatives = (
             ("file-node-modules", lambda: (wt / "node_modules").write_bytes(b"only copy"), wt / "node_modules"),
             ("file-pytest-cache", lambda: (wt / ".pytest_cache").write_bytes(b"only copy"), wt / ".pytest_cache"),
@@ -333,14 +336,33 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
              wt / "node_modules"),
             ("swap-dir-in-cache", lambda: (wt / "node_modules/pkg/draft.swp").mkdir(parents=True),
              wt / "node_modules"),
+            ("git-dir-in-cache", lambda: (wt / "node_modules/pkg/.git").mkdir(parents=True),
+             wt / "node_modules"),
+            ("gitfile-in-cache", lambda: ((wt / "node_modules/pkg").mkdir(parents=True),
+                                          (wt / "node_modules/pkg/.git").write_bytes(
+                                              f"gitdir: {outside_dir}\n".encode())),
+             wt / "node_modules"),
+            ("git-link-in-cache", lambda: ((wt / "node_modules/pkg").mkdir(parents=True),
+                                           (wt / "node_modules/pkg/.git").symlink_to(outside_dir)),
+             wt / "node_modules"),
+            ("git-dir-in-pycache", lambda: (wt / "__pycache__/.git").mkdir(parents=True),
+             wt / "__pycache__"),
+            ("git-dir-in-tracked", lambda: (wt / "sub/.git").mkdir(), wt / "sub/.git"),
         )
+        tracked_kinds = {"sub/tracked.txt", "notes.pyc/tracked.txt"}
         for label, setup, entry in negatives:
             with self.subTest(negative=label):
                 setup()
                 try:
                     self.assertFalse(retention.clean_worktree(repo, wt, {}, gitcall.JUNK))
+                    if label.startswith("git"):
+                        self.assertTrue(worktrees._extra_entry(wt, tracked_kinds).endswith("/.git"))
                 finally:
                     clear(entry)
+        self.assertFalse(retention.disposable_path("node_modules/pkg/.git"))
+        self.assertFalse(retention.disposable_path("node_modules/pkg/.git/HEAD"))
+        self.assertFalse(worktrees._junk_path("node_modules/pkg/.git"))
+        self.assertTrue(retention.disposable_path("node_modules/pkg/.gitignore"))
         self.assertEqual(outside_dir.lstat().st_atime_ns, 1_000_000_000 * 10**9)
         self.assertEqual(outside_file.lstat().st_atime_ns, 1_000_000_000 * 10**9)
 
@@ -493,6 +515,92 @@ class RecoveryCleanup(Sandbox):
                 self.assertNotEqual(subprocess.run(
                     ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{cache_branch}"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode, 0)
+
+    def test_settle_and_scheduled_gc_keep_nested_git_and_drop_cache(self):
+        def git(cwd, *args):
+            return subprocess.run(["git", "-C", str(cwd), *args], check=True, text=True,
+                                  stdout=subprocess.PIPE).stdout.strip()
+
+        def make_repo(name, cleanup=None):
+            repo = self.root / name
+            repo.mkdir()
+            git(repo, "init", "-q", "-b", "main")
+            (repo / "tracked").write_text("base\n")
+            if cleanup is not None:
+                (repo / "AGENTS.md").write_text(f"---\ncleanup: {cleanup}\n---\n")
+            git(repo, "add", ".")
+            git(repo, "-c", "user.name=Acme", "-c", "user.email=acme@example.test", "commit", "-qm", "base")
+            return repo, git(repo, "rev-parse", "HEAD")
+
+        def receipt(repo, head, name):
+            directory, wt, branch = config.RUNS / name, config.WT / name, f"ak/{name}"
+            directory.mkdir(parents=True)
+            git(repo, "worktree", "add", "-q", str(wt), "-b", branch)
+            gitcall.exclude_junk(wt, lambda _: None)
+            now = self.real_time()
+            run_record.save_state(directory, {
+                "run_id": name, "title": name, "state": "pass", "verdict": "PASS",
+                "repo": str(repo), "worktree": str(wt), "branch": branch, "base": "main",
+                "delivery_sha": head, "merged": True, "launched_session": None,
+                "started_at": now - 90, "finished_at": now - 60,
+                "pid": 99999999, "process_identity": None, "reported": True, "rounds": 1,
+            })
+            return directory, wt, branch
+
+        separate = self.root / "separate-gitdir"
+        separate.mkdir()
+        for label, cleanup in (("plain", None), ("declared", "true")):
+            repo, head = make_repo(f"acme-{label}", cleanup=cleanup)
+            for mode in ("settle", "scheduled"):
+                with self.subTest(cleanup=label, mode=mode):
+                    fixtures = {}
+                    for kind in ("repo", "gitfile", "cache"):
+                        d, w, b = receipt(repo, head, f"{label}-{mode}-{kind}")
+                        folder = w / "node_modules/pkg"
+                        folder.mkdir(parents=True)
+                        p = folder / "index.js"
+                        p.write_bytes(b"only copy")
+                        if kind == "repo":
+                            git(folder, "init", "-b", "main", "-q")
+                            git(folder, "add", p.name)
+                            git(folder, "-c", "user.name=Acme", "-c", "user.email=acme@example.test",
+                                "commit", "-qm", "local")
+                        elif kind == "gitfile":
+                            target = separate / f"{label}-{mode}"
+                            git(folder, "init", "-b", "main", "-q", f"--separate-git-dir={target}")
+                            self.assertTrue((folder / ".git").is_file())
+                            git(folder, "add", p.name)
+                            git(folder, "-c", "user.name=Acme", "-c", "user.email=acme@example.test",
+                                "commit", "-qm", "local")
+                        else:
+                            (folder / ".gitignore").write_text("*.log\n")
+                        self.assertEqual(git(w, "check-ignore", str(p)), str(p))
+                        fixtures[kind] = (d, w, b, p)
+                    if mode == "scheduled":
+                        planned = {item["path"] for item in gc.gc_plan(automatic=True)
+                                   if item["kind"] == "merged-worktree"}
+                        self.assertNotIn(str(fixtures["repo"][1]), planned)
+                        self.assertNotIn(str(fixtures["gitfile"][1]), planned)
+                        self.assertIn(str(fixtures["cache"][1]), planned)
+                    for _ in range(2):
+                        if mode == "settle":
+                            for d, _, _, _ in fixtures.values():
+                                worktrees.settle_run(run_record.read_state(d), d)
+                        else:
+                            gc.gc(lambda _: None, automatic=True)
+                    for kind in ("repo", "gitfile"):
+                        run_dir, _, branch, p = fixtures[kind]
+                        self.assertTrue(p.is_file())
+                        self.assertEqual(git(p.parent, "show", "HEAD:index.js"), "only copy")
+                        self.assertEqual(git(repo, "rev-parse", "--verify", f"refs/heads/{branch}"), head)
+                        if cleanup is not None:
+                            self.assertIs((run_dir / "cleanup.log").is_file(), mode == "settle")
+                    _, cache_wt, cache_branch, _ = fixtures["cache"]
+                    self.assertFalse(cache_wt.exists())
+                    self.assertNotEqual(subprocess.run(
+                        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet",
+                         f"refs/heads/{cache_branch}"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode, 0)
 
 
 if __name__ == "__main__":
