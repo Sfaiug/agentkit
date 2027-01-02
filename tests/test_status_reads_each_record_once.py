@@ -57,7 +57,14 @@ class ReadsEachRecordOnce(unittest.TestCase):
             now = time.time()
             home.write(f".agentkit/runs/{other}/run.json", {
                 "run_id": other, "title": "fix api", "launched_session": OTHER,
-                "state": "pass", "verdict": "PASS", "merged": True, "finished_at": now})
+                "state": "pass", "verdict": "PASS", "merged": True, "finished_at": now,
+                "health": {"command": "true"}})
+            # its job's result waits on that merge: read for that job's own line alone
+            home.write(".agentkit/jobs/job-acme/job.json", {
+                "job_id": "job-acme", "seat": OTHER, "finished_at": now, "handback_pending": "done",
+                "opts": {"--in-order": True}, "tasks": [{"name": "a.md", "state": "merged", "run_id": other}]})
+            _, records, _ = self.audited(home)
+            self.assertEqual([Path(line).parent.name for line in records], [other])
             for kind in ("queued", "running", "pass", "stopped"):
                 with self.subTest(kind=kind):
                     home.write(f".agentkit/runs/{target}/run.json", {
