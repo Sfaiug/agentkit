@@ -39,6 +39,24 @@ class MachineStorageIsKept(unittest.TestCase):
             old_said = machines._said("\n".join(line for line in lines if not line.startswith("disk_mb ")))
             self.assertTrue(old_said is not None and "disk_mb" not in old_said)
 
+    def test_probe_uses_the_state_volume_as_soon_as_it_exists(self):
+        with tempfile.TemporaryDirectory(prefix="acme home ") as home:
+            df = Path(home) / "df"
+            df.write_text("""#!/bin/sh
+echo header
+case "$2" in
+    "$HOME") echo home 65536 32768 32768 50% /home ;;
+    "$HOME/.agentkit") echo state 24576 20480 4096 83% /state ;;
+esac
+""")
+            df.chmod(0o755)
+            for installed, expected in ((False, (64, 32)), (True, (24, 4))):
+                if installed:
+                    (Path(home) / ".agentkit").mkdir()
+                env = {"HOME": home, "PATH": home + ":/usr/bin:/bin"}
+                said = machines._said(subprocess.check_output(machines._probe(machines.HERE), env=env, text=True))
+                self.assertEqual((said["disk_mb"], said["disk_free_mb"]), expected)
+
     def test_only_the_home_records_its_current_backing_space(self):
         guest = dict(BASE, disk_mb=1000, disk_free_mb=600)
         probe = ["printf", "".join(f"{key} {value}\n" for key, value in guest.items())]
