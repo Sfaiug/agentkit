@@ -33,7 +33,7 @@ class FixerReport(unittest.TestCase):
             proof.finding("api.py:3", "different exits", on_branch + "exit 2"),
             proof.finding("legacy.py:1", "regression", self.regression),
             proof.finding("same.py:1", "unavailable on base", on_branch + "exit 127"),
-            proof.finding("api.py:2", "old follow-up", self.older),
+            proof.finding("api.py:2", "old follow-up", self.fails),
             proof.finding("api.py:5", "design note", quote="tail = True")), "FAIL")
         state = record.read_state(self.directory)
         report = prompts.saved_findings(self.directory, state)
@@ -136,12 +136,13 @@ class FixerReport(unittest.TestCase):
         for path in data / "input.txt", data:
             shutil.rmtree(data, ignore_errors=True)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("input")
+            path.write_text("#!/bin/sh\n")
+            path.chmod(0o755)
             self.commit(f"Keep the input in {path.name}")
             commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
         for (older, newer), held in (commits, "tests/data"), (commits[::-1], "tests/data/input.txt"):
             with self.subTest(held=held):
-                laid = prompts.proof_before(self.lp, f"test -f {held}", self.directory / "proof.log", older, newer)
+                laid = prompts.proof_before(self.lp, held, self.directory / "proof.log", older, newer)
                 self.assertEqual(laid["returncode"], 0)
 
     def test_a_test_split_into_a_folder_or_joined_again_is_laid_over_as_the_test_it_was(self):
@@ -151,12 +152,14 @@ class FixerReport(unittest.TestCase):
             shutil.rmtree(runner, ignore_errors=True)
             runner.unlink(missing_ok=True)
             path.parent.mkdir(exist_ok=True)
-            path.write_text(f"raise SystemExit({said!r})\n")
+            path.write_text(f"#!/bin/sh\necho {said}\n")
+            path.chmod(0o644 if said == "split" else 0o755)
             self.commit(said)
             commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
         self.lp.state["base_sha"], split, mended, joined = commits
-        for older, newer, command, said in ((split, mended, "python3 test_runner/driver.py", "mended"),
-                                            (mended, joined, "python3 test_runner", "joined")):
+        # neither starts on the older commit: its driver is not executable, then its runner is a folder
+        for older, newer, command, said in ((split, mended, "test_runner/driver.py", "mended"),
+                                            (mended, joined, "./test_runner", "joined")):
             with self.subTest(said=said):
                 tried = prompts.proof_before(self.lp, command, self.directory / "proof.log", older, newer)
                 self.assertEqual(tried["output"], said + "\n")

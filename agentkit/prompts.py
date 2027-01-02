@@ -622,16 +622,16 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
 
 
 def proof_before(lp, command, log_path, revision, head, cited=None, proof=None, again=None):
-    """`proof_on` the code at `revision`, before the change or its last fix, with the change's tests laid
-    over: only what fails there is an older fault.  A file a check names counts as a test, yet may be the
-    very product that broke: `revision` runs without any first, and failing as `proof` and `again` do it
-    has that fault.  Else those it has not are laid over too, and a pass decides (15 findings in 8 of 445
-    runs were weighed wrongly, Dec 2026), else the first of these that could run.  Only where none could
-    start is any other file of `revision`'s own replaced, first by all tests, then by all files a check
-    names: a mix of both versions says nothing of `revision`."""
+    """`proof_on` the code at `revision`, before the change or its last fix: only what fails there is an
+    older fault.  It keeps its own files, as one named like a test or by a check may be the very product
+    that broke, and the tests it has not are laid over: failing as `proof` and `again` do it has that
+    fault.  Else the other new files a check names are laid over too, and a pass decides (15 findings in
+    8 of 445 runs were weighed wrongly, Dec 2026), else the first of these that could run.  Only where
+    none could start is a file of its own replaced or removed, first by all tests, then by all files a
+    check names: a mix of both versions says nothing of `revision`."""
     named, tests = tests_between(lp, revision, head), tests_between(lp, revision, head, named=False)
     # a folder on one side and a file on the other are one place
-    own = [f"{path}/" for path in {*changed_paths(lp, head, "--diff-filter=a", since=revision)} - {*tests}]
+    own = [f"{path}/" for path in changed_paths(lp, head, "--diff-filter=a", since=revision)]
     kept = tuple(path for path in named
                  if not any(f"{path}/".startswith(had) or had.startswith(f"{path}/") for had in own))
     proofs = []

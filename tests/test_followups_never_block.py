@@ -191,17 +191,18 @@ class Weighed(unittest.TestCase):
                 self.assertEqual(self.weigh(row)[0].verdict, verdict)
 
     def test_a_mix_of_both_versions_never_speaks_for_the_old_one(self):
-        # each version fails: the old one for its mode or by a crash, the change for its rows.  Its api.py, which
-        # a check names, among the old one's files passes, as no version did
+        # each version fails: the old one for its mode or by a crash, the change for its rows.  Its api, which a
+        # check names or which is named like a test, among the old one's files passes, as no version did
         self.lp.cmds = ["python3 api.py"]
-        command = """python3 -c 'import api, rows; print(api.mode, "mode"); raise SystemExit(0 if api.mode == "branch" and rows.shown else 7)'"""
-        for old, printed in ("", "base mode"), ("import os; os.abort()", ""):
+        for api, old, printed in ("api", "", "base mode"), ("api", "import os; os.abort()", ""), ("api_spec", "", "base mode"):
+            command = (f"python3 -c 'import {api} as api, rows; print(api.mode, \"mode\"); "
+                       "raise SystemExit(0 if api.mode == \"branch\" and rows.shown else 7)'")
             for mode, rows, start in ("base", 1, old), ("branch", 0, ""):
-                (self.wt / "api.py").write_text(f'{start}\nmode = "{mode}"\n')
+                (self.wt / f"{api}.py").write_text(f'{start}\nmode = "{mode}"\n')
                 (self.wt / "rows.py").write_text(f"shown = {rows}\n")
                 self.commit(f"Mode {mode}")
                 self.lp.state["base_sha"], self.head = self.head, run.git(self.wt, "rev-parse", "HEAD")
-            with self.subTest(old=old):
+            with self.subTest(api=api, old=old):
                 submitted, row = self.weigh(followup("rows.py:1", "no row is shown", command))
                 self.assertEqual(submitted.verdict, "PASS")
                 self.assertNotEqual(row["evidence"]["base"]["returncode"], 0)

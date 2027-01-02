@@ -72,7 +72,7 @@ class ProofWeighed(unittest.TestCase):
         (self.wt / "same.py").write_text('value = "head"\n')
         (self.wt / "tests/proof [1].py").write_text(
             'from pathlib import Path\nimport api\nprint("proof on", api.mode)\n'
-            'assert not Path("tests/removed.py").exists()\nassert api.mode == "base"\n')
+            'assert Path("tests/removed.py").exists() == (api.mode == "base")\nassert api.mode == "base"\n')
         self.commit("Introduce a defect and its check")
         self.head = run.git(self.wt, "rev-parse", "HEAD")
         self.directory = self.root / "run"
@@ -107,8 +107,8 @@ out = pathlib.Path(sys.argv[6])
                            "# Fixture", ["true"], "context")
         self.lp.rnd = 1
         self.lp.validation = run.commit_identity(self.wt)
-        self.fails = "python3 -c " + shlex.quote('import api; print("proof on", api.mode); print("old bug"); exit(7)')
-        self.older = "python3 -c " + shlex.quote('import api; print("old bug"); exit(7)')
+        self.fails = "python3 -c " + shlex.quote(      # one word of each run's own, so base's may differ there
+            'import api, os; print(f"proof on {api.mode}-{os.urandom(8).hex()}"); print("old bug"); exit(7)')
         self.regression = "PYTHONPATH=. python3 'tests/proof [1].py'"
 
     def commit(self, message):
@@ -177,8 +177,8 @@ out = pathlib.Path(sys.argv[6])
         own = "echo 'reviewer follow-up proof'; exit 9"
         with patch.object(worker, "boxed", wraps=worker.boxed) as limited:
             verdict = self.review(
-                finding("api.py:2", "old failure in a changed file", self.older),
-                finding("legacy.py:1", "old failure in an untouched file", self.older),
+                finding("api.py:2", "old failure in a changed file", self.fails),
+                finding("legacy.py:1", "old failure in an untouched file", self.fails),
                 finding("api.py:5", "old quoted defect", quote="tail = True"),
                 finding("legacy.py:1", "reviewers own follow-up", own, kind="follow-up",
                         before=f"base {self.base}"))
@@ -186,8 +186,8 @@ out = pathlib.Path(sys.argv[6])
         self.assertFalse(handback.review_failed(self.lp.state))
         self.assertEqual(self.lp.state["round_summaries"][0]["finding_count"], 0)
         self.assertEqual(len(self.lp.state["followups"]), 3)
-        self.assertIn(f"Base {self.base}", self.lp.state["followups"][0])
-        self.assertEqual(list(self.lp.state["followup_checks"].values()), [self.older, self.older, own])
+        self.assertIn("proof on base", self.lp.state["followups"][0])
+        self.assertEqual(list(self.lp.state["followup_checks"].values()), [self.fails, self.fails, own])
         self.assertTrue(any(call.args[0] == ["bash", "-c", own] for call in limited.call_args_list))
         [note] = self.lp.state["notes"]
         self.assertIn("old quoted defect", note)
@@ -322,7 +322,7 @@ out = pathlib.Path(sys.argv[6])
         command = "if test -f reviewer-only; then exit 7; fi; echo 'passing note proof'"
         calls = self.rounds([
             {"commands": [finding("legacy.py:1", "blocking regression", self.regression),
-                          finding("api.py:2", "old follow-up", self.older),
+                          finding("api.py:2", "old follow-up", self.fails),
                           finding("api.py:1", "unproven note", command)],
              "edits": {"reviewer-only": "defect\n"}},
             {}])

@@ -54,7 +54,7 @@ GATE = ("[worker judgement] Hand in a **blocking** finding only for what a comma
         "`ak hand-in finding path:line \"what\" \"why it matters\" --run 'command'` for a blocking "
         "finding and `--quote 'lines from that file'` for a note: a quote never blocks.\n"
         "[checked by ak: tests/test_proof_weighed.py] ak replays each finding's command on a clean "
-        "checkout of the commit and on the base with changed tests overlaid (scratch: workspace "
+        "checkout of the commit and on the base with the new tests overlaid (scratch: workspace "
         "only): one that passes, hangs or cannot run is a note, and one failing on base too, with "
         "that exit and the same words printed (those your run and ak's differ in aside), is a follow-up "
         "unless it is at a changed line, cites what the task asks for or passes on the commit the "
