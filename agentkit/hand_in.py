@@ -193,6 +193,12 @@ class Review:
         return [row for row in self.records if row["kind"] == "finding"]
 
     @property
+    def faults(self):
+        """(path, line, what) of each fault once, however many commands show it.  The same words
+        at another line are another place to mend."""
+        return list(dict.fromkeys((row["path"], row["line"], row["what"]) for row in self.findings))
+
+    @property
     def disputes(self):
         return [row for row in self.records if row["kind"] == "dispute"]
 

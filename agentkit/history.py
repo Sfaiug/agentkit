@@ -220,7 +220,8 @@ REVIEW_MIGRATIONS = (("round", "INTEGER"), ("verdict", "TEXT"), ("effort", "TEXT
 # why it was weighed down or conceded, and a dispute's `outcome`, upheld or conceded. A finding
 # ends where its last row (same run, path and proof) does: fixed by its replay, or still a
 # finding at the budget.  `inside_fix` says whether its line is inside the fixer's last change
-# (`prompts.inside_fix`), NULL on a row from before that column.
+# (`prompts.inside_fix`), and `what` the fault in the record's words, so several commands for one
+# count once (`review_ends`); each NULL on a row from before that column.
 # For a new blocker: base passes, the change broke it; both fail and the citation is
 # `present`, the task asked for it; both fail without one, neither is shown.  18-23 Dec 2026,
 # 6,410 blockers: 64%, 32%, 4%.  78 of 2,956 failed reviews rested on the last alone, nearly all
@@ -248,7 +249,7 @@ CREATE TABLE IF NOT EXISTS findings (
     at REAL
 )
 """
-FINDING_MIGRATIONS = (("inside_fix", "INTEGER"), ("finding_id", "TEXT"))
+FINDING_MIGRATIONS = (("inside_fix", "INTEGER"), ("finding_id", "TEXT"), ("what", "TEXT"))
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
 # rename or reused seat name moves it. NULL with no record, an unknown conversation or an older row.
@@ -1917,8 +1918,8 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
             rows = [(run_id, review_id, round, *_finding(row), at) for row in kept]
             connection.executemany(
                 "INSERT INTO findings (run_id, review_id, round, path, line, handed, kind, proof, "
-                "commit_exit, base_exit, replayed, reason, outcome, inside_fix, finding_id, at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                "commit_exit, base_exit, replayed, reason, outcome, inside_fix, finding_id, what, at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     _write(insert, log)
 
@@ -1933,7 +1934,7 @@ def finding_id(row):
 
 
 def _finding(row):
-    """A record's `findings` columns from `path` to `finding_id`.  Its exit on base is its proof's
+    """A record's `findings` columns from `path` to `what`.  Its exit on base is its proof's
     `base` part, or the proof itself where ak ran it on base alone: a follow-up handed in from
     before the task (`before`) and proven with no base part (`prompts.weigh_review`), never one
     on a reviewed commit that is base's own.  A record whose kind weighing left alone was handed
@@ -1945,7 +1946,8 @@ def _finding(row):
             evidence.get("run", evidence.get("quote")),
             None if on_base is evidence else evidence.get("returncode"), on_base.get("returncode"),
             row.get("replayed"), row.get("conceded") or row.get("outside") or row.get("dropped"),
-            row.get("outcome"), row.get("inside_fix"), finding_id(target) if target else None)
+            row.get("outcome"), row.get("inside_fix"), finding_id(target) if target else None,
+            row.get("what"))
 
 
 def reviewed_runs(harness, model):
@@ -2020,11 +2022,13 @@ def _reviews_read():
 
 
 def review_ends():
-    """{(run_id, review_id): (left, at)}: how many findings each review left that block, its
-    replays' too, and when it ended."""
+    """{(run_id, review_id): (left, at)}: how many faults each review left that block
+    (`hand_in.Review.faults`), its replays' too, and when it ended.  A row from before `what`
+    counts as one of its own."""
     with _LOCK, contextlib.closing(_connect(readonly=True)) as connection:
         return {tuple(review): (left, at) for *review, left, at in connection.execute(
-            "SELECT run_id, review_id, SUM(kind = 'finding'), MAX(at) FROM findings "
+            "SELECT run_id, review_id, COUNT(DISTINCT CASE WHEN kind = 'finding' THEN "
+            "COALESCE(path || ':' || line || ':' || what, rowid) END), MAX(at) FROM findings "
             "GROUP BY run_id, review_id")}
 
 

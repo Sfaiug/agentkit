@@ -2609,19 +2609,16 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         if not getattr(lp, "once", ()) or (record and not lp.state.get("landing")):
             passed_head = validation.get("head_sha")
     passed = {"passed_head_sha": passed_head} if passed_head else {}
-    # each fault once, however many commands show it: one line, the same words.  Those words at
-    # another line are another place to mend
-    faults = dict.fromkeys((row["path"], row["line"], row["what"]) for row in submitted.findings)
     if record:
         transitions.record_round(lp, {
             "round": lp.rnd, "verdict": verdict, "done_when": ok,
-            "finding_count": len(faults),
-            "files": dict(Counter(path for path, *_ in faults)),
+            "finding_count": len(submitted.faults),
+            "files": dict(Counter(path for path, *_ in submitted.faults)),
             "summary": summary.strip(), **validation, **passed,
             **({"target_red": target_red} if target_red else {})})
     else:
         # no round of its own, but the last review after round `rnd`: `extra_round` counts it
-        lp.state["landing_review"] = {"round": lp.rnd, "finding_count": len(faults)}
+        lp.state["landing_review"] = {"round": lp.rnd, "finding_count": len(submitted.faults)}
     lp.log(f"round {lp.rnd} verdict: {verdict}")
     lp.state["verdict"] = verdict
     if verdict == "FAIL":
@@ -2658,7 +2655,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     own = hand_in.Review([row for row in submitted.records if not row.get("replayed")])   # ak's replays are no reviewer's catch
     history.record_review(lp.state.get("run_id"), str(review_dir.resolve()),
                           harness=review_harness, model=review_model,
-                          blocking=len(own.findings), followup=len(own.preexisting),
+                          blocking=len(own.faults), followup=len(own.preexisting),
                           note=len(own.notes), round=lp.rnd, verdict=verdict,
                           effort=config.role_effort(reviewed, "reviewer"),
                           approved_at=approved_at, reviewed_head_sha=at,
