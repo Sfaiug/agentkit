@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from fixtures.hookdrive import AGAIN, ALLOWED
 from fixtures.sandbox import Sandbox
-from agentkit import config, notify, orch, questions, watch
+from agentkit import config, notify, orch, questions, turn_end, watch
 from agentkit.harness import codex
 
 SEAT = 'acme-card'
@@ -135,6 +135,24 @@ class CodexQuestionCards(Sandbox):
         self.assertEqual(questions.pending(SEAT), TEXTS[1:])
         self.reply(1, at=10004, answer='Round')
         self.assertTrue(notify.answer_written(SEAT, at=10005))
+        self.assertEqual(questions.pending(SEAT), [])
+
+    def test_a_turn_ends_without_asking_again_what_was_answered_on_a_card(self):
+        """The look that records the answer may come only after the stop."""
+        def asked_back():
+            config.write_latch(config.stop_path(SEAT), {'session': SEAT, 'turn': 9990.0})
+            back = turn_end.held(SEAT, {'last_assistant_message': 'Done.'}, [])
+            return [text for text in TEXTS if text in back]
+
+        self.ask()
+        self.assertEqual(asked_back(), TEXTS)
+        self.reply(1, answer='Round')
+        self.assertEqual(asked_back(), TEXTS[:1])
+        self.stopped()      # no look came: the turn's end asks both
+        self.assertEqual(asked_back(), TEXTS[:1])
+        self.reply(0)
+        self.assertEqual(asked_back(), [])
+        self.assertTrue(notify.answer_written(SEAT, at=10002))
         self.assertEqual(questions.pending(SEAT), [])
 
     def test_an_old_reply_does_not_answer_the_same_question_asked_again(self):
