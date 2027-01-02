@@ -3300,17 +3300,11 @@ def active_session(cfg):
 @contextmanager
 def open_regular(path, *, nofollow=False):
     """Open a regular file without waiting, so a named pipe there holds up no reader."""
-    # Open directly with os.open: open(..., opener=...) audits the path before opener adds O_NONBLOCK.
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (os.O_NOFOLLOW if nofollow else 0))
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+    extra = os.O_NONBLOCK | (os.O_NOFOLLOW if nofollow else 0)
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | extra)) as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
             raise OSError(f"{path} is no regular file")
-        os.set_blocking(fd, True)
-        file = os.fdopen(fd, "rb")
-    except BaseException:
-        os.close(fd)
-        raise
-    with file:
+        os.set_blocking(file.fileno(), True)
         yield file
 
 

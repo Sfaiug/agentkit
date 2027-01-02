@@ -989,6 +989,33 @@ class RunStop(Sandbox):
                     self.assertIsNone(record.stop_check(directory))
                     self.assertTrue(receipt.is_symlink() if kind == "link-fifo" else receipt.is_fifo())
 
+    def test_job_stop_leaves_a_linked_receipt_and_stops_healthy_siblings(self):
+        job_dir = config.JOBS / "20260101-090000-acme"
+        job_dir.mkdir(parents=True)
+        tasks = []
+        for name in ("20260101-0900-a", "20260101-0900-b"):
+            self.running(name, owner=None, job_id=job_dir.name)
+            tasks.append({"run_id": name, "name": name, "state": "running"})
+        jobs.save_job(job_dir, {"job_id": job_dir.name, "tasks": tasks})
+        link = config.RUNS / "20260101-0900-a/run.json"
+        stored = link.rename(link.with_name("stored.json"))
+        link.symlink_to(stored)
+        with (patch.object(stop, "_stop_processes") as sweep,
+              patch.object(transitions, "history_finish"),
+              patch.object(handback, "redress_seat"),
+              patch.object(handback, "record_result"),
+              patch("agentkit.browser.close_owned")):
+            with self.assertRaisesRegex(config.Error, "cannot read"):
+                stop.cmd_stop(["20260101-0900-a", "--keep"])
+            self.assertTrue(link.is_symlink() and link.samefile(stored))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(stop.cmd_stop([job_dir.name, "--keep"]), 0)
+        self.assertTrue(link.is_symlink() and link.samefile(stored))
+        self.assertEqual(record.read_state(config.RUNS / "20260101-0900-b")["state"], "stopped")
+        self.assertEqual([c.args[0] for c in sweep.call_args_list], ["20260101-0900-b"])
+        self.assertIn("left as it is", out.getvalue())
+
     def test_spawn_boundaries_ask_under_the_stop_lock(self):
         import threading
         run_id = "20260101-0900-stop-gate"

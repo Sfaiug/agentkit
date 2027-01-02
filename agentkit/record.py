@@ -184,6 +184,22 @@ def _regular(path):
         return parsed.measure(file.fileno, lambda: _parsed(file.read()))
 
 
+def _read_regular(path, *, nofollow=False):
+    """Read a regular receipt without waiting on a pipe."""
+    # Open directly with os.open: open(..., opener=...) audits the path before opener adds O_NONBLOCK.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (os.O_NOFOLLOW if nofollow else 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is no regular file")
+        os.set_blocking(fd, True)
+        file = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with file:
+        return file.read().decode()
+
+
 def read_state(run_dir, shared=False, strict=False, *, nonblocking=False, reuse=False, nofollow=False):
     """The run's record, None for none or an unreadable one; `shared` is what it held when last
     parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it.
@@ -193,8 +209,7 @@ def read_state(run_dir, shared=False, strict=False, *, nonblocking=False, reuse=
     With `strict`, one that a retry may read raises."""
     try:
         if nofollow:
-            with config.open_regular(Path(run_dir) / "run.json", nofollow=True) as file:
-                return _parsed(file.read().decode())
+            return _parsed(_read_regular(Path(run_dir) / "run.json", nofollow=True))
         if nonblocking:
             return parsed.read(os.path.join(run_dir, "run.json"), _state, from_open=_regular)
         if shared:
@@ -1155,8 +1170,7 @@ def save_state(run_dir, state):
     with recovery_lock(run_dir):
         if state.get("state") != "stopped":
             try:
-                with config.open_regular(run_dir / "run.json") as file:
-                    existing = json.loads(file.read())
+                existing = json.loads(_read_regular(run_dir / "run.json"))
             except (OSError, ValueError, RecursionError):
                 existing = None
             if isinstance(existing, dict) and existing.get("state") == "stopped":
@@ -1247,8 +1261,7 @@ def stop_check(run_dir):
             return
         with recovery_lock(run_dir):
             try:
-                with config.open_regular(receipt) as file:
-                    loaded = json.loads(file.read())
+                loaded = json.loads(_read_regular(receipt))
                 stopped = isinstance(loaded, dict) and loaded.get("state") == "stopped"
             except (OSError, ValueError, RecursionError):
                 return
