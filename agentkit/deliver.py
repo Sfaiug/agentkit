@@ -1458,7 +1458,8 @@ def _saved_line_pass(lp, tip, suite, own, *, retry=False):
     """The chosen tests the target changed since the whole suite passed this approval on its line, None
     without a pass that stands. They run once more first (`_moved_tests_pass`): a busy target changes one
     within the hour, and while that ended the pass, three green checks landed 1 of 19 (2 Jan 2027).
-    With `retry`, all a failed selection chose: it has no clean go to compare the target's changes with."""
+    With `retry`, all still there that a failed selection chose: it has no clean go to compare the target's
+    changes with."""
     from . import verification_selection
     passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
     if not passed or passed != _approval(lp.state):
@@ -1568,7 +1569,7 @@ def _added_tests(lp, tip, tested, *, chosen=False):
 
 def _moved_tests(lp, tip, reviewed, suite, since=..., *, retry=False):
     """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven.
-    With `retry`, every name of a selection that failed on `reviewed`, once anything changed."""
+    With `retry`, all still there of a selection that failed on `reviewed`, once anything changed."""
     from . import verification_history, verification_selection
     required = _added_tests(lp, tip, reviewed, chosen=True) if retry or since is ... else set()
     if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):

@@ -577,6 +577,7 @@ class Join(JoinBench):
         (self.owner / "t/limit.sh").write_text('test "$(cat price)" -ge "$(cat floor)"\n')
         (self.owner / "floor").write_text("121")
         (self.owner / "t/link.sh").symlink_to("ok.sh")
+        (self.owner / "t/gone.sh").write_text("true\n")
         self.integrate_target(lp)
         chose = ["./t/limit.sh", "t/limit.sh", "t/ok.sh", new]
         self.assertFalse(self.ahead(lp, *chose, command=HANDED, exit=1, selected=None))
@@ -584,6 +585,7 @@ class Join(JoinBench):
         (self.owner / "floor").write_text("100")
         (self.owner / "t/link.sh").unlink()
         (self.owner / "t/link.sh").write_text("true\n")
+        (self.owner / "t/gone.sh").unlink()
         self.advance()
         self.parked(lp)
         tree = lp.state["review"]["tree_sha"]
@@ -603,6 +605,7 @@ class Join(JoinBench):
                 ("97", lambda: named(new, "t/ok.sh"), [new, "t/ok.sh"], True),
                 ("96", lambda: named("t/limit.sh", "t/ok.sh"), None, False),    # without the test it adds
                 ("95", lambda: named(new, "t/link.sh"), None, False),           # a link when reviewed
+                ("93", lambda: named(new, "t/gone.sh"), [new], True),           # gone before the whole check
                 ("94", self.receipt.unlink, None, False)):                      # nobody knows what failed
             lp.state = json.loads(saved)
             run.git(lp.wt, "reset", "--hard", head)
@@ -614,16 +617,20 @@ class Join(JoinBench):
                 self.assertEqual([call.kwargs["only"] for call in go.call_args_list], [sorted(ran)] if ran else [])
 
     def test_a_full_pass_asks_nothing_of_a_chosen_test_gone_before_its_check(self):
-        lp = self.chose_limit("99", users="real", billing="99")
-        saved, head, t = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD"), self.owner / "t"
-        drop, link = (t / "ok.sh").unlink, lambda: (t.rename(self.owner / "u"), t.symlink_to("u"))
-        for case, before, stacked, since, ran, lands in (
-                ("the target dropped it before", drop, "none", None, [], True),
-                ("one checked with it drops it", None, "t/ok.sh", None, [["t/ok.sh"]], True),
-                ("the target dropped it since", None, "none", drop, [], False),
-                ("its folder is a link", link, "none", None, [], False)):
+        lp, t = self.chose_limit("99", users="real", billing="99"), self.owner / "t"
+        (t / "link.sh").symlink_to("ok.sh")
+        self.integrate_target(lp)
+        saved, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
+        drop, folder = (t / "ok.sh").unlink, lambda: (t.rename(self.owner / "u"), t.symlink_to("u"))
+        for case, path, before, stacked, since, ran, lands in (
+                ("the target dropped it before", "t/ok.sh", drop, "none", None, [], True),
+                ("one checked with it drops it", "t/ok.sh", None, "t/ok.sh", None, [["t/ok.sh"]], True),
+                ("the target dropped it since", "t/ok.sh", None, "none", drop, [], False),
+                ("it was a link", "t/link.sh", (t / "link.sh").unlink, "none", None, [], False),
+                ("its folder is a link", "t/ok.sh", folder, "none", None, [], False)):
             lp.state = json.loads(saved)
             run.git(lp.wt, "reset", "--hard", head)
+            self.ahead(lp, "t/limit.sh", path, command=HANDED)
             (t / "ok.sh").write_text("true\n")
             (self.owner / "other").write_text(case)
             if before:
