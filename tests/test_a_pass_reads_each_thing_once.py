@@ -185,6 +185,22 @@ class APassReadsEachThingOnce(Sandbox):
                                                **fault):
                 self.assertIsNone(ask(name)(), name)
 
+    def test_a_failed_selection_releases_its_caller_before_collection(self):
+        def draw(name):
+            rows = {name}
+            self.assertIsNone(menu.selection_of(self.cfg, name))
+            return weakref.ref(rows)
+
+        config.session_path("acme-dangling").symlink_to("gone")
+        config.session_path("acme-bad").write_text("{")
+        config.session_path("acme-loop").write_text('{"renamed":"acme-loop"}')
+        gc.disable()
+        self.addCleanup(gc.enable)
+        for name in ("acme-dangling", "acme-bad", "acme-loop"):
+            self.assertIsNone(draw(name)(), name)
+            with look.one_look():
+                self.assertIsNone(draw(name)(), name)
+
     def test_the_census_is_read_with_no_search_of_all_there_is_for_garbage(self):
         searched = []
         saw = lambda _phase, info: searched.append(info["generation"])
