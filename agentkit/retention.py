@@ -1124,18 +1124,22 @@ def settle(path, passed):
     return True
 
 
+def _matches_log(plain, archive):
+    # Compare each block before asking for more: a truncated stream can still
+    # contain different bytes. Leave the source offset ready for compression.
+    offset = 0
+    with closed_stream.gzip_reader(archive) as decoded:
+        while chunk := decoded.read1(64 * 1024):
+            if os.pread(plain, len(chunk), offset) != chunk:
+                return False
+            offset += len(chunk)
+    return offset == os.fstat(plain).st_size
+
+
 def _same_contents(plain, packed):
-    # Decode with closed_stream so planning and replay accept only archives readers will open.
     try:
-        with (os.fdopen(plain, "rb", closefd=False) as source,
-              os.fdopen(packed, "rb", closefd=False) as archive,
-              closed_stream.gzip_reader(archive) as decoded):
-            while True:
-                chunk = source.read(1024 * 1024)
-                if chunk != decoded.read(1024 * 1024):
-                    return False
-                if not chunk:
-                    return True
+        with os.fdopen(packed, "rb", closefd=False) as archive:
+            return _matches_log(plain, archive)
     except (EOFError, zlib.error):
         return False
 
@@ -1362,10 +1366,7 @@ class _PartWriter(io.FileIO):
 
 def _open_part(parent, part, mode):
     def opener(path, flags):
-        # Even legacy partials need validation before truncation.
-        if mode == "w":
-            flags &= ~(os.O_CREAT | os.O_TRUNC)
-        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666, dir_fd=parent)
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOATIME, 0o666, dir_fd=parent)
     return io.FileIO(part.name, mode, opener=opener)
 
 
@@ -1380,12 +1381,24 @@ def _checked_part(parent, part, fd, expected):
         return info
 
 
+def _reusable_part(plain, writer, size):
+    try:
+        return _matches_log(plain, writer)
+    except EOFError:
+        # All decoded bytes matched and the compressor stopped mid-stream.
+        return writer.tell() == size
+    except zlib.error:
+        # Legacy fragments have no gzip signature. Keep damaged gzip data.
+        header = os.pread(writer.fileno(), 2, 0)
+        return len(header) == 2 and header != b"\x1f\x8b"
+
+
 def _publish_named(path, expected, parent, source, part, dest, previous):
     # Even opening a partial breaks its lease: first be sure this is the source's directory.
     if not _source_matches(path, expected, parent, source.fileno()):
         return False
     try:
-        writer = _open_part(parent, part, "x" if previous is None else "w")
+        writer = _open_part(parent, part, "x" if previous is None else "r+")
     except (FileExistsError, BlockingIOError):
         return False
     with _closing(writer.close):
@@ -1398,7 +1411,15 @@ def _publish_named(path, expected, parent, source, part, dest, previous):
         if info is None or (previous is None and info.st_size):
             return False
         if info.st_size:
+            if not _reusable_part(source.fileno(), writer, info.st_size):
+                return False
+            writer.seek(0)
+            if (not _source_matches(path, expected, parent, source.fileno())
+                    or fcntl.fcntl(source.fileno(), fcntl.F_GETLEASE) != fcntl.F_RDLCK
+                    or not _checked_part(parent, part, fd, previous)):
+                return False
             os.ftruncate(fd, 0)
+        fcntl.fcntl(source.fileno(), fcntl.F_SETLEASE, fcntl.F_UNLCK)
 
         before_sync = None
         raw = _PartWriter(fd)
@@ -1452,7 +1473,6 @@ def compress(path, expected):
             _lease(fd, fcntl.F_RDLCK)
         except BlockingIOError:
             return False
-        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
         with os.fdopen(fd, "rb", closefd=False) as source:
             if not _publish_named(path, expected, parent, source, part, dest, previous):
                 return False
