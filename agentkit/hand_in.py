@@ -429,9 +429,9 @@ def dispute_finding(site, findings, verb="dispute"):
 
 
 def objection(finding, evidence):
-    """A dispute's evidence and the proof it stands against.  That proof names the finding: it stays
-    when a fix moves its line, and when a review hands it in again, in other words too."""
-    return [finding["path"], *(each.get(key) for each in (finding["evidence"], evidence) for key in ("run", "quote"))]
+    """A dispute's evidence and the proof it stands against.  That proof alone names the finding: it stays
+    when a fix moves the line, to another file too, and when a review hands it in again in other words."""
+    return [each.get(key) for each in (finding["evidence"], evidence) for key in ("run", "quote")]
 
 
 def owner_check(role, shared_quote_dir):
