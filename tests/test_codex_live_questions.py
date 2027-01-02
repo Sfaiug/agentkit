@@ -1097,6 +1097,53 @@ class CodexLiveQuestions(Sandbox):
             config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 5 + turn, "native_turn": native and ["acme", "t2"]})
             self.assertEqual(self.looked("counting")[0], "needs you")       # another turn's queue
 
+    def test_one_taken_back_as_another_joins_it_leaves_only_what_is_on_record_asking(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.status, pending = "delivered", watch.questions.pending
+        joins = lambda: watch.keep(SEAT, "Which color?", question_id=codex.question_id("call_2", 0))
+        before, after = (lambda *args: (joins(), pending(*args))[1]), (lambda *args: (pending(*args), joins())[0])
+        for turn, (kept, read, words, left) in enumerate((
+                (["size"], before, [], []), ([], before, [], []), ([], before, ["Which color?"], []),
+                (["size"], before, ["Which size?"], ["Which color?"]), (["size"], after, [], ["Which color?"])), 1):
+            with self.subTest(turn=turn):
+                notify.clear(SEAT), self.looked("worked-on"), self.posts.clear()
+                config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": turn, "native_turn": ["acme", f"t{turn}"]})
+                for each in kept:
+                    watch.keep(SEAT, f"Which {each}?", question_id=codex.question_id("call_1", 0))
+                with patch.object(watch.questions, "pending", read):
+                    notify.settled(*words)
+                self.assertEqual(pending(SEAT), left)
+                self.assertEqual(([self.looked("open")[0] for _ in "ab"], len(self.posts)),
+                                 (["needs you" if left else "working"] * 2, len(left)))
+
+    def test_one_taken_back_in_a_goals_own_turn_asks_no_more(self):     # which no prompt hook began
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.status, self.fact["event"] = "delivered", "Stop"
+        config.record_hook_fact(SEAT, self.fact)
+        ids = {each: codex.question_id(f"call_{each}", 0) for each in ("size", "color")}
+        for answered in False, True:
+            notify.clear(SEAT)
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 1, "native_turn": ["acme", "t1"]})
+            for each in list(ids)[:1 + answered]:
+                watch.keep_questions(SEAT, [(f"Which {each}?", ids[each])], (["acme", "t2"], False))
+            self.assertEqual(self.looked("open", attached=True)[0], "needs you")
+            notify.settled("Which size?")
+            if answered:        # the other one, whose reply names the turn they are both of
+                config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", "t2"]})
+                notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[ids["color"]])
+            self.assertEqual([self.looked("open-last")[0] for _ in "abc"], ["working"] * 3)
+            self.assertEqual((self.posts, watch._cut_line(self.cfg, SEAT)), ([], watch.MIDTURN_LINE))
+
+    def test_one_taken_back_and_the_other_skipped_goes_on_once_reopened(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        receipt, ids = codex.prepare(SEAT, self.root, None), [codex.question_id("call_1", at) for at in (0, 1)]
+        watch.keep_questions(SEAT, [("Which size?", ids[0]), ("Which color?", ids[1])])
+        self.looked("open"), notify.settled("Which size?")
+        self.assertEqual(watch._cut_line(self.cfg, SEAT), watch.ASKED_LINE)
+        with codex._locked_receipt(receipt) as data:
+            data["skipped_questions"] = ids[1:]
+        self.assertEqual((self.looked("open-last")[0], watch._cut_line(self.cfg, SEAT)), ("working", watch.MIDTURN_LINE))
+
     def test_skip_retry(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))

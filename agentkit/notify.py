@@ -435,7 +435,8 @@ def _answered_kept(name, replies, at, renewed, renewed_at, left=(), *, after=Non
                                                    withdrawn=withdrawn)
         if not found:
             return []
-        watch._seat_put(name, data, {"unasked": watch._kept([q for q in kept if q not in found])})
+        watch._seat_put(name, data, watch.taking_back(name, data, found) if withdrawn
+                        else {"unasked": watch._kept([q for q in kept if q not in found])})
     removed = {qid for q in found if isinstance(qid := q.get("id"), str) and qid}
     if _prune_delivered(name, removed) and after is not None:
         after.callback(_prune_delivered, name, removed)
@@ -906,8 +907,7 @@ def clear(session, *, notice=None, prefix=None, wait=True):
     """Retire a conversation's notice and the question it kept back for its turn's end, or
     retract only the watcher's matching alert. With `prefix`, retire only those questions,
     standing or kept back; every other question keeps its words and dates. A hook's
-    `wait=False` leaves retirement for the next lock holder if this one is busy. A full
-    clear returns what was kept at the instant it cleared it."""
+    `wait=False` leaves retirement for the next lock holder if this one is busy."""
     if prefix is not None and not wait:
         outbox().mkdir(parents=True, exist_ok=True)
         config._write_json(outbox() / f"{secrets.token_hex(16)}.clear",
@@ -915,11 +915,10 @@ def clear(session, *, notice=None, prefix=None, wait=True):
     with session_lock(session, wait=wait) as session:
         if session is None:
             return
-        cleared = None
         if notice is None:
             from . import watch    # here, not at the top: watch imports this module
             if prefix is None:
-                cleared = watch.seat_change(session, unasked=None)[0].get("unasked")
+                watch.seat_write(session, unasked=None)
             else:
                 with watch.seat_lock(session):
                     data = watch.seat_read(session)
@@ -929,7 +928,7 @@ def clear(session, *, notice=None, prefix=None, wait=True):
                         watch._seat_put(session, data, {"unasked": watch._kept(remaining)})
         previous = dict(_uncleared(session) or {})
         if not previous:
-            return cleared
+            return
         if notice is not None and previous["text"] != notice:
             return
         if prefix is not None:
@@ -955,7 +954,6 @@ def clear(session, *, notice=None, prefix=None, wait=True):
         record(session, previous["kind"], previous["text"],
                **{k: v for k, v in previous.items() if k not in ("session", "kind", "text", "seen")},
                seen=True)
-        return cleared
 
 
 def settled(words=""):
@@ -997,8 +995,15 @@ def settled(words=""):
                 raise config.Error(f"cannot read the alert for {name}: {exc}") from exc
         if one:
             answered(name, time.time(), replies=one, withdrawn=True)
-        elif clear(name) != unasked:      # one not drawn yet has joined them
-            unasked = None
+        else:       # one asked from here on stays on its record, and asks
+            with watch.seat_lock(name):
+                data = watch.seat_read(name)
+                watch._seat_put(name, data, watch.taking_back(
+                    name, data, [q for q in watch.questions_kept(data.get("unasked")) if q["text"] in taken]))
+            if data.get("unasked") != unasked:      # one not drawn yet has joined them: no keys
+                unasked = None
+            if notice := _uncleared(name):
+                clear(name, notice=notice["text"])
         with suppress(Exception):       # a card that cannot be put away stays drawn, and is taken back all the same
             watch.put_away(name, unasked, one)
         plan._redress(name)     # its word and its bar with it, as asking showed them
