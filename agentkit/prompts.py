@@ -619,34 +619,39 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
         worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log, exact=True)
 
 
-def proof_before(lp, command, log_path, revision, head, cited=None):
+def proof_before(lp, command, log_path, revision, head, cited=None, proof=None):
     """`proof_on` the code at `revision`, before the change or its last fix, with the change's tests laid
     over: only what fails there is an older fault.  A file a check names counts as a test, yet may be the
-    very product that broke: `revision` keeps its own, what fails then is run again with the change's laid
-    over too, then with tests alone, and a pass decides (15 findings in 8 of 445 runs were weighed wrongly,
-    Dec 2026), else the first that could run."""
+    very product that broke: `revision` runs without any first, and failing as `proof` does it has that
+    fault.  Else those it has not are laid over too, then all, then tests alone, and a pass decides (15
+    findings in 8 of 445 runs were weighed wrongly, Dec 2026), else the first of these that could run."""
     named, tests = tests_between(lp, revision, head), tests_between(lp, revision, head, named=False)
     # a folder on one side and a file on the other are one place
     own = [f"{path}/" for path in {*changed_paths(lp, head, "--diff-filter=a", since=revision)} - {*tests}]
     kept = tuple(path for path in named
                  if not any(f"{path}/".startswith(had) or had.startswith(f"{path}/") for had in own))
     proofs = []
-    for laid in dict.fromkeys((kept, tuple(named), tuple(tests))):
+    bare = tuple(path for path in kept if path in tests)
+    for laid in dict.fromkeys((bare, kept, tuple(named), tuple(tests))):
         proofs.append(proof_on(lp, command, log_path.with_stem(f"{log_path.stem}{len(proofs) or ''}"),
                                revision, head, cited=cited, laid=laid))
         if proofs[-1]["returncode"] == 0 and not proofs[-1]["killed"]:
             return proofs[-1]
-    return next(filter(hand_in.proof_failed, proofs), proofs[0])
+        if proof and fails_alike(proof, proofs[0]):
+            return proofs[0]
+    return next(filter(hand_in.proof_failed, proofs[bare != kept:]), proofs[0])
 
 
 def fails_alike(proof, base):
-    """Whether `base` shows the fault `proof` does: it fails with that exit code and its last line,
-    if any, says the same, words holding a digit or a slash (a count, a time, a path) left out.  Of 54
-    findings that failed on base too, 10 said otherwise there, most for want of what the change
-    adds; of 10,144 commands run twice on one commit, 110 did (Dec 2026)."""
-    now, then = ([[word for word in line.split() if not re.search(r"[\d/]", word)]
-                  for line in each["output"].strip().splitlines()[-1:]] for each in (proof, base))
-    return hand_in.fails_as(base, proof) and now == then
+    """Whether `base` shows the fault `proof` does: it fails with that exit code, its last line, if any,
+    says the same, and so does a line for each that names an error, words holding a digit or a slash (a
+    count, a time, a path) left out.  A test runner's last line only counts: 8 of the 111 findings it
+    called alike from 15 Dec 2026 to 2 Jan 2027 had failed with another error on base, most for want of
+    what the change adds.  Of 11,120 commands run twice on one commit, 90 said otherwise."""
+    now, then = ([" ".join(word for word in line.split() if not re.search(r"[\d/]", word))
+                  for line in each["output"].strip().splitlines()] for each in (proof, base))
+    errors = {line for line in now if re.search(r"(Error|Exception|Failure)\b", line)}
+    return hand_in.fails_as(base, proof) and now[-1:] == then[-1:] and errors <= {*then}
 
 
 def before_at_base(lp, row):
@@ -868,7 +873,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         if kind == "follow-up":
             if not lp.scratch and "run" in evidence:
                 command = evidence["run"]
-                base = proof_before(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)
+                base = proof_before(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
+                                    proof=evidence)
                 evidence = {"run": command, "commit": lp.base_sha, **base}
                 if deferred:
                     evidence = {"run": command, "commit": head, **proof_on(
@@ -888,7 +894,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if not lp.scratch:
                 evidence["base"] = {"sha": lp.base_sha, **proof_before(
                     lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
-                    cited=row["path"])}
+                    cited=row["path"], proof=evidence)}
             failing = hand_in.fails_as(evidence, row["evidence"])
             if not failing:
                 kind = "note"
@@ -910,7 +916,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         if since not in (None, head) and same_main and (outside or older):
             # a proof that cannot run or finish there shows no break, as on base above
             on_since = proof_before(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
-                                    since, head)
+                                    since, head, proof=evidence)
             if on_since["returncode"] == 0 and not on_since["killed"]:
                 kind, outside, evidence["since"] = "finding", False, since
         if outside:
