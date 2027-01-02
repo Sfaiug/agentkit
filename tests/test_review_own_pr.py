@@ -424,7 +424,7 @@ class OwnPr(unittest.TestCase):
                 watch, "ask_inbox",
                 side_effect=lambda *a, **k: inbox.append(a) or 0))
             with patch.dict(os.environ, {"AGENTKIT_SESSION": "ghost-seat"}):
-                with self.assertRaisesRegex(config.Error, "writer"):
+                with self.assertRaisesRegex(run.Refused, "writer"):
                     run.review_pr(self.cfg, run_dir, URL, opts, lambda line: None)
         self.assertEqual(review_mock.call_count, 0)
         self.assertEqual(gh_mock.call_count, 0)

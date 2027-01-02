@@ -377,9 +377,10 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual(self.flaky, [])
                 self.assertIn("its failed tests failed again, run alone\nisolated failure", text)
 
-    def late_red(self, answer, during=None):
+    def late_red(self, answer, during=None, *, kind="landing"):
         # A competitor can lock the failed piece's turn for the entire poll. The last
         # sibling stays out until the newly admitted turn is returned, even on a red.
+        excluded = during in ("known", "blamed", "chosen", "short", "helper")
         last, release, finished = (threading.Event() for _ in range(3))
         files = ExitStack()
         turns = [files.enter_context((self.root / str(i)).open("a")) for i in range(2)]
@@ -387,6 +388,17 @@ class SuitePieces(unittest.TestCase):
             fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
         calls, returned, polls = [], [], []
         raw, pieces, confirmed, flaky = {}, {}, {}, []
+        third = None
+
+        class Pool(gate.ThreadPoolExecutor):
+            def submit(pool, fn, *args, **kw):
+                def run(*a, **k):
+                    try:
+                        return fn(*a, **k)
+                    finally:
+                        if excluded and threading.current_thread() is third:
+                            release.set()
+                return super().submit(run, *args, **kw)
 
         def give_back(slots):
             slot, = slots
@@ -447,6 +459,7 @@ class SuitePieces(unittest.TestCase):
                     finished.set()
 
         def boxed(*_args, env, only, ran, failed, output, **_kw):
+            nonlocal third
             shard = env["AK_SHARD"]
             if only:
                 self.assertEqual((shard, only), ("1/1", ["a"]))
@@ -469,6 +482,7 @@ class SuitePieces(unittest.TestCase):
                     calls.append("end")
                 if shard != "3/4" or calls.count(shard) > 1:
                     return 0, "", False
+                third = threading.current_thread()
                 self.assertTrue(last.wait(10))
                 output.write(b"original failure\n")
                 ran.append("a")
@@ -478,15 +492,21 @@ class SuitePieces(unittest.TestCase):
         hold = gate._GateHold(ExitStack(), turns.copy(), more=more, give_back=give_back,
                               cost=gate.suite_cost(SUITE, self.root, None)[1:])
         with files, patch.object(gate._GATE_HELD, "hold", hold, create=True), \
-                patch.object(gate, "_Pieces", Queue), patch.object(worker, "boxed", boxed), \
+                patch.object(gate, "_Pieces", Queue), patch.object(gate, "ThreadPoolExecutor", Pool), \
+                patch.object(worker, "boxed", boxed), \
                 patch.object(gate, "_piece_fits", lambda *a, **kw: not (polls and during == "pressure")), \
+                patch.object(gate._SuiteMeasure, "short", lambda *a: during == "short"), \
+                patch.object(helper, "_takers", lambda *a: ["vm"] if during == "helper" else []), \
                 patch.object(gate, "busy_turn", return_value=0) as busy:
             code, text, killed = gate.run_suite(
                 SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log", output=BytesIO(),
-                raw=raw, confirmed=confirmed, pieces=pieces, flaky=flaky, blamed=True,
-                checked=(self.run_dir, None, "landing", "tree"))
-        self.assertEqual(polls, [gate.GATE_POLL])
-        self.assertEqual(len(returned), 1 if during == "competing" else 2)
+                raw=raw, confirmed=confirmed, pieces=pieces, flaky=flaky,
+                blamed=(kind == "landing") ^ (during == "blamed"),
+                known=["other"] if during == "known" else (),
+                chosen=["a"] if during == "chosen" else None,
+                checked=(self.run_dir, None, kind, "tree"))
+        self.assertEqual(polls, [] if excluded else [gate.GATE_POLL])
+        self.assertEqual(len(returned), 1 if excluded or during == "competing" else 2)
         self.assertEqual((len(hold.slots), hold.idle), (1, hold.slots))
         self.assertEqual(busy.call_count, int(answer == gate.SUITE_BUSY))
         self.assertCountEqual(calls[:4], [f"{i}/4" for i in range(1, 5)])
@@ -501,24 +521,54 @@ class SuitePieces(unittest.TestCase):
         return calls[4:], raw["3/4"]
 
     def test_a_late_red_can_take_a_fresh_turn_but_still_owes_confirmation_or_replay(self):
-        self.assertEqual(self.late_red(1), (["alone", "end", "alone"], [1, 1, 1]))
-        for during in (None, "claim"):
-            self.assertEqual(self.late_red(0, during), (["alone", "end", "3/4"], [1, 0, 0]))
-        for answer, exits in ((2, [2]), (-15, [-15]), (gate.SUITE_BUSY, [])):
-            self.assertEqual(self.late_red(answer),
-                             (["alone", "end", "alone", "3/4"], [1, *exits, 0, 0]))
+        for kind in ("landing", "tip"):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.late_red(1, kind=kind), (["alone", "end", "alone"], [1, 1, 1]))
+                for during in (None, "claim"):
+                    self.assertEqual(self.late_red(0, during, kind=kind),
+                                     (["alone", "end", "3/4"], [1, 0, 0]))
+                for answer, exits in ((2, [2]), (-15, [-15]), (gate.SUITE_BUSY, [])):
+                    self.assertEqual(self.late_red(answer, kind=kind),
+                                     (["alone", "end", "alone", "3/4"], [1, *exits, 0, 0]))
 
     def test_lost_room_or_the_last_sibling_ending_during_admission_leaves_the_repeat_due(self):
-        for during in ("competing", "pressure", "finished"):
-            with self.subTest(during=during):
-                self.assertEqual(self.late_red(0, during), (["end", "alone", "3/4"], [1, 0, 0]))
+        for kind in ("landing", "tip"):
+            for during in ("competing", "pressure", "finished"):
+                with self.subTest(kind=kind, during=during):
+                    self.assertEqual(self.late_red(0, during, kind=kind),
+                                     (["end", "alone", "3/4"], [1, 0, 0]))
 
-    def replay(self, mode):
+    def test_a_tip_fresh_turn_keeps_exclusions_and_observations(self):
+        for during in ("known", "blamed", "chosen", "short", "helper"):
+            with self.subTest(during=during):
+                self.assertEqual(self.late_red(0, during, kind="tip"),
+                                 (["end", "alone", "3/4"], [1, 0, 0]))
+        history.start_run("fixture", repo=self.root)
+        self.assertEqual(self.late_red(1, kind="tip"), (["alone", "end", "alone"], [1, 1, 1]))
+        with closing(history._connect(readonly=True)) as db:
+            rows = db.execute(
+                "SELECT exit, narrow, early_failures FROM checks WHERE run_id='fixture' "
+                "ORDER BY rowid").fetchall()
+            reds = db.execute(
+                "SELECT test, flaky FROM test_reds WHERE run_id='fixture'").fetchall()
+        want = json.dumps(landing_history._digests(["a"]), separators=(",", ":"))
+        self.assertEqual(reds, [("a", 0)])
+        self.assertEqual([(r[0], r[2]) for r in rows if r[1]], [(1, want), (1, None)])
+        self.assertTrue(all(r[2] is None for r in rows if not r[1]))
+        for mode in ("silence", "oom", -15):
+            with self.subTest(replay=mode):
+                self.replay(mode, kind="tip")
+        with closing(history._connect(readonly=True)) as db:
+            flaked = set(db.execute(
+                "SELECT test, flaky FROM test_reds WHERE run_id='fixture'").fetchall())
+        self.assertLessEqual({(f"flake-{mode}", 1) for mode in ("silence", "oom", -15)}, flaked)
+
+    def replay(self, mode, *, kind="landing", split_attempts=None):
         # 2/4 stays out. The named pass frees a turn for 3/4 then 4/4, but its Future
         # cannot finish until the whole replay starts or loses that turn.
         started, release, beside, together, oom = (threading.Event() for _ in range(5))
         turns = [self.stack.enter_context((self.root / str(i)).open("a")) for i in range(2)]
-        raw, pieces, confirmed, calls = {}, {}, {}, Counter()
+        raw, pieces, confirmed, flakes, calls = {}, {}, {}, [], Counter()
         free, guards = [], []
         named = None
 
@@ -544,7 +594,7 @@ class SuitePieces(unittest.TestCase):
             if mode == "pressure":
                 release.set()
 
-        def boxed(*_args, env, only, ran, failed, output, on_timeout, **_kw):
+        def boxed(*_args, env, only, ran, failed, flaky, output, on_timeout, **_kw):
             nonlocal named
             key = only[0] if only else env["AK_SHARD"]
             calls[key] += 1
@@ -576,7 +626,7 @@ class SuitePieces(unittest.TestCase):
                         return 1, "", False
                     if mode == "sibling busy":
                         return gate.SUITE_BUSY, "", False
-                    if mode in ("limit", "aborted", "cancelled busy"):
+                    if mode in ("limit", "aborted", "cancelled busy", "cancelled launch"):
                         on_timeout("limit", 0)
                         beside.set()
                         return worker.TIMEOUT, "", True
@@ -590,8 +640,14 @@ class SuitePieces(unittest.TestCase):
                     self.assertEqual(calls["4/4"], 1)
                     release.set()
                     output.write(b"whole replay\n")
+                    if mode in ("silence", "oom", -15):
+                        flaky.append(f"flake-{mode}")
                     if mode == "exception":
                         raise RuntimeError("replay broke")
+                    if mode == "launch":
+                        raise BlockingIOError(errno.EAGAIN, "temporary sandbox launch failure")
+                    if isinstance(mode, int):
+                        return mode, "", False
                     if mode == "parallel":
                         self.assertTrue(beside.wait(5))
                     if mode in ("red", "confirmed", "limit", "sibling busy"):
@@ -599,10 +655,12 @@ class SuitePieces(unittest.TestCase):
                         return 1, "", False
                     if mode == "busy":
                         return gate.SUITE_BUSY, "", False
-                    if mode in ("aborted", "cancelled busy"):
+                    if mode in ("aborted", "cancelled busy", "cancelled launch"):
                         self.assertTrue(beside.wait(5))
                         if mode == "cancelled busy":
                             return gate.SUITE_BUSY, "", False
+                        if mode == "cancelled launch":
+                            raise BlockingIOError(errno.EAGAIN, "temporary sandbox launch failure")
                         on_timeout("abort", 0)
                         return worker.TIMEOUT, "", True
                     if mode == "oom":
@@ -628,19 +686,22 @@ class SuitePieces(unittest.TestCase):
             try:
                 code, text, killed = gate.run_suite(
                     SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log", output=BytesIO(),
-                    raw=raw, confirmed=confirmed, pieces=pieces, blamed=True, before_replay=guard,
-                    spare_replay=lambda tests: lambda: None,
-                    checked=(self.run_dir, None, "landing", "tree"))
+                    raw=raw, confirmed=confirmed, pieces=pieces, flaky=flakes,
+                    blamed=kind == "landing", before_replay=guard,
+                    spare_replay=lambda tests: lambda: None, split_attempts=split_attempts,
+                    checked=(self.run_dir, None, kind, "tree"))
             finally:
                 self.assertEqual((len(hold.slots), hold.idle), (1, hold.slots))
         self.assertIn("original failure", text)
+        if mode in ("silence", "oom", -15):
+            self.assertIn(f"flake-{mode}", flakes)
         if mode in ("red", "sibling busy"):
             self.assertIn("confirmed alone", text)
-        elif mode in ("aborted", "cancelled busy"):
+        elif mode in ("aborted", "cancelled busy", "cancelled launch"):
             self.assertNotIn(gate.NEEDS_BEFORE, text)
         elif mode in ("parallel", "confirmed", "limit"):
             self.assertIn("whole replay", text)
-        retry = mode in ("busy", "silence", "oom")
+        retry = mode in ("busy", "silence", "oom", "launch") or isinstance(mode, int)
         expected = [] if mode == "competing" else [False]
         if retry or mode in ("parallel", "pressure", "competing", "sibling busy", "lost"):
             expected.append(True)
@@ -648,26 +709,41 @@ class SuitePieces(unittest.TestCase):
         self.assertEqual(busy.call_count, int(mode in ("busy", "sibling busy")))
         self.assertEqual(calls["1/4"], 2 + retry)
         self.assertEqual(calls["a"], 1)
-        self.assertEqual(killed, mode in ("limit", "aborted", "cancelled busy"))
+        self.assertEqual(killed, mode in ("limit", "aborted", "cancelled busy", "cancelled launch"))
         return code, raw["1/4"], pieces["1/4"], confirmed
 
     def test_a_named_pass_can_use_a_later_return_without_blocking_its_siblings(self):
-        for mode in ("parallel", "competing", "pressure", "busy", "silence", "oom"):
-            with self.subTest(mode=mode):
-                self.assertEqual(self.replay(mode), (0, [1, 0, 0], 0, {}))
-        for mode in ("red", "sibling busy"):
-            self.assertEqual(self.replay(mode), (1, [1, 0, 1, 1, 1], 1, {"1/4": ["c"]}))
-        self.assertEqual(self.replay("confirmed"), (1, [1, 0, 1], 1, {"2/4": ["b"]}))
+        for kind in ("landing", "tip"):
+            for mode in ("parallel", "competing", "pressure", "busy", "silence", "oom"):
+                with self.subTest(kind=kind, mode=mode):
+                    self.assertEqual(self.replay(mode, kind=kind), (0, [1, 0, 0], 0, {}))
+            for mode in ("red", "sibling busy"):
+                with self.subTest(kind=kind, mode=mode):
+                    self.assertEqual(self.replay(mode, kind=kind),
+                                     (1, [1, 0, 1, 1, 1], 1, {"1/4": ["c"]}))
+            with self.subTest(kind=kind, mode="confirmed"):
+                self.assertEqual(self.replay("confirmed", kind=kind),
+                                 (1, [1, 0, 1], 1, {"2/4": ["b"]}))
 
     def test_an_interrupted_replay_keeps_each_attempt_and_its_own_exit(self):
-        self.assertEqual(self.replay("limit"), (1, [1, 0, 1], 1, {}))
-        self.assertEqual(self.replay("aborted"), (1, [1, 0, None], 1, {}))
-        self.assertEqual(self.replay("cancelled busy"), (1, [1, 0], 1, {}))
-        self.assertEqual(self.replay("lost"), (1, [1, 0], 1, {"2/4": ["b"]}))
-        with self.assertRaises(record.StopRequested):
-            self.replay("stop")
-        with self.assertRaisesRegex(RuntimeError, "replay broke"):
-            self.replay("exception")
+        for kind in ("landing", "tip"):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.replay("limit", kind=kind), (1, [1, 0, 1], 1, {}))
+                self.assertEqual(self.replay("aborted", kind=kind), (1, [1, 0, None], 1, {}))
+                self.assertEqual(self.replay("cancelled busy", kind=kind), (1, [1, 0], 1, {}))
+                self.assertEqual(self.replay("cancelled launch", kind=kind), (1, [1, 0, None], 1, {}))
+                self.assertEqual(self.replay("lost", kind=kind),
+                                 (1, [1, 0], 1, {"2/4": ["b"]}))
+                for mode, exit_ in ((-15, -15), (143, 143), (124, 124), (126, 126),
+                                    ("launch", None)):
+                    attempts = []
+                    self.assertEqual(self.replay(mode, kind=kind, split_attempts=attempts),
+                                     (0, [1, 0, exit_, 0], 0, {}))
+                    self.assertEqual(attempts.count(None), 1, attempts)
+                with self.assertRaises(record.StopRequested):
+                    self.replay("stop", kind=kind)
+                with self.assertRaisesRegex(RuntimeError, "replay broke"):
+                    self.replay("exception", kind=kind)
 
     def test_two_returned_turns_compete_only_once_for_the_whole_replay(self):
         left = gate._Pieces([])

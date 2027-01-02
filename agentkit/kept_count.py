@@ -13,7 +13,7 @@ import fcntl, json, os, subprocess, sys, tempfile, time
 from . import config, history, ledger, owner, parsed, rates
 
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
-AGE, VERSION, NICE, _UNSET = 3600, 6, 19, object()
+AGE, VERSION, NICE, _UNSET = 3600, 7, 19, object()
 HOURS = ("build", "review")
 MOST = 10 ** 18         # more than runs take of anything: a larger number is no count
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
@@ -31,9 +31,10 @@ def _unpack(raw):
     if not (isinstance(raw, dict) and type(raw.get("version")) is int
             and raw["version"] == VERSION and _finite(raw.get("at"))):
         return None
-    def usage(pts, unr, secs):
+    def usage(pts, val, unr, secs):
         used = rates.Usage()
         used.points.update({(p, pl, m): Fraction(v) for p, pl, m, v in pts})
+        used.valued.update({m: Fraction(v) for m, v in val})
         used.unrated.update({m: Fraction(v) for m, v in unr})
         used.seconds.update({(h, m): Fraction(v) for h, m, v in secs})
         return used
@@ -96,7 +97,8 @@ def tests():
 def write(plans, own_teams, worked, at=None, before=None, tests=None):
     """Write the kept count atomically as plain JSON, `before` as used_before() and `tests` as
     tests() read them: its stamp."""
-    u = lambda d: [[[p, pl, m, _text(v)] for (p, pl, m), v in d.points.items()], [[m, _text(v)] for m, v in d.unrated.items()],
+    u = lambda d: [[[p, pl, m, _text(v)] for (p, pl, m), v in d.points.items()],
+                   *([[m, _text(v)] for m, v in part.items()] for part in (d.valued, d.unrated)),
                    [[*ran, _text(v)] for ran, v in d.seconds.items()]]
     body = {"version": VERSION, "at": time.time() if at is None else at, "before": before or {}, "plans": {p: list(f) for p, f in (plans or {}).items()},
             "teams": [{**{r: t[r] for r in ledger.ROLES}, **{k: t[k] for k in ledger.OWN_COUNTS},

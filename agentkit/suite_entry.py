@@ -405,16 +405,24 @@ def _make_test(read, mode):
     # Plain make prefers the first two over Makefile; the others hold test commands of their own.
     if not _MAKEFILE.fullmatch(text + "\n") or any(map(mode, ("GNUmakefile", "makefile", "tox.ini", "noxfile.py"))):
         return None
-    runs = _MAKE_PYTHON_TEST.findall(text)
-    if any(runner == "pytest" for _, runner, _ in runs):
-        return MAKE_TEST
-    starts = [(python, _discovery_start(args.split())) for python, _, args in runs]
+    starts = []
+    for python, runner, args in _MAKE_PYTHON_TEST.findall(text):
+        if runner == "unittest":
+            starts.append((python, _discovery_start(args.split())))
+        elif not _pytest_root_files(args.split()):
+            return MAKE_TEST
     owed = dict.fromkeys(python for python, start in starts if start == "." and (python, "tests") not in starts)
     # Discovery from the root walks past a tests/ that is not a package. Whether it enters a link depends
     # on what is behind it, so a linked tests or __init__.py is owed too, and UNITTEST refuses it.
     if not owed or mode("tests")[:3] in ("", "100") or mode("tests/__init__.py").startswith("100"):
         return MAKE_TEST
     return " && ".join([MAKE_TEST, *(UNITTEST.replace("python3", python, 1) + " no-package" for python in owed)])
+
+
+def _pytest_root_files(args):
+    # Only skip flags that take no value. In "pytest -p plugin.py" there is no test target.
+    targets = [arg for arg in args if not re.fullmatch(r"-[vqxs]+", arg)]
+    return bool(targets) and all(re.fullmatch(r"(?:\./)*[\w.,-]+\.py(?:::[\w.,-]+)*", target) for target in targets)
 
 
 def _discovery_start(args):

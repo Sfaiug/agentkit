@@ -1359,7 +1359,7 @@ class Harness:
         return self._to_main("queue_submission", name, expected, line, message_id, allow, deadline)
 
     def start_queued(self, name, expected, line, message_id, allow, deadline=None):
-        """Begin a line `queue_result` queued there that stands in the queue with nothing beside it."""
+        """Begin a line `queue_result` queued there that stands in the queue with nothing beside it but ak's own."""
         return self._to_main("start_submission", name, expected, line, message_id, allow, deadline)
 
     def continue_main(self, name, expected, line, message_id, allow, deadline=None, *, refused=False, beside=False):
