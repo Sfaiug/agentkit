@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, akmac, fakeadapter, taskfile
 from fixtures.akbin import Home, REAL_TMUX
+from fixtures.akline import proven
 from fixtures.akterm import Terminal
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
@@ -24,10 +25,12 @@ class AMacWhoseLidIsClosedTakesNoWork(unittest.TestCase):
         self.here.bind(address := f"\0ak-lid-{os.getpid()}-{id(home)}")
         self.here.setblocking(False)
         self.where = home.root / "where"
+        command = "python3 suite.py # AK_SHARD"
         self.rig = Rig(home, "widgets", files={
-            "AGENTS.md": "---\nhealth: none\ntests: python3 suite.py # AK_SHARD\n---\n# widgets\n",
+            "AGENTS.md": f"---\nhealth: none\ntests: {command}\n---\n# widgets\n",
             "suite.py": SUITE.format(here=address, mac=str(self.where)),
             "tools/helper/Containerfile": "FROM acme\n"})
+        proven(self.rig, command)
         GitHub(home).grant(self.rig.slug, "WRITE")
         akconfig.write(home, ["opus", "astra"], extra="[machines.acme-mac]\n")
         fakeadapter.install(home, claude={
