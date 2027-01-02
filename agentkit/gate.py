@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import Counter, deque, namedtuple
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -4534,16 +4535,23 @@ def _test_file(test):
     return path if round_tests._whole_file(path) and round_tests._literal_relative(path) else None
 
 
+def _file_key(path):
+    """Conservative key for comparing whether two paths can name one file on folding hosts."""
+    return unicodedata.normalize("NFC", path.casefold())
+
+
 def _flaked_files(flaked, ran):
-    """The files `flaked` names, or None unless each is one whole file `ran` names once, under
-    that spelling alone."""
+    """The folded file keys `flaked` names, or None unless each is one whole file `ran` names
+    once, under that spelling alone."""
     files, beside = list(map(_test_file, flaked)), list(map(_test_file, ran))
-    if None in files + beside or any(
-            _norm_test_label(name) != file or not suite_times.selected_ran(
-                [name], [test for test, other in zip(ran, beside) if other == file])
-            for name, file in zip(flaked, files)):
+    if None in files + beside:
         return None
-    return files
+    keys, ran_keys = list(map(_file_key, files)), list(map(_file_key, beside))
+    if any(_norm_test_label(name) != file or not suite_times.selected_ran(
+            [name], [test for test, other in zip(ran, ran_keys) if other == key])
+           for name, file, key in zip(flaked, files, keys)):
+        return None
+    return keys
 
 
 def _without_failed_times(reports, failed, only=None):
@@ -5906,7 +5914,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             return []
                         # A flake beside one red, or in a file that may have failed, is no aside.
                         owners = set(map(_test_file, first_failed)) if flaked else set()
-                        if flaked and (len(confirmed) < 2 or None in owners or owners & flaked):
+                        if flaked and (len(confirmed) < 2 or None in owners
+                                       or set(map(_file_key, owners)) & flaked):
                             return []
                     else:
                         return []
