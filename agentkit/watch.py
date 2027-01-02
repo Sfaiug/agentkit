@@ -9779,15 +9779,15 @@ def tell_parked(run_id, step, seat, log, state):
     if seat:
         if config.paused(seat):
             return False    # the seat's to hear once it plays, and nobody's meanwhile
-        if mark := state.get("stalled_typed"):
-            arrived = offer_arrived(seat, mark, stale=holds_typing)
-            if arrived is not False:
-                return bool(arrived)
-            state["stalled_typed"] = None       # it never will: told afresh
         try:
             alive = handback.launcher_watched(seat)
         except (config.Error, OSError):
-            alive = False
+            alive = None
+        if mark := state.get("stalled_typed"):
+            arrived = offer_arrived(seat, mark, stale=holds_typing)
+            if arrived or arrived is None and (alive is not False or slept(seat)):
+                return bool(arrived)
+            state["stalled_typed"] = None       # it never will, or its seat closed: told afresh
         if alive:
             found = _harness_session(orch.find(seat) or {"name": seat})
             try:

@@ -243,7 +243,7 @@ class SideChat(MainResult):
                 self.assertEqual((len(self.standing), told(), self.queued), (standing, done, ["main"]))
             self.queued.clear()
 
-    def test_a_parked_run_s_line_goes_once_and_only_while_it_may(self):
+    def test_a_parked_run_s_line_begins_after_its_owner_s_escape_too(self):
         card, flush = self.enterContext(patch.object(notify, "shaped", return_value=0)), record.Record.flush
         theirs, self.escaped = {"id": "theirs", "clientUserMessageId": "theirs", "input": []}, True
 
@@ -275,6 +275,18 @@ class SideChat(MainResult):
                 kept["state"] = state
             send(), send()      # begun, then seen
             self.assertEqual((len(self.turns), told(), card.call_count), (begun, bool(begun), 0))
+        self.turns, self.standing = [], [theirs]
+        send, _mark, told = self.parked("20260101-0904-ui")
+        send()
+        self.seats = []
+        self.connection.unlink()
+        for unsure in (patch.object(handback, "launcher_watched", side_effect=OSError("unread")),
+                       patch.object(watch, "slept", return_value=True)):
+            with unsure:
+                send()
+            self.assertEqual((told(), card.call_count), (False, 0))
+        send(), send()      # closed: its owner's card, once
+        self.assertEqual((self.turns, told(), card.call_count), ([], True, 1))
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True
