@@ -70,6 +70,7 @@ LEAST_PIECE = 5 * 60  # least seconds of work in a piece cut for turns yet to fr
 SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide lock is another copy's
 ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which nothing joins
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
+SHORTENED = "red whole, its tests passed in a shorter go"     # there too: it never passed (`owed`)
 NEEDS_BEFORE = "its failed tests passed run alone: the failure needs the tests that ran before them"
 PASSED_ALONE = "an earlier go's failed tests passed run alone"
 WHOLE_AGAIN = 3       # whole goes of a red piece whose failed tests each passed alone once, before
@@ -4736,7 +4737,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     kept in `raw`. `chosen`, a list on a quick set's every go (None on any other), those of
     them it hands as its own, not as named failed before, names the go in the log (`go_label`).
     `pieces`, a dict, gets each piece's result by share, including named failures, None for
-    one killed at the limit and `OUT_OF_MEMORY` for one the kernel killed for memory.
+    one killed at the limit, `OUT_OF_MEMORY` for one the kernel killed for memory and `SHORTENED`
+    for one `owed` spared its whole replay.
     A measured whole command leaves `1/1` only if its last attempt ran out of memory.
     A piece its first go's silence stopped goes again, alone, after its siblings, which run on:
     a hang costs its piece, never the pieces that pass.  A later go silence stops is red in
@@ -4789,8 +4791,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     nothing to decide (`settled_by`), with all their tests: a function
     it answers is called as the wave is omitted, each of its pieces staying red as it first ended.
     `owed`, a function, gives {each test the tree owes an answer: its seconds, None on no record}.  With it,
-    pieces red only by tests that passed run alone pass without going whole again once one more go passes all
-    of those that no piece has, whole files of the red ones among them (`unpassed`).
+    pieces red only by tests that passed run alone, every other having passed, do not go whole again once one
+    more go passes all of those that no piece has, whole files of the red ones among them (`unpassed`).  They
+    stay red: a failure can need the tests that ran before it, and no whole go of theirs passed.
     `helper_free` is called at most once, as a helper's place that passed its pieces ends with
     none waiting, another piece still out and none known red: optional work may use the room.
     Only a stop it raises counts.
@@ -5765,7 +5768,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 hold.alone()
             chunks, red, flakes, alones = [], [], [], {}
             repeated = {}    # by index, the last red of a piece that already went whole again
-            omitted = {}    # by share, why a confirmed red left out its whole go (`settled_by`)
+            omitted = {}    # by share, why it left out its whole go (`settled_by`, `unpassed`)
+            shortened = set()    # those of them a shorter go stood in for
             paused = {}    # confirmed pieces, until another piece passes their tests alone
             stopped_by = set().union(*confirmed.values())    # never reopen a check with unrun pieces
 
@@ -5936,21 +5940,22 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                 def unpassed(which):
                     """What `owed` still asks where each piece at `which` is red only by tests that passed run
-                    alone: the tests no go passed and all in those red tests' files, without the files of
-                    confirmed reds.  [] where that cannot be told, as beside a piece stopped for silence or
-                    memory (`last`), or would cost more than a piece, as it can after a runner that stops at
-                    its first failure."""
+                    alone and every other piece passed: the tests no go passed and all in those red tests'
+                    files.  [] where that cannot be told, as after a stop for silence or memory (`last`), or
+                    would cost more than a piece, as it can after a runner that stops at its first failure.
+                    Beside another red too: a whole replay then leaves passes the next check goes on from."""
                     reds = [repeated.get(index, named.get(index, results[index])) for index in which]
                     failed = [test for *_, tests, _ in reds for test in tests]
                     if owed is None or silenced or starved or steady(failed) or not all(
-                            tests and ran_to_end(code) and not killed for code, _, killed, tests, _ in reds):
+                            tests and ran_to_end(code) and not killed for code, _, killed, tests, _ in reds
+                    ) or any(not result or result[0] for index, result in enumerate(results) if index not in which):
                         return []
                     passed, costs = {}, owed()
                     for go, test in printed:
                         suite_times.add(passed, {test: go.kept.get(test)})
                     passed = suite_times.resolve_labels(passed)
-                    again, red = (set(map(_test_file, tests)) for tests in (failed, sum(confirmed.values(), [])))
-                    rest = [test for test in costs if (path := _test_file(test)) and path not in red
+                    again = set(map(_test_file, failed))
+                    rest = [test for test in costs if (path := _test_file(test))
                             and (path in again or test not in passed)
                             and suite_times.runner_path(test) and (Path(cwd) / path).is_file()]
                     if not again <= {_test_file(test) for test in rest if costs[test] is not None} or (
@@ -5958,6 +5963,15 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         return []
                     # One new in its file is on no record, and may fail only after the others there.
                     return rest + [test for test in dict.fromkeys(failed) if not _in_tests(test, rest)]
+
+                def omit(which, why):
+                    """The pieces at `which` stay red as they ended, their whole replay left out for `why`."""
+                    for index in which:
+                        del going[index]
+                        results[index] = named.get(index, results[index])
+                        omitted[f"{index + 1}/{count}"] = (
+                            f"its failed tests passed run alone{why}\n"
+                            "what it printed: the failed output its flaky record below names")
 
                 def answer(index, ended=None):
                     try:
@@ -6037,21 +6051,18 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         whole.remove(pieces_left.early)
                     if whole and (rest := unpassed(whole)) and not over():
                         # A whole replay could show one thing more, a failure that needs other files
-                        # before it, and the next check deals those anew: of 106 pieces gone whole again
-                        # 99 passed and five failed by other flakes, and in five days they held one line's
-                        # changes for 7.7 hours (25 Dec 2026 to 2 Jan 2027).
+                        # before it, so this proves no whole pass.  Of 106 pieces gone whole again 99 passed
+                        # and five failed by other flakes, and in five days they held one line's changes for
+                        # 7.7 hours (25 Dec 2026 to 2 Jan 2027).
                         shards = [f"{index + 1}/{count}" for index in whole]
                         if log is not None:
                             log(f"AK_SHARD={', '.join(shards)} failed only by tests that passed run alone: "
                                 f"what no piece passed runs once more in its place, {len(rest)} of its tests")
                         code, _, killed, _, ran = attempt(shards[0], rest, turn=True, wavers=False)
                         if not code and not killed and set(rest) <= set(ran):
-                            for index, shard in zip(whole, shards):
-                                omitted[shard] = (
-                                    "its failed tests passed run alone, then with all in their files and every "
-                                    "test no piece had passed: its whole replay was omitted\n"
-                                    "what it printed: the failed output its flaky record below names")
-                                answer(index, (0, results[index][1], False, [], []))
+                            omit(whole, ", then with all in their files and every test no piece had passed: "
+                                        "its whole replay was omitted")
+                            shortened.update(shards)
                             whole = []
                     spare = (whole and spare_replay and (tests := settled_by())
                              and spare_replay(tests))
@@ -6063,14 +6074,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         why = "; ".join(f"AK_SHARD={share} already fails the check, "
                                         f"{' '.join(names)} having failed again alone"
                                         for share, names in sorted(confirmed.items()))
-                        for index in whole:
-                            del going[index]
-                            shard = f"{index + 1}/{count}"
-                            results[index] = named.get(index, results[index])
-                            omitted[shard] = (
-                                "its failed tests passed run alone; its whole replay was omitted: "
-                                f"{why}\n"
-                                "what it printed: the failed output its flaky record below names")
+                        omit(whole, f"; its whole replay was omitted: {why}")
                         whole = []
                     if whole:
                         if hold is None and not over():
@@ -6140,7 +6144,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 output.flush()
             if pieces is not None:
                 for share, (code, _, killed, _, _) in started.items():
-                    pieces[share] = None if killed else OUT_OF_MEMORY if share in starved else code
+                    pieces[share] = (None if killed else OUT_OF_MEMORY if share in starved
+                                     else SHORTENED if share in shortened else code)
             if clean_timings is not None:
                 began = time.monotonic()
                 try:
