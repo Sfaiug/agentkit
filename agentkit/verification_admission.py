@@ -3,11 +3,12 @@
 from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
 from fractions import Fraction
-import hashlib, json, numbers, os, stat, tempfile
+import hashlib, json, numbers, os, stat, subprocess, tempfile, time
 from pathlib import Path
 
-from . import (config, deliver, gate, gitcall, history, landing_history, verification,
-               verification_history, verification_inputs, verification_patterns, verification_result)
+from . import (config, deliver, delivery_latency, gate, gitcall, history, host, landing_history,
+               suite_times, verification, verification_delta, verification_history, verification_inputs,
+               verification_patterns, verification_result, verification_worker)
 
 
 def _exact(value):
@@ -171,17 +172,18 @@ def _split_files(checkout, env, target, tree, command, wall, cpu):
     return sorted(kept["single"])
 
 
-def _whole_fits(checkout, path, digest, command, wall, cpu):
+def _whole_price(checkout, path, digest, command, wall, cpu):
     cost = gate.read_suite_cost(path)
     seconds, cpus = _exact(cost.get("green_seconds")), _exact(cost.get("green_cpus"))
     if None in (seconds, cpus) or seconds > wall or seconds * cpus > cpu:
-        return False
+        return None
     if type(command) is gate.Unsharded:
         current, *price = gate.suite_cost(command, checkout, None)
         if current != path or cpus > _exact(price[0]):
-            return False
+            return None
         command = _unsharded(command, price)
-    return cost.get("green_source") == digest(command, (seconds, cpus))
+    if cost.get("green_source") == digest(command, (seconds, cpus)):
+        return seconds, cost["green_source"]
 
 
 def measured(repo, target, tip, wall_seconds, cpu_seconds):
@@ -193,7 +195,7 @@ def measured(repo, target, tip, wall_seconds, cpu_seconds):
 
 
 def _priced(repo, target, tip, wall_seconds, cpu_seconds):
-    """Command, required split reports and any price file that must survive acquisition, or None."""
+    """Command, required split reports and any unsharded price that must survive acquisition, or None."""
     try:
         checkout = Path(p) if isinstance(p := os.fspath(repo), str) and p else None
         wall, cpu = _exact(wall_seconds), _exact(cpu_seconds)
@@ -210,10 +212,13 @@ def _priced(repo, target, tip, wall_seconds, cpu_seconds):
             # A split price could last only long enough to buy the turn. Each cost write
             # replaces the file, even one restoring the original price before the recheck.
             version = _snap(path) if split else None
-            if not _whole_fits(checkout, path, digest, whole, wall, cpu):
+            price = _whole_price(checkout, path, digest, whole, wall, cpu)
+            if not price:
                 if not split or not (files := _split_files(checkout, held, target, tree, command, wall, cpu)):
                     return None
                 version = None
+            elif version:
+                version = path, version, *price
             with _pinned_dir(checkout, held, own_fd, store_fd) as (pin_env, unchanged):
                 request = verification._request(checkout, pin_env, None)
                 if not request or (request["target"], request["tip"]) != (target, tip) or not unchanged(target):
@@ -227,18 +232,55 @@ def _priced(repo, target, tip, wall_seconds, cpu_seconds):
 
 
 @contextmanager
+def _spare(repo, row, log_path, price):
+    target = row.get("target") if isinstance(row, Mapping) else None
+    tip = row.get("tip") if isinstance(row, Mapping) else None
+    priced = price(target, tip) if type(target) is str and target and type(tip) is str and tip else None
+    if priced:
+        command, files, _ = priced
+        with gate.spare_turn(repo, log_path, command) as env:
+            if env is not None and price(target, tip) == priced:
+                yield env, files, tip, target
+                return
+    yield None
+
+
+@contextmanager
 def turn(repo, row, log_path, wall, cpu):
     """(held spare-turn environment, files to report or None for AK_SHARD unset) while `row`'s
     fetched default keeps one affordable measured command and those same files before and under
     `gate.spare_turn`, else None."""
-    target = row.get("target") if isinstance(row, Mapping) else None
-    tip = row.get("tip") if isinstance(row, Mapping) else None
-    priced = (_priced(repo, target, tip, wall, cpu)
-              if type(target) is str and target and type(tip) is str and tip else None)
-    if priced:
-        command, files, _ = priced
-        with gate.spare_turn(repo, log_path, command) as env:
-            if env is not None and _priced(repo, target, tip, wall, cpu) == priced:
-                yield env, files
-                return
-    yield None
+    with _spare(repo, row, log_path, lambda target, tip: _priced(repo, target, tip, wall, cpu)) as slot:
+        yield slot and slot[:2]
+
+
+def compare(repo, row, wall, cpu):
+    """Compare two shares on one spare turn, charging a whole run for each and for the reference."""
+    started = time.monotonic()
+    shares = 2
+    ceiling = Fraction(max(delivery_latency.TARGETS))
+    wall, cpu = (min(_exact(value) or 0, ceiling) for value in (wall, cpu))
+    if not wall or not cpu:
+        return None
+
+    def price(target, tip):
+        if host.cpu_count() < shares:
+            return None
+        priced = _priced(repo, target, tip, wall / (shares + 1), cpu / (shares + 1))
+        if priced and priced[2]:
+            path, version, seconds, _ = priced[2]
+            if seconds > min(delivery_latency.TARGETS) and _snap(path) == version:
+                return priced
+
+    try:
+        with _spare(repo, row, None, price) as slot:
+            if slot:
+                env, _, tip, target = slot
+                times = suite_times.handed(repo, limit=verification_delta.LIMIT)
+                remaining = float(wall) - (time.monotonic() - started)
+                if remaining > 0:
+                    return verification_worker.compare_partition(repo, tip, target, env, shares, times, remaining)
+    except gitcall.Stopped:
+        raise
+    except (config.Error, OSError, TypeError, ValueError, RecursionError, subprocess.SubprocessError):
+        return None
