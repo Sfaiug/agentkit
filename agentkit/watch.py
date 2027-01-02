@@ -6897,13 +6897,14 @@ def _offer_main(session, mark, receipt, stale, cfg):
                 if kept and receipt:
                     receipt(None)
                 return False
+            if receipt is None:
+                # Its owner's Escape left it standing there (1 Jan 2027); `continue_main` begins its own.
+                # Still under this lock: a look that finds it taken leaves the line to a next pass.
+                if offer == plugin.queue_result:
+                    offer_arrived(held, mark, cfg, stale=stale)
+                return True
     except (OSError, config.Error):
         return False
-    if receipt is None:
-        # its owner's Escape left it standing there (1 Jan 2027); `continue_main` begins its own
-        if offer == plugin.queue_result:
-            offer_arrived(held, mark, cfg, stale=stale)
-        return True
     return _wait_ready(lambda name: offer_arrived(name, mark, cfg, deadline, stale) is True, held)
 
 
