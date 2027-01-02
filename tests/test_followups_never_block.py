@@ -163,6 +163,11 @@ class Weighed(unittest.TestCase):
         self.assertEqual(row["evidence"]["commit"], self.base)
         self.assertIn("Before the task", hand_in.item_text(row))
         self.assertEqual(submitted.preexisting, [row])
+        # a finding at a line the change edited blocks though base fails alike, also where git reads paths literally
+        row = {**followup("api.py:1", "mode is wrong", "grep -q fixed api.py || exit 7"), "kind": "finding"}
+        for setting in {}, {"GIT_LITERAL_PATHSPECS": "1"}:
+            with self.subTest(setting=setting), patch.dict(os.environ, setting):
+                self.assertEqual(self.weigh(row)[0].verdict, "FAIL")
 
     def test_a_failure_of_another_cause_on_base_shows_no_older_defect(self):
         self.lp.cmds = ["python3 api.py"]       # a check naming the product leaves base its own

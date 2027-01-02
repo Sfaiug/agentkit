@@ -112,6 +112,19 @@ class FixerReport(unittest.TestCase):
                                        self.base, self.head, cited="tests/removed.py")
         self.assertEqual((removed["returncode"], removed["cited_path_restored"]), (0, True))
 
+    def test_base_keeps_its_product_beside_a_new_test_differing_only_in_case(self):
+        product = self.wt / "Test_report.py"
+        product.write_text("ready = True\n")
+        self.commit("Report ready")
+        base = proof.run.git(self.wt, "rev-parse", "HEAD")
+        product.write_text("ready = False\n")
+        (self.wt / "test_report.py").write_text("import Test_report\nassert Test_report.ready\n")
+        self.commit("Break the report and add its test")
+        head = proof.run.git(self.wt, "rev-parse", "HEAD")
+        with patch.dict(os.environ, GIT_ICASE_PATHSPECS="1"):
+            tried = prompts.proof_before(self.lp, "python3 test_report.py", self.directory / "proof.log", base, head)
+        self.assertEqual(tried["returncode"], 0, tried["output"])
+
     def test_a_test_folder_become_one_file_is_laid_over_either_way_round(self):
         data, commits = self.wt / "tests/data", []
         for path in data / "input.txt", data:

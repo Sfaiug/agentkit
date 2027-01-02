@@ -85,9 +85,9 @@ def mark_return(module, name):
     setattr(module, name, screen)
 
 for module, name in ((menu, "config_matrix"),
-                     (menu, "config_subscriptions"), (menu, "config_add_provider"),
-                     (menu.notifications_page, "show"), (terminal, "field"), (menu, "config_audit"),
-                     (menu, "config_machines"), (menu.settings_page, "show"),
+                      (menu, "config_subscriptions"),
+                      (menu.notifications_page, "show"), (terminal, "field"), (menu, "config_audit"),
+                      (menu, "config_machines"), (menu.settings_page, "show"),
                      (menu, "show_features"),
                      (menu, "new_session"),
                      (menu, "pause"), (terminal, "choose")):
@@ -306,8 +306,8 @@ class EscBack(unittest.TestCase):
         menu_.press(ENTER, title("config · subscriptions"))
         menu_.press(DOWN * 20, lambda lines: title("config · subscriptions")(lines) and any(
             line.startswith("›") and "add a subscription" in line for line in lines))
-        menu_.press(ENTER, title("config · add a subscription"))
-        menu_.back("config_add_provider", title("config · add a subscription"))
+        menu_.press(ENTER, lambda lines: any(line.startswith("› Add  ") for line in lines))
+        menu_.press(b"q" + ESC, lambda lines: any(line.startswith("› + add ") for line in lines))
         menu_.back("config_subscriptions", title("config · subscriptions"))
         menu_.press(DOWN + ENTER, title("config · notifications"))
         menu_.press(ENTER, saves := lambda lines: "⏎ save" in lines[-1])     # under its step

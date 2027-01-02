@@ -195,7 +195,7 @@ def history_start(state, log=None):
               and -(1 << 63) <= orchestrator < (1 << 63)):
         orchestrator = None
     orchestrator_harness, orchestrator_model = config.launched_model(state, orchestrator)
-    history.start_run(state.get("run_id"), repo=state.get("repo"),
+    history.start_run(state.get("run_id"), repo=state.get("repo"), name=history.run_repo(state),
                       executor=state.get("executor"), reviewer=state.get("reviewer"),
                       rounds_used=len(state.get("round_summaries") or []),
                       started_at=state.get("started_at"),
@@ -628,7 +628,7 @@ def history_ending(state, cfg=None):
         except config.Error:
             pass
     rounds = state.get("round_summaries")
-    ending = {"repo": state.get("repo"), "executor": state.get("executor"),
+    ending = {"repo": history.run_repo(state), "executor": state.get("executor"),
               "reviewer": state.get("reviewer"), "review_pair": pair,
               "rounds_used": len(rounds) if isinstance(rounds, list) else None,
               "final_state": state.get("state"), "verdict": state.get("verdict"),

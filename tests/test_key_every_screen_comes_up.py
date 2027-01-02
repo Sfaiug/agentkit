@@ -174,13 +174,8 @@ class EveryScreenComesUp(Screens):
     def test_the_list_a_harness_adds_a_model_from_comes_up(self):
         self.term.open("Subscriptions")
         self.term.wait("+ add a subscription")
-        self.term.keys("Down", "Down")          # past ChatGPT
-        self.term.wait("› + add a subscription")
-        self.term.keys("Enter")
-        self.term.wait("Claude II")
-        self.term.keys(*["Down"] * 5)           # OpenCode's, the last
-        self.term.wait("› another provider")
-        self.comes_up(["Enter"], "Zeta Cloud")
+        at = self.term.offers().index("another provider")
+        self.comes_up([*["Right"] * at, "Enter"], "Zeta Cloud")
 
     def test_a_card_asked_comes_up(self):
         self.term.open("Subscriptions")

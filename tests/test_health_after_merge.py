@@ -1146,6 +1146,7 @@ class HealthAfterMerge(unittest.TestCase):
                 patch.object(history, "update_run", side_effect=lose):
             self.tick()
         state = record.read_state(directory)
+        state["project"] = state["repo"]
         expired = NOW + watch.AFTER_MERGE_WINDOW + 10
         self.probes.reset_mock()
         self.api.reset_mock()
@@ -1153,7 +1154,8 @@ class HealthAfterMerge(unittest.TestCase):
         swaps = [
             ("merge_sha", "3" * 40), ("merge_sha", "0" * 40), ("merge_sha", good.upper()),
             ("run_id", "other-task"), ("finished_at", state["finished_at"] - 1),
-            ("repo", "/elsewhere/else"), ("state", "fail"), ("merged", 1),
+            ("project", "/elsewhere/else"), ("state", "fail"), ("merged", 1),
+            ("repo", f"/home/acme/.agentkit/tmp/{Path(state['repo']).name}"),    # a test's throwaway
             ("started_at", NOW + 60), ("started_at", None), ("started_at", True),
             ("live_at", state["finished_at"] - 1), ("live_at", expired + 20), ("live_at", True),
         ]
