@@ -195,9 +195,10 @@ class BlockingGate(unittest.TestCase):
 
     def test_two_faults_in_nearly_the_same_words_on_one_line_stay_two(self):
         history.start_run("gate-fixture")
-        faults = ("the flag loses its tax amount", self.flag_fixed), ("the flag loses its discount amount", self.never)
+        faults = (("the flag loses its tax amount", self.flag_fixed), ("the flag loses its discount amount", self.never),
+                  ("the flag exits 1", f"{self.never} # 1"), ("the flag exits 12", f"{self.never} # 12"))
         self.assertEqual(self.review(*(finding("api.py:2", *fault) for fault in faults)), "FAIL")
-        self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 2)
+        self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 4)
         for what, _ in faults:      # whoever mends them is told each in its own words
             self.assertIn(f"- api.py:2 - {what} - ", self.lp.findings)
 

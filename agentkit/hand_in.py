@@ -449,6 +449,11 @@ def objected(finding, evidence, before):
     return any(each[0] == commands and (each[1] == what or each[2] == place) for each in before)
 
 
+def holds(text, other):
+    """Whether `text` has `other` whole, word for word: "exits 12" does not hold "exits 1"."""
+    return re.search(rf"(?<!\w){re.escape(other)}(?!\w)", text) is not None
+
+
 def may_dispute(role, findings):
     """A fixer, and a builder handed what an earlier attempt at its change was sent back for."""
     return role.startswith("fixer") or role == "executor" and bool(findings)
@@ -602,7 +607,7 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
             # Words alike are not enough: "loses its tax" and "loses its discount" are two to mend.
             what = next((row["what"] for row in (*findings, *disputes, *records)
                          if "what" in row and (row["path"], row["line"]) == (name, line)
-                         and (row["what"] in what or what in row["what"])), what)
+                         and (holds(what, row["what"]) or holds(row["what"], what))), what)
     row = {"kind": kind, "path": name, "line": line,
            "what": what, "why": why, "evidence": evidence}
     if kind == "follow-up" and "--before" in flags:

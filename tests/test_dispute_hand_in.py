@@ -187,6 +187,8 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         plans[0]["edits"] = {"api.py": "one = True\ntwo = True\nthree = True\n"}
         plans[2]["edits"] = {"flags.py": "two = True\ntoo = True\n"}
         self.plan.write_text(json.dumps(plans))
+        # as an older ak kept it, naming no finding: it refuses nothing
+        self.lp.state["turned_down"] = [[finding(1)[-1], None, "true", None]]
         run.rounds(self.lp)
         calls = [json.loads(line)["results"] for line in self.calls.read_text().splitlines()]
         self.assertEqual([[row["code"] for row in call] for call in calls],
