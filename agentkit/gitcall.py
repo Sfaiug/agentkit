@@ -1217,6 +1217,20 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
             yield checkout
 
 
+FIRST_LOOK = ".git/first-look"      # the index of a reviewer's copy as its turn began, ignored files aside
+
+
+def reviewer_edits(wt):
+    """The paths at which a reviewer's copy differs from its first look, none where none was kept.
+    A listing git could not finish raises."""
+    first = Path(wt, FIRST_LOOK)
+    if not first.exists():
+        return []
+    env = {**_worktree_env(wt), "GIT_INDEX_FILE": str(first)}
+    new = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z", check=True, env=env)
+    return _diff_paths(wt, env=env, check=True) + [path for path in new.split("\0") if path]
+
+
 @contextmanager
 def reviewer_changes(wt, out_dir, log):
     """Keep what a review turn changed in its copy as its round's patch, a failed turn's too: the
@@ -1242,6 +1256,8 @@ def reviewer_changes(wt, out_dir, log):
             return git(wt, "write-tree", env=index)
 
         tree = snapshot()
+        if not skipped:
+            shutil.copyfile(path, Path(wt, FIRST_LOOK))
         try:
             yield
         finally:

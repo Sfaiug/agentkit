@@ -60,7 +60,7 @@ class ProofWeighed(unittest.TestCase):
         (self.wt / "legacy.py").write_text("old_bug = True\n")
         (self.wt / "keep.txt").write_text("keep\n")
         (self.wt / "same.py").write_text('value = "base"\n')
-        (self.wt / ".gitignore").write_text("__pycache__/\n")
+        (self.wt / ".gitignore").write_text("__pycache__/\nreviewer-only\n")
         (self.wt / "tests").mkdir()
         (self.wt / "tests/removed.py").write_text("assert True\n")
         self.commit("Existing behaviour")
@@ -87,9 +87,12 @@ plan.write_text(json.dumps(rows))
 workspace = pathlib.Path(sys.argv[4])
 for name, content in row.get("edits", {{}}).items():
     (workspace / name).write_text(content)
-for args in row.get("commands", []) + [["done"]]:
-    subprocess.run([sys.executable, {str(REPO / "bin/ak")!r}, "hand-in", *args], check=True)
 out = pathlib.Path(sys.argv[6])
+for args in row.get("commands", []) + [["done"]]:
+    told = subprocess.run([sys.executable, {str(REPO / "bin/ak")!r}, "hand-in", *args], stderr=subprocess.PIPE)
+    (out / "refused").open("ab").write(told.stderr)
+    if b"changed in this copy" not in told.stderr:      # the one refusal a case may be about
+        told.check_returncode()
 (out / "final.md").write_text("Handed in.")
 (out / "session_id").write_text("fixture-session")
 '''

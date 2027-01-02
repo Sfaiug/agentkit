@@ -223,6 +223,7 @@ class FreshReviewerCopy(unittest.TestCase):
 
         with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as first:
             (first / "note.txt").write_text("round one edit\n")
+            (first / "rel.link").unlink()       # which both copies began with, uncommitted
             first_state = work(first, exact=True)
             with gitcall.reviewer_checkout(repo, other_round / "reviewer",
                                            self.logs.append) as second:
@@ -230,6 +231,8 @@ class FreshReviewerCopy(unittest.TestCase):
                 self.assertNotEqual(second, first)
                 self.assertEqual((work(second), work(first, exact=True), work(repo, exact=True)),
                                  (expected, first_state, before))
+                self.assertEqual([gitcall.reviewer_edits(copy) for copy in (first, second, repo)],
+                                 [["rel.link", "note.txt"], [], []])
             self.assertEqual((os.listdir(other_round), work(first, exact=True)), ([], first_state))
         self.assertEqual((os.listdir(self.round), work(repo, exact=True)),
                          (["reviewer-changes.patch"], before))
