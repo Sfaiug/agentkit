@@ -353,7 +353,8 @@ def prompt(entry):
 def answer(entry):
     """The model's visible words one transcript line holds, or None for its thinking, its tool
     calls, and what `_parts` reads none of."""
-    return _text(_parts(entry) or []) or None
+    if parts := _parts(entry):
+        return _text(parts) or None
 
 
 def _parts(entry):
@@ -463,7 +464,9 @@ def _read(names):
         for entry in entries(names, HOLDING):
             message, kind = entry.get("message"), entry.get("type")
             content = message.get("content") if isinstance(message, dict) else None
-            text = _text(content) if isinstance(content, list) else content
+            text = content
+            if isinstance(content, list) and (entry.get("isCompactSummary") or queue and kind == "user"):
+                text = _text(content)
             if one := turn(entry, prompt, answer):
                 exchange.append(one)
                 kept = one["who"] == "user" and user_message(entry.get("timestamp"), one["text"])
@@ -473,7 +476,7 @@ def _read(names):
                 summary = text, moment(entry.get("timestamp")), len(exchange)
             if kind == "queue-operation" and entry.get("operation") == "enqueue":
                 queue.append((moment(entry.get("timestamp")), entry.get("content")))
-            elif kind in ("queue-operation", "user"):
+            elif queue and kind in ("queue-operation", "user"):
                 gone = text if kind == "user" else entry.get("content")
                 queue = [line for line in queue if line[1] != gone]
             answered += _answered(entry, content, cards)

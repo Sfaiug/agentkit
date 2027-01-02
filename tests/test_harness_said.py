@@ -51,6 +51,26 @@ class Said(unittest.TestCase):
         else:
             shutil.copy(FIXTURES / fixture, path)
 
+    def test_a_tool_result_beside_an_empty_queue_needs_no_text(self):
+        record = {"cwd": CWD, "account": "default"}
+        path = claude.transcript_path(record, "c0ffee")
+        path.parent.mkdir(parents=True)
+        parts = [{"type": "tool_result", "content": "ok"}, {"type": "text", "text": "next"}]
+        result = {"type": "user", "message": {"role": "user", "content": parts}}
+        path.write_text(json.dumps(result) + "\n")
+        with patch.object(claude, "_text", wraps=claude._text) as text:
+            self.assertEqual(claude.said(record, CWD, "c0ffee"), [])
+            text.assert_not_called()
+
+        # The same parts can still supply a summary or clear a queued line.
+        rows = [dict(result, isCompactSummary=True, timestamp="2026-10-10T00:00:00Z"),
+                {"type": "queue-operation", "operation": "enqueue", "content": "next"},
+                result]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        with harness.one_read():
+            self.assertEqual(claude.unread(record, CWD, "c0ffee"), [])
+            self.assertEqual(claude.compacted(record, CWD, "c0ffee")[0], "next")
+
     def test_each_harness_gives_the_turns_and_nothing_else(self):
         token = "0" * 32
         rollout = self.home / ".codex/sessions/2026/10/20/rollout-2026-10-20T10-00-00-thread.jsonl"
