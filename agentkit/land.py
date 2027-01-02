@@ -1800,6 +1800,11 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             prices = times
         return keep if charge(times, tests) <= time.monotonic() - started - sum(excluded) else None
 
+    def owed():
+        # A test file the stack adds is on no record yet.
+        added = [path for path, old in suite_times.origins(scratch, checked_target[2]).items() if path != old]
+        return dict.fromkeys(prompts.changed_test_paths(None, named=False, changed=added), 0) | listed
+
     flaky = [] if flaky is None else flaky
     absent = [] if absent is None else absent
     checked = (directory, None, kind, identity["head_sha"])
@@ -1832,7 +1837,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             flaky=flaky, checked=checked, exits=exits, timings=timings, took=lengths,
             absent=absent, known={suite: over} if over else {}, blamed=lead or kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
-            finish_all=finish_all,
+            finish_all=finish_all, owed=owed if finish_all else None,
             spare_replay=spare_replay if len(cmds) == 1 and not (shard or only or over or finish_all) and (
                 kind == "landing" or kind == "tip" and attempt) else None,
             helper_free=helper_free,

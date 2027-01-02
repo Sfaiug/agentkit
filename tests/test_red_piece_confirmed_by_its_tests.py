@@ -51,14 +51,16 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         stack.enter_context(patch.multiple(gitcall, main_checkout=lambda repo: repo,
                                            repository_ids=lambda repo, **_kw: ("acme", "acme")))
 
-    def suite(self, piece, *, ran_on_only=None, count=2, **kw):
-        """The suite in `count` pieces, `piece(shard, only, failed)` giving each attempt's exit;
+    def suite(self, piece, *, ran_on_only=None, count=2, passes={}, **kw):
+        """The suite in `count` pieces, `piece(shard, only, failed)` giving each attempt's exit
+        and `passes` the files a whole piece reports as passed;
         an attempt that runs only named tests sees `AK_SHARD=1/1`."""
         calls = []
 
         def boxed(cmd, limit, env, output, only=None, failed=None, ran=None, **_kw):
             calls.append((env["AK_SHARD"], only))
             output.write(b"named tests\n" if only else f"piece {env['AK_SHARD']}\n".encode())
+            output.write("".join(f"PASS  {test} (1.0s)\n" for test in passes.get(env["AK_SHARD"], ())).encode())
             code = piece(env["AK_SHARD"], only, failed)
             if only is not None and ran is not None:
                 ran.extend(only if ran_on_only is None else ran_on_only)
@@ -120,6 +122,48 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 self.assertEqual(needs_before in text, note == needs_before)
                 self.assertEqual(passed_alone in text, note == passed_alone)
                 self.assertIn("flaky: ", text)     # its failing output kept either way
+
+    def test_what_no_piece_passed_stands_in_for_the_whole_replay_of_a_flakes_piece(self):
+        unseen, culprit, one, two = files = [f"tests/test_{name}.py" for name in ("unseen", "culprit", "one", "two")]
+        (self.root / "tests").mkdir()
+        for path in ("tests/test_acme.py", *files):
+            (self.root / path).touch()
+        flake, rest = NAMED[:1], [*NAMED, unseen]       # `NAMED[1]` passed, in the flake's file
+        seen, gone = {one: 30, two: 30}, {"tests/test_gone.py": 9}
+        owed = {**dict.fromkeys(rest, 3), culprit: 3, **gone, **seen}
+        for label, change, stands in (
+                ("all of it passes", {}, True),
+                ("another piece is red for good", {"culprit": [f"{culprit}::test_x"]}, True),
+                ("one of it fails", {"fails": [unseen]}, False),
+                ("one of it is not named as run", {"ran_on_only": rest[:-1]}, False),
+                ("the failed test did not run alone", {"ran_on_only": []}, False),
+                ("the piece names no failed test", {"flake": []}, False),
+                ("the flake's file is on no record", {"owed": {unseen: 3, **seen}}, False),
+                ("it costs more than a piece", {"owed": {**owed, unseen: 60}}, False),
+                ("nobody says what the tree owes", {"owed": None}, False)):
+            with self.subTest(label):
+                how = {"culprit": [], "fails": [], "flake": flake, "owed": owed, "ran_on_only": None, **change}
+                first, flaky, confirmed = iter([1]), [], {}
+
+                def piece(shard, only, failed):
+                    wavers = shard == "1/4" and next(first, 0)
+                    failed.extend(how["flake"] if wavers else
+                                  how["culprit"] if shard == "2/4" or only == how["culprit"] else
+                                  how["fails"] if only == rest else [])
+                    return int(bool(wavers or failed))
+
+                code, text, killed, retries = self.suite(
+                    piece, count=4, timed={}, flaky=flaky, confirmed=confirmed, finish_all=True,
+                    passes={"1/4": NAMED[1:], "2/4": [] if how["culprit"] else [culprit], "3/4": [one], "4/4": [two]},
+                    ran_on_only=how["ran_on_only"], owed=how["owed"] and (lambda: how["owed"]))
+                self.assertEqual((code, killed), (int(bool(how["culprit"])), False), text)
+                self.assertEqual(("1/4", None) in retries, not stands, retries)
+                self.assertEqual(("1/1", rest) in retries,
+                                 stands or bool(how["fails"] or how["ran_on_only"]), retries)
+                self.assertEqual("its whole replay was omitted" in text, stands)
+                # nothing that failed nowhere
+                self.assertEqual(flaky, [] if how["ran_on_only"] == [] else how["flake"])
+                self.assertEqual(confirmed, {"2/4": how["culprit"]} if how["culprit"] else {})
 
     def test_narrowed_go_without_the_selected_test_in_ran_does_not_claim_it_passed_alone(self):
         parent = NAMED[0].split("::")[0]
