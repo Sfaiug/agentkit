@@ -1104,11 +1104,89 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         self.assertEqual(verification_history.subject(self.repo, head)[2], command)
 
         files["pytest.ini"] = b"[tool:pytest]\n"
-        self.assertEqual(suite_entry.discover(lambda *p: files, self.fail), suite_entry.NODE_TEST)
+        self.assertEqual(suite_entry.discover(lambda *p: files), suite_entry.NODE_TEST)
         files["pyproject.toml"] = b"[tool.pytest.ini_options]\n"
         self.assertEqual(suite_entry.discover(lambda *p: files), command)
         files["test.sh"] = b"#!/bin/sh\nsh t/main.sh\n"
         self.assertIsNone(suite_entry.discover(lambda *p: files))
+
+    def test_native_node_and_a_plain_python_suite_are_both_verified(self):
+        node, unit = suite_entry.NODE_TEST, suite_entry.UNITTEST
+        plain = "def test_fee(): assert 1 + 2 == 3\n"
+        package = '{"scripts":{"test":"node --test"}}'
+        base = {"AGENTS.md": "---\nusers: none\nhealth: none\n---\n", "package.json": package,
+                "package-lock.json": "{}", "src/web/price.js": "exports.price = 1;\n",
+                "tests/fee.test.cjs": "require('node:test')('fee', () => {});\n"}
+
+        def found(files):
+            self.git("rm", "-rfq", "--ignore-unmatch", ".")
+            for path, source in {**base, **files}.items():
+                (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(source, Path):
+                    (self.repo / path).symlink_to(source)
+                else:
+                    (self.repo / path).write_text(source)
+            self.git("add", ".")
+            self.git("commit", "-qm", "project")
+            head = self.git("rev-parse", "HEAD")
+            (self.repo / "package.json").write_text("{}")
+            command = gitcall.declared_suite(self.repo, ref=head)
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(subject and subject[2], command)
+            return command
+
+        case = {"tests/test_fee.py": CASE}
+        go = {"go.mod": "module acme.test/demo\n", "fee_test.go": "package fee\nfunc TestFee(t *testing.T) {}\n"}
+        for files, expected in (
+                (case, f"{node} && {unit}"),
+                ({"test_fee.py": CASE}, f"{node} && {suite_entry.ROOT_UNITTEST}"),
+                ({"test_fee.py": CASE, "tests/test_tax.py": CASE}, f"{node} && {suite_entry.ROOT_UNITTEST} && {unit}"),
+                ({"tests/test_fee.py": plain, "fees/__init__.py": ""}, f"{node} && {suite_entry.PYTEST}"),
+                ({**case, "pytest.ini": "[pytest]\n"}, f"{node} && {suite_entry.CONFIGURED_PYTEST}"),
+                # Without one clear Python suite, the npm script alone still decides.
+                ({}, node), ({"fees.py": "fee = 4\n"}, node), ({"tests/test_fee.py": "def test_fee(:\n"}, node),
+                ({**case, "tests/test_tax.py": "def test_tax(:\n"}, node),
+                ({"tests/test_fee.py": "def test_fee(): assert await fee() == 4\n"}, node),
+                ({"tests/test_fee.py": CASE.replace("(self)", "(self, self)")}, node),
+                ({**case, "tests/test_tax.py": plain}, node), ({**case, "tests/conftest.py": ""}, node),
+                ({**case, "pyproject.toml": "[tool.tox]\n"}, node), ({**case, "pyproject.toml": "["}, node),
+                ({**case, "web/package.json": package}, node), ({**case, "fees.py": Path("prices.py")}, node),
+                ({**go, "test_fee.py/index.js": ""}, node),
+                ({**case, "package.json": '{"scripts":{"test":"node t.js"}}'}, "npm test"),
+                ({**case, ".npmrc": ""}, "npm test"), ({**case, "test.sh": "#!/bin/sh\nsh t/main.sh\n"}, None),
+                ({**case, "AGENTS.md": "---\ntests: none\n---\n"}, None),
+                ({**case, "AGENTS.md": "---\ntests: sh check.sh\n---\n"}, "sh check.sh")):
+            with self.subTest(files=files):
+                self.assertEqual(found(files), expected)
+
+        # Folders beside tests/ are not walked where no plain Python suite can be found.
+        for files in ({}, {**case, **go}):
+            with patch.object(verification_history, "_listing", wraps=verification_history._listing) as listing:
+                self.assertEqual(found(files), node)
+            self.assertNotIn(self.git("rev-parse", "HEAD:src"), [call.args[1] for call in listing.call_args_list])
+
+        # Notes that may declare tests stop Python discovery in both readers.
+        self.git("rm", "-rfq", ".")
+        for path, source in {**base, "fee_test.py": plain, "AGENTS.md": "Run the tests before merging.\n"}.items():
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text(source)
+        self.git("add", ".")
+        self.git("commit", "-qm", "notes")
+        head = self.git("rev-parse", "HEAD")
+        self.assertEqual(gitcall.declared_suite(self.repo, ref=head), node)
+        self.assertIsNone(verification_history.subject(self.repo, head))
+
+        # A Python half that cannot be read is not a missing one.
+        found(case)
+        head = self.git("rev-parse", "HEAD")
+        for path in ("tests", "tests/test_fee.py"):
+            oid = self.git("rev-parse", f"{head}:{path}")
+            stored = self.repo / ".git/objects" / oid[:2] / oid[2:]
+            stored.rename(self.root / "lost")
+            with self.subTest(path=path), self.assertRaises(config.Error):
+                gitcall.declared_suite(self.repo, ref=head)
+            self.assertIsNone(verification_history.subject(self.repo, head))
+            (self.root / "lost").rename(stored)
 
     def test_a_small_makefile_is_the_last_fallback_on_the_pinned_tree(self):
         makefile = self.repo / "Makefile"
