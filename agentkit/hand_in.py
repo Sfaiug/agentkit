@@ -428,12 +428,19 @@ def dispute_finding(site, findings, verb="dispute"):
     raise config.Error(f"choose a finding for {verb} from {choices}")
 
 
+def objection(finding, evidence):
+    """A dispute's evidence and the proof it stands against.  That proof names the finding: it stays
+    when a fix moves its line, and when a review hands it in again, in other words too."""
+    return [finding["path"], *(each.get(key) for each in (finding["evidence"], evidence) for key in ("run", "quote"))]
+
+
 def owner_check(role, shared_quote_dir):
     return role == "reviewer-scratch" and shared_quote_dir == OWNER_DIR
 
 
 def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=(), *,
-            shared_quote_dir=None, lines=(), words=None, masked=(), commit=None, real_users=False):
+            shared_quote_dir=None, lines=(), words=None, masked=(), commit=None, real_users=False,
+            turned_down=()):
     # bytes a shell passed that are not UTF-8 reach Python as lone surrogates, which the
     # channel keeps but no report can write
     if not all(word.encode(errors="replace").decode() == word for word in argv):
@@ -538,6 +545,9 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error(f"`{guard}` makes the command pass whatever the code does, so its replay "
                            "could call a defect fixed, or win a dispute, without testing anything; "
                            "write a command whose exit is the check's")
+    if kind == "dispute" and objection(finding, {"run": command, "quote": flags.get("--quote")}) in turned_down:
+        raise config.Error("a review turned that very evidence down against this finding's proof: mend "
+                           "it, or dispute it with other evidence")
     if on_line or (kind == "finding" and "--quote" in flags
                    and str(Path(name).parent) == shared_quote_dir):
         records = (row for row in records if row["kind"] != "finding"
@@ -741,7 +751,8 @@ def main(argv):
                           shared_quote_dir=checks.get("shared_quote_dir"),
                           lines=asked.get("lines", ()), words=asked.get("words"),
                           masked=checks.get("masked", ()), commit=checks.get("commit"),
-                          real_users=bool(checks.get("real_users")))
+                          real_users=bool(checks.get("real_users")),
+                          turned_down=checks.get("turned_down", ()))
             if row["kind"] == "done" and asked:
                 from . import asks
                 if why := (asks.refusal(rows[0]["workspace"], asked["said"], asked["keep"]) if "said" in asked

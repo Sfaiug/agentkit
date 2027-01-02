@@ -162,6 +162,29 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         self.assertEqual(self.lp.state["verdict"], "FAIL")
         self.assertNotIn("## Disputes", result)
 
+    def test_evidence_a_review_turned_down_is_refused_from_then_on(self):
+        def finding(line, what="no feature", proof="grep -q False"):
+            return ["finding", f"api.py:{line}", what, "task requires it", "--run", f"sed -n {line}p api.py | {proof}"]
+
+        def each(*answer):
+            return [([answer[0], f"api.py:{line}", *answer[1:]], 0) for line in (1, 2, 3)]
+        disputes, upheld = each("dispute", WHY, "--run", "true"), each("uphold", "Required")
+        # ak runs the first again; the review hands the second in again in other words, and proves the third anew
+        commands = [[], [(finding(line), 0) for line in (1, 2, 3)], disputes,
+                    [*upheld[:2], (finding(2, "the feature is off"), 0),
+                     (["concede", "api.py:3", WHY], 0), (finding(3, proof="grep -qw False"), 0)],
+                    [(args, code) for (args, _), code in zip(disputes, (2, 2, 0))]
+                    + [(["dispute", "api.py:1", WHY, "--quote", "one = True"], 0),
+                       (["dispute", "api.py:2", WHY, "--run", "test -s api.py"], 0)], upheld]
+        plans = [{"commands": turn} for turn in commands]
+        plans[0]["edits"] = {"api.py": "one = True\ntwo = True\nthree = True\n"}
+        self.plan.write_text(json.dumps(plans))
+        run.rounds(self.lp)
+        calls = [json.loads(line)["results"] for line in self.calls.read_text().splitlines()]
+        self.assertEqual([[row["code"] for row in call] for call in calls],
+                         [[code for _, code in turn] + [0] for turn in commands], calls)
+        self.assertIn("turned that very evidence down", calls[4][0]["error"])
+
     def test_conceding_a_dispute_survives_a_blocking_finding_on_a_replaced_line(self):
         fix_edit = "enabled = True  # kept\nanswer = 1\nbroken = True\nuntouched = True\n"
         concede = ["concede", "api.py:1", WHY]
