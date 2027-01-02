@@ -1383,8 +1383,8 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
 
         self.assertTrue(passes(suite_entry.MAKE_TEST))
         self.assertFalse(passes(command))
-        source = "from prices import price\ndef test_fee(): assert price(4) == 4\n"
-        module.write_text(source)
+        module.write_text("import enum\nfrom prices import price\nclass Kind(enum.Enum): FEE = 1\n"
+                          "def test_fee(): assert price(4) == 4\n")
         optional = module.with_name("test_optional.py")
         skip = "import pytest\nextra = pytest.importorskip('acme_optional')\n"
         optional.write_text(skip)
@@ -1392,10 +1392,17 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         (self.repo / "src/legacy.py").write_text(case)
         imported = "from legacy import Charge\n"
         # Pytest can skip before or after binding a case, or take the other branch.
-        branch = f"import sys, legacy\nif sys.prefix == {str(unit)!r}:\n    "
+        old = f"sys.prefix == {str(unit)!r}"
+        branch = f"import sys, legacy\nif {old}:\n    "
         for body in (imported, imported + "import pytest\npytest.skip('later', allow_module_level=True)\n",
                      skip + imported, branch + "class Bulk(legacy.Charge): pass\n",
-                     branch + "Bulk = legacy.Charge\n", branch + "def load_tests(*args): raise AssertionError\n"):
+                     branch + "Bulk = legacy.Charge\n", branch + "def load_tests(*args): raise AssertionError\n",
+                     f"import sys, legacy\nclass Bulk(legacy.Charge if {old} else object): pass\n",
+                     f"import sys, legacy\nclass Bulk({old} and legacy.Charge or object): pass\n",
+                     f"import sys, legacy\ndef bulk():\n    class Bulk(legacy.Charge if {old} else object): pass\n"
+                     "    return Bulk\nBulk = bulk()\n",
+                     f"import sys, legacy\nclass Cases:\n    class Bulk({old} and legacy.Charge or object): pass\n"
+                     "Bulk = Cases.Bulk\n"):
             optional.write_text(body + "def test_extra(): pass\n")
             self.assertFalse(passes(command), body)
         optional.unlink()

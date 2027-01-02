@@ -183,6 +183,11 @@ def pytest_only(path, module):
                 return False
     with open(path, "rb") as source:
         tree = ast.parse(source.read())
+    # A loaded class shows only the base this interpreter chose, and a class made in a
+    # function or another class can still become a module attribute.
+    bases = [base for node in ast.walk(tree) if isinstance(node, ast.ClassDef) for base in node.bases]
+    if any(isinstance(part, (ast.IfExp, ast.BoolOp)) for base in bases for part in ast.walk(base)):
+        return False
     return not any(may_hide_cases(statement, module is not None) for statement in tree.body)
 
 class Observation:
