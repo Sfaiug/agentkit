@@ -177,6 +177,19 @@ class LosesNothing(unittest.TestCase):
         self.assertEqual(self.git(wt, "status", "--porcelain"), "")
         self.assert_kept(directory, wt, state, "docs/ is a repository of its own")
 
+    def test_a_repository_in_an_ignored_folder_keeps_the_checkout(self):
+        for name, inner in (("package", "node_modules/pkg"), ("itself", "node_modules"),
+                            ("cache", "cache/deep/pkg")):
+            with self.subTest(name):
+                directory, wt, state = self.checkout(name)
+                (wt / ".gitignore").write_text("node_modules/\ncache/\n")
+                (wt / inner).mkdir(parents=True)
+                (wt / inner / "index.js").write_text("only here")
+                self.nested(wt / inner)
+                self.assert_kept(directory, wt, state, f"{inner}/ is a repository of its own")
+                (wt / inner / ".git").rename(self.root / f"{name}.git")
+                self.assert_goes(wt, state)                     # an ordinary cache holds nothing
+
     def test_a_draft_an_earlier_commit_took_by_name_alone_keeps_the_checkout(self):
         directory, wt, state = self.checkout()
         (wt / "sandbox").mkdir()
@@ -189,7 +202,8 @@ class LosesNothing(unittest.TestCase):
     def test_what_a_check_generated_goes_as_before(self):
         directory, wt, state = self.checkout(artifacts=["built/", "tracked.txt"])
         self.nested(wt / "built")
-        self.nested(wt / "node_modules")
+        (wt / ".ak-test-sandbox").mkdir()
+        self.nested(wt / ".ak-test-sandbox" / "repo")
         self.git(wt, "update-index", "--assume-unchanged", "tracked.txt")
         (wt / "tracked.txt").write_text("generated\n")
         self.assert_goes(wt, state)

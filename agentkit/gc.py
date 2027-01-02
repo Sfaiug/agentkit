@@ -958,26 +958,36 @@ def holds_work(wt, dirs, *, automatic):
     return code != 0 or out != b""
 
 
-def inner_repository(wt, private):
+def inner_repository(wt, private, generated=()):
     """Why the checkout at `wt`, its git directory `private`, holds more of another repository
     than git lists for the checkout itself, or "": a submodule's commits stay in `modules/` and
-    its folder's files are its own, and a `.git` beside tracked files is never named."""
+    its folder's files are its own, and a `.git` beside tracked files or in an ignored folder is
+    never named. What a check `generated` and a killed test's sandbox hold is nobody's."""
     submodule = "a submodule has commits or files here"
     if os.path.lexists(private / "modules"):
         return submodule
     code, staged = orch.git_in(wt, "ls-files", "-s", "-z")
     if code != 0:
         return "git could not list its files"
-    folders = set()
     for entry in staged.split(b"\0")[:-1]:
-        path = os.fsdecode(entry.partition(b"\t")[2])
-        if not entry.startswith(b"160000 "):
-            folders.add(os.path.dirname(path))
-        elif any(Path(wt, path).glob("*")):
+        if (entry.startswith(b"160000 ")
+                and any(Path(wt, os.fsdecode(entry.partition(b"\t")[2])).glob("*"))):
             return submodule
-    for folder in sorted({up for each in folders for up in (Path(each), *Path(each).parents)}):
-        if folder != Path() and os.path.lexists(Path(wt, folder, ".git")):
-            return f"{gitcall.shown(str(folder))}/ is a repository of its own"
+    pending = [""]
+    while pending:
+        folder = pending.pop()
+        try:
+            with os.scandir(Path(wt, folder)) as entries:
+                for entry in entries:
+                    if entry.name == ".git":
+                        if folder:
+                            return f"{gitcall.shown(folder)} is a repository of its own"
+                    elif entry.is_dir(follow_symlinks=False):
+                        inner = f"{folder}{entry.name}/"
+                        if not inner.startswith(gitcall.SANDBOX_PREFIX) and inner not in generated:
+                            pending.append(inner)
+        except OSError as exc:
+            return f"could not look for repositories in it: {exc}"
     return ""
 
 

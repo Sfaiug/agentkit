@@ -1614,7 +1614,7 @@ class GcSweep(Sandbox):
         gone = [self.seat(project, name) for name in ("merged", "open", "unpushed")]
         # What git ignores is output, not work, a killed test's sandbox repository included.
         sandboxed = self.seat(project, "sandboxed")
-        (project / ".git" / "info" / "exclude").write_text(".ak-test-sandbox/\n")
+        (project / ".git" / "info" / "exclude").write_text(".ak-test-sandbox/\nnode_modules/\n")
         (sandboxed / ".ak-test-sandbox").mkdir()
         self.make_repo(sandboxed / ".ak-test-sandbox" / "repo")
         # A worktree of a bare repository, one whose `.git` points back by a relative path or
@@ -1664,10 +1664,13 @@ class GcSweep(Sandbox):
                  uninitialized, self.seat(self.repo, "elsewhere")]
         names = ("dirty", "untracked", "hidden-new", "submodule", "nested", "staged", "mirrored",
                  "gitlinked", "rebasing", "land-seat", "locked", "detached", "intent",
-                 "executable")
+                 "executable", "packaged")
         kept = [self.seat(project, name) for name in names]
         (dirty, untracked, hidden_new, submodule, nested, staged, mirrored, gitlinked, rebasing,
-         land_seat, locked, detached, intent, executable) = kept
+         land_seat, locked, detached, intent, executable, packaged) = kept
+        # A repository in a folder git ignores: `git status` lists nothing of its commits.
+        (packaged / "node_modules").mkdir()
+        self.make_repo(packaged / "node_modules" / "pkg")
         # A committed file staged as deleted, then added back in intent only; and a file its
         # owner may no longer run, others still may.
         (intent / "empty").touch()
