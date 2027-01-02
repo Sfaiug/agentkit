@@ -2091,30 +2091,40 @@ fi
 # A model's name may hold any character, so each comes NUL-ended, with its seat's as `ak orch`
 # spells it.  Each window is the seat's login's, as skip_spent reads it below.  This seat makes a
 # model request.
+# Nearly all of a probe is its model's sleep, so where the host has another processor and memory
+# for two seats above its reserve, a seat runs beside the one before it: two at most, never two of
+# one provider or one name.  A seat's provider comes empty where there is no such room.
 SMOKE_LOGIN=seat PYTHONPATH="$REPO" python3 -c 'import sys
-from agentkit import config, orch
+from agentkit import config, host, orch
 from agentkit.contract import spent_until
 cfg, offered = config.load(), {}
+SEAT_MB = 1024   # a harness and the tools it starts, with some to spare
+room = (host.cpu_count() > 1 and
+        (host.memory_mb("MemAvailable") or 0) >= config.min_free_mb() + 2 * SEAT_MB)
 for name in config.offered(cfg):
     offered.setdefault(cfg["models"][name]["harness"], []).append(name)
 for harness, names in offered.items():
     name = next((n for n in names if not spent_until(cfg, n, *sys.argv[1:])), names[0])
-    print(harness, name, orch.session_name(f"smoke-{name}"), sep="\0", end="\0")' \
+    print(harness, name, orch.session_name(f"smoke-{name}"),
+          cfg["models"][name]["provider"] if room else "", sep="\0", end="\0")' \
   "$WORK/usage-real.json" "$SMOKE_CALLER_HOME" >"$WORK/6h-seats" ||
   no "6h: the config's models could not be read"
-while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
-      IFS= read -r -d '' -u 3 SEAT; do
-  SMOKE_LOGIN=seat skip_spent "6h $HARNESS" "$MODEL" && continue
+probe_6h() {   # probe_6h <harness> <model> <seat>: open it, probe it, stop it; the probe's exit
+  local HARNESS=$1 MODEL=$2 SEAT=$3 PROBERC
   # A line ak puts off waits for its next pass; here one more seat, a new one, is asked instead.
   for _ in 1 2; do
     newseat "$MODEL" "$SEAT" >"$WORK/seat-6h-$HARNESS.log" 2>&1
     python3 "$REPO/tests/probe_seat.py" "$SEAT" --send-status >"$WORK/probe-$HARNESS.log" 2>&1
-    PROBERC=$? WHY=""
+    PROBERC=$?
     ak orch stop "$SEAT" >>"$WORK/seat-6h-$HARNESS.log" 2>&1
     ak orch stop "$SEAT" >>"$WORK/seat-6h-$HARNESS.log" 2>&1
     [ "$PROBERC" = 75 ] && ! tm has-session -t "=$SEAT" 2>/dev/null &&
       [ ! -e "$HOME/.agentkit/state/session-$SEAT.json" ] || break
   done
+  return "$PROBERC"
+}
+report_6h() {   # report_6h <probe's exit> <harness> <model> <seat>: in the suite's shell, which counts
+  local PROBERC=$1 HARNESS=$2 MODEL=$3 SEAT=$4 WHY="" CHECK
   [ "$PROBERC" = 0 ] || WHY="$(head -1 "$WORK/probe-$HARNESS.log") (exit $PROBERC)"
   if tm has-session -t "=$SEAT" 2>/dev/null || [ -e "$HOME/.agentkit/state/session-$SEAT.json" ]; then
     WHY="${WHY:+$WHY; }seat $SEAT or its record is still there after two stops"
@@ -2127,7 +2137,39 @@ while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
     no "$CHECK $HARNESS: $WHY"
     tail -n +2 "$WORK/probe-$HARNESS.log" | sed 's/^/      /'
   fi
+}
+PID_6H="" LAST_6H=("" "" "" "")   # the probe not joined yet: its harness, model, seat and provider
+join_6h() {
+  [ -n "$PID_6H" ] || return 0
+  wait "$PID_6H"
+  report_6h $? "${LAST_6H[@]:0:3}"
+  PID_6H=""
+}
+cancel_6h() {   # a signal ends the suite once every probe has stopped its seat
+  local pid
+  trap '' HUP INT TERM
+  for pid in $PID_6H ${!-}; do   # $! too: a probe just started is not in PID_6H yet
+    ! kill -0 "$pid" 2>/dev/null || wait "$pid"
+  done
+  trap - "$1"
+  kill -s "$1" "$$"
+}
+while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
+      IFS= read -r -d '' -u 3 SEAT && IFS= read -r -d '' -u 3 PROVIDER; do
+  SMOKE_LOGIN=seat skip_spent "6h $HARNESS" "$MODEL" && continue
+  if [ -z "$PROVIDER" ]; then
+    probe_6h "$HARNESS" "$MODEL" "$SEAT"
+    report_6h $? "$HARNESS" "$MODEL" "$SEAT"
+    continue
+  fi
+  for SIGNAL in HUP INT TERM; do trap "cancel_6h $SIGNAL" "$SIGNAL"; done
+  [ "$SEAT" != "${LAST_6H[2]}" ] && [ "$PROVIDER" != "${LAST_6H[3]}" ] || join_6h
+  probe_6h "$HARNESS" "$MODEL" "$SEAT" &
+  join_6h
+  PID_6H=$! LAST_6H=("$HARNESS" "$MODEL" "$SEAT" "$PROVIDER")
 done 3<"$WORK/6h-seats"
+join_6h
+[ -z "${LAST_6H[0]}" ] || trap - HUP INT TERM
 
 # --- 6e: a subscription Codex is given no model of ours (offline) ----------
 if codex_model_flag_check >"$WORK/codex-mflag.log" 2>&1; then

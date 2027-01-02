@@ -7,12 +7,16 @@ working screen until the second, then its prompt, a question and its prompt agai
 its working screen. Once it appears the probe needs just one look to fail there.
 Every other harness's manifest names a program at a path nothing is at, whatever this host has
 installed.  Fable is the first model the config offers of Claude, Opus its next.
+Which seats run side by side is proved on the block alone, its helpers and host readings faked.
 """
 
 import json
 from pathlib import Path
 import shlex
+import signal
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -39,13 +43,39 @@ python3() {
   command python3 "$@"
 }
 """
+BLOCK = SMOKE[SMOKE.index("# --- 6h:"):SMOKE.index("# --- 6e:")]
 # the helpers block 6h calls, and the block itself
 SCRIPT = "\n".join(["set -uo pipefail",
                     SMOKE[SMOKE.index("tm()  {"):SMOKE.index('echo "workdir: $WORK"')],
                     SMOKE[SMOKE.index("model_unavailable()"):SMOKE.index("reprobe()")],
                     SMOKE[SMOKE.index("spent_until()"):SMOKE.index("skip_refused()")],
                     MUSE_PROBE,
-                    SMOKE[SMOKE.index("# --- 6h:"):SMOKE.index("# --- 6e:")]])
+                    BLOCK])
+# Block 6h alone: `log` takes each event in order, and a probe runs PROBE_<model>, then exits it.
+ALONE = """
+set -uo pipefail
+NPASS=0 NFAIL=0
+skip_spent() { [[ $2 == spent* ]]; }
+ok_call() { echo "pass $*"; NPASS=$((NPASS + 1)); }
+no() { echo "fail $*"; NFAIL=$((NFAIL + 1)); }
+newseat() { echo "open $2" >>log; }
+ak() { echo "stop $3" >>log; }
+tm() { [[ $1 == kill-session ]] && echo "kill $3" >>log; [[ $3 == "=${STUCK-}" ]]; }
+await() {   # until the log holds this line
+  local end=$((SECONDS + 60))
+  until grep -qx "$1" log; do ((SECONDS < end)) || return 1; sleep 0.05; done
+}
+python3() {
+  [[ $1 == "$REPO/tests/probe_seat.py" ]] || { command python3 "$@"; return; }
+  local act="PROBE_$HARNESS" rc
+  echo "said by $HARNESS"
+  eval "${!act-}"; rc=$?
+  echo "done $2" >>log
+  return "$rc"
+}
+""" + BLOCK + """
+echo "counts $NPASS $NFAIL"
+"""
 PROMPT = "claude-prompt-pane.txt"
 WORKING = "claude-working-pane.txt"
 SEATS = {"claude": PROMPT, "muse": "muse-working-pane.txt"}    # the screen each seat opens on
@@ -104,6 +134,85 @@ class SeatCheck:
             "REPO": str(REPO), "WORK": str(home.root / "work"),
             "SMOKE_CALLER_HOME": str(home.path), "AK_LIVE_FAILED": str(home.root / "failed"),
             "PATH": f"{Path(AK).parent}:{home.env['PATH']}", **env})
+
+
+class SeatsSideBySide(unittest.TestCase):
+    def alone(self, seats, cpus=4, free=4000, **env):
+        """Block 6h on `seats`, (harness, provider, seat) each: its run and its log's lines."""
+        with tempfile.TemporaryDirectory() as root:
+            kit = Path(root, "agentkit")
+            kit.mkdir()
+            models = {name: {"harness": name, "provider": who} for name, who, _ in seats}
+            names = {f"smoke-{name}": seat for name, _, seat in seats}
+            for module, text in {
+                    "__init__": "", "contract": "def spent_until(*_): return False",
+                    "config": f"def load(): return {{'models': {models!r}}}\n"
+                              "def offered(cfg): return list(cfg['models'])\n"
+                              "def min_free_mb(): return 300",
+                    "host": f"def cpu_count(): return {cpus}\n"
+                            f"def memory_mb(name): return {{'MemAvailable': {free}}}[name]",
+                    "orch": f"session_name = {names!r}.get"}.items():
+                (kit / f"{module}.py").write_text(text)
+            done = subprocess.run(
+                ["/bin/bash", "-c", ALONE], cwd=root, text=True, capture_output=True, timeout=300,
+                env={"PATH": "/usr/local/bin:/usr/bin:/bin", "REPO": root, "WORK": root,
+                     "HOME": root, "SMOKE_CALLER_HOME": root, **env})
+            return done, Path(root, "log").read_text().splitlines()
+
+    THREE = (("alpha", "one", "a"), ("beta", "two", "b"), ("gamma", "three", "c"))
+
+    def most_open(self, log):
+        """The most seats open at once: each from its `open` to its second `stop`."""
+        now = most = 0
+        for line in log:
+            now += {"open": 2, "stop": -1}.get(line.split()[0], 0)
+            most = max(most, now)
+        return (most + 1) // 2
+
+    def test_two_seats_at_most_run_side_by_side_and_each_reports_once(self):
+        # Alpha and beta each wait for the other; a spent seat between them is no seat.
+        seats = (self.THREE[0], ("spent", "four", "s"), *self.THREE[1:])
+        done, log = self.alone(seats, PROBE_alpha="await 'open b'", PROBE_beta="await 'open a'",
+                               PROBE_gamma="(exit 81)")
+        said = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 0, said)
+        self.assertEqual([line.split(":")[0] for line in done.stdout.splitlines()],
+                         ["pass 6h alpha", "pass 6h beta", "fail 6h.after-enter gamma",
+                          "counts 2 1"], said)
+        self.assertIn("gamma: said by gamma (exit 81)", done.stdout)
+        self.assertEqual(self.most_open(log), 2, log)
+        for seat in "abc":
+            self.assertEqual([line.split()[0] for line in log if line.endswith(f" {seat}")],
+                             ["open", "done", "stop", "stop"], log)
+
+    def test_seats_run_one_by_one_without_room_or_apart(self):
+        for why, seats, host in (
+                ("one processor", self.THREE, {"cpus": 1}),
+                ("little memory", self.THREE, {"free": 2000}),
+                ("unknown memory", self.THREE, {"free": None}),
+                ("one provider", [(name, "one", seat) for name, _, seat in self.THREE], {}),
+                ("one name", [(name, who, "a") for name, who, _ in self.THREE], {})):
+            with self.subTest(why):
+                done, log = self.alone(seats, **host, PROBE_beta="(exit 80)")
+                self.assertEqual(self.most_open(log), 1, log)
+                self.assertIn("fail 6h.before-enter beta: said by beta (exit 80)", done.stdout)
+                self.assertIn("counts 2 1", done.stdout, done.stderr)
+
+    def test_beside_another_a_seat_is_asked_again_and_cleared_as_alone(self):
+        done, log = self.alone(self.THREE[:2], STUCK="b", PROBE_beta="await 'open a'; (exit 75)",
+                               PROBE_alpha="await 'open b'; [ -e again ] || { >again; (exit 75); }")
+        self.assertIn("pass 6h alpha: ", done.stdout, done.stderr)
+        self.assertIn("fail 6h beta: said by beta (exit 75); seat b or its record is still there",
+                      done.stdout)
+        self.assertEqual([log.count(line) for line in ("open a", "stop a", "open b", "stop b",
+                                                       "kill =b", "kill =a")],
+                         [2, 4, 1, 2, 1, 0], log)
+
+    def test_a_signal_ends_the_suite_after_every_seat_is_stopped(self):
+        done, log = self.alone(self.THREE, PROBE_alpha="await signalled",
+                               PROBE_beta="kill -TERM $$; echo signalled >>log; sleep 0.5")
+        self.assertEqual(done.returncode, -signal.SIGTERM, done.stdout + done.stderr)
+        self.assertEqual([log.count(f"stop {seat}") for seat in "abc"], [2, 2, 0], log)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
