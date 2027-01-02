@@ -277,11 +277,24 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             behind.owe(self.turn, self.base, "again")
             proven, still, moved, again = behind.owed(self.turn)
             names = [f"tests/test_{n}.py" for n in range(12)]
-            for tests, kept in ((["x" * behind._LIMIT, *names],
-                                 {"tests": names[:10], "more": 3}), ((), {})):
+            longest = "\x01" * 4096     # a path's most, each byte escaped to six
+            for tests, kept in ((["x" * behind._LIMIT, *names], {"tests": names[:10], "more": 3}),
+                                ([longest], {"tests": [longest], "more": 0}), ((), {})):
                 behind.failed(self.turn, attempted, tests)
                 self.assertEqual(behind.owed(self.turn),
                                  [proven, dict(still, failed_at=now.return_value, **kept), moved, again])
+
+    def test_hundreds_of_merges_share_one_failures_tests_which_outlast_a_proven_one(self):
+        runs = [f"fix-{n}" for n in range(400)]
+        with behind._writing(self.turn) as kept:
+            kept.extend({"commit": self.base, "run": name, "at": 1} for name in runs)
+        names = [f"{n}".rjust(4096, "x") for n in range(10)]
+        behind.failed(self.turn, behind.owed(self.turn), ["test_old.sh"])
+        behind.failed(self.turn, behind.owed(self.turn), names)
+        behind.prove(self.turn, runs[-1:])
+        behind.owe(self.turn, self.base, "later")
+        tests = {name: row.get("tests") for name, [(_, row)] in behind.pending().items()}
+        self.assertEqual(tests, {**dict.fromkeys(runs[:-1], names), "later": None})
 
     def test_a_retry_date_is_optional_but_a_stop_still_reaches_the_lander(self):
         self.merge("fix-a", **{"broken.txt": "broken\n"})
@@ -385,7 +398,6 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
     def overlapping_repair(self, *, other="true\n", fixed="true\n", owed=True, early=False, suite=SPLIT,
                            named=("test_tax.sh",)):
-        named = list(named)
         history.start_run("fix-a", started_at=1)
         self.merge("fix-a", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {suite}\n---\n"})
         first = self.base
@@ -432,8 +444,8 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                                         "WHERE decision='behind' ORDER BY rowid").fetchall(),
                              [(first, "fail"), (second, "fail")])
         self.assertEqual(self.owed(), ["fix-a", "fix-b"] + ([repair.name] if owed else []))
-        self.assertEqual([(m["run"], m["tests"]) for m in behind.owed(self.turn) if "failed_at" in m],
-                         [("fix-a", named), ("fix-b", named)])
+        self.assertEqual({name: row["tests"] for name, [(_, row)] in behind.pending().items()
+                          if "failed_at" in row}, {"fix-a": list(named), "fix-b": list(named)})
         self.assertIsNone(land.passed(self.turn, run.git(self.repo, "rev-parse", "HEAD^{tree}")))
         return [(kw["only"], kw["checked"][3]) for _, _, kw in self.checks if kw["only"]]
 
@@ -1267,7 +1279,8 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
               patch.object(time, "time", return_value=time.time() + 4300) as now):
             land.check_line(self.turn)
             self.assertEqual(behind.owed(self.turn)[:-1],
-                             [dict(row, failed_at=now.return_value, tests=["test_tax.sh"], more=0) for row in original])
+                             [*(dict(row, failed_at=now.return_value) for row in original[:-1]),
+                              dict(original[-1], failed_at=now.return_value, tests=["test_tax.sh"], more=0)])
             self.assertEqual(menu.task_projection(record.read_state(late), run_dir=late).reason,
                              "waiting for suite")
             self.assertEqual({t.reason for t in menu.own_tasks(members[1:])}, {"waiting for suite retry"})

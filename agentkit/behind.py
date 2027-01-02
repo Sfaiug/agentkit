@@ -25,8 +25,8 @@ def owe(turn, commit, run):
 
 def owed(turn):
     """The merges the line owes, oldest first: each its `commit`, `run` and since when (`at`),
-    `failed_at`, with the `tests` named then and how many `more`, for display only and `proven`
-    where only the run is still needed (`prove`)."""
+    `failed_at` for display only, one of the last failure's with the `tests` named then and how
+    many `more` (`failed`), and `proven` where only the run is still needed (`prove`)."""
     try:
         return json.loads(turn.with_suffix(".behind").read_text())
     except FileNotFoundError:
@@ -53,22 +53,24 @@ def settle(turn, runs):
 
 def failed(turn, attempted, tests=()):
     """Date the retry wait only on receipts still here from this check, with the `tests` it named."""
-    # Every receipt repeats them: a few, none of them long, keep the file within `_LIMIT`.
-    kept = [test for test in tests if len(json.dumps(test)) <= 300][:10]
+    # Any path fits, its 4096 bytes escaped, and ten leave most of `_LIMIT` to the receipts.
+    kept = [test for test in tests if len(json.dumps(test)) <= 1 << 15][:10]
     named = {"tests": kept, "more": len(tests) - len(kept)} if kept else {}
     now = time.time()
     checked = {(row["run"], row["commit"], row["at"]) for row in attempted}
     with _locked(turn, wait=False) as path:
         rows = read_receipt(path)
-        changed = False
+        dated = [row for row in rows
+                 if row.get("proven", False) is False and _timestamp(row["at"]) and row["at"] <= now
+                 and (row["run"], row["commit"], row["at"]) in checked]
         for row in rows:
-            if (row.get("proven", False) is False and _timestamp(row["at"]) and row["at"] <= now
-                    and (row["run"], row["commit"], row["at"]) in checked):
-                for old in ("tests", "more"):
-                    row.pop(old, None)
-                row.update(failed_at=now, **named)
-                changed = True
-        if changed and len(data := json.dumps(rows, allow_nan=False)) <= _LIMIT:
+            row.pop("tests", None)
+            row.pop("more", None)
+        for row in dated:
+            row["failed_at"] = now
+        if dated:       # once for them all (`_read_pending`): repeated, hundreds outgrew `_LIMIT`
+            dated[-1].update(named)     # it stays while any is owed: they settle together
+        if dated and len(data := json.dumps(rows, allow_nan=False)) <= _LIMIT:
             config.replace_config(path, data)
 
 
@@ -137,6 +139,7 @@ def _read_pending():
                 continue
             if not isinstance(rows := read_receipt(turn.with_suffix(".behind")), list):
                 continue
+            named = next((row for row in rows if isinstance(row, dict) and row.get("tests")), None)
             for row in rows:
                 if not isinstance(row, dict) or row.get("proven", False) is not False or "commit" not in row:
                     continue
@@ -144,12 +147,15 @@ def _read_pending():
                 if (isinstance(run, str) and run.strip() and run not in (".", "..")
                         and "/" not in run and "\0" not in run
                         and _timestamp(at) and (commit is None or prompts.commit_sha(commit))):
+                    if named and row.get("failed_at") == named.get("failed_at"):
+                        row.update(tests=named["tests"], more=named.get("more"))
                     found.setdefault(run, []).append((line, row))
     return found
 
 
 def pending():
-    """Unproven receipts by run id, once per display pass. Only the listing can outlive a pass."""
+    """Unproven receipts by run id, each with its failure's `tests`, once per display pass.
+    Only the listing can outlive a pass."""
     return look.once(("behind pending", config.RUNS), _read_pending)
 
 
