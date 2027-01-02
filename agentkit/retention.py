@@ -667,6 +667,27 @@ def rename_noreplace(parent, source, target):
         raise OSError(code, os.strerror(code), source, None, target)
 
 
+def claim_move(parent, source, target, *, restoring=False):
+    """Move a claimed entry aside or restore it, falling back when RENAME_NOREPLACE is absent."""
+    try:
+        return rename_noreplace(parent, source, target)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise
+
+    # Hard links keep a second restore safe. Directories cannot be linked, so
+    # check for an occupied name first and let rename refuse a nonempty one.
+    if restoring and not stat.S_ISDIR(os.lstat(source, dir_fd=parent).st_mode):
+        os.link(source, target, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+        os.unlink(source, dir_fd=parent)
+        return
+    try:
+        os.lstat(target, dir_fd=parent)
+    except FileNotFoundError:
+        return os.replace(source, target, src_dir_fd=parent, dst_dir_fd=parent)
+    raise FileExistsError(target)
+
+
 def remove_tmp_file(path, expected, *, guard=None, check=None):
     """Claim the name before unlinking so a publisher can reuse it at any time."""
     libc = ctypes.CDLL(None, use_errno=True)
@@ -1144,9 +1165,28 @@ def _same_contents(plain, packed):
         return False
 
 
-def same_archive(path):
+ARCHIVE_CLAIM_SUFFIX = ".agentkit-gc"
+
+
+def archive_claim(path):
+    """Predictable staging name used briefly while verifying a log before unlink."""
+    path = Path(path)
+    return path.with_name(f".{path.name}{ARCHIVE_CLAIM_SUFFIX}")
+
+
+def claim_source(path):
+    """Original log path for an interrupted archive claim, or None."""
+    path = Path(path)
+    if path.name.startswith(".") and path.name.endswith(ARCHIVE_CLAIM_SUFFIX):
+        name = path.name[1:-len(ARCHIVE_CLAIM_SUFFIX)]
+        if name and not name.startswith("."):
+            return path.with_name(name)
+    return None
+
+
+def same_archive(path, dest=None):
     """A crash after archive publication may leave two identical copies; neither is guessed."""
-    dest = path.with_name(path.name + ".gz")
+    dest = Path(dest) if dest is not None else path.with_name(path.name + ".gz")
     try:
         with reading(path) as plain, reading(dest) as packed:
             return _same_contents(plain, packed)
@@ -1226,7 +1266,8 @@ def _quiet_watches(*targets):
         yield quiet
 
 
-def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, leases=()):
+def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *,
+                    leases=(), claimed=False):
     # Keep both files open through the sync so their inodes cannot be reused.
     # Keep oneshot inotify watches armed across sync and validation, removing the
     # parent directory watch last so mutations during validation fail before claim.
@@ -1255,45 +1296,59 @@ def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, 
                 or _stat_fingerprint(os.fstat(archive_fd)) != identity
                 or not leased()):
             return False
-        # Claim path.name under a private name before unlinking so a log rotated
-        # after quiet() disarms is never deleted by name; arm the claim watches
-        # first so archive or source mutations cannot slip between them.
+        if claimed:
+            if not quiet() or not leased():
+                return False
+            try:
+                os.unlink(path.name, dir_fd=parent)
+            except FileNotFoundError:
+                return False
+            return True
+        private = archive_claim(path).name
+        try:
+            os.lstat(private, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+        else:
+            return False
+        # Claim path.name under a predictable private name before unlinking so a
+        # log rotated after quiet() disarms is never deleted by name and GC can
+        # recover an interrupted claim; arm the claim watches first so archive or
+        # source mutations cannot slip between them.
         with _quiet_watches((parent, 0xc00), (fd, _FILE_ACTIVITY | 0x400),
                             (archive_fd, _ARCHIVE_FILE_WATCH)) as claim_quiet:
             if claim_quiet is None or not quiet() or not leased():
                 return False
-            private = ".ak-gc-" + os.urandom(16).hex()
+            restored = False
             try:
-                rename_noreplace(parent, path.name, private)
-            except OSError as exc:
-                if exc.errno in (errno.ENOENT, errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+                try:
+                    claim_move(parent, path.name, private)
+                except (FileNotFoundError, FileExistsError):
+                    restored = True
                     return False
-                raise
-
-            def restore():
-                with suppress(FileExistsError, FileNotFoundError):
-                    rename_noreplace(parent, private, path.name)
-
-            try:
+                except OSError:
+                    restored = True
+                    raise
                 # Rename updates ctime; compare everything else while fd pins the inode.
-                claimed = _stat_fingerprint(os.lstat(private, dir_fd=parent))
-                if (claimed[:-1] != expected[:-1]
-                        or _stat_fingerprint(os.fstat(fd)) != claimed
+                info = _stat_fingerprint(os.lstat(private, dir_fd=parent))
+                if (info[:-1] != expected[:-1]
+                        or _stat_fingerprint(os.fstat(fd)) != info
                         or not dest_unchanged()
                         or _stat_fingerprint(os.fstat(archive_fd)) != identity
                         or not leased()
                         or not claim_quiet()):
-                    restore()
                     return False
                 os.unlink(private, dir_fd=parent)
+                restored = True
                 return True
             except FileNotFoundError:
-                restore()
                 return False
-            except BaseException:
-                with suppress(OSError, MemoryError):
-                    rename_noreplace(parent, private, path.name)
-                raise
+            finally:
+                if not restored:
+                    # A stop can arrive as the claim returns; never clobber a newer
+                    # log or mask a primary exception.
+                    with suppress(OSError, MemoryError):
+                        claim_move(parent, private, path.name, restoring=True)
 
 
 def _archive_data(info):
@@ -1340,7 +1395,7 @@ def _lease(fd, kind):
     fcntl.fcntl(fd, fcntl.F_SETLEASE, kind)
 
 
-def _finish_named_archive(path, expected, dest):
+def _finish_named_archive(path, expected, dest, *, claimed=False):
     # A named partial can be replaced or rewritten before we first inspect the published file.
     if not safe(dest):
         return False
@@ -1359,7 +1414,31 @@ def _finish_named_archive(path, expected, dest):
             return False
         if not _same_contents(fd, packed):
             return False
-        return _finish_archive(path, expected, parent, fd, dest, packed, published, leases=leases)
+        return _finish_archive(path, expected, parent, fd, dest, packed, published,
+                               leases=leases, claimed=claimed)
+
+
+def _recover_archive_claim(claim, expected):
+    """Finish or restore an interrupted archive claim without overwriting a newer log."""
+    source = claim_source(claim)
+    if (source is None or not safe(claim) or not stat.S_ISREG(expected[2])
+            or fingerprint(claim) != expected):
+        return False
+    dest = source.with_name(source.name + ".gz")
+    if not present(dest):
+        return False
+    if _finish_named_archive(claim, expected, dest, claimed=True):
+        return True
+    if present(source):
+        return False
+    with reading(claim.parent, directory=True) as parent, reading(claim) as fd:
+        if not _source_matches(claim, expected, parent, fd):
+            return False
+        try:
+            claim_move(parent, claim.name, source.name, restoring=True)
+        except (FileExistsError, FileNotFoundError):
+            return False
+    return True
 
 
 def _write_leased(fd):
@@ -1490,8 +1569,10 @@ def compress(path, expected):
     """Lossless log archival, with an atomic destination and restartable interrupted writes."""
     if not safe(path) or fingerprint(path) != expected:
         return False
+    if claim_source(path) is not None:
+        return _recover_archive_claim(path, expected)
     dest, part = path.with_name(path.name + ".gz"), path.with_name(path.name + ".gz.part")
-    if dest.is_symlink() or part.is_symlink():
+    if dest.is_symlink() or part.is_symlink() or present(archive_claim(path)):
         return False
     if present(dest):
         return _finish_named_archive(path, expected, dest)
