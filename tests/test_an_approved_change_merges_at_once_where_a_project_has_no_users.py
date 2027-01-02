@@ -1236,7 +1236,10 @@ class RealUsers(JoinBench):
 
     def test_ordinary_code_tests_and_prose_go_ahead(self):
         lp = self.approved(**{"web/table.css": "width: auto", "app/table.py": "login(session)",
-                              "app/billing/tax.py": "stripe.Refund.create()\n# truncate long lines\n",
+                              "app/billing/tax.py": "stripe.Refund.create()\n# create table rows\n# truncate long lines\n",
+                              "web/Floor.tsx": "<button>Add table</button><button>Change table</button>"
+                                               "<button>Add column</button><h1>Create policy</h1>"
+                                               "<button>Create view</button><p>Create view of items</p>\n",
                               "tests/billing/a.sql": "CREATE TABLE x (id INT)\n",
                               "tests/test_db.py": "ALTER TABLE t ADD COLUMN c INT\n",
                               "auth.spec.js": "password", "docs/stripe.MD": "DROP TABLE orders;\n",
@@ -1279,10 +1282,16 @@ class RealUsers(JoinBench):
         lp.state["review"]["risk"] = {"kind": "none", "why": "only a refactor"}
         for name, text in (*(("app/store.py", f"{line}\n") for line in (
                              "ALTER TABLE orders ALTER COLUMN total TYPE numeric(12,2)",
-                             "  ADD COLUMN discount INT", "CREATE UNIQUE INDEX idx_u ON users(email)",
+                             "  ALTER total TYPE integer", "  ADD COLUMN discount INT",
+                             "CREATE UNIQUE INDEX idx_u ON users(email)",
+                             'db.Execute("CREATE NONCLUSTERED INDEX ix_mail ON users(mail)");',
+                             'db.execute("DROP FOREIGN TABLE old_orders")',
                              "CREATE OR REPLACE VIEW active_users AS SELECT 1", "CREATE TYPE role AS ENUM ('a')",
                              "DROP TABLE old_cache", "TRUNCATE TABLE audit_log", "TRUNCATE audit_log;",
-                             'db.execute("TRUNCATE audit_log")')),
+                             'db.execute("truncate audit_log")', 'db.execute("truncate orders, order_items")',
+                             'db.execute(f"TRUNCATE {table}")', 'await db.query(`TRUNCATE ${table} CASCADE`)',
+                             r'db.executescript("BEGIN;\nDROP TABLE old_orders;\nCOMMIT;")',
+                             r'await db.query("SET x=1;\n\tALTER TABLE orders ADD total int")')),
                            ("release.py", "ok\n")):
             with self.subTest(sql=(name, text.strip())):
                 run.git(lp.wt, "reset", "--hard", plain)

@@ -1381,18 +1381,38 @@ def forget_landing_counts(state):
 
 
 # SQL DDL changed inside application code: stays a check whatever the reviewer said.
+_SQL_NAME = r'(?:["`\[]?[a-z_]\w*["`\]]?(?:\s*\.\s*["`\[]?[a-z_]\w*["`\]]?)?|[$#]?\{[^}\s]+\}|%(?:\([^)]+\))?[svq])'
+_NOT_PROSE = r"(?!(?:for|of|to|from|with|in|into|the|an|and|or|is|are|that|this|your|our)\b)"
+_DDL_MODS = (r"(?:or\s+replace|temp(?:orary)?|unlogged|unique|materialized|virtual|global|local|"
+             r"foreign|external|recursive|fulltext|spatial|clustered|nonclustered|bitmap|concurrently|public)")
+_DDL_OBJS = (r"(?:table|column|index|view|type|schema|sequence|trigger|extension|domain|constraint|"
+             r"function|procedure|database|policy|enum|role|rule|tablespace|collation|publication|subscription)")
 SCHEMA_SQL = re.compile(
-    r"\b(?:"
-    r"(?:create|alter|drop)\s+(?:(?:or\s+replace|temp(?:orary)?|unlogged|unique|materialized|"
-    r"virtual|global|local|fulltext|spatial)\s+)*"
-    r"(?:table|column|index|view|type|schema|sequence|trigger|extension|domain|constraint|"
-    r"function|procedure|database|policy|enum)\b"
-    r"|(?:add|rename|modify|change)\s+(?:if\s+not\s+exists\s+)?(?:column|constraint|table)\b"
-    r"|truncate\s+(?:table|only)\b"
-    r"|truncate\s+[\"`\[]?[a-z_]\w*[\"`\]]?(?:\s*\.\s*[\"`\[]?[a-z_]\w*[\"`\]]?)?"
-    r"(?:\s*;|\s+(?:(?:restart|continue)\s+identity|cascade|restrict)\b)"
-    r"|(?-i:TRUNCATE)\s+[\"`\[]?[A-Za-z_]\w*)",
+    rf"\b(?:"
+    rf"(?:create|alter|drop)\s+(?:{_DDL_MODS}\s+)*{_DDL_OBJS}\s+"
+    rf"(?:(?:if\s+(?:not\s+)?exists|concurrently|only|on)\b|{_NOT_PROSE}{_SQL_NAME})"
+    rf"|alter\s+{_NOT_PROSE}{_SQL_NAME}\s+(?:(?:set\s+data\s+)?type\s+{_SQL_NAME}|(?:set|drop)\s+(?:not\s+null|default)\b)"
+    rf"|add\s+(?:if\s+not\s+exists\s+)?(?:column|constraint)\s+(?:if\s+not\s+exists\s+)?{_NOT_PROSE}{_SQL_NAME}"
+    rf"|rename\s+(?:column|constraint|table)\s+{_NOT_PROSE}{_SQL_NAME}\s+to\s+{_SQL_NAME}"
+    rf"|(?:modify|change)\s+column\s+{_NOT_PROSE}{_SQL_NAME}\s+{_SQL_NAME}"
+    rf"|truncate\s+(?:table|only)\s+(?:only\s+)?(?:{_NOT_PROSE}{_SQL_NAME}|[\"'`+])"
+    rf"|truncate\s+(?:table\s+|only\s+)?(?:only\s+)?{_NOT_PROSE}{_SQL_NAME}"
+    rf"(?:\s*,\s*(?:only\s+)?{_SQL_NAME})*"
+    rf"(?:\s+(?:(?:restart|continue)\s+identity|cascade|restrict))*(?=\s*(?:;|[\"'`]|--|$))"
+    rf")",
     re.I)
+
+
+def _sql_ddl(diff):
+    for line in diff.split("\n"):
+        if not line.startswith("!"):
+            continue
+        text = line[1:].lstrip()
+        if text.startswith(("#", "//", "--", "/*", "*")):
+            continue
+        if SCHEMA_SQL.search(re.sub(r"\\[nrt]", " ", text)):
+            return True
+    return False
 
 
 def _landing_rules(wt, ref):
@@ -1417,7 +1437,7 @@ def _risk(lp):
         diff = gitcall.git_bytes(lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
                                  "--no-renames", "--text", "-U0", "--output-indicator-new=!",
                                  "--output-indicator-old=!", lp.base_sha, "HEAD", "--", f":(literal){path}")
-        if any(SCHEMA_SQL.search(line[1:]) for line in diff.split("\n") if line.startswith("!")):
+        if _sql_ddl(diff):
             return f"a database change ({path})"
     risk = (lp.state.get("review") or {}).get("risk")
     if (not isinstance(risk, dict) or risk.get("kind") not in hand_in.RISK_KINDS
