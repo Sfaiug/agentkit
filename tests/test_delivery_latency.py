@@ -19,7 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.live_runs import LiveRuns
 from agentkit import gitcall, history, suite_times, transitions
-from agentkit.delivery_latency import from_handoff, measure, summary
+from agentkit.delivery_latency import from_handoff, measure, summary, weeks
 
 ONE, TWO, MERGE = "a" * 40, "b" * 64, "c" * 40       # reviewed heads and merge commit
 SINCE, UNTIL, NOW = 1000, 2000, 2100
@@ -343,6 +343,149 @@ class Handoff(unittest.TestCase):
         db.execute("CREATE TABLE phases (run_id TEXT, phase TEXT, started_at REAL)")
         self.assertIsNone(from_handoff(db, SINCE, UNTIL, NOW))
         self.assertIsNone(from_handoff(self.history("runs.kind"), SINCE, UNTIL, NOW))
+
+
+class Weeks(unittest.TestCase):
+    def history(self, *absent, encoding="UTF-8", phases=True):
+        db = snapshot(*absent, encoding=encoding)
+        self.addCleanup(db.close)
+        if phases:
+            db.execute(history.PHASES_SCHEMA)
+        return db
+
+    def check(self, db, now=3000, week=1000):
+        expected = ([measure(db, now - week, math.inf, now), measure(db, now - 2 * week, now - week, now)],
+                    [from_handoff(db, now - week, math.inf, now), from_handoff(db, now - 2 * week, now - week, now)])
+        sql = []
+        db.set_trace_callback(sql.append)
+        try:
+            got = weeks(db, now, week)
+        finally:
+            db.set_trace_callback(None)
+        self.assertEqual(got, expected)
+        return got[0], got[1], [stmt for stmt in sql if "health" in stmt]
+
+    def test_both_clocks_share_one_live_proof_query_across_both_weeks(self):
+        db = self.history()
+        run(db, "orders", 900, state="fail")
+        handoff(db, "orders", 1499, 1500)
+        run(db, "cure", 1900, kind="repair", live=2450, change="orders")
+        handoff(db, "cure", 2099, 2100)
+        approve(db, "cure", 2140)
+        run(db, "edge", 2000, kind="seat PR", live=2100)
+        approve(db, "edge", 2010)
+        run(db, "open", 2999, kind="PR", state="running")
+        run(db, "stopped", 2500, state="stopped")
+        first(db, "stopped", 2600)
+        run(db, "past", 900, kind="PR", live=2820)
+        approve(db, "past", 2330)
+        run(db, "lost", 1000, kind="PR", live=2120, prove=False)
+        db.execute("PRAGMA query_only = ON")
+        approvals, handoffs, sql = self.check(db)
+        self.assertEqual((approvals[0]["latencies"], approvals[0]["unfinished"]), ([90, 310, 490], [400]))
+        self.assertEqual((handoffs[0]["latencies"], handoffs[0]["unfinished"]), ([100], [1]))
+        self.assertEqual((handoffs[1]["latencies"], handoffs[1]["unfinished"]), ([950], [2000]))
+        self.assertEqual(len(sql), 1)
+
+    def test_each_clock_filters_live_attempts_by_its_own_start_and_receipt(self):
+        db = self.history()
+        run(db, "ready", 945, kind="PR", live=1800)
+        approve(db, "ready", 1870)
+        db.execute("UPDATE checks SET started_at=1799, finished_at=1970 WHERE run_id='ready'")
+        run(db, "retry", 2010, change="ready", live=2300)
+        handoff(db, "retry", 2199, 2200)
+        approve(db, "retry", 2250)
+        run(db, "bill", 999, live=1200)
+        handoff(db, "bill", 1798, 1799)
+        approve(db, "bill", 1000)
+        run(db, "again", 2000, change="bill", kind="PR", live=2499)
+        approve(db, "again", 2200)
+        run(db, "split", 1100, live=1250)
+        approve(db, "split", 1150)
+        run(db, "split-2", 1400, change="split", state="running")
+        handoff(db, "split-2", 1499, 1500)
+        approvals, handoffs, sql = self.check(db)
+        self.assertEqual(approvals[1]["latencies"], [100, 200, 430])
+        self.assertEqual((handoffs[1]["latencies"], handoffs[1]["unfinished"]), ([700], [1500]))
+        self.assertEqual(len(sql), 1)
+
+    def test_partial_and_legacy_schemas_keep_each_clocks_behavior(self):
+        db = self.history("first_approved_at", "first_approved_head")
+        run(db, "solo", 1900, live=2010)
+        handoff(db, "solo", 1932, 1933)
+        approve(db, "solo", 2000)
+        _, _, sql = self.check(db)
+        self.assertEqual(len(sql), 1)
+
+        for absent, drop_phases, expect_a, expect_b, health_sql in (
+                (("checks",), False, True, True, 0),
+                (("merge_sha",), False, True, True, 0),
+                (("checks.tree",), False, True, True, 0),
+                ((), True, True, False, None),
+                (("checks",), True, True, False, None),
+                (("runs.kind",), False, True, False, None),
+                (("reviews",), False, False, True, None),
+                (("reviews.approved_at",), False, False, True, None),
+                (("reviews",), True, False, False, 0)):
+            with self.subTest(absent=absent, drop_phases=drop_phases):
+                legacy = self.history(*absent, phases=not drop_phases)
+                run(legacy, "item", 1900, live=2010, prove="checks.tree" not in absent)
+                if not drop_phases:
+                    handoff(legacy, "item", 1932, 1933)
+                if "reviews" not in absent and "reviews.approved_at" not in absent:
+                    approve(legacy, "item", 2000)
+                run(legacy, "old", 1000, kind="PR", state="fail")
+                approvals, handoffs, sql = self.check(legacy)
+                self.assertEqual(approvals[0] is not None, expect_a)
+                self.assertEqual(handoffs[0] is not None, expect_b)
+                if health_sql is not None:
+                    self.assertEqual(len(sql), health_sql)
+
+    def test_limits_stop_encodings_and_invalid_week(self):
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            with self.subTest(encoding=encoding):
+                db = self.history(encoding=encoding)
+                run(db, "fix", 1500, change="garbled", live=1600)
+                handoff(db, "fix", 1500, 1520)
+                approve(db, "fix", 1550)
+                db.execute("UPDATE runs SET change = CAST(X'FF' AS TEXT) WHERE change = 'garbled'")
+                approvals, handoffs, sql = self.check(db)
+                self.assertEqual((approvals[1]["latencies"], handoffs[1]["latencies"], len(sql)), ([50], [80], 1))
+
+        db = self.history()
+        db.execute("CREATE INDEX checks_run_id ON checks(run_id)")
+        run(db, "fix-api", 2000, live=2010)
+        handoff(db, "fix-api", 2000, 2005)
+        approve(db, "fix-api", 2008)
+        db.execute("ANALYZE")
+
+        def steps():
+            ticks = []
+            db.set_progress_handler(lambda: ticks.append(1), 100)
+            try:
+                approvals, handoffs = weeks(db, 3000, 1000)
+            finally:
+                db.set_progress_handler(None, 0)
+            self.assertEqual((approvals[0]["latencies"], handoffs[0]["latencies"]), ([2], [5]))
+            return len(ticks)
+
+        small = steps()
+        db.executemany("INSERT INTO checks (run_id, kind, tree, exit, started_at, finished_at) "
+                       "VALUES (?, 'health', ?, 0, 1, 2)", ((f"old-{n}", MERGE) for n in range(10000)))
+        self.assertLess(steps(), 4 * (small + 1))
+
+        for bad in (0, -1, -0.5, float("nan"), True, False):
+            with self.assertRaises(ValueError):
+                weeks(db, 3000, bad)
+
+        db.set_progress_handler(lambda: 1, 1)
+        try:
+            self.assertEqual(weeks(db, 3000, 1000), ([None, None], [None, None]))
+        finally:
+            db.set_progress_handler(None, 0)
+        limited = self.history()
+        limited.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 100)
+        self.assertEqual(weeks(limited, 3000, 1000), ([None, None], [None, None]))
 
 
 class Summary(unittest.TestCase):
