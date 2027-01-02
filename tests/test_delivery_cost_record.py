@@ -17,11 +17,11 @@ from test_delivery_local_objects import git
 from fixtures.akline import rules
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
-from agentkit import (config, deliver, gate, gitcall, history, land, landing_history, machines, record, run,
+from agentkit import (config, deliver, gate, gitcall, history, host, land, landing_history, machines, record, run,
                       suite_maintenance, suite_times, verification, verification_admission,
-                      verification_history, verification_patterns, verification_result,
-                      verification_service, worker)
-from agentkit.verification_admission import measured, source, turn
+                      verification_delta, verification_history, verification_patterns, verification_result,
+                      verification_service, verification_worker, worker)
+from agentkit.verification_admission import compare, measured, source, turn
 
 PROJECT = "abcd1234abcd"
 TARGET = """if [ "$AK_SHARD" = 1/2 ]; then echo 'PASS  base.txt (180.0s)'; fi"""
@@ -380,6 +380,80 @@ class Admission(Sandbox):
         entry = verification._ledger(config.STATE / "verification-ledger.json")["attempts"].get(str(repo))
         return entry and entry["report"]
 
+    def test_compare_charges_three_long_unsharded_runs_before_taking_a_turn(self):
+        r, tip = self.project("acme")
+        row = dict(target="origin/main", tip=tip)
+        attempt = lambda wall=1000, cpu=1000: compare(r, row, wall, cpu)
+        whole = gate.Unsharded(SPLIT)
+        with (patch.object(host, "cpu_count", return_value=2) as cores,
+              patch.object(gate, "spare_turn", return_value=nullcontext({})) as spare,
+              patch.object(verification_worker, "compare_partition") as worker_check):
+            self.green(r, 70, 0.5)
+            self.assertIsNone(attempt())
+            row["tip"] = self.pin(r, SPLIT)
+            self.assertIsNone(attempt())
+            path = self.green(r, 70, 0.5, SPLIT)
+            self.assertIsNone(attempt())
+            gate.write_suite_cost(path, {"cpus": 2})
+            for seconds, cpus in ((1, 0.5), (60, 2), (100.01, 0.5), (70, 1.5)):
+                self.green(r, seconds, cpus, whole)
+                self.assertIsNone(attempt())
+            self.green(r, 70.1, 0.5, whole)
+            gate.write_suite_cost(path, {"green_cpus": None})
+            self.assertIsNone(attempt())
+            gate.write_suite_cost(path, {"green_cpus": 0.5})
+            for wall, cpu in ((0, 300), (300, True), (math.inf, 300), (300, math.nan),
+                              (Decimal("210.29999999999999999"), 300), (300, Decimal("105.14999999999999999"))):
+                self.assertIsNone(attempt(wall, cpu))
+            cores.return_value = 1
+            self.assertIsNone(attempt())
+            spare.assert_not_called()
+            cores.return_value = 2
+            with patch.object(verification_admission, "time") as clock:
+                clock.monotonic.side_effect = [10, 15, 10, 310]
+                self.assertIs(attempt(210.3, Fraction(2103, 20)), worker_check.return_value)
+                self.assertIsNone(attempt())
+            worker_check.assert_called_once_with(r, row["tip"], row["target"], {}, 2, "", 205.3)
+
+    def test_compare_rechecks_under_one_spare_turn_and_passes_current_times(self):
+        r, _ = self.project("acme")
+        git(r, "remote", "add", "origin", "git@example.com:acme/widget.git")
+        suite = ('test "$(cat "$AK_TIMES")" = "{}" || exit 127; case "${AK_SHARD-unset}" in '
+                 'unset) printf "a\\nb\\n";; 1/2) echo a;; 2/2) echo b;; *) exit 127;; esac > "$AK_RAN"')
+        row = dict(target="origin/main", tip=self.pin(r, suite))
+        times = suite_times._path(gitcall.repository_ids(r)[1])
+        price = {gate.Unsharded(suite): (70, 35)}
+        path = gate.checked_green(r, price)[suite]
+        original = path.read_bytes()
+        env = {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
+        attempt = lambda: compare(r, row, 300, 300)
+
+        @contextmanager
+        def spare(repo, log, command):
+            self.assertEqual((repo, log, command), (r, None, suite))
+            times.write_text("{}")
+            yield enter()
+
+        enter = lambda: env
+        with (patch.object(host, "cpu_count", return_value=4),
+              patch.object(gate, "spare_turn", side_effect=spare) as take):
+            answer = attempt()
+            take.assert_called_once()
+            self.assertEqual((answer["kind"], answer["outcome"], answer["reported"]), ("split", "pass", 2))
+            self.assertEqual(path.read_bytes(), original)
+            with patch.object(verification_worker, "compare_partition") as worker_check:
+                enter = lambda: None
+                self.assertIsNone(attempt())
+                enter = lambda: gate.checked_green(r, price) and env
+                self.assertIsNone(attempt())
+                enter = lambda: env
+                with patch.object(suite_times, "handed", side_effect=gitcall.Stopped) as read:
+                    self.assertRaises(gitcall.Stopped, attempt)
+                    read.assert_called_once_with(r, limit=verification_delta.LIMIT)
+                enter = lambda: self.pin(r, OTHER) and env
+                self.assertIsNone(attempt())
+                worker_check.assert_not_called()
+
     def test_a_split_round_can_replace_the_turn_price_without_replacing_the_green(self):
         r, _ = self.project("acme")
         self.tip = self.pin(r, SPLIT)
@@ -416,6 +490,14 @@ class Admission(Sandbox):
             with patch.object(gate, "_spare_hold", cheap_turn), turn(r, row, None, 4, 16) as slot:
                 self.assertIsNone(slot)
             room.assert_called_with((0.7, 410))
+            gate.checked_green(r, {gate.Unsharded(SPLIT): (70, 35)})
+            room.reset_mock()
+            with (patch.object(host, "cpu_count", return_value=2), patch.object(gate, "_spare_hold", cheap_turn),
+                  patch.object(verification_worker, "compare_partition") as worker_check):
+                self.assertIsNone(compare(r, row, 210, 105))
+                room.assert_called_once_with((0.7, 410))
+                worker_check.assert_not_called()
+            gate.checked_green(r, whole)
         for cpus, memory in ((4, 410), (0.7, 900)):
             ran(2, cpus, memory)
             self.assertIsNone(self.fits(r, 4, 16))
@@ -497,6 +579,9 @@ class Admission(Sandbox):
             keep("a", "b")
             self.assertIsNone(fit())    # no origin names no line
             git(r, "remote", "add", "origin", "git@example.com:acme/widget.git")
+            with patch.object(host, "cpu_count", return_value=2):
+                self.assertIsNone(compare(r, dict(target="origin/main", tip=self.tip), 300, 300))
+                self.assertEqual(turns, [])    # split history alone can pay for a check, never a comparison
             gate.checked_green(r, {suite: (1, 1)})    # even a cheaper green split still needs its files
             self.assertEqual((fit(), fit(4.79), fit(cpu=2.09)), (suite, None, None))
             for change in (dict(split=("9" * 12, "0" * 24, 3)), dict(split=(project, "0" * 24, 2)), dict(place="other"),

@@ -5,7 +5,7 @@ the labels `render` shows, in that order; tests/test_scoreboard.py holds the wor
 says of each part, tests/test_who_built.py those of `built` and `parks`,
 tests/test_sunk_tokens.py those of `sunk`, tests/test_owner_row.py those of `owner`,
 tests/test_intent_row.py those of `intent`, tests/test_delivery_scoreboard.py those of
-`intent live` and `delivery`.
+`intent live`, `delivery` and `code to live`.
 
 Offline: an empty sandbox HOME with no history database, and git answering nothing; the
 filled board reads literal history rows, parks, owner moments and dones, and git answering
@@ -39,6 +39,8 @@ PINNED = (
     # of 1m and 95% within 5m, beside first message to live so work moved before approval shows
     ("intent_live", "intent live", ("done", "count", "median", "p90", "p95", "max")),
     ("delivery", "delivery", ("latencies", "unfinished", "completed", "deadlines")),
+    # The owner, 2 Jan 2027, wants the time from finished code to verified live, including waits and repairs.
+    ("handoff", "code to live", ("latencies", "unfinished", "completed", "deadlines")),
     ("owner", "owner", ("asked", "paged", "hours")),
     ("built", "built", ("seat_merged", "seat_first_round", "worker_merged", "worker_first_round")),
     ("waits", "waits", ("compute", "merge_hours", "lander_hours")),
@@ -109,7 +111,7 @@ class Measures(unittest.TestCase):
                  "slot_wait_seconds": 0, "suite_wait_seconds": 0, "merge_wait_seconds": 0,
                  "lander_wait_seconds": 0, "review_pair": "self", "landing_breaks": 0}
                 for repo in ("acme", "toolkit")]
-        history.start_run("fix-api", repo="acme", started_at=NOW - 3600)
+        history.start_run("fix-api", repo="acme", started_at=NOW - 3600, kind="PR")
         history.record_review("fix-api", "review", harness="claude", model=None, blocking=0, followup=0,
                               note=0, round=1, verdict="PASS", approved_at=NOW - 600, reviewed_head_sha="a" * 40)
         checks = [{"run_id": row["run_id"], "round": 1, "kind": "rules", "tree": "cedar",

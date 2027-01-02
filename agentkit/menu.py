@@ -1856,8 +1856,9 @@ def verdict_task(state, run, now, peers=None, order=None):
     return Task(2, "waiting", run, reason, since, now)
 
 
-def task_projection(state, now=None, run_dir=None):
-    """One Task for the bar and listings, or None when the run is no longer in flight."""
+def task_projection(state, now=None, run_dir=None, full_tests=False):
+    """One Task for the bar and listings, or None when the run is no longer in flight: a live change
+    is finished.  What its full tests do behind it is told with `full_tests` alone, for a listing."""
     from . import gate, watch   # here, not at the top: watch imports this module
     if not isinstance(state, dict):
         return None
@@ -1891,7 +1892,7 @@ def task_projection(state, now=None, run_dir=None):
                 task.machine = f"live, {machine[0]}", *machine[1:]
         return task
 
-    owed = behind.for_run(run, state) if run_dir is not None else None
+    owed = behind.for_run(run, state) if full_tests and run_dir is not None else None
     suite = owed and check_task(check_activity.running_behind(run_dir, state, owed))
     if suite and suite[1] == "moving":
         return after(suite)
@@ -1991,8 +1992,8 @@ def own_tasks(mine, now=None):
     """Each task in flight among a seat's own runs, as (stage, state), furthest behind first: its
     stage 0, 1 or 2 (`STEPS`), and `moving` while a model or ak works on it, `spent` while every
     model it may go on with is out of usage, `waiting` while it waits -- for a slot, behind an
-    older change, for a login, for its turn in the line, for the suite or the live check.
-    Only outstanding checks keep a merged task in flight."""
+    older change, for a login, for its turn in the line, for its tests or the live check.
+    That check alone keeps a merged task in flight: a live one is gone (the owner, 2 Jan 2027)."""
     now = time.time() if now is None else now
     found = []
     if isinstance(mine, (tuple, list)) and len(mine) > 1:
@@ -2593,11 +2594,6 @@ def stamps(cfg, found, mine, files):
     for (name, entry), stat in files.items():
         own.setdefault(leads.get(name, name), []).append((entry, stat))
     saved = look.once("watch state", watch.load_state)
-    # Children start and exit without touching run.json. Never reuse their seat's row.
-    if owed := behind.pending():
-        for name, runs in mine.items():
-            if any(d.name in owed and behind.for_run(d.name, state) for d, state in runs):
-                own.setdefault(name, []).append(object())
     # a snapshot, not the dict: one changed in place reads as the stamp's own otherwise
     every = (_config_stamp(cfg), saved.get("auth_out"), saved.get("gh_out"),
              saved.get("worker_tokens"))
