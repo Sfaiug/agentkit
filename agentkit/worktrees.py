@@ -720,12 +720,15 @@ def _save_work(state, wt, current, held):
         raise config.Error(f"the branch in {repo} does not hold the checkout's commit")
 
 
-def _save_checkout(state, wt, log, current):
+def _save_checkout(state, wt, log, current, prove=None):
+    """With `prove`, the locked checkout's stat, also hold the tree for what the save left out."""
     branch = state.get("branch")
     try:
         with ExitStack() as held:
             _save_work(state, wt, current, held)
-    except (config.Error, OSError) as exc:
+        if prove:
+            _clean_after_cleanup(state, wt, prove, saved=True)
+    except (config.Error, OSError, ValueError) as exc:
         if current is not None:
             _check_preservation(state, run_record.read_state(current.run_dir), wt)
             current["checkout_kept"] = True
@@ -910,7 +913,11 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir,
         _check_preservation(state, current, wt, need_branch=keep_branch)
         if not keep_branch and not cleaned and (run_dir / "cleanup.log").exists():
             worker.kill_marked(_line_mark(wt))
-        if keep_branch and cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
+        # Settlement keeps a not_needed checkout for what a save leaves out, such as an ignored
+        # draft. Age alone does not release it.
+        prove = locked if automatic and state.get("state") == "not_needed" else None
+        if (keep_branch and (cleaned or prove) and wt.exists()
+                and not _save_checkout(state, wt, log, current, prove)):
             return False
         return _take_checkout(state, wt, log, keep_branch, locked=locked, only_if=only_if,
                               receipt=current, automatic=automatic, on_deleted=on_deleted,
@@ -1098,8 +1105,9 @@ def _index_copy(own, wt_env, held):
     return original, {**wt_env, "GIT_INDEX_FILE": str(copy_path)}
 
 
-def _clean_after_cleanup(state, wt, locked):
-    """Prove `wt` still matches its settled commit with no remaining local work."""
+def _clean_after_cleanup(state, wt, locked, *, saved=False):
+    """Prove `wt` still matches its settled commit, or the one its work was `saved` in, with no
+    remaining local work."""
     from . import land
     if not os.path.samestat(locked, wt.lstat()):
         raise ValueError("it was replaced during removal")
@@ -1115,7 +1123,7 @@ def _clean_after_cleanup(state, wt, locked):
     original_head = _read_regular(own / "HEAD")
     head = gitcall.git(wt, "rev-parse", "--verify", "HEAD", env=wt_env)
     if (gitcall.git(repo, "rev-parse", "--verify", ref, env=repo_env) != head
-            or head != _expected_commit(state, repo, repo_env)):
+            or not saved and head != _expected_commit(state, repo, repo_env)):
         raise ValueError("the branch moved past its settled commit")
     artifacts = state.get("artifacts", ())
     with ExitStack() as held:
@@ -1134,7 +1142,7 @@ def _clean_after_cleanup(state, wt, locked):
     if not tree_missing(own / "modules"):
         raise ValueError("cannot confirm submodule state")
     if extra := _extra_entry(wt, tracked):
-        raise ValueError(f"{gitcall.shown(extra)} is not in its settled commit")
+        raise ValueError(f"{gitcall.shown(extra)} is not in its commit")
     if (_read_regular(own / "index") != original or _read_regular(own / "HEAD") != original_head
             or not os.path.samestat(locked, wt.lstat())):
         raise ValueError("the checkout changed during verification")

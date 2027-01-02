@@ -2876,6 +2876,53 @@ class GcSweep(Sandbox):
                 self.assertFalse(d.exists())
                 self.assertEqual(self.git(self.repo, "show", f"{b}:tracked"), "resolved")
 
+    def test_automatic_expiry_keeps_what_a_not_needed_branch_would_not_get(self):
+        (self.repo / ".git/info/exclude").write_text("private/\n")
+        (self.repo / "node_modules").mkdir()
+        (self.repo / "node_modules/pkg.js").write_text("v1")
+        self.git(self.repo, "add", "-f", "node_modules")
+        self.git(self.repo, "commit", "-qm", "vendor a package")
+        old = time.time() - 35 * DAY
+        ended = dict(state="not_needed", merged=False, verdict=None, not_needed="done",
+                     started_at=old, finished_at=old)
+        planted = []
+        for name, leaf, extra in (
+                ("ignored", "private/notes", {}), ("output", "report.txt", {"artifacts": ["report.txt"]}),
+                ("edited-output", "tracked", {"artifacts": ["tracked"]}),
+                ("edited-junk", "node_modules/pkg.js", {}), ("staged-only", "venv/notes", {}),
+                ("draft", "notes", {}), ("cache", "__pycache__/mod.pyc", {})):
+            d, w, b = self.receipt(name, self.repo, **ended, **extra)
+            (w / leaf).parent.mkdir(exist_ok=True)
+            (w / leaf).write_text("only copy")
+            if name == "staged-only":
+                self.git(w, "add", "-f", leaf)
+                (w / leaf).unlink()
+            planted.append((name, leaf, d, w, b))
+        with patch.object(gc, "pack_repositories"), patch.object(browser, "close_owned"):
+            for _, _, d, w, _ in planted[:-1]:
+                worktrees.settle_run(run_record.read_state(d), d)
+                self.assertTrue(w.is_dir(), "settlement lost it")
+            for _ in range(2):
+                gc.gc(lambda _: None, automatic=True)
+            preview = self.gc("--automatic", "--dry-run")
+            for name, leaf, d, w, b in planted:
+                kept = name not in ("draft", "cache")
+                with self.subTest(name):
+                    self.assertEqual((d.exists(), w.exists()), (kept, kept))
+                    self.assertEqual(f"would retry saving old-run {d}" in preview, kept)
+                    self.assertTrue(self.branch_exists(self.repo, b))
+                    if name == "staged-only":
+                        self.assertEqual(self.git(w, "show", f":{leaf}"), "only copy")
+                    elif kept:
+                        self.assertEqual((w / leaf).read_text(), "only copy")
+            self.assertEqual(self.git(self.repo, "show", "ak/draft:notes"), "only copy")
+            # The project's own cleanup can be what leaves such a file.
+            self._declare_cleanup("mkdir private; printf recovered > private/export")
+            d, w, _ = self.receipt("late", self.repo, **ended)
+            gc.gc(lambda _: None, automatic=True)
+            self.assertTrue(d.is_dir() and (d / "cleanup.log").is_file())
+            self.assertEqual((w / "private/export").read_text(), "recovered")
+
     def test_automatic_expiry_recovers_after_transient_save_failure(self):
         old = time.time() - 40 * DAY
         cases = []
