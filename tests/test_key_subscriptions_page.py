@@ -222,8 +222,8 @@ class UsedBefore(unittest.TestCase):
         def table(screen):
             return [line.removesuffix("remove").rstrip() for line in body(screen)[:4]]
         before, took = table(self.page), (
-            "% used before", " 94  100    –   88", "  –    –    –    –", "  –    3   90    0")
-        weeks = [94.4, 100, None, 88]
+            "% used before", " 94  301    –   88", "  –    –    –    –", "  –    3   90    0")
+        weeks = [94.4, 301, None, 88]       # over 100: renewed early, and used again
         for width, read in ((120, weeks), (120, ["94", *weeks[1:]]), (120, weeks),
                             (120, weeks[1:]), (120, weeks), (76, weeks), (77, weeks)):
             shown = [f"{row:<41}{used}" for row, used in zip(before, took)]

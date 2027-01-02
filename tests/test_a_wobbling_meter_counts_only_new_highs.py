@@ -2,7 +2,7 @@
 rise nothing keep their tokens on their day.  A new week begins at a reading whose usable
 `resets_at` is over two hours later than the week's, that reads over 5 points under the week's
 high or that names another plan; a reading whose usable `resets_at` had passed as it was read,
-or is over two hours before the week's and of its plan, is a late echo (no reading at all); one
+or is over two hours before the week's, read no longer ago, and of its plan, is a late echo; one
 with no usable `resets_at` changes no week by it.
 
 Black-box: tests/test_key_models_json_week_meters.py's `WeekMeters` (`ak models --json`)."""
@@ -76,8 +76,8 @@ class AWobblingMeterCountsOnlyNewHighs(WeekMeters):
         self.read(70, 80, resets_at=t1)
         self.read(60, 10, resets_at=t2)                          # new week (high=10, reset=t2)
         self.seat(58, 1_000)
-        self.read(56, 95, plan=None, resets_at=t1)               # late echo: ignored whole
-        self.read(54, 0, resets_at=t2 - 2 * HOUR - 1)            # >2h before t2: ignored, no reset
+        self.read(59, 95, plan=None, resets_at=t1)               # late echo: ignored whole
+        self.read(58, 0, resets_at=t2 - 2 * HOUR - 1)            # >2h before t2: ignored, no reset
         self.seat(52, 2_000)
         self.read(50, 12, resets_at=t2 - 2 * HOUR)               # exactly 2h before t2: kept (+2)
         self.seat(45, 4_000)
@@ -93,7 +93,7 @@ class AWobblingMeterCountsOnlyNewHighs(WeekMeters):
                 (68, 90, "Max", -3), (60, 45, "Free", 9),       # an echo past its own reset
                 (50, 0, "Max", 8), (40, 20, "Max", 8),          # back, its reset before Free's
                 (30, 25, None, 8), (20, 45, "Max", 8),
-                (15, 95, "Max", 3)):                            # a late echo of its own plan
+                (18, 95, "Max", 3)):                            # a late echo of its own plan
             self.read(ago, used, plan, resets_at=THEN + ends * DAY)
         for n, ago in enumerate((85, 75, 65, 55, 45, 35, 25, 10)):
             self.seat(ago, 2 ** n * 1_000)
@@ -122,7 +122,7 @@ class AWobblingMeterCountsOnlyNewHighs(WeekMeters):
         self.read(60, 13, resets_at="bad")                       # unusable: passes 12 (+1, keeps 300)
         self.seat(55, 400)
         self.read(50, 14, resets_at=t2)                          # t2 > t1 + 2h: new week (drops 400)
-        self.read(45, 90, resets_at=t1)                          # late echo: dropped
+        self.read(48, 90, resets_at=t1)                          # late echo: dropped
         self.seat(42, 500)
         self.read(40, 16, resets_at=-5)                          # unusable: +2, keeps 500
         # Drop > 5 with unusable resets_at still starts a new week, and the next reading adopts t2.
