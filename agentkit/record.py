@@ -1081,6 +1081,10 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
                     state["verdict_at"] = previous["verdict_at"]
         elif (wait := _line_wait(state)) is not None and land.green_delivery(wait):
             state["verdict_left"] = True
+        # The place a change integrating again keeps (`deliver._join_line`) ends with the next wait
+        # or the landing; an error is retried, so it ends neither.
+        if state.get("waiting_on") or state.get("state") in ENDED and state["state"] != "error":
+            state.pop("line_joined", None)
         record_limits(state)
         tmp = run_dir / temp
         text = json.dumps(state, indent=2)

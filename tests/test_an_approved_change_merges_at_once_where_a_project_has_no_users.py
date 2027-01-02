@@ -508,6 +508,40 @@ class Join(JoinBench):
             self.parked(lp)         # nor where its go was cut off
             go.assert_not_called()
 
+    def test_a_repeat_of_chosen_tests_keeps_its_place_in_line_through_a_restart(self):
+        lp = self.chose_limit("101")
+        line, tree = deliver.turn_path(lp, lp.upstream), lp.state["review"]["tree_sha"]
+        lp.state["waiting_on"] = {"line": line.name, "joined": 7, "land": tree, "behind": True, "tip": "old"}
+        lp.write()
+        self.limit(99, push=True)
+        with (patch.object(deliver, "land_from_line", side_effect=deliver._Reintegrate("moved", "origin/main")),
+              self.goes(lp, KeyboardInterrupt) as go, self.assertRaises(KeyboardInterrupt)):
+            run.git(lp.wt, "fetch", "origin")
+            deliver.join_line(lp, lp.upstream, self.fail)
+        go.assert_called_once()
+        cut = record.read_state(lp.run_dir)
+        self.assertNotIn("waiting_on", cut)
+        place = cut["line_joined"]
+        self.assertEqual(place, {"line": line.name, "joined": 7})
+        for saved, keeps in ((place, True), ({**place, "line": "other"}, False), ([7], False), (None, False),
+                             *(({**place, "joined": bad}, False)
+                               for bad in ("7", True, None, -1, float("nan"), 10 ** 400))):
+            with self.subTest(saved=str(saved)[:60]):
+                lp.state = {**json.loads(json.dumps(cut)), "line_joined": saved}
+                self.parked(lp)
+                self.assertEqual(lp.state["waiting_on"]["joined"] == 7, keeps)
+                self.assertGreater(lp.state["waiting_on"]["joined"], 0)
+                self.assertNotIn("line_joined", record.read_state(lp.run_dir))
+        for state, keeps in (("interrupted", True), ("error", True), ("pass", False), ("fail", False)):
+            record.save_state(lp.run_dir, {**cut, "state": state})
+            self.assertEqual("line_joined" in record.read_state(lp.run_dir), keeps, state)
+        log = lp.run_dir / "red.log"
+        log.write_text("red\n")
+        for landing in (True, False):
+            lp.state = {**json.loads(json.dumps(cut)), "own_pr": True, "head_sha": tree}
+            deliver.fail_pr_landing(lp, {"line": "red", "log": str(log)}, landing=landing)
+            self.assertNotIn("line_joined", lp.state)
+
     def test_a_target_moving_again_before_the_lock_gets_a_go_of_its_own(self):
         lp = self.chose_limit("101")
         self.limit(100, push=True)
