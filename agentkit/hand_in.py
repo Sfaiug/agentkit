@@ -510,7 +510,7 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error(f"`{guard}` makes the command pass whatever the code does, so its replay "
                            "could call a defect fixed, or win a dispute, without testing anything; "
                            "write a command whose exit is the check's")
-    if kind == "dispute" and (command or flags["--quote"]) in finding.get("upheld_against", ()):
+    if kind == "dispute" and [command, flags.get("--quote")] in finding.get("upheld_against", ()):
         raise config.Error("a review upheld this finding against that very evidence: mend it, or "
                            "dispute it with other evidence")
     if on_line or (kind == "finding" and "--quote" in flags

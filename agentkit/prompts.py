@@ -907,7 +907,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         records.append(row if row["kind"] == was else {**row, "handed": was})
     if replayed:
         handed = [row for row in records if isinstance(row.get("evidence"), dict)]
-        extra = []
+        extra, twins = [], []
         for row, now, failing in replayed:
             # where the fix left its line, whatever base has there: git's diff tells neither a
             # moved line nor one the change added from one it put back as base has it
@@ -915,7 +915,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             # a later dispute's review still reads what `first` proved it, and evidence a review
             # upheld it against counts no second time (`hand_in.checked`)
             against = [*row.get("upheld_against", ()), *(
-                each["evidence"].get("run") or each["evidence"]["quote"]
+                [each["evidence"].get("run"), each["evidence"].get("quote")]
                 for each in dispute_rows(lp) if each["finding"] == row)]
             row = {"first": row["evidence"], **row, "upheld_against": against, "line": line,
                    "finding_id": history.finding_id(row)}
@@ -926,15 +926,22 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                               else replay_word(row, now, failing)})
                 continue
             # Count a blocking proof the reviewer also submitted at this site only once.
-            if twins := [each for each in handed if each["evidence"].get("run") == now["run"]
-                         and each["kind"] == "finding" and each["path"] == row["path"]
-                         and each["line"] in sites]:
-                twins[0]["upheld_against"] = against
+            if same := [each for each in handed if each["evidence"].get("run") == now["run"]
+                        and each["kind"] == "finding" and each["path"] == row["path"]
+                        and each["line"] in sites]:
+                twins.append((row, same))
                 continue
             extra.append({**row, "kind": "finding", "evidence": now, "replayed": (
                 "still failing; it blocks until its proof passes"
                 + ("; the fix changed its line" if touched else ""))})
             lp.log(f"Earlier finding {row['path']}:{row['line']} still fails on this commit")
+        # one check can prove several findings of a hunk: each handed in again goes on from the
+        # earlier one it names, or from the nearest where the reviewer worded it anew
+        for each in handed:
+            if earlier_rows := [row for row, same in twins if any(one is each for one in same)]:
+                nearest = min(earlier_rows, key=lambda row: (
+                    row["what"] != each["what"], abs(row["line"] - each["line"])))
+                each.update({key: nearest[key] for key in ("first", "upheld_against")})
         closing = records.pop() if records and records[-1]["kind"] in hand_in.CLOSING else None
         records.extend(extra)
         if closing is not None:

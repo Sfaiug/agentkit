@@ -142,14 +142,14 @@ class DisputedProof(unittest.TestCase):
         self.assertIn("api.py:2 - flag is wrong - disputed by the fixer", self.prompt())
         self.assertFalse((self.lp.round_dir / "replay-1.log").exists())
 
-    def fixer_disputes(self, *evidence):
-        """The next round's fixer disputing api.py:2 with each of `evidence`, as `ak hand-in` answers it."""
+    def fixer_disputes(self, *evidence, site="api.py:2"):
+        """The next round's fixer disputing `site` with each of `evidence`, as `ak hand-in` answers it."""
         fixer = self.directory / f"round-{self.lp.rnd + 1}/executor"
-        fixer.mkdir(parents=True)
+        fixer.mkdir(parents=True, exist_ok=True)
         channel = hand_in.start(fixer, self.wt, role="fixer",
                                 findings=self.lp.round_dir / "reviewer" / hand_in.FINDINGS_FILE)
         self.lp.state["dispute_files"] = [channel]
-        return [cli(self.wt, channel, "dispute", "api.py:2", "Intentional", *each) for each in evidence]
+        return [cli(self.wt, channel, "dispute", site, "Intentional", *each) for each in evidence]
 
     def test_evidence_a_review_upheld_a_finding_against_counts_no_second_time(self):
         self.disputed()
@@ -162,12 +162,32 @@ class DisputedProof(unittest.TestCase):
         for refused in self.fixer_disputes(judged, other):
             self.assertIn("upheld this finding against that very evidence", refused.stderr)
 
+    def test_findings_sharing_a_check_each_keep_what_their_own_review_decided(self):
+        both = gate.probe('api.flag == api.mode == "fixed"')
+        agree = gate.probe("api.flag == api.mode")
+        for reworded in "", "still ":
+            with self.subTest(reworded=reworded):
+                self.setUp()
+                self.assertEqual(self.review(gate.finding("api.py:1", "mode is wrong", both),
+                                             gate.finding("api.py:2", "flag is wrong", both)), "FAIL")
+                self.assertEqual(self.fixer_disputes(["--run", agree])[0].returncode, 0)
+                self.write(f'mode = "partial"\nflag = "partial"\n# {agree}\n', "Revise both")
+                self.assertEqual(self.review(["uphold", "api.py:2", "Agreeing is not enough"],
+                                             gate.finding("api.py:1", f"{reworded}mode is wrong", both),
+                                             gate.finding("api.py:2", f"{reworded}flag is wrong", both)), "FAIL")
+                # a command's words quoted from a comment are other evidence than its run
+                self.assertEqual([each.returncode for each in self.fixer_disputes(
+                    ["--run", agree], ["--quote", agree])], [2, 0])
+                self.assertEqual(self.fixer_disputes(["--run", agree], site="api.py:1")[0].returncode, 0)
+
     def test_a_dispute_after_a_replay_shows_what_first_proved_the_finding(self):
         told = "python3 -S -c 'import api; print(api.mode, api.flag); raise SystemExit(7)'"
         self.assertEqual(self.review(gate.finding("api.py:2", "flag is wrong", told)), "FAIL")
         first = self.head
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
         self.assertEqual(self.review(), "FAIL")
+        # handed in once more by the reviewer, the finding keeps it too
+        self.assertEqual(self.review(gate.finding("api.py:2", "flag is wrong", told)), "FAIL")
         self.fixer_disputes(["--run", "true"])
         self.assertEqual(self.review(CONCEDE), "PASS")
         self.assertIn(f"As first proven - flag is wrong - breaks callers\n  $ {told}\n  Commit {first}:\n  [exit 7]\n"
