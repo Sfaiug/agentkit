@@ -2383,9 +2383,10 @@ def _lookup_session(name, retry):
         return _followed(name, lambda path: first.append(path) or _strict_session_json(path))
     except Error as exc:
         # Damage read from the disk just now stands; in a pass it may be an earlier read's.
-        known = exc if retry is _strict_session_json and not isinstance(exc.__cause__, OSError) else None
-        if known and not look.passing() and not isinstance(known, _RenameChainError):
+        damage = retry is _strict_session_json and not isinstance(exc.__cause__, OSError)
+        if damage and not look.passing() and not isinstance(exc, _RenameChainError):
             raise
+        known = exc if damage else None
     try:
         with look.aside():      # what it raises is the disk's now, never a pass's earlier read
             return _followed(name, lambda path: again.append(path) or retry(path))
@@ -2394,6 +2395,8 @@ def _lookup_session(name, retry):
         if known and isinstance(exc.__cause__, OSError) and again == first[:len(again)]:
             raise known from None
         raise
+    finally:
+        del known       # its traceback points back here, keeping the whole caller's pass alive
 
 
 def resolved_record(name):
