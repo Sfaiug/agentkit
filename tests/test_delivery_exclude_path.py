@@ -192,6 +192,139 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
                                  disposable and head)
                 self.assertIs(worktrees._junk_path(name), disposable)
 
+    def test_cache_rules_match_only_the_right_entry_kind(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(HOME=str(root), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        repo = root / "acme"
+        outside_dir = root / "outside-dir"
+        outside_dir.mkdir()
+        outside_file = outside_dir / "target.txt"
+        outside_file.write_bytes(b"outside")
+        os.utime(outside_dir, (1_000_000_000, 1_000_000_000))
+        os.utime(outside_file, (1_000_000_000, 1_000_000_000))
+
+        def git(cwd, *args):
+            return subprocess.run(["git", "-C", cwd, *args], check=True, text=True,
+                                  stdout=subprocess.PIPE).stdout.strip()
+
+        git(root, "init", "-q", "-b", "main", repo)
+        for rel in ("sub/tracked.txt", "notes.pyc/tracked.txt"):
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text("base\n")
+        git(repo, "add", ".")
+        git(repo, "-c", "user.name=Acme", "-c", "user.email=acme@example.test",
+            "commit", "-qm", "initial")
+        head = git(repo, "rev-parse", "HEAD")
+
+        wt = root / "wt-kinds"
+        git(repo, "worktree", "add", "-q", "-b", "fix-kinds", wt)
+        gitcall.exclude_junk(wt, lambda _: None)
+
+        def clear(path):
+            if path.is_symlink() or not path.is_dir():
+                path.unlink()
+            else:
+                shutil.rmtree(path)
+        # Positive controls: matching regular files and real cache dirs (including nested and links inside).
+        positives = (
+            ("file-pyc", lambda: (wt / "module.pyc").write_bytes(b"cache"), wt / "module.pyc"),
+            ("file-ds", lambda: (wt / "sub/.DS_Store").write_bytes(b"cache"), wt / "sub/.DS_Store"),
+            ("tracked-pyc-dir-file", lambda: (wt / "notes.pyc/temp.pyc").write_bytes(b"cache"),
+             wt / "notes.pyc/temp.pyc"),
+            ("pycache-file", lambda: ((wt / "__pycache__").mkdir(),
+                                      (wt / "__pycache__/module.pyc").write_bytes(b"cache")),
+             wt / "__pycache__"),
+            ("node-modules-nested", lambda: ((wt / "node_modules/pkg").mkdir(parents=True),
+                                             (wt / "node_modules/pkg/data.js").write_bytes(b"cache")),
+             wt / "node_modules"),
+            ("pytest-cache-dir", lambda: ((wt / ".pytest_cache/v").mkdir(parents=True),
+                                          (wt / ".pytest_cache/v/lastfailed").write_bytes(b"cache")),
+             wt / ".pytest_cache"),
+            ("nested-cache-dir", lambda: ((wt / "sub/node_modules/pkg").mkdir(parents=True),
+                                          (wt / "sub/node_modules/pkg/index.js").write_bytes(b"cache")),
+             wt / "sub/node_modules"),
+            ("empty-cache-dir", lambda: (wt / ".mypy_cache").mkdir(), wt / ".mypy_cache"),
+            ("link-inside-cache", lambda: ((wt / "node_modules/.bin").mkdir(parents=True),
+                                           (wt / "node_modules/.bin/tool").symlink_to(outside_file)),
+             wt / "node_modules"),
+        )
+        for label, setup, entry in positives:
+            with self.subTest(positive=label):
+                setup()
+                try:
+                    self.assertEqual(retention.clean_worktree(repo, wt, {}, gitcall.JUNK), head)
+                finally:
+                    clear(entry)
+
+        # Negative controls: wrong entry kinds, symlinks at the cache name, FIFOs, and drafts under file-named dirs.
+        negatives = (
+            ("file-node-modules", lambda: (wt / "node_modules").write_bytes(b"only copy"), wt / "node_modules"),
+            ("file-pytest-cache", lambda: (wt / ".pytest_cache").write_bytes(b"only copy"), wt / ".pytest_cache"),
+            ("nested-file-pycache", lambda: (wt / "sub/__pycache__").write_bytes(b"only copy"), wt / "sub/__pycache__"),
+            ("dir-pyc-draft", lambda: ((wt / "draft.pyc").mkdir(),
+                                       (wt / "draft.pyc/only.txt").write_bytes(b"only copy")), wt / "draft.pyc"),
+            ("dir-ds-draft", lambda: ((wt / ".DS_Store").mkdir(),
+                                      (wt / ".DS_Store/only.txt").write_bytes(b"only copy")), wt / ".DS_Store"),
+            ("empty-dir-pyc", lambda: (wt / "empty.pyc").mkdir(), wt / "empty.pyc"),
+            ("empty-dir-ds", lambda: (wt / ".DS_Store").mkdir(), wt / ".DS_Store"),
+            ("tracked-pyc-dir-draft", lambda: (wt / "notes.pyc/only.txt").write_bytes(b"only copy"),
+             wt / "notes.pyc/only.txt"),
+            ("symlink-dir-rule", lambda: (wt / "node_modules").symlink_to(outside_dir), wt / "node_modules"),
+            ("dangling-dir-rule", lambda: (wt / ".pytest_cache").symlink_to(root / "missing"), wt / ".pytest_cache"),
+            ("symlink-file-rule", lambda: (wt / "module.pyc").symlink_to(outside_file), wt / "module.pyc"),
+            ("symlink-ds-rule", lambda: (wt / ".DS_Store").symlink_to(outside_file), wt / ".DS_Store"),
+            ("fifo-dir-rule", lambda: os.mkfifo(wt / "node_modules"), wt / "node_modules"),
+            ("fifo-file-rule", lambda: os.mkfifo(wt / "module.pyc"), wt / "module.pyc"),
+        )
+        for label, setup, entry in negatives:
+            with self.subTest(negative=label):
+                setup()
+                try:
+                    self.assertFalse(retention.clean_worktree(repo, wt, {}, gitcall.JUNK))
+                finally:
+                    clear(entry)
+        self.assertEqual(outside_dir.lstat().st_atime_ns, 1_000_000_000 * 10**9)
+        self.assertEqual(outside_file.lstat().st_atime_ns, 1_000_000_000 * 10**9)
+
+        # Missing or unreadable lstat/directory evidence never grants permission.
+        real_lstat = Path.lstat
+        for name, exc in (("node_modules", PermissionError("denied")), ("module.pyc", FileNotFoundError("gone"))):
+            target = wt / name
+            (target.mkdir() if name == "node_modules" else target.write_bytes(b"cache"))
+            try:
+                def failing_lstat(path):
+                    if path == target:
+                        raise exc
+                    return real_lstat(path)
+                with self.subTest(unreadable=name), patch.object(Path, "lstat", failing_lstat):
+                    self.assertFalse(retention.clean_worktree(repo, wt, {}, gitcall.JUNK))
+            finally:
+                clear(target)
+
+        # A concurrent swap from a real cache directory to a regular file fails the re-check.
+        swap = wt / "node_modules"
+        (swap / "pkg").mkdir(parents=True)
+        (swap / "pkg/data.js").write_bytes(b"cache")
+        real_matches_blob = retention.matches_blob
+        swapped = False
+
+        def swap_during_hash(path, info, mode, oid):
+            nonlocal swapped
+            if not swapped:
+                swapped = True
+                shutil.rmtree(swap)
+                swap.write_bytes(b"only copy")
+            return real_matches_blob(path, info, mode, oid)
+
+        try:
+            with patch.object(retention, "matches_blob", side_effect=swap_during_hash):
+                self.assertFalse(retention.clean_worktree(repo, wt, {}, gitcall.JUNK))
+            self.assertEqual(swap.read_bytes(), b"only copy")
+        finally:
+            clear(swap)
+
     def test_lost_git_dir_after_path_lookup_is_not_recreated(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
