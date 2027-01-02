@@ -468,7 +468,7 @@ class WeeklyBalance(unittest.TestCase):
                 want["mimo"] = {**providers["mimo"], "fetched_at": None,
                                 "probe_error": "unknown: no usage source",
                                 "probe_failed_at": self.now, "stale_since": self.now,
-                                "windows_hidden": False}
+                                "windows_hidden": True}
                 self.assertEqual(fresh, want)
                 self.assertEqual(probe.call_count, 4)
                 cache = Path(tmp) / "usage.json"

@@ -90,6 +90,11 @@ class UnreadableSubscriptionGrid(Sandbox):
                 self.cache({"openai": usage._without_past(answer, NOW + 61, "the cache")})
                 self.assertRegex(terminal.ANSI.sub("", self.draw()), r"ChatGPT +— ")
 
+    def test_a_first_answer_with_only_a_malformed_window_draws_no_cell(self):
+        self.cache({"openai": usage._kept({}, {"meters": [], "error": "unknown: codex.sh reported "
+                    "a meter without a name and a numeric used%"}, NOW)})
+        self.assertNotIn("ChatGPT", self.draw())
+
     def test_a_cell_outlasts_failed_refreshes_for_half_an_hour_but_never_its_plan(self):
         for over in False, True:
             failed = lambda had, now, **said: usage._kept(had, {

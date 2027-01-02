@@ -441,8 +441,9 @@ def _kept(cached, fresh, now):
     alone = "credits_at" in fresh and "credits" in fresh
     # A failure measures nothing, so what one before it hid stays hidden, whatever this one says.
     out["windows_hidden"] = bool(
-        alone or credits_left(fresh) or credits_left(_display_balance(cached))
-        or cached.get("expired") or _windows_hidden(cached, now))
+        not out.get("meters") or alone or credits_left(fresh)
+        or credits_left(_display_balance(cached)) or cached.get("expired")
+        or _windows_hidden(cached, now))
     if alone:
         out.pop("credits_at", None)
         out["probed_credits"] = {
