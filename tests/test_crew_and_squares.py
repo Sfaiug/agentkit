@@ -3,10 +3,10 @@
 The owner's design (14 Oct 2026): pointing at a working seat shows one line above the keys --
 `build: astra   review: fable` -- each role, then the models in it (their pick of 17 Nov 2026,
 at menu.crew), muted as the row's orchestrator, and no task's squares (theirs of 17 Nov 2026,
-at menu.detail).  The seat's bar draws each task in flight as three squares (build, review,
-land), the stages it reached filled: in working's colour while a model or ak works on it, dim
-while it waits; a run that ended is gone from it, whatever it delivered (their word of 19 Oct
-2026).  No task's name appears anywhere.
+at menu.detail).  The seat's bar counts its tasks in flight where they stand on a line (build,
+review, land): in working's colour those a model or ak works on, dim those that wait, in red those
+nothing can run (their pick of 2 Jan 2027); a run that ended is gone from it, whatever it delivered
+(their word of 19 Oct 2026).  No task's name appears anywhere.
 Offline: a temporary HOME, fake run records, no tmux.
 """
 
@@ -19,6 +19,7 @@ from itertools import product
 import json
 import math
 import os
+import re
 import select
 import signal
 import subprocess
@@ -34,7 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_capacity_reserve_before_slots import descriptors  # noqa: E402
 from agentkit import (activity, bar_tasks, behind, check_activity, config, deliver, gc, gitcall,  # noqa: E402
-                      handback, history, host, menu, record, retention, status, terminal, turns, watch)
+                      handback, history, host, menu, record, retention, status, statusbar, terminal,
+                      turns, watch)
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -68,7 +70,7 @@ class CrewAndSquares(Sandbox):
         super().setUp()
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))
 
-    # each task in flight as three squares (build, review, land).
+    # each task in flight at one of three stages (build, review, land).
     # Reason: ended runs stayed red squares. [2, 14, 19, 23, 26 Oct 2026]
     def test_each_run_in_flight_is_a_task_at_its_stage_moving_or_waiting_and_an_ended_one_none(self):
         records = [
@@ -1120,23 +1122,21 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 self.assertEqual(activity.current(storage), [])
         self.assertEqual(activity.current(storage), [])
 
-    def test_squares_fill_the_stages_reached_and_count_what_does_not_fit(self):
-        tasks = [(0, "moving"), (1, "waiting"), (2, "moving")]
-        with patch.object(terminal, "colour_depth", return_value=0):
-            self.assertEqual(menu.squares(tasks, 40), "■□□  ■■□  ■■■")
-            self.assertEqual(menu.squares(tasks * 4, 21), "■□□  ■■□  ■■■  +9")
-            # the count takes the cells its digits need, no more and no fewer
-            self.assertEqual(menu.squares(tasks[:2], 7), "■□□  +1")
-            self.assertEqual(menu.squares(tasks[:1] * 103, 8), "+103")
-        with patch.dict(os.environ, {"LANG": "C", "LC_ALL": ""}), \
-                patch.object(terminal, "colour_depth", return_value=0):
-            self.assertEqual(menu.squares(tasks, 40), "#--  ##-  ###")
-        with patch.object(terminal, "colour_depth", return_value=24):
-            drawn = menu.squares(tasks, 40)
-            working, dim = terminal.styled("■", "working"), terminal.styled("□", "dim")
-            self.assertTrue(drawn.startswith(working + terminal.styled("□□", "dim")), drawn)
-            self.assertIn(terminal.styled("■■", "dim") + dim, drawn)
-            self.assertTrue(drawn.endswith(terminal.styled("■■■", "working")), drawn)
+    def test_tasks_are_counted_at_their_stage_on_a_line_as_long_as_the_progress_line(self):
+        def drawn(tasks):
+            return re.sub(r"#\[[^\]]*\]", "", statusbar._task_text(tasks))
+
+        built, reviewed, landing = tasks = [(0, "moving"), (1, "waiting"), (2, "moving")]
+        for found, line in (
+                ([], ""), ([built], " 1 ──────────────────────"),
+                ([reviewed], "─────────── 1 ───────────"), ([landing], "────────────────────── 1 "),
+                (tasks * 12, " 12 ────── 12 ─────── 12 "),
+                # longer only so that two stages never run into each other
+                ([(stage, kind) for stage in range(3) for kind in statusbar.TILES],
+                 " 1  1  1 ─ 1  1  1 ─ 1  1  1 ")):
+            self.assertEqual(drawn(found), line)
+        with patch.dict(os.environ, {"LANG": "C", "LC_ALL": ""}):
+            self.assertEqual(drawn(tasks), " 1 -------- 1 -------- 1 ")
 
     def test_the_line_names_who_builds_and_reviews_and_never_a_task(self):
         config.save_session(self.cfg, SEAT, "opus", ["astra"], {"reviewers": ["fable"]})

@@ -1349,8 +1349,8 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 self.assertIsNone(listed(current | other, run_dir=one))
             with patch.object(statusbar, "_write") as write:
                 statusbar.redress(session, {"word": "idle"})
-            self.assertEqual(write.call_args.kwargs["task_text"][0],
-                             menu.squares([waiting], tmux=True))
+            self.assertEqual(write.call_args.kwargs["task_text"],
+                             statusbar._task_text([waiting]))
             with (patch.object(terminal, "content_width", return_value=120),
                   patch.object(status, "_reap", side_effect=lambda _, s: s)):
                 for args in ([], ["--why"], ["--plain"]):

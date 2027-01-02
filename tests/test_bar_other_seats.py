@@ -395,8 +395,8 @@ class OnTmux(Sandbox):
         self.until(lambda: self.tmux("list-clients", "-F", "#{client_session}")[1] == "fix-api",
                    "the client never attached")
         whole = "  ● working    fix-api "
-        line = "  " + "─" * 24 + " no plan yet "      # its line: it is working with no plan
-        self.assertEqual(self.width(88), whole.replace("g ", "g      ") + line
+        line = "  " + "─" * 25 + " no plan yet "      # its line: it is working with no plan
+        self.assertEqual(self.width(89), whole.replace("g ", "g      ") + line
                          + "! 1 other needs you ")
         # narrower, the count folds beside the whole left part, and only then is that cut: one
         # `…`, the whole line the client's width

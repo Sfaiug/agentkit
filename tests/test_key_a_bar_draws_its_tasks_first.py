@@ -1,7 +1,7 @@
-"""A seat's bar draws its tasks first: line two opens with their squares.
+"""A seat's bar draws its tasks first: line two opens with how many are at each stage.
 
-The squares stand where a narrow client keeps them. A wide one explains them in the space
-before the buttons at the line's right end.  A seat that needs you for a reason no chat
+They stand right under the progress line where the whole line fits there beside the buttons, else
+at the left edge, where a narrow client keeps them.  A seat that needs you for a reason no chat
 shows draws it three cells after them, cut with one `…` where they and `menu` leave it too little.
 Black-box: a person attaches to a seat of tests/fixtures/akseat.py by `AK_BIN`'s `ak orch NAME`
 (tests/fixtures/akterm.py), two runs start in flight, records like those `ak run` writes, and
@@ -25,10 +25,10 @@ from fixtures.akterm import Terminal
 OPENS = 60      # a loaded host makes a first draw slow
 GH = "GitHub is logged out: run `gh auth login -p https -w`"
 KEY = "↑  ↓  menu"
-SQUARES = "■□□  ■■□"    # one building, one in review
-WIDE = re.compile(rf"^ *{SQUARES}   1 building   2 reviewing +║ pause  models  □ first  stop   {KEY}$")
-REASONED = re.compile(rf"^ *{SQUARES}   {re.escape(GH)} .*  {KEY}$")
-NARROW = re.compile(rf"^ *{SQUARES}   (.+)… *menu$")
+LINE = " 1 ──────── 1 ───────────"    # one building, one in review
+WIDE = re.compile(rf"^ +{LINE} +║ pause  models  □ first  stop   {KEY}$")
+REASONED = re.compile(rf"^ +{LINE}   {re.escape(GH)} .*  {KEY}$")
+NARROW = re.compile(rf"^ +{LINE}   (.+)… *menu$")
 
 
 def line_two(screen):

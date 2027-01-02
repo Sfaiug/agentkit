@@ -39,7 +39,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import config, retention
+from . import config
 
 REPOSITORY = "agentkit.git"     # in config.OWN: ak's repository, each version a worktree of it
 VERSIONS = "versions"           # in config.OWN: a version checked out to go live, or swapped out
@@ -262,7 +262,7 @@ def pinned(state):
 
 
 def dispatch(argv):
-    from . import record, waiter, worker
+    from . import worker
     if argv[:2] == ["run", "--lander"]:
         with checkout(config.REPO) as path:
             enter(path)
@@ -272,6 +272,7 @@ def dispatch(argv):
     # a resume entering the version its slot was won for stays whatever a replacement pinned since:
     # there it tells its own slot from one taken since (`granted`)
     elif argv[:2] in (["run", "resume"], ["run", "merge"]) and not granted():
+        from . import record, waiter
         args = [arg for arg in argv[2:] if arg != "--bg"] if argv[1] == "resume" else argv[2:]
         run_dir = (config.RUNS / args[0]
                    if args and Path(args[0]).name == args[0] and args[0] not in (".", "..") else None)
@@ -420,6 +421,7 @@ def exchange(one, other):
 
 def remove(path):
     """A version under `VERSIONS` and git's record of it, gone."""
+    from . import retention
     if git(repository(), "worktree", "remove", "--force", "--force", str(path))[0]:
         if retention.safe(path):        # never through a link
             shutil.rmtree(path, ignore_errors=True)
@@ -436,6 +438,7 @@ def repair(*paths):
 
 def _busy(path, held):
     """Whether `path` resolves to a held location, failing closed if resolution fails."""
+    from . import retention     # here, not at the top: every command starts in this module
     try:
         return retention.busy(path.resolve(), held)
     except (OSError, RuntimeError):

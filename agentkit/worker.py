@@ -15,8 +15,8 @@ from contextlib import nullcontext, suppress
 from pathlib import Path
 from types import FunctionType
 
-from . import box, command_help, config, gitcall, hand_in, host, launch_memory, piece_activity, record
-from .harness import load as harness_plugin
+# `ak hand-in` imports this module for RUN_MARKER alone: what only a command or turn needs loads there
+from . import box, command_help, config, hand_in, host, record
 
 # Each role's rules hold only what a worker cannot learn as it acts: a rule ak enforces with a
 # refusal that names the fix teaches itself when it bites, and has no line.  A judgement says
@@ -95,6 +95,7 @@ def users_declared(workspace, base=None, *, env=None):
     May` says `real`, and a comment or quotes left on the word would quietly drop the
     reviewer's rule for it.
     """
+    from . import gitcall
     value = (gitcall.declared_at(workspace, base, "users", env=env) if base
              else gitcall.declared(workspace, "users"))
     value = re.sub(r"(^|\s)#.*", "", value or "").strip()
@@ -594,6 +595,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     neither does a copy of this process's own marker: both are the run this process is
     inside, and the kill stays with the child's session.
     """
+    from . import gitcall, piece_activity
+
     def written():
         try:
             stat = Path(activity).stat()
@@ -848,6 +851,7 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
     own, holding only loopback; `worktree_view`, then, shows it `cwd` under `config.WT`.
     `ready`, given the environment the command gets once the box is set up, answers the seconds
     it has in place of `limit`, or raises to launch nothing."""
+    from . import gitcall, piece_activity
     if times is not None and frozen_times is not None:
         raise ValueError("times and frozen_times cannot both be set")
     box._frozen_bytes(frozen_times, offline)
@@ -1037,6 +1041,8 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     `where(workspace)` gives the line that opens the prompt, read as the prompt is written:
     the checkout can move until then, during the login check and between attempts alike.
     """
+    from . import gitcall, launch_memory, machine_turn
+    from .harness import load as harness_plugin
     effort_role = "reviewer" if role.startswith("reviewer") else "executor"
     entry = config.launch_model(cfg, model_name, effort_role)
     effort = config.role_effort(entry, effort_role)
@@ -1108,9 +1114,6 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
             from . import history     # here, not at the top: history imports gitcall, which imports worker
             history.note_turn_machine(run_dir, out_dir, machine)
         return limited(argv, None, **watch, **kwargs)
-    # here, not at the top: `ak hand-in` imports this module for RUN_MARKER alone, and
-    # machine_turn would load orchestration, usage and notifications with it
-    from . import machine_turn
     # only the box here can hide what the workspace holds
     away = not hidden and machine_turn.call(entry, cmd, workspace, out_dir, turn_env, places,
                                             session, launch)

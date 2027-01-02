@@ -6,12 +6,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, retention, worktrees
+from fixtures.sandbox import SHM, Sandbox
+from agentkit import browser, config, gc, gitcall, orch, record as run_record, retention, worktrees
 
 
 class ExcludePath(unittest.TestCase):
@@ -178,19 +180,63 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
                                   stdout=subprocess.PIPE).stdout.strip()
 
         git(root, "init", "-q", "-b", "main", repo)
+        (repo / "node_modules/pkg").mkdir(parents=True)
+        (repo / "node_modules/pkg/committed.swp").write_bytes(b"tracked\n")
+        git(repo, "add", "-f", "node_modules/pkg/committed.swp")
         git(repo, "-c", "user.name=Acme", "-c", "user.email=acme@example.test",
-            "commit", "-qm", "initial", "--allow-empty")
+            "commit", "-qm", "initial")
         git(repo, "worktree", "add", "-q", "-b", "fix-api", wt)
         gitcall.exclude_junk(wt, lambda _: None)
         head = git(wt, "rev-parse", "HEAD")
-        for name, disposable in (("module.pyc", True), (".draft.swp", False)):
+        tracked = {"node_modules/pkg/committed.swp"}
+        # Clean checkout with a tracked .swp stays removable.
+        self.assertEqual(retention.clean_worktree(repo, wt, {}, gitcall.JUNK), head)
+        self.assertIsNone(worktrees._extra_entry(wt, tracked))
+        cases = (
+            ("module.pyc", True),
+            ("node_modules/pkg/index.js", True),
+            ("__pycache__/module.pyc", True),
+            (".draft.swp", False),
+            ("node_modules/pkg/.tracked.swp", False),
+            ("__pycache__/.draft.swp", False),
+            (".pytest_cache/v/.draft.swp", False),
+            ("sub/node_modules/pkg/.tracked.swp", False),
+            ("node_modules/pkg/draft.swp/only.txt", False),
+        )
+        for name, disposable in cases:
             with self.subTest(name=name):
-                (wt / name).write_bytes(b"only copy")
-                self.assertEqual(git(wt, "status", "--porcelain"), "")
-                # the scheduled collector's proof, then normal completion's
-                self.assertEqual(retention.clean_worktree(repo, wt, {}, gitcall.JUNK),
-                                 disposable and head)
-                self.assertIs(worktrees._junk_path(name), disposable)
+                target = wt / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"only copy")
+                try:
+                    self.assertEqual(git(wt, "status", "--porcelain"), "")
+                    # the scheduled collector's proof, then normal completion's
+                    self.assertEqual(retention.clean_worktree(repo, wt, {}, gitcall.JUNK),
+                                     disposable and head)
+                    self.assertIs(worktrees._junk_path(name), disposable)
+                    self.assertIs(retention.disposable_path(name), disposable)
+                    self.assertEqual(worktrees._extra_entry(wt, tracked),
+                                     None if disposable else name)
+                finally:
+                    top = wt / Path(name).parts[0]
+                    if top.name == "node_modules":
+                        target.unlink()
+                        if target.parent != wt / "node_modules/pkg":
+                            shutil.rmtree(target.parent)
+                    elif top.is_dir():
+                        shutil.rmtree(top)
+                    else:
+                        top.unlink()
+        # Any additional exclude-only pattern added to EXCLUDED is protected by the same rule.
+        extra_swp = wt / "node_modules/pkg/.draft.swo"
+        extra_swp.write_bytes(b"only copy")
+        try:
+            with patch.object(gitcall, "EXCLUDED", (*gitcall.EXCLUDED, "*.swo")):
+                self.assertFalse(retention.clean_worktree(repo, wt, {}, gitcall.JUNK))
+                self.assertFalse(worktrees._junk_path("node_modules/pkg/.draft.swo"))
+                self.assertEqual(worktrees._extra_entry(wt, tracked), "node_modules/pkg/.draft.swo")
+        finally:
+            extra_swp.unlink()
 
     def test_cache_rules_match_only_the_right_entry_kind(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -277,6 +323,16 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
             ("symlink-ds-rule", lambda: (wt / ".DS_Store").symlink_to(outside_file), wt / ".DS_Store"),
             ("fifo-dir-rule", lambda: os.mkfifo(wt / "node_modules"), wt / "node_modules"),
             ("fifo-file-rule", lambda: os.mkfifo(wt / "module.pyc"), wt / "module.pyc"),
+            ("fifo-in-cache", lambda: ((wt / "node_modules").mkdir(),
+                                       os.mkfifo(wt / "node_modules/pipe")), wt / "node_modules"),
+            ("swap-in-cache", lambda: ((wt / "node_modules/pkg").mkdir(parents=True),
+                                       (wt / "node_modules/pkg/.tracked.swp").write_bytes(b"only copy")),
+             wt / "node_modules"),
+            ("swap-link-in-cache", lambda: ((wt / "node_modules/pkg").mkdir(parents=True),
+                                            (wt / "node_modules/pkg/.tracked.swp").symlink_to(outside_file)),
+             wt / "node_modules"),
+            ("swap-dir-in-cache", lambda: (wt / "node_modules/pkg/draft.swp").mkdir(parents=True),
+             wt / "node_modules"),
         )
         for label, setup, entry in negatives:
             with self.subTest(negative=label):
@@ -371,6 +427,72 @@ gitcall.exclude_junk(Path(sys.argv[1]), gitcall.logger(Path(sys.argv[2])))
                 gitcall.exclude_junk(target, logs.append)
                 self.assertTrue((metadata / "info/exclude").is_file())
                 self.assertEqual(len(logs), 1)
+
+
+class RecoveryCleanup(Sandbox):
+    def setUp(self):
+        self.real_time = time.time
+        super().setUp(directory=SHM)
+        self.stack.enter_context(patch.object(time, "time", self.real_time))
+        self.stack.enter_context(patch.object(orch, "user_manager", return_value=False))
+        self.stack.enter_context(patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "100"}))
+        self.stack.enter_context(patch.object(retention, "process_dirs", return_value=[]))
+        self.stack.enter_context(patch.object(gc, "gc_due", return_value=True))
+        self.stack.enter_context(patch.object(browser, "close_owned"))
+
+    def test_settle_and_scheduled_gc_keep_nested_recovery_and_drop_cache(self):
+        def git(cwd, *args):
+            return subprocess.run(["git", "-C", str(cwd), *args], check=True, text=True,
+                                  stdout=subprocess.PIPE).stdout.strip()
+
+        repo = self.root / "acme"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "tracked").write_text("base\n")
+        git(repo, "add", ".")
+        git(repo, "-c", "user.name=Acme", "-c", "user.email=acme@example.test", "commit", "-qm", "base")
+        head = git(repo, "rev-parse", "HEAD")
+
+        def receipt(name):
+            directory, wt, branch = config.RUNS / name, config.WT / name, f"ak/{name}"
+            directory.mkdir(parents=True)
+            git(repo, "worktree", "add", "-q", str(wt), "-b", branch)
+            gitcall.exclude_junk(wt, lambda _: None)
+            now = self.real_time()
+            run_record.save_state(directory, {
+                "run_id": name, "title": name, "state": "pass", "verdict": "PASS",
+                "repo": str(repo), "worktree": str(wt), "branch": branch, "base": "main",
+                "delivery_sha": head, "merged": True, "launched_session": None,
+                "started_at": now - 90, "finished_at": now - 60,
+                "pid": 99999999, "process_identity": None, "reported": True, "rounds": 1,
+            })
+            return directory, wt, branch
+
+        for mode in ("settle", "scheduled"):
+            with self.subTest(mode=mode):
+                fixtures = []
+                for kind, leaf in (("recover", ".tracked.swp"), ("cache", "index.js")):
+                    d, w, b = receipt(f"{mode}-{kind}")
+                    p = w / "node_modules/pkg" / leaf
+                    p.parent.mkdir(parents=True)
+                    p.write_bytes(b"only copy")
+                    self.assertEqual(git(w, "check-ignore", str(p)), str(p))
+                    fixtures.append((d, w, b, p))
+                for _ in range(2):
+                    if mode == "settle":
+                        for d, _, _, _ in fixtures:
+                            worktrees.settle_run(run_record.read_state(d), d)
+                    else:
+                        gc.gc(lambda _: None, automatic=True)
+                _, _, rec_branch, rec_file = fixtures[0]
+                self.assertTrue(rec_file.is_file())
+                self.assertEqual(rec_file.read_bytes(), b"only copy")
+                self.assertEqual(git(repo, "rev-parse", "--verify", f"refs/heads/{rec_branch}"), head)
+                _, cache_wt, cache_branch, _ = fixtures[1]
+                self.assertFalse(cache_wt.exists())
+                self.assertNotEqual(subprocess.run(
+                    ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{cache_branch}"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode, 0)
 
 
 if __name__ == "__main__":

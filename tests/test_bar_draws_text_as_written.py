@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, notify, orch, statusbar, watch
+from agentkit import config, menu, notify, orch, statusbar, terminal, watch
 
 SAID = "## heading, a ## b, ### c, 50% at %H, #{session_name} and #[bold] end #"
 
@@ -70,17 +70,28 @@ class AsWritten(Sandbox):
         statusbar._write("fix-api", "needs you", None, line_two)
         self.assertIn("  " + SAID, self.screen(SAID)[1])
 
-    def test_a_task_explanation_is_literal_and_yields_to_the_buttons_on_resize(self):
-        said = "50% at %H, #{session_name} and #[bold] ##"
-        task = menu.Task(1, "moving", "acme", said, 910, 1000)
-        statusbar._write("fix-api", "working", versions=statusbar.whys({"tasks": [task]}))
-        top, bottom = self.screen(said)
-        self.assertIn("working", top)
-        self.assertTrue(bottom.startswith(f"  ■■□   {said} 1m"), bottom)
-        self.assertTrue(bottom.endswith("pause  models  □ first  stop   ↑  ↓  menu"), bottom)
-        self.view("resize-window", "-t", "=view:", "-x", "30", "-y", "8")
-        small = "  ■■□       stop   ↑  ↓  menu"
-        self.assertEqual(self.screen(small)[1], small)
+    def test_its_tasks_stand_as_numbers_right_under_its_progress_line(self):
+        """As the owner picked it, 2 Jan 2027: grey waits, red can't run, blue is worked on, and no
+        word beside them."""
+        stuck = menu.Task(0, "waiting", "docs", "waiting for login")
+        stuck.stuck = True
+        tasks = [(2, "moving"), *[(2, "waiting")] * 12, (1, "moving"), (1, "spent"), (0, "moving"),
+                 stuck, (0, "waiting")]
+        with patch.object(menu, "seat_progress", return_value=(15, 24)), \
+                patch.object(menu, "seat_tasks", return_value=tasks):
+            statusbar.redress({"name": "fix-api"}, {"word": "working"})
+        wide = f"{' ' * 30} 1  1  1 ─ 1  1 ── 12  1 {' ' * 20}║ pause  models  □ first  stop   ↑  ↓  menu"
+        self.assertEqual(self.screen(wide), [
+            "  ● working         fix-api   ━━━━━━━━━━━━━━━╸───────── 15 of 24", wide])
+        grey, red, blue = (f"{terminal.colour(role, tmux=True)}] "
+                           for role in ("dim", "out of usage", "working"))
+        said = orch.tmux_out("show-options", "-v", "-t", "=fix-api:", statusbar.UNDER)[1]
+        self.assertEqual(re.findall(r"bg=#(\w+\] \d+) ", said),
+                         [grey + "1", red + "1", blue + "1", red + "1", blue + "1",
+                          grey + "12", blue + "1"])
+        self.view("resize-window", "-t", "=view:", "-x", "80", "-y", "8")
+        edge = f"  1  1  1 ─ 1  1 ── 12  1 {' ' * 10}║ pause  models  □ first  stop   ↑  ↓  menu"
+        self.assertEqual(self.screen(edge)[1], edge)
 
     def test_b_a_tasks_bar_keeps_every_cell(self):
         for lang in ("C.UTF-8", "C"):
@@ -89,7 +100,7 @@ class AsWritten(Sandbox):
                         for cells in statusbar.BARS]
                 bar = bars[0]
                 cells = re.sub(r"#\[[^\]]*\]", "", bar)
-                self.assertEqual(len(cells), statusbar.CELLS)
+                self.assertEqual(cells.index(" "), statusbar.LINE)
                 statusbar._write("fix-api", "working", bars)
                 drawn = "fix-api   " + cells.rstrip()
                 line = self.screen(drawn)[0].rstrip()
@@ -140,13 +151,13 @@ class AsWritten(Sandbox):
                 top, bottom = self.screen("! needs you")
                 self.assertIn("! needs you", top)
                 self.assertNotIn(question, bottom)
-                self.assertIn("■□□", bottom)
+                self.assertIn(" 1 ──", bottom)
                 self.assertTrue(bottom.rstrip().endswith("  menu"), bottom)
                 notify.answered("fix-api", at=10001)
                 self.assertEqual(watch.announce_state(seat, cfg=self.cfg)["word"], "working")
                 top, bottom = self.screen("working")
                 self.assertIn("working", top)
-                self.assertIn("■□□", bottom)
+                self.assertIn(" 1 ──", bottom)
                 self.assertNotIn(question, bottom)
 
 

@@ -940,7 +940,7 @@ class Phone(Sandbox):
             tasks = menu.seat_tasks(working)
             counts.append(len(tasks))
             self.assertTrue(statusbar.told_tasks(self.option(working, statusbar.TOLD), tasks))
-            self.assertEqual(self.option(working, statusbar.WHY), menu.squares(tasks, tmux=True))
+            self.assertEqual(self.option(working, statusbar.WHY), statusbar._task_text(tasks))
 
         def during_look(session, **kw):
             if session["name"] == working:

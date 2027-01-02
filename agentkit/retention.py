@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager, suppress
 import ctypes
 import errno
 import fcntl
+import fnmatch
 import gzip
 import hashlib
 import io
@@ -340,9 +341,55 @@ def matches_blob(path, info, mode, oid):
     return digest.digest() == oid
 
 
+def _protected_patterns(junk, excluded=None):
+    """Exclude-only patterns (`EXCLUDED` minus `JUNK`) that stay kept even inside cache dirs."""
+    if excluded is None:
+        from . import gitcall
+        excluded = tuple(pat for pat in gitcall.EXCLUDED if pat not in gitcall.JUNK)
+    junk_set = set(junk)
+    return tuple(pat for pat in excluded if pat not in junk_set)
+
+
+def disposable_path(path, *, mode=stat.S_IFREG, junk=None, protected=None):
+    """Whether a relative checkout path with real-directory ancestors is disposable junk.
+
+    Exclude-only patterns (such as editor recovery files) protect matching entries at any
+    depth, including under a disposable directory. Directory rules match real directories
+    and their descendants; file rules match regular files only.
+    """
+    if junk is None or protected is None:
+        from . import gitcall
+        if junk is None:
+            junk = gitcall.JUNK
+        if protected is None:
+            protected = _protected_patterns(junk)
+    if isinstance(path, (str, os.PathLike)):
+        text = os.fspath(path)
+        parts = () if not text or text.endswith("/") else tuple(text.split("/"))
+    else:
+        parts = tuple(path)
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        return False
+    is_dir, is_reg = stat.S_ISDIR(mode), stat.S_ISREG(mode)
+    for pat in protected:
+        if pat.endswith("/"):
+            if (any(fnmatch.fnmatch(part + "/", pat) for part in parts[:-1])
+                    or (is_dir and fnmatch.fnmatch(parts[-1] + "/", pat))):
+                return False
+        elif any(fnmatch.fnmatch(part, pat) for part in parts):
+            return False
+    if any(fnmatch.fnmatch(part + "/", pat)
+           for part in parts[:-1] for pat in junk if pat.endswith("/")):
+        return is_dir or is_reg or stat.S_ISLNK(mode)
+    if is_dir:
+        return any(fnmatch.fnmatch(parts[-1] + "/", pat) for pat in junk if pat.endswith("/"))
+    if is_reg:
+        return any(fnmatch.fnmatch(parts[-1], pat) for pat in junk if not pat.endswith("/"))
+    return False
+
+
 def clean_worktree(repo, wt, state, junk):
     """Return the proven checkout commit or False, using no-atime reads without running Git."""
-    import fnmatch
     import re
     import struct
     import zlib
@@ -377,32 +424,23 @@ def clean_worktree(repo, wt, state, junk):
             return False
         tracked = {str(wt / os.fsdecode(name)) for name in entries}
         parents = {parent for name in tracked for parent in Path(name).parents if wt in parent.parents}
-        dir_patterns, file_patterns = [], []
-        for pattern in junk:
-            (dir_patterns if pattern.endswith("/") else file_patterns).append(pattern)
+        protected = _protected_patterns(junk)
 
         def permitted(path):
             if path == wt or path == wt / ".git" or str(path) in tracked or path in parents:
                 return True
-            # Match directory rules only to real directories (and their descendants) and file
-            # rules only to regular files, via lstat so symlinks and wrong entry kinds stay kept.
+            # Verify real-directory ancestors via lstat so symlinks never satisfy directory rules.
             try:
                 parts = path.relative_to(wt).parts
-                current, in_cache = wt, False
+                current = wt
                 for part in parts[:-1]:
                     current = current / part
                     if not stat.S_ISDIR(current.lstat().st_mode):
                         return False
-                    in_cache = in_cache or any(fnmatch.fnmatch(part + "/", pattern)
-                                               for pattern in dir_patterns)
                 mode = path.lstat().st_mode
             except (OSError, ValueError):
                 return False
-            return (in_cache
-                    or (stat.S_ISDIR(mode)
-                        and any(fnmatch.fnmatch(parts[-1] + "/", pattern) for pattern in dir_patterns))
-                    or (stat.S_ISREG(mode)
-                        and any(fnmatch.fnmatch(parts[-1], pattern) for pattern in file_patterns)))
+            return disposable_path(parts, mode=mode, junk=junk, protected=protected)
         # Inspect tracked directories before scanning disposable dependencies or hashing
         # blobs. Unknown output makes the checkout ineligible regardless of traversal order.
         for directory in (wt, *sorted(parents)):
