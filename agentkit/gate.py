@@ -5167,7 +5167,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 on_timeout=stopped, silence=silence if first else later or silence,
                                 **here, **callbacks, **kwargs)
                         except (OSError, subprocess.SubprocessError):
-                            if not speculative or only is None:
+                            if not speculative:
                                 raise
                         finally:
                             with check_activity._optional():
@@ -5242,7 +5242,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         doubtful = True
                     if unclear and (killed or not there or code not in (*helper.GONE, helper.FULL)):
                         doubtful = True
-                    discard = speculative and only and unclear
+                    discard = speculative and (
+                        unclear if only else not killed and not over()
+                        and code != SUITE_BUSY and not ran_to_end(code))
                     if speculative:
                         if code == SUITE_BUSY and not killed:
                             return code, piece, killed, tests, ran    # goes gives back the hold
@@ -5810,7 +5812,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     code, piece, killed, tests, ran = yield only
                 # A sibling stopped the suite before this go could answer. Its raw exit
                 # stays recorded, but it cannot replace a failure we already have.
-                if original and cancel.is_set() and (code == SUITE_BUSY or piece in aborted):
+                if original and (code is None or cancel.is_set()
+                                 and (code == SUITE_BUSY or piece in aborted)):
                     code, piece, killed, tests, ran = repeated.get(index, original)
                     if index not in repeated:
                         passed = None
