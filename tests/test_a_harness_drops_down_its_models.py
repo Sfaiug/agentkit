@@ -139,7 +139,7 @@ class DropsItsModels(unittest.TestCase):
     def test_a_list_the_screen_cuts_counts_its_own_models(self):
         full = lambda lines: "□ Haiku 5" in shown(lines)
         every = shown(Screen(self, child=CHILD, session=None, text=OLDER).press(UP + ENTER, full))
-        for rows in 15, 11:
+        for rows in 13, 11:
             screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER)
             screen.press(UP + ENTER, shown)
             for name in every:
@@ -197,7 +197,7 @@ def late(*a):
     return catalog(*a)
 config.catalog = late
 # a login""")
-        screen = Screen(self, child=child, session=None, rows=15, text=TWO)
+        screen = Screen(self, child=child, session=None, rows=13, text=TWO)
         lines = screen.press(UP + ENTER, shown)
         row = max(number for number, line in enumerate(lines, 1) if "│" in line)
         screen.press(f"\x1b[<35;6;{row}M".encode())

@@ -13,6 +13,7 @@ meter to read, and this test fails against `/bin/false`.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 import time
@@ -22,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import models_page
+from fixtures.akterm import Terminal, models_page
+from test_key_models_own_tables import TEAMS, home_of
 
 HEADS = "                       orchestrates              builds                    reviews"
 ROWS = ["Claude Code",
@@ -126,6 +128,80 @@ class ConfigScreen(unittest.TestCase):
         self.assertEqual(akconfig.read(self.home)["defaults"], defaults)
         self.leave()
         self.assertEqual(self.record()["workers"], ["astra", "fable"])
+
+
+def lit(shown):
+    """What the row lit on the page `shown` is called, or None."""
+    return next((line[2:].split("  ")[0] for line in shown if line.startswith("› ")), None)
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class UsageOverEveryPage(unittest.TestCase):
+    """The meters stand at one place over `c` and each page opened there, both on one line here."""
+    @classmethod
+    def setUpClass(cls):
+        cls.home = home_of(TEAMS)
+        cls.addClassCleanup(cls.home.close)
+        cls.home.metered("anthropic", "openai")
+
+    def setUp(self):
+        self.term = Terminal(self.home, env={"NO_COLOR": "1"})
+
+    def wait(self, shown):
+        read = lambda screen: lines(re.sub(r"\d\d:\d\d", "hh:mm", screen.rstrip()))  # minutes pass
+        return read(self.term.wait(lambda screen: shown(read(screen))))
+
+    def open(self, name):
+        """The page of that name, nothing of `c` nor a wait on it."""
+        self.term.open(name)
+        return self.wait(lambda shown: name.lower() in shown[0] and shown[-1].endswith("esc back")
+                         and "a apply" not in shown[-1] and " reading " not in shown[-3])
+
+    def test_every_page_opens_under_them_and_the_light_goes_up_to_one_and_back(self):
+        for name in "Settings", "Notifications", "Your runs", "Machines":
+            with self.subTest(page=name):
+                page = self.open(name)
+                self.assertRegex(page[2], "^  Claude +━.* left  ChatGPT +━.* left$")
+                self.term.keys("Up")
+                over = self.wait(lambda shown: shown[3] and "  ↑↓←→ move   ⏎ open" in shown[-1]
+                                 and not lit(shown))
+                self.assertEqual((over[2], len(over)), (page[2], len(page)))
+                self.term.keys("Down")
+                self.wait(lambda shown: shown[1:] == page[1:])
+                self.term.keys("Up", "Escape")
+                self.wait(lambda shown: "a apply" in shown[-1] and lit(shown) == name)
+                self.term.keys("Escape")
+
+    def test_a_press_on_one_over_any_page_opens_its_row_and_esc_goes_back_to_it_on_c(self):
+        for name, press, label in (("Machines", "\x1b[A\x1b[C\r", "ChatGPT"),    # ↑ → and Enter
+                                   ("Your runs", "\x1b[<0;5;3M\x1b[<0;5;3m", "Claude")):
+            self.open(name)
+            self.term.type(press)
+            self.wait(lambda shown: "subscriptions" in shown[0] and lit(shown) == label)
+            self.term.keys("Escape")
+            self.wait(lambda shown: "a apply" in shown[-1] and shown[3].startswith(f"  {label}  "))
+            self.term.keys("Escape")
+
+    def test_a_screen_too_short_for_them_gives_the_light_back_to_the_page(self):
+        page = self.open("Machines")
+        self.term.keys("Up")
+        self.wait(lambda shown: shown[3] and not lit(shown))
+        self.term.resize(100, 18)
+        self.wait(lambda shown: lit(shown) == lit(page) and "left" not in " ".join(shown))
+        self.term.resize(100, 40)
+        self.wait(lambda shown: shown[1:] == page[1:])
+
+    def test_a_name_is_typed_under_them(self):
+        usage = self.open("Machines")[2]
+        self.term.keys("Down", "Enter", *"acme")
+        at = "display-message", "-p", "-t", self.term.pane, "#{cursor_y}"
+        self.wait(lambda shown: shown[2] == usage and "  + add a machine\n    acme" in "\n".join(
+            shown) and shown.index("    acme") == int(self.term._ask(*at)))
+        for size, meters in ((40, 21), True), ((80, 16), False):    # cut through join, or scrolled for it
+            self.term.resize(*size)
+            self.wait(lambda shown: shown[0].startswith("agentkit") and "    acme" in shown
+                      and shown.index("    acme") == int(self.term._ask(*at))
+                      and (not meters or "Claude" in shown[2] and "ChatGPT" in shown[3]))
 
 
 if __name__ == "__main__":

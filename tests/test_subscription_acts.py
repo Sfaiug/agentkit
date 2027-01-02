@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, terminal, usage
+from agentkit import config, menu, over, terminal, usage
 
 WEEK = {"name": "weekly", "resets_at": 10000 + 3 * 86400, "window_secs": 604800, "used": 50}
 
@@ -43,6 +43,8 @@ class SubscriptionActs(Sandbox):
         def matrix_key(_title, body, _places, _rows, here, top, *_args, **_kwargs):
             drawn.append([terminal.plain(line, spaced=True) for line in body])
             act, row = next(script)
+            if row and row[0] == "usage":
+                raise over.Pressed(row[1])      # Enter with the light on that meter
             return act, row or here, None, top
         with patch.object(menu, "matrix_key", side_effect=matrix_key):
             screen()
