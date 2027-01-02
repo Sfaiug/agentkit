@@ -200,6 +200,16 @@ class V5oMenu(Sandbox):
         for line in seat_lines:
             self.assertLessEqual(terminal.cells(terminal.plain(line)), 100, line)
 
+    def test_printable_labels_need_no_per_character_cleanup(self):
+        label = "  Build   Cafe\u0301  東京  "
+        with patch.object(terminal.unicodedata, "category", wraps=terminal.unicodedata.category) as category:
+            self.assertEqual(terminal.plain(label), "Build Cafe\u0301 東京")
+            self.assertEqual(terminal.plain(f"\033[31m{label}\033[0m", spaced=True), label)
+            category.assert_not_called()
+        controls = "a\x00b\u200d\t\u00a0c\n"
+        self.assertEqual(terminal.plain(controls), "ab c")
+        self.assertEqual(terminal.plain(controls, spaced=True), "ab  c ")
+
     def test_v5o_c_sentence_wraps_word_boundaries(self):
         # A working seat without a plan reads its unfinished job's bar: short, never wrapped.
         screen, _ = self.draw(100, 30)
