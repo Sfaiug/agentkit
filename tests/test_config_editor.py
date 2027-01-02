@@ -178,8 +178,8 @@ class Editor(unittest.TestCase):
         with patch.object(update, "version") as versions, \
                 patch.object(update, "agentkit_version", return_value="abc1234") as build, \
                 patch.object(update, "behind") as asked:
-            self.drive("down", "down", "right")   # four draws
-            self.drive("x")                       # a key that does nothing: two draws
+            self.drive("tab", "tab", "down")      # Settings, three draws of it
+            self.drive("tab", "tab", "x")         # a key that does nothing: two draws
             self.drive("x", session="fix-api")    # a session's models ask nothing
         self.assertEqual((versions.call_count, build.call_count, asked.call_count), (0, 2, 0))
 
@@ -205,19 +205,19 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_a_model_called_like_a_row_is_a_model(self):
-        self.path.write_text(self.path.read_text() + '\n[models.Notifications]\nharness = "claude"\n'
+        self.path.write_text(self.path.read_text() + '\n[models.Subscriptions]\nharness = "claude"\n'
                              'model = "m"\neffort = "high"\nprovider = "anthropic"\n')
-        with patch.object(menu.notifications_page, "show") as step:
-            # fable, opus, then Notifications, a Claude
+        with patch.object(menu, "config_subscriptions") as step:
+            # fable, opus, then Subscriptions, a Claude
             self.drive("down", "down", "right", "space", session="fix-api")
         self.assertEqual(step.call_count, 0)
-        self.assertEqual(self.record()["workers"], ["opus", "astra", "Notifications"])
+        self.assertEqual(self.record()["workers"], ["opus", "astra", "Subscriptions"])
 
     def test_main_screen_lists_values(self):
         _, screen = self.drive()
         self.assertTrue(screen.startswith("agentkit · config "), screen)
-        for bit in ("orchestrates", "Claude", "■", "□", "xhigh", "Notifications",
-                    "Version 2816 · 2026-09-29", "esc back"):
+        for bit in ("orchestrates", "Claude", "■", "□", "xhigh", "Your runs", "Subscriptions",
+                    "esc back"):
             self.assertIn(bit, screen)
         opus = config.model_name(config.load(), "opus")      # by its full name, orchestrating
         self.assertTrue(any(line.startswith(f"  {opus} ") and "■" in line

@@ -1,4 +1,4 @@
-"""`Your runs` is the last row of `c`, with no value and no key of its own:
+"""`Your runs` is the first row under `c`'s models, with no value and no key of its own:
 `c`'s key line holds no `r your runs`, typing `r` on `c` leaves `c` on the screen, and Enter on
 `Your runs` opens `config · your runs`.
 Black-box: `AK_BIN` in a terminal over tests/test_key_models_own_tables.py's history, with a dead
@@ -32,11 +32,11 @@ class YourRunsIsARowOfC(unittest.TestCase):
         term.keys("c")
         return term, lines(term.wait("Your runs"))
 
-    def test_your_runs_is_last_r_does_nothing_and_enter_opens_it(self):
+    def test_your_runs_is_under_the_models_r_does_nothing_and_enter_opens_it(self):
         term, shown = self.open_c()
         at = shown.index("  Your runs")
-        self.assertEqual(shown[at + 1], "", shown)
-        self.assertTrue(shown[at + 2].startswith("  Version"), shown)
+        self.assertEqual(shown[at - 1], "", shown)
+        self.assertTrue(shown[at + 1].startswith("  Subscriptions  "), shown)
         self.assertNotIn("r your runs", last_line(shown))
         # `r` on `c` does nothing: the following `Down` still moves the highlight on `c`
         first = next(line for line in shown if line.startswith("› "))
@@ -46,7 +46,7 @@ class YourRunsIsARowOfC(unittest.TestCase):
         self.assertTrue(after_r[0].startswith("agentkit · config "), after_r[0])
         self.assertNotIn("r your runs", last_line(after_r))
         # Enter on `Your runs` opens `config · your runs`; Esc returns to it
-        term.keys(*["Down"] * 20)
+        term.keys(*["Down"] * 20, "Up")
         on_row = lines(term.wait("› Your runs"))
         self.assertIn("⏎ open", last_line(on_row))
         self.assertNotIn("r your runs", last_line(on_row))

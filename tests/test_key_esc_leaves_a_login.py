@@ -56,7 +56,7 @@ class EscLeavesALogin(unittest.TestCase):
         self.home.write(".agentkit/state/logins.json", {"anthropic": {"default": {
             "email": "owner@acme.test", "ends": now + 86400, "checked_at": now}}})
         return self.open({"fable": "claude", "astra": "codex"}, "c", "› Fable 5.1",
-                         "Down Down Down", "› Subscriptions", "Enter",
+                         "Down Down Down Down", "› Subscriptions", "Enter",
                          lambda s: s.startswith(PAGE) and "[sign in]" in s, *keys, shown=shown, **more)
 
     def checking(self):

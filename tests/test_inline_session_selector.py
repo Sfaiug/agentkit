@@ -36,7 +36,7 @@ class InlineSessionSelector(Sessions):
         self.before = self.records()
         self.term.keys("Down", "Right")
         grid = self.term.wait(lambda screen: re.search(r"› Opus 5\.5 +□ +\[□\]", screen))
-        under = next(n for n, line in enumerate(lines(grid)) if line.startswith("  Subscriptions "))
+        under = next(n for n, line in enumerate(lines(grid)) if line.startswith("  Your runs"))
         shown = [line.replace("−", "□") for line in self.asked()]
         # the models as they were, under meters whose readings move on their own
         self.assertEqual(shown[3:shown.index("  ↓ Choose sessions  All 3 selected") - 2],

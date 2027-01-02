@@ -30,7 +30,7 @@ class SubscriptionNameIsOneLine(unittest.TestCase):
         term.wait(lambda screen: MAIN_KEYS in lines(screen))
         term.keys("c")
         term.wait("› Anvil")
-        term.keys("Down")
+        term.keys("Down", "Down")       # past Your runs
         term.wait("› Subscriptions")
         term.keys("Enter")
         page = term.wait(lambda shown: title(shown) == PAGE and "+ add a subscription" in shown)

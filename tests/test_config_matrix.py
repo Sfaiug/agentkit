@@ -49,7 +49,7 @@ config.catalog = lambda harness, cfg=None: [{"id": model, "label": model, "effor
                                   for model, efforts in EFFORTS.items() if harness == "claude"]
 update.version = lambda harness: print("<harness version>", flush=True)
 update.agentkit_version = lambda: "2816 · 2026-09-29"
-menu.notifications_page.show = lambda: print("<notifications step>", flush=True)
+menu.settings_page.notifications_page.show = lambda: print("<notifications step>", flush=True)
 session = os.environ["MATRIX_SESSION"] or None
 if session:     # the seat whose roles the marks are, with no reviewers of its own
     config.save_session(config.load(), session, "opus", json.loads(os.environ["MATRIX_WORKERS"]),
@@ -119,7 +119,6 @@ ESC, UP, DOWN, RIGHT, LEFT, ENTER, SPACE = (b"\x1b", b"\x1b[A", b"\x1b[B", b"\x1
                                             b"\r", b" ")
 TAB = b"\t"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # on a mark
-OPEN_KEYS = "  ↑↓←→ move   tab next tab   ⏎ open   a apply to current sessions   esc back"  # a row
 NEW_KEYS = ("  ↑↓←→ move   tab next tab   ␣ main   w ▒ continue with   a apply to current sessions"
             "   esc back")   # new seats'
 # What a worker's own run leaves in the environment; nothing here may act on that run.
@@ -330,11 +329,6 @@ def highlighted(lines):         # a harness's name, flush left, has its mark aft
     return next(line for line in lines if line.startswith("›") or line.endswith(" ›"))
 
 
-def versioned(lines):
-    """Whether git's answer has landed on `c`'s last line, drawn as `Version` alone before."""
-    return "  Version 2816 · 2026-09-29" in lines
-
-
 def headings(lines):
     """Where the column headings are: under the meters, over the models."""
     return next(number for number, line in enumerate(lines) if line.split()[:1] == ["orchestrates"])
@@ -343,7 +337,7 @@ def headings(lines):
 class Matrix(unittest.TestCase):
     def test_the_screen_is_the_models_under_their_providers_then_four_rows(self):
         screen = Screen(self, session=None)
-        lines = screen.frame(versioned)
+        lines = screen.frame()
         self.assertTrue(lines[0].startswith("agentkit · config "), lines[0])
         self.assertEqual(lines[headings(lines)].split(), ["orchestrates", "builds", "reviews"])
         # each subscription's meter over the models, as on the main screen, once
@@ -359,14 +353,9 @@ class Matrix(unittest.TestCase):
         self.assertEqual(row(lines, "opus")[1].split(), ["Opus", "5.5", *("■", "xhigh") * 3])
         self.assertEqual(row(lines, "haiku")[0], row(lines, "opus")[0] + 1)   # under Claude
         tail = [line.strip() for line in lines]
-        self.assertTrue(any(re.fullmatch("Subscriptions +6 logins", line) for line in tail), tail)
-        self.assertTrue(any(line.startswith("Notifications") and line.endswith("not connected")
-                            for line in tail), tail)
-        # the build under the last row, nothing said of the highlighted model
-        version = tail.index("Version 2816 · 2026-09-29")
-        self.assertEqual(tail[version - 2], "Your runs", tail)
-        self.assertEqual(tail[version - 1:], ["", "Version 2816 · 2026-09-29", "",
-                                              NEW_KEYS.strip()])
+        # the rows under the models end the page, nothing said of the highlighted model
+        self.assertRegex("\n".join(tail), r"\n\nYour runs\nSubscriptions +6 logins\n\n"
+                         + re.escape(NEW_KEYS.strip()) + r"\Z")
         screen.leave()
         self.assertIn("\x1b[?1049l", screen.text())       # the terminal given back
         self.assertNotIn("<harness version>", screen.text())
@@ -594,16 +583,16 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, cols=74, rows=20, session=None)
         screen.frame()
         lines = screen.through(UP)
-        number = next(n for n, line in enumerate(lines, 1) if line.startswith("  Spark 1.3 Contributor"))
+        number = next(n for n, line in enumerate(lines, 1) if line.startswith("  Grok 4.7"))
         self.assertRegex(lines[number], "^  ↓ [0-9]+ more$")
         column = lines[number - 1].index("□", 30) + 1       # its builder mark
         below = lines[number].strip()
         lines = screen.press(f"\x1b[<35;{column};{number}M".encode(),
-                             lambda lines: lines[number - 1].startswith("› Spark 1.3 Contributor"))
+                             lambda lines: lines[number - 1].startswith("› Grok 4.7"))
         self.assertEqual(lines[1], f"── {below} ".ljust(74, "─"))      # its line the row's now
         screen.click(column, number, lambda lines: lines[number - 1][column - 1] == "■")
         screen.leave()
-        self.assertIn("spark", screen.saved()["defaults"]["workers"])
+        self.assertIn("grok", screen.saved()["defaults"]["workers"])
 
     def test_a_click_on_a_folded_role_acts_on_that_role(self):
         screen = Screen(self, rows=100, cols=32)      # every row
@@ -653,26 +642,33 @@ class Matrix(unittest.TestCase):
     def test_enter_on_notifications_runs_its_step_and_version_is_no_stop(self):
         screen = Screen(self, session=None)
         lines = screen.frame()
-        # past every model and `Subscriptions`
-        models = lines[headings(lines) + 1:next(n for n, line in enumerate(lines)
-                                                if line.strip().startswith("Subscriptions"))]
-        down = sum(1 for line in models if line.strip())    # its harnesses' names too
-        lines = screen.press(DOWN * down, lambda lines: highlighted(lines).startswith("› Notifications"))
-        self.assertEqual(lines[-1], OPEN_KEYS)
+        # the last stop of the tab Settings: the build under it is read, and never highlighted
+        lines = screen.press(TAB * 2 + DOWN * 30, lambda lines: re.search(
+            r"\n› Notifications .*\n\n  Version 2816 · 2026-09-29\n", "\n".join(lines)))
+        self.assertEqual(lines[-1], "  ↑↓←→ move   tab next tab   ⏎ open   esc back")
         mark = len(screen.text())
         screen.through(ENTER)                             # the step, then the screen again
         screen.saw("<notifications step>", after=mark)
         self.assertNotIn("\x1b[?1049l", screen.text()[mark:])   # typed on the matrix's keys
-        # the last stop: the build under the page is read, and never highlighted
-        lines = screen.press(DOWN * 4, lambda lines: highlighted(lines) == "› Your runs"
-                     and versioned(lines))
-        self.assertEqual(lines[-1], OPEN_KEYS)
         screen.leave()
         self.assertEqual(screen.text().count("<notifications step>"), 1)
 
+    def test_a_save_refused_on_settings_is_said_in_the_version_s_place(self):
+        refuse = "config.save = lambda *_a, **_kw: (_ for _ in ()).throw(OSError('disk full'))\n"
+        child = CHILD.replace("with closing(", refuse + "with closing(", 1)
+        screen = Screen(self, session=None, child=child)
+        screen.frame()
+        screen.through(TAB * 2 + SPACE + UP)        # onto the rows, and off the one in force
+        drawn = screen.frame(lambda lines: "  Version 2816 · 2026-09-29" in lines)
+        lines = screen.press(SPACE, lambda lines: "  config: disk full" in lines)
+        self.assertEqual(lines[1:], [line.replace("Version 2816 · 2026-09-29", "config: disk full")
+                                     for line in drawn[1:]])
+        screen.through(ESC)         # off the row, to its sentence
+        screen.leave()
+
     def test_a_phone_draws_it_in_forty_columns(self):
         screen = Screen(self, rows=24, cols=40, session=None, child=down("astra"))
-        lines = screen.frame(versioned)      # on the first page
+        lines = screen.frame()      # on the first page
         self.assertLessEqual(len(lines), 23)
         for line in lines:
             self.assertLessEqual(terminal.cells(line), 40, line)
@@ -691,12 +687,11 @@ class Matrix(unittest.TestCase):
         self.assertLessEqual(len(lines), 23)
         self.assertTrue(highlighted(lines).startswith("› Opus 5.5"), lines)
         lines = screen.press(DOWN * 40,
-                             lambda lines: highlighted(lines) == "› Your runs")
+                             lambda lines: highlighted(lines).startswith("› Subscr"))
         self.assertLessEqual(len(lines), 23)
-        self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])      # and on the last
         self.assertNotIn("6 Astra cannot build: not logged in", "\n".join(lines))  # till a key
         # Wait for selection: the row is already visible on the first Up redraw.
-        lines = screen.press(UP * 2, lambda lines: highlighted(lines).startswith("› Subscr"))
+        lines = screen.press(UP, lambda lines: highlighted(lines) == "› Your runs")
         self.assertLessEqual(len(lines), 23)
         screen.leave()
 

@@ -48,12 +48,12 @@ class SubscriptionsLightAsC(unittest.TestCase):
         piped = self.home.tmux("pipe-pane", "-O", "-t", self.term.pane, f"cat >>{self.raw}",
                                server=SERVER)
         self.assertEqual(piped.code, 0, piped.err)
-        self.term.keys("c", "Down")
+        self.term.keys("c", "Down", "Down")     # past Your runs
         self.term.wait("› Subscriptions")
         self.since = self.raw.stat().st_size
         self.term.keys("Enter")
         self.page = self.term.wait(lambda screen: f"agentkit{NAME} " in screen
-                                   and "› Claude I " in screen)
+                                   and "› Claude I " in screen and ADD in screen)
 
     def written(self, until, since=0):
         """What the pane was written from byte `since` once `until` holds of it."""

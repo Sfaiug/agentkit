@@ -40,7 +40,7 @@ class NarrowHeaderKeepsWhereYouAre(unittest.TestCase):
         term.wait(lambda screen: "  a apply to current sessions   esc back" in lines(screen))
         term.keys("a")
         self.assertRegex(lines(term.wait("Up to date except builds"))[0], r"^agentkit · config +\d\d:\d\d$")
-        term.keys("Escape", *["Down"] * 10, "Enter")
+        term.keys("Escape", *["Down"] * 11, "Enter")     # past each model and Your runs
         term.wait("+ add a subscription")
         term.offers()
         term.keys("Down", "Right", "Enter")     # on the second line: another provider

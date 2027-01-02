@@ -64,7 +64,7 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
     def open_c(self):
         term = self.open_term()
         term.keys("c")
-        term.wait("Version ")       # git's answer landed: whole screens are compared
+        term.wait("tab next tab")
         return term
 
     def open_born(self):
@@ -107,14 +107,16 @@ class CNamesNoKeyThatChangesNothing(unittest.TestCase):
         # Keys on the orchestrator in use's effort: key line names its keys and no `w`, and `w`
         # changes nothing on disk or on screen.
         term.keys("Right")
-        on_orch_effort = calm(term, lambda s: starts(s, "› Opus 5.5") and last_line(s) == orch_step)
+        on_effort = lambda s: (starts(s, "› Opus 5.5") and last_line(s) == orch_step
+                               and orch_col + 2 in lit_rows(s).get(opus_row, []))
+        on_orch_effort = calm(term, on_effort)
         self.assertNotIn("w ", last_line(on_orch_effort))
         term.keys("w", "Right")
         after_w = calm(term, lambda s: starts(s, "› Opus 5.5") and last_line(s) == ticked_keys)
         self.assertEqual(plain(after_w[opus_row - 1])[orch_col - 1], orch)
         self.assertEqual([path.read_bytes() for path in saved], before)
         term.keys("Left")
-        back_on_orch = calm(term, lambda s: starts(s, "› Opus 5.5") and last_line(s) == orch_step)
+        back_on_orch = calm(term, on_effort)
         self.assertEqual(unclocked(back_on_orch), unclocked(on_orch_effort))
 
         # Capture the blank-space reference screen from an active highlight on Haiku's builds mark.

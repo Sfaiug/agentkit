@@ -142,7 +142,7 @@ class ConfigHome(unittest.TestCase):
         # no screen asks git what build this is but `c`, once a visit
         self.assertEqual([path.name for path in (REPO / "agentkit").rglob("*.py")
                           if "installed(" in path.read_text()], [])
-        self.assertIn("agentkit_version()", inspect.getsource(menu.show_config))
+        self.assertIn("agentkit_version", inspect.getsource(menu.settings_page.show))
 
 
 if __name__ == "__main__":

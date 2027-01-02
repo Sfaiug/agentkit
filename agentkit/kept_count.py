@@ -8,7 +8,7 @@ from contextlib import suppress
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-import fcntl, json, os, subprocess, sys, tempfile, time
+import fcntl, gc, json, os, subprocess, sys, tempfile, time
 
 from . import config, history, ledger, owner, parsed, rates
 
@@ -128,16 +128,23 @@ def _same_work(path):
             raise ValueError
         return round(n, 9)      # as `_num` wrote it: a Fraction of 1e-999999999 would never end
 
-    with suppress(KeyError, TypeError, ValueError, AttributeError, ArithmeticError, RecursionError):
-        raw = json.loads(path.read_bytes(), parse_float=Decimal)
-        at_once = Fraction(amount(raw["at_once"]))
-        teams = [{**{role: team[role] and dict(team[role]) for role in ledger.ROLES}, "at": {
-            (setting, value): Counter({tuple(key) if type(key) is list else key: amount(took)
-                                       for key, took in sums})
-            for setting, value, sums in team["at"]}} for team in raw["teams"]]
-        if raw["version"] == VERSION and at_once > 0 and all(
-                type(value) is int for team in teams for _, value in team["at"]):
-            return teams, at_once
+    swept = gc.isenabled()
+    gc.disable()        # half the time here went into a search for garbage in what was just read
+    try:
+        with suppress(KeyError, TypeError, ValueError, AttributeError, ArithmeticError,
+                      RecursionError):
+            raw = json.loads(path.read_bytes(), parse_float=Decimal)
+            at_once = Fraction(amount(raw["at_once"]))
+            teams = [{**{role: team[role] and dict(team[role]) for role in ledger.ROLES}, "at": {
+                (setting, value): Counter({tuple(key) if type(key) is list else key: amount(took)
+                                           for key, took in sums})
+                for setting, value, sums in team["at"]}} for team in raw["teams"]]
+            if raw["version"] == VERSION and at_once > 0 and all(
+                    type(value) is int for team in teams for _, value in team["at"]):
+                return teams, at_once
+    finally:
+        if swept:
+            gc.enable()
 
 
 def _put(dest, body):

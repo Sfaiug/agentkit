@@ -62,7 +62,7 @@ class Checkout(unittest.TestCase):
 class VersionIsANumber(Checkout):
     def version(self, menu):
         """The version line `c` shows, back on the main screen after."""
-        menu.keys("c")
+        menu.keys("c", "Tab", "Tab")
         screen = menu.wait(lambda screen: "Version " in screen)
         menu.keys("Escape")
         menu.wait(lambda screen: "Version " not in screen and "c config" in screen)
@@ -115,7 +115,7 @@ class DrawnBeforeGitAnswers(Checkout):
             screen = self.menu.wait(lambda screen: "esc back" in screen and any(
                 re.fullmatch(line, one.strip()) for one in screen.splitlines()))
             return [one.rstrip() for one in screen.splitlines()[1:]]
-        self.menu.keys("c")
+        self.menu.keys("c", "Tab", "Tab")
         before = drawn("Version")
         self.menu.wait(lambda _: self.asked.exists())
         whole = self.answer.with_suffix(".new")     # renamed in, so git never reads it part written

@@ -47,7 +47,7 @@ class LiveListingStands(unittest.TestCase):
         term.wait(lambda screen: MAIN_KEYS in lines(screen))
         term.keys("c")
         term.wait("› Fable 5.1")
-        term.keys("Down", "Down", "Down")     # past Codex and 6 Astra
+        term.keys(*["Down"] * 4)     # past Codex, 6 Astra and Your runs
         term.wait("› Subscriptions")
         term.keys("Enter")
         term.wait("+ add a subscription")

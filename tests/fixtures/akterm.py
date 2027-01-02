@@ -23,7 +23,7 @@ from pathlib import Path
 from .akbin import AK, REPO
 
 SERVER = "agentkit-term"
-TABS = "Models", "Machines", "Settings"
+TABS = {"Models": 0, "Machines": 1, "Settings": 2, "Notifications": 2}      # a row's tab too
 KEPT = ".agentkit/state/background"     # where a menu keeps its terminal's answer, light or dark
 # Every row is the program's.  The server outlives its last terminal, so the next one never
 # meets it on its way out ("server exited unexpectedly"); the Home's close ends it.
@@ -82,12 +82,14 @@ class Terminal:
         self._ask("send-keys", "-t", self.pane, "-l", text)
 
     def open(self, page):
-        """Open `page` from the main screen by its row on `c`: the wheel to the list's last row,
+        """Open `page` from the main screen by its row on `c`: the wheel to its tab's last row,
         then ↑ to the page of that name.  The terminal has room for a line under the lit one."""
         def last(screen):        # no row under it, nor a count of those below, nor a folded
             if "esc back" in screen:      # model's own lines, which may fill the page over both
                 row, under = lit(screen), r"^  (?!Version)([A-Z]|(. \d+ more  )?[↓v] \d+ more|  orchestrates )"
-                if row and not re.search(under, screen[row.end():], re.M):
+                # Settings says none of these where a short screen cuts it, its last row its page's
+                if row and (row[1] == page if page in TABS else
+                            not re.search(under, screen[row.end():], re.M)):
                     return row
                 self.type("\033[<65;4;5M" * 50)
 
@@ -98,9 +100,9 @@ class Terminal:
         lit = lambda screen: re.search(r"^[›>] (.+?)(?:  .*)?$", screen, re.M)
         name = lambda screen: (row := lit(screen)) and row[1]
         self.wait("esc leave")
-        if page in TABS:
-            return self.keys("c", *["Tab"] * TABS.index(page))
-        self.keys("c")
+        self.keys("c", *["Tab"] * TABS.get(page, 0))
+        if page in TABS and page != "Notifications":
+            return
         at = name(self.wait(last))
         while at != page:
             self.keys("Up")

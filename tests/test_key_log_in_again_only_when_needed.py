@@ -72,7 +72,7 @@ class LogInAgainOnlyWhenNeeded(unittest.TestCase):
         key line is `keys`."""
         self.term.keys("c")
         self.term.wait("› Fable 5.1")
-        self.term.keys("Down", "Down", "Down")   # past Codex and 6 Astra
+        self.term.keys(*["Down"] * 4)   # past Codex, 6 Astra and Your runs
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
         self.term.wait(lambda screen: PAGE in screen and "› Claude " in screen

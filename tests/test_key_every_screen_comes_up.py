@@ -167,7 +167,7 @@ class EveryScreenComesUp(Screens):
     def test_your_runs_comes_up(self):
         self.term.keys("c")
         self.term.wait("Your runs")
-        self.term.keys(*["Down"] * 20)
+        self.term.keys(*["Down"] * 20, "Up")
         self.term.wait("› Your runs")
         self.comes_up(["Enter"], "Your team")
 

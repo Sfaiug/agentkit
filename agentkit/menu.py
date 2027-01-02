@@ -138,7 +138,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import command_help, config, gitcall, handback, matrix, motion, notifications_page, notify, orch, owner, staffing, terminal, transitions, update, usage, your_runs_page
+from . import command_help, config, gitcall, handback, matrix, motion, notify, orch, owner, staffing, terminal, transitions, update, usage, your_runs_page
 from . import (apply_panel, behind, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, over, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, standby, takers, warm
@@ -4731,9 +4731,8 @@ def show_notices(messages):
 # The rows under the models, each running its own step.  Owner, 10 Nov 2026: "Remove the weekly
 # audit feature for now. Dont delete it, but remove it."  `Weekly audit` (AUDIT), its value
 # audit_value's, stood between `Notifications` and `Machines`.
-CONFIG_ROWS = ("Subscriptions", "Notifications", "Your runs")
+CONFIG_ROWS = "Your runs", "Subscriptions"
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
-YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_page)
 GRID = "model", "effort"    # what a row over Apply's panel is: a model, its efforts
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
@@ -5047,7 +5046,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     A model `providers` read as spent is dim.  Then CONFIG_ROWS with their values, as
     a page's rows (page_body), unless `rows` is empty (a session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
-    happens to be called `Notifications` is still a model; `at` is the highlighted one and `column`
+    happens to be called `Subscriptions` is still a model; `at` is the highlighted one and `column`
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
     click, counted from 1 as the terminal counts: every mark and effort a press acts on
     (cell_acts) or says why not (flip_mark), never its label.  Names take max(widest, width // 5)
@@ -5169,7 +5168,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                              if at == row else part.rstrip())
     if not rows:
         return lines, places
-    values = subscriptions_value(cfg, usage_rows(cfg)), notifications_page.value(), ""
+    values = "", subscriptions_value(cfg, usage_rows(cfg))
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
     start, marked = len(lines) + 1, []
@@ -5876,7 +5875,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
 def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, born=False):
     """The `c` screen read with the keys until Esc; the config as it left it, each
     subscription's meter over its page (config_meters).  Seat `session`'s is its matrix alone,
-    no row under it, no `a` and no build.  `born`, it is a new session's models
+    no row under it, no `a` and no tabs.  `born`, it is a new session's models
     screen instead (born_models): `selected` is the born row's own, each mark and effort changed
     there alone, for a seat not made yet; no row under the models and no `a`; Enter on a
     mark or an effort starts the session, true, and Esc goes back to the row, false.
@@ -5908,11 +5907,8 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     A model's label takes no click: only its marks and efforts do.  Enter or a
     click on `Subscriptions` opens its page
     (config_subscriptions), and on `Your runs` the tables of your own runs (your_runs_page).
-    ↑ past the first model, and the pointer, reach, and ←/→ go along,
-    the tabs and meters (over.Over).  Enter or a click on a meter
-    opens its row on `Subscriptions` (config_subscriptions); `Notifications` opens
-    notifications_page.show.  agentkit's build is read under `c`'s rows, dim, where a page has
-    room for it: `Version` alone until git, asked once a visit off the drawing thread, has answered.
+    ↑ past the first model, and the pointer, reach, and ←/→ go along, the tabs and meters
+    (over.Over).  Enter or a click on a meter opens its row on `Subscriptions`.
     On a screen too short for every row the part the highlight is on is shown under the column
     names, the rows out of view counted (page_said), and what the last key could not do -- a pair that cannot run, a switch, a save or a failed catalog -- has
     lines of its own under it, whatever the height, until the next key.  The worker token's date
@@ -5959,7 +5955,6 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     title, under = ("new session", ()) if born else ("config", ()) if sheet else config_face(session)
     seat = (session, selected) if session or born else None
     pool = not seat                                             # new seats' page: any number of orchs
-    build = None if seat or sheet else Fetch(update.agentkit_version)     # `c`'s own last line
     note, held = "", {}     # what the last key said; what it holds till it closes (held_over)
     here, column, top = sheet and sheet.here, 0, 0
     clock = sheet and sheet.clock or motion.Clock(page=True)
@@ -6111,17 +6106,12 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     lines[index] = after
                     return
 
-        # agentkit's build, read under every page with room for it, or what was said in its place
-        going = build.is_alive if build and build.is_alive() else None
         why = under and _stale(cfg) and unloaded()
         said = note or why or (standing if page_room(note_lines(standing), keys) > 1 else "")
-        version_line = ("" if not build or note or page_room(note_lines(f"Version\n{said}"), keys)
-                        < page_least(body, places) else "Version" if going else
-                        f"Version {build.answer() or '?'}")
         shown_note = (note.fit(terminal.layout_width() - 2,
                                max(1, page_room([""], keys) - 2))
                       if isinstance(note, orch.RoleRefusal) else said)
-        told = "\n".join(dict.fromkeys(filter(None, (version_line, shown_note, why))))
+        told = "\n".join(dict.fromkeys(filter(None, (shown_note, why))))
         if sheet:
             if (laid := sheet.lay((body, places, moves), here, top, make_keys, note)) is None:
                 return cfg
@@ -6153,7 +6143,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
                                             timeout=STIR, going=asked.is_alive if dropped and asked
-                                            and asked.is_alive() else going,
+                                            and asked.is_alive() else None,
                                             clock=clock, moves=moves,
                                             keyed=keyed,
                                             room_keys=room_keys,
@@ -6210,17 +6200,15 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
-            if here == ("row", CONFIG_ROWS[0]):
+            if here == ("row", "Subscriptions"):
                 if act == "enter":
                     note = config_subscriptions(cfg, keyboard)
             elif here[0] == "row":
                 if act == "enter":
                     if here == AUDIT:
                         config_audit(cfg)
-                    elif here == YOUR_RUNS:
-                        your_runs_page.show(cfg)
                     else:
-                        notifications_page.show()
+                        your_runs_page.show(cfg)
             elif here[0] == "harness":
                 if act == "enter":      # as it last listed them, until it answers
                     dropped, asked, got = here[1], None, (config.catalog_held(here[1], cfg), None)
@@ -7870,14 +7858,15 @@ def config_machines(cfg):
 
 def show_config(dry_run=False, keyboard=None, session=None):
     """`c`: every model in one matrix of new seats' roles ([defaults]) and the efforts, under
-    each subscription's meter, then CONFIG_ROWS, agentkit's build under them, read with the
+    each subscription's meter, then CONFIG_ROWS, and its other tabs, read with the
     menu's keyboard (config_matrix), so nothing is typed.  For seat `session` that matrix
     alone, of its own record's roles, one that will not read saying why instead.
 
     Providers, models, efforts and the two Discord secrets live here, the way they live in
     ~/.agentkit/config.toml and ~/.agentkit/secrets, so nobody opens either file; a seat's
     models live in its record, the one place its row and its runs read them from too.  A dry
-    run, and a menu with no keyboard to read -- a pipe -- draw it once and read nothing.
+    run, and a menu with no keyboard to read -- a pipe -- draw it once, agentkit's build under
+    it, and read nothing.
     Returns the config as the screen left it; None when there was nothing to show.
     """
     try:

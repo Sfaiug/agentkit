@@ -129,17 +129,16 @@ class NoteScreen(unittest.TestCase):
     def test_a_failed_write_is_said_on_its_page_and_esc_returns_to_the_whole_config_screen(self):
         screen = Screen(self)
         screen.frame()
-        screen.send(b"c")
+        screen.send(b"c\t\t")
         # git's answer landed: whole screens are compared
-        screen.screen("config", where=lambda lines: any(
+        screen.screen("config · settings", where=lambda lines: any(
             line.startswith("  Version ") for line in lines))
         mark = len(screen.text())
-        # Notifications, above Your runs; then opened
-        screen.send(DOWN * 30 + b"\x1b[A" + ENTER)
+        screen.send(DOWN * 30 + ENTER)      # Notifications, the last row of the tab Settings
         screen.screen("config · notifications", after=mark)
         # The screen as Enter left it, which ends what moves first (motion.Clock.rest): the way
         # down drew Notifications lit too, its row above still fading.
-        before = screen.screen("config", after=mark,
+        before = screen.screen("config · settings", after=mark,
                                where=lambda lines: any(line.startswith("›") and "Notifications" in line
                                                        for line in lines))
         self.assertIn("Notifications", screen.highlighted(before))
@@ -150,7 +149,7 @@ class NoteScreen(unittest.TestCase):
         self.assertNotIn("\x1b[?1049l", screen.text()[mark:])
         mark = len(screen.text())
         screen.send(ESC)
-        self.assertEqual(screen.screen("config", after=mark)[1:], before[1:])
+        self.assertEqual(screen.screen("config · settings", after=mark)[1:], before[1:])
         mark = len(screen.text())
         screen.send(ESC)
         screen.frame(after=mark)

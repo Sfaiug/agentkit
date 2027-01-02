@@ -152,16 +152,18 @@ class ModelsPage(unittest.TestCase):
     def test_what_a_press_says_takes_the_place_of_the_line_under_the_page(self):
         child = CHILD.replace("# a login", "config.catalog_held = lambda *a, **_kw: config.catalog(*a)\n"
                               "menu.orch.listing = lambda **_kw: []\n"
-                              "menu.orch.tmux_out = lambda *_a, **_kw: (0, '')\n# a login")
+                              "menu.orch.tmux_out = lambda *_a, **_kw: (0, '')\n"
+                              "from agentkit import watch\n"
+                              "watch.token_standing = lambda: 'the token runs out'\n# a login")
         last, none = "the config needs one model", "no session to apply them to"
         for keys, press, said in ((UP + ENTER, SPACE, last), (UP, b"a", none)):
             screen = Screen(self, child=child, text=ONE, session=None)
             screen.frame()
             screen.through(keys)
-            drawn = screen.frame(lambda lines: "  Version abc1234" in lines)
+            drawn = screen.frame(lambda lines: "  the token runs out" in lines)
             lines = screen.press(press, lambda lines: f"  {said}" in lines)
             self.assertEqual(lines[1:], [      # all but its clock
-                line.replace("Version abc1234", said) for line in drawn[1:]])
+                line.replace("the token runs out", said) for line in drawn[1:]])
 
 
 if __name__ == "__main__":

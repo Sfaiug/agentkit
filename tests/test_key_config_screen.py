@@ -32,9 +32,8 @@ ROWS = ["Claude Code",
         "Codex",
         "  6 Astra              ○                         ■ high                    ■ high",
         "",
-        "  Subscriptions  2 logins",
-        "  Notifications  not connected",
         "  Your runs",
+        "  Subscriptions  2 logins",
         ""]
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # a seat's, on a mark
 ORCH_KEYS = "  ↑↓←→ move   esc back"   # on the orchestrator in use
@@ -99,9 +98,9 @@ class ConfigScreen(unittest.TestCase):
         self.term.keys("Escape")
         self.term.wait("c config")
         self.term.keys("c")
-        shown = block(self.term.wait("  Version "))
+        shown = block(self.term.wait("tab next tab"))
         self.assertEqual(shown[6:len(ROWS) + 1], ROWS[5:])
-        self.assertTrue(shown[len(ROWS) + 1].startswith("  Version "), shown)
+        self.assertTrue(shown[len(ROWS) + 1].startswith("  ↑↓←→ move"), shown)
         self.leave(MAIN_KEYS)
 
     def test_the_key_line_names_what_space_and_enter_do_under_the_highlight(self):
@@ -150,10 +149,13 @@ class UsageOverEveryPage(unittest.TestCase):
         return read(self.term.wait(lambda screen: shown(read(screen))))
 
     def open(self, name):
-        """The page of that name, nothing of `c` nor a wait on it."""
+        """The page of that name, nothing of the one before it nor a wait on it."""
         self.term.open(name)
         return self.wait(lambda shown: name.lower() in shown[0] and shown[-1].endswith("esc back")
-                         and "a apply" not in shown[-1] and " reading " not in shown[-3])
+                         and "a apply" not in shown[-1] and " reading " not in shown[-3]
+                         and ("tab next" in shown[-1]) == (name in ("Machines", "Settings"))
+                         and ("+ add" in shown[-1] or name != "Subscriptions")
+                         and "  Version" not in shown)      # git has answered
 
     def test_every_page_opens_under_them_and_the_light_goes_up_to_one_and_back(self):
         for name in "Settings", "Notifications", "Your runs", "Subscriptions", "Machines":
@@ -168,7 +170,7 @@ class UsageOverEveryPage(unittest.TestCase):
                 self.wait(lambda shown: shown[1:] == page[1:])
                 self.term.keys("Up", "Up", "Escape")
                 if name not in ("Settings", "Machines"):        # a tab leaves `c`
-                    self.wait(lambda shown: "a apply" in shown[-1] and lit(shown) == name)
+                    self.wait(lambda shown: name.lower() not in shown[0] and lit(shown) == name)
                     self.term.keys("Escape")
 
     def test_a_press_on_one_over_any_page_opens_its_row_and_esc_goes_back_to_it_on_c(self):
@@ -287,9 +289,12 @@ class ThreeTabs(unittest.TestCase):
         return self.wait(lambda shown: f"[{tab}]" in shown[4] and shown[-1].endswith("esc back")
                          and all(any(line.startswith(one) for line in shown[6:]) for one in own))
 
-    def test_tab_opens_the_next_under_meters_that_stay_and_esc_leaves_config(self):
+    def models(self):
         self.term.open("Models")
-        models = self.on("Models", "› Fable", "  Your runs", "  Subscriptions  ")
+        return self.on("Models", "› Fable", "  Your runs", "  Subscriptions  ")
+
+    def test_tab_opens_the_next_under_meters_that_stay_and_esc_leaves_config(self):
+        models = self.models()
         self.assertEqual(models[4], "  [Models]  Machines   Settings")
         for tab, *own in (("Machines", "› this one", "  + add a machine"), ("Settings", "  A builder"),
                           ("Models", "› Fable"), ("Machines", "› this one")):
@@ -339,6 +344,49 @@ class ThreeTabs(unittest.TestCase):
                 "tab next tab" in " ".join(shown[-2:])) != drawn)
         self.term.keys("Tab")
         self.wait(lambda shown: " · machines " in shown[0] and "   tab next tab   " in shown[-1])
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class NotificationsUnderSettings(unittest.TestCase):
+    """`Notifications` and ak's version stand under whichever setting's table is there."""
+    setUpClass, setUp = classmethod(ConfigScreen.setUpClass.__func__), UsageOverEveryPage.setUp
+    wait, on, models = UsageOverEveryPage.wait, ThreeTabs.on, ThreeTabs.models
+
+    def test_they_stand_still_and_the_row_opens_its_page_and_has_the_light_back(self):
+        last = lambda shown: {n: line for n, line in enumerate(shown)
+                              if line[2:].startswith(("Notifications ", "Version "))}
+        self.assertEqual(last(self.models()), {})
+        self.term.keys("Tab", "Tab")
+        stood = last(self.on("Settings", "  ● tasks of 251 to 300 lines", "  Version "))
+        self.assertEqual((len(stood), stood[min(stood)]), (2, "  Notifications  not connected"))
+        for key, row in (("Right", "41 to 50 lines"), ("Down", "2 more"), ("Left", "3 reviews"),
+                         ("Down", "6 findings"), ("Down", "waits for me")):
+            self.term.keys(key)
+            self.assertEqual(last(self.on("Settings", f"  ● {row}")), stood)
+        self.term.resize(100, 30)       # lower than the longest page, the key line stands still
+        for key, row in (("Up", "6 findings"), ("Up", "2 more"), ("Down", "6 findings"),
+                         ("Down", "waits for me")):
+            self.term.keys(key)
+            self.assertEqual(len(self.on("Settings", f"  ● {row}")), 28)
+        self.term.keys("Down", "Down")      # onto its row in force, the last
+        page = self.wait(lambda shown: lit(shown) == "Notifications" and shown[-1] ==
+                         "  ↑↓←→ move   tab next tab   ⏎ open   esc back")
+        self.term.keys("Space", "Enter")
+        self.wait(lambda shown: " · notifications " in shown[0])
+        self.term.keys("Escape")
+        self.wait(lambda shown: " · settings " in shown[0] and shown[2:] == page[2:])
+        self.term.resize(100, 20)       # a page longer than its screen has no lines kept blank
+        self.wait(lambda shown: "  ● waits for me\n› Notifications  not connected\n  Version "
+                  in "\n".join(filter(None, shown)))
+        self.term.resize(100, 12)       # the version is in view with the row
+        self.wait(lambda shown: len(shown) < 12 and len(last(shown)) == 2)
+        self.term.resize(100, 8)        # and where there is no room for it the row, whatever key
+        self.wait(lambda shown: len(shown) < 8 and " · " in shown[0] and "⏎ open" in shown[-1])
+        self.term.keys("Down", "Up")
+        self.wait(lambda shown: lit(shown) == "● waits for me")
+        self.term.keys("Down")
+        self.term.keys("Enter", "Tab")      # from that page to the tab after this one
+        self.wait(lambda shown: " · " not in shown[0][9:] and lit(shown) == "Fable 5.1")
 
 
 if __name__ == "__main__":

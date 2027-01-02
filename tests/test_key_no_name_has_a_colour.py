@@ -121,7 +121,7 @@ class Screens(unittest.TestCase):
         screens["c on"] = cls.point(screens["c away"], "Gemini")
         term.keys("Escape")
         cls.rest(lambda text: "esc leave" in text)
-        term.keys("c", *["Down"] * (2 * len(MODELS) - 1))   # past the models and harnesses
+        term.keys("c", *["Down"] * 2 * len(MODELS))     # past the models, harnesses and Your runs
         cls.rest(lambda text: "› Subscriptions" in text)
         term.keys("Enter")
         ready = cls.rest(lambda text: "config · subscriptions" in text and "40%" in text)

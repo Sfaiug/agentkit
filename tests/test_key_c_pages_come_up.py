@@ -45,7 +45,7 @@ class CPagesComeUp(unittest.TestCase):
         self.at(1000)
         self.opened()
         self.term.wait("esc leave")
-        self.term.keys("c", "j", "j", "j")     # past Codex and 6 Astra
+        self.term.keys("c", *"jjjj")     # past Codex, 6 Astra and Your runs
         self.term.wait("› Subscriptions")
 
     def opened(self, page=None):
