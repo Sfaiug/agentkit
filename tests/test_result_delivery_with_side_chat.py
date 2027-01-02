@@ -237,6 +237,17 @@ class SideChat(MainResult):
                 self.assertEqual((len(self.standing), told(), self.queued), (standing, done, ["main"]))
             self.queued.clear()
 
+    def test_a_parked_run_s_line_begins_as_it_is_queued_after_its_owner_s_escape_too(self):
+        self.ended("20260101-0900-ui", "acme", state="running", finished_at=None, stalls=[{"step": "review"}] * 2)
+        card = self.enterContext(patch.object(notify, "shaped", return_value=0))
+        self.escaped, self.whole = True, 5.1    # the look takes all its time: a turn of hours came before
+        self.enterContext(patch.object(watch, "stall_clock", return_value=1))    # its first pass parks it
+        said = "run 20260101-0900-ui stalled three times at loop gone; parked: ak run resume 20260101-0900-ui"
+        for self.status, heard in ("active", []), ("idle", [said]), ("idle", [said]):
+            watch.recover_runs(self.cfg, log=QUIET)
+            turns = [turn["items"][0]["content"][0]["text"] for turn in self.turns]
+            self.assertEqual((turns, self.standing, card.call_count), (heard, [], 0))
+
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True
         directory = self.ended("20260101-0900-api", "acme", pr=url, foreign=True)
