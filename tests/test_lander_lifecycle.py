@@ -3,24 +3,66 @@
 Offline: sandbox records, fake process placement, host readings, checks and wakes.
 """
 
+import atexit
 from contextlib import ExitStack
 import fcntl
+import functools
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
+SANDBOX_DIR = REPO
 sys.path.insert(0, str(REPO))
-from agentkit import config, deliver, gitcall, host, land, orch, record, run, watch, worker
+from agentkit import box, config, deliver, gitcall, host, land, orch, record, run, watch, worker
+from fixtures.akbin import rerun_on_tmpfs
 import test_lander_wakes as wakes
+
+
+def _clean_git_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+@functools.lru_cache(maxsize=1)
+def _delivery_template(base):
+    """Build the bare remote and prepared clones once per process."""
+    tpl = tempfile.TemporaryDirectory(prefix=".ak-test-lander-tpl-", dir=base)
+    atexit.register(tpl.cleanup)
+    root = Path(tpl.name)
+    with patch.dict(os.environ, _clean_git_env(), clear=True):
+        remote, owner, wt = wakes.make_repos(root)
+        (owner / "AGENTS.md").write_text(f"---\ntests: {wakes.SUITE}\nhealth: none\n---\n")
+        run.git(owner, "add", "-A")
+        run.git(owner, "commit", "-m", "declare suite")
+        run.git(owner, "push", "origin", "main")
+        run.git(wt, "fetch", "origin")
+        run.git(wt, "rebase", "origin/main")
+    return remote, owner, wt
+
+
+def _copy_repos(root):
+    tpl_remote, tpl_owner, tpl_wt = _delivery_template(SANDBOX_DIR)
+    remote, owner, wt = root / "origin.git", root / "owner", root / "wt"
+    shutil.copytree(tpl_remote, remote)
+    env = _clean_git_env()
+    for src, dst in ((tpl_owner, owner), (tpl_wt, wt)):
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+        # Let Git escape special characters (quotes, backslashes) in the copied remote URL.
+        subprocess.run(["git", "-C", str(dst), "remote", "set-url", "origin", str(remote)],
+                       check=True, capture_output=True, env=env)
+    return remote, owner, wt
 
 
 class LanderLifecycle(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-lander-lifecycle-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-lander-lifecycle-", dir=SANDBOX_DIR)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
@@ -315,17 +357,42 @@ class LanderLifecycle(unittest.TestCase):
 
 
 class LanderDelivery(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Static for the git binary: probe once instead of on every gitcall.project_env call.
+        cls._local_vars = gitcall.tool_run(["git", "rev-parse", "--local-env-vars"])
+        cls._tool_run = staticmethod(gitcall.tool_run)
+
+    def _new_case(self):
+        case = wakes.LanderWakes()
+        try:
+            case.setUp(directory=SANDBOX_DIR, repos=_copy_repos)
+            case.stack.enter_context(patch.object(
+                record, "process_active", side_effect=lambda state: bool(state.get("pid"))))
+            case.stack.enter_context(patch.object(host, "host_readings", return_value={
+                "mem_total_mb": 16000}))
+            case.stack.enter_context(patch.object(orch, "slice_memory_max_mb", return_value=10000))
+            case.stack.enter_context(patch.object(orch, "scope_oom_policy", return_value=True))
+        except BaseException:
+            case.doCleanups()
+            raise
+        return case
+
     def setUp(self):
         self._start_line, self._launch_resume = land.start_line, watch.launch_resume
-        self.case = wakes.LanderWakes()
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        # Neither host /run services nor Go builds exist in these fixtures.
+        self.stack.enter_context(patch.object(box, "_copy_run", lambda *_args, **_kw: None))
+        self.stack.enter_context(patch.object(box, "_go_cache", lambda *_args, **_kw: None))
+        self.stack.enter_context(patch.object(
+            gitcall, "tool_run",
+            side_effect=lambda cmd, *args, **kw: self._local_vars
+            if cmd == ["git", "rev-parse", "--local-env-vars"] and not args and not kw
+            else self._tool_run(cmd, *args, **kw)))
+        self.case = self._new_case()
         self.addCleanup(self.case.doCleanups)
-        self.case.setUp()
-        self.case.stack.enter_context(patch.object(
-            record, "process_active", side_effect=lambda state: bool(state.get("pid"))))
-        self.case.stack.enter_context(patch.object(host, "host_readings", return_value={
-            "mem_total_mb": 16000}))
-        self.case.stack.enter_context(patch.object(orch, "slice_memory_max_mb", return_value=10000))
-        self.case.stack.enter_context(patch.object(orch, "scope_oom_policy", return_value=True))
         self.starts = []
 
         def start(*_args, **_kw):
@@ -396,15 +463,8 @@ class LanderDelivery(unittest.TestCase):
         }
         for mode, initial in (("caller", caller_full), ("none", {})):
             with self.subTest(mode=mode):
-                case = wakes.LanderWakes()
+                case = self._new_case()
                 try:
-                    case.setUp()
-                    case.stack.enter_context(patch.object(
-                        record, "process_active", side_effect=lambda state: bool(state.get("pid"))))
-                    case.stack.enter_context(patch.object(host, "host_readings", return_value={
-                        "mem_total_mb": 16000}))
-                    case.stack.enter_context(patch.object(orch, "slice_memory_max_mb", return_value=10000))
-                    case.stack.enter_context(patch.object(orch, "scope_oom_policy", return_value=True))
                     case.wake.side_effect = launch
                     land.start_line.side_effect = real_start
                     proj_global, proj_system = case.root / "proj-global", case.root / "proj-system"
@@ -531,4 +591,6 @@ class LanderDelivery(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # Keep throwaway repositories, run records and boxes off the shared checkout disk.
+    SANDBOX_DIR = rerun_on_tmpfs(SANDBOX_DIR)
     unittest.main(verbosity=2)
