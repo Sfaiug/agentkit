@@ -2227,9 +2227,10 @@ def _seat_tokens(connection, since, until, table, counts, role="NULL"):
     began before the first done naming a seat, where such a row names none: it may be its own."""
     if not _name_seats(connection, "dones", table):
         return {}
-    # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`)
+    # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`); rows from before
+    # the column came are all its own
     columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-    own = f" AND part.role IS {role}" if "role" in columns else ""
+    own = f" AND {'part.role' if 'role' in columns else 'NULL'} IS {role}"
     whole = ", ".join(f"CASE typeof({name}) WHEN 'integer' THEN {name} END" for name in counts.split())
     rows = f"{table} AS part ON part.at BETWEEN dones.began AND dones.at{own} AND part.seat"
     sums = {}       # made here, as one absurd count overflows SQLite's integers and fails every done

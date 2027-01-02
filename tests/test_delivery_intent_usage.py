@@ -65,8 +65,9 @@ class SeatUsage(Sandbox):
 
 class DeliveryIntentUsage(SeatUsage):
     def usage(self):
-        return [(receipt["usage"]["orchestrator"]["reported_tokens"], *receipt["usage"]["checker"].values())
-                for receipt in history.delivery_receipts(0, 1000)]
+        return [(usage["orchestrator"]["reported_tokens"],
+                 usage["checker"]["reported_tokens"], usage["checker"]["turn_tokens"])
+                for usage in (receipt["usage"] for receipt in history.delivery_receipts(0, 1000))]
 
     def test_a_done_sums_its_seats_turns_and_checks_across_a_rename_and_a_new_conversation(self):
         self.seat("parser", "other", 6)
@@ -90,7 +91,7 @@ class DeliveryIntentUsage(SeatUsage):
 
         def after(sql, *expected):
             with closing(sqlite3.connect(history.path())) as db, db:
-                db.execute(sql)
+                db.executescript(sql)
             self.assertEqual(self.usage(), [*expected])
 
         # a row naming no seat hides its own role's sum alone, and of the first intent alone
@@ -101,6 +102,9 @@ class DeliveryIntentUsage(SeatUsage):
               (None, None, None), (1000, 0, 1307))      # no count is not summed, and 0 is a known one
         after(f"UPDATE seat_usage SET tokens = {2 ** 63 - 1} WHERE role IS NULL AND seat NOTNULL",
               (None, None, None), (2 ** 64 - 2, 0, 1307))
+        # a history no write has met since the role came holds the seat's own turns alone
+        after("DELETE FROM seat_usage WHERE role NOTNULL; ALTER TABLE seat_usage DROP COLUMN role",
+              (None, None, None), (2 ** 64 - 2, 0, None))
 
     def test_a_usage_row_that_grows_keeps_the_seat_it_was_first_filed_under(self):
         self.used("a", 15, 200)
