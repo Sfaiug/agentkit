@@ -81,7 +81,7 @@ CLICK = ("bind-key", "-n", "MouseDown1StatusRight", "if-shell", "-F", "#{E:" + H
          # a target is not a format, and the command run-shell -C runs is
          "run-shell -C \"switch-client -t '#{E:" + HIT + "}'\"")
 _ON = "#{mouse_status_range}"      # the word of the bar a click is on
-LINE = 25                          # the cells of the progress line, and of the tasks' line under it
+LINE, _SHORT = 25, 40 - _KEY_CELLS - 2   # progress line's cells, and the tasks' at 40 cols on tmux < 3.4
 # Line one's last column: that line with all that stands after it, and narrower where room is short.
 BARS = (None, 24, 12)
 TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left part at each
@@ -89,10 +89,10 @@ CUT = f"{TOP}_cut"                 # ... and the last again, its state as its wo
 WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state in `TOPS`, so that none moves
                                             # what is beside it
 PLACE = WORD + 9            # the cells before the progress line, its name's apart (`lines`, `chip`)
-# Line two right under the progress line, and from the left edge (`_left`).  An older session has
-# both names, so its own text stands until its first write in this layout.
-UNDER = f"{WHY}_all"
-WHYS = (UNDER, WHY)
+# Line two under the progress line, from the left edge, and narrowed for 40 cols on tmux < 3.4;
+# an older session has all three, so its own text stands until its first write (`_left`).
+UNDER, SHORT = f"{WHY}_all", f"{WHY}1"
+WHYS = (UNDER, WHY, SHORT)
 # A stage's tasks, each kind counted on its colour: grey waits, red can't run, and blue is worked
 # on, nearest the next stage.
 TILES = {"waiting": "dim", "spent": "out of usage", "moving": "working"}
@@ -213,7 +213,10 @@ def _left():
         return ("#{?#{e|<=:#{w:" + option + "}," + beside(buttons) + "},#{" + option + "},"
                 + otherwise + "}")
 
-    return whole(UNDER, _LONGER[-1], whole(WHY, _MENU, _cut(WHY, beside(_MENU, cut=1))))
+    short = beside(_MENU, cut=1)
+    # Cut `WHY` only where a cell of reason fits past `LINE` and its 3 blanks; else keep tasks whole.
+    cut = f"#{{?#{{e|>:{short},#{{e|+:#{{w:{SHORT}}},{LINE - _SHORT + 3}}}}},{_cut(WHY, short)},{whole(SHORT, _MENU, _cut(SHORT, short))}}}"
+    return whole(UNDER, _LONGER[-1], whole(WHY, _MENU, cut))
 
 
 def _line_two():
@@ -329,7 +332,7 @@ def counts(tasks):
     return tuple(tuple(found[stage, kind] for kind in TILES) for stage in range(3))
 
 
-def _task_text(tasks):
+def _task_text(tasks, width=LINE):
     """Those counts as tmux text, each on its colour, on a line as long as the progress line over
     it: what is being built at its start, in review in its middle, landing at its end.  Nothing
     where no task is in flight.  The owner picked it, 2 Jan 2027, over a bar for each task and the
@@ -342,8 +345,8 @@ def _task_text(tasks):
             cells.append(sum(2 + len(str(many)) for many, _ in tiles))
         if not any(cells):
             return ""
-        room = max(2, LINE - sum(cells))    # a cell of it between two stages, however many tasks
-        first = min(room - 1, max(1, (LINE - cells[1]) // 2 - cells[0]))
+        room = max(2, width - sum(cells))    # a cell of it between two stages, however many tasks
+        first = min(room - 1, max(1, (width - cells[1]) // 2 - cells[0]))
         before, after = (terminal.share_line(0, size, tmux=True) for size in (first, room - first))
     return stages[0] + before + stages[1] + after + stages[2]
 
@@ -358,14 +361,16 @@ def _whys(info, reason=""):
     needs you, the reason no chat shows, or what an idle seat has yet to be told.  A question
     is not repeated when it is the agent's last message or its card is up (owner, 23 Oct 2026:
     "if we dont need it, lets remove it"); once a turn runs past it (`in_turn`), the bar says it."""
-    drawn = _task_text(info.get("tasks") or [])
+    with look.one_look():
+        drawn = _task_text(tasks := info.get("tasks") or [])
+        short = _task_text(tasks, _SHORT) if drawn else ""
     if (info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn"))
             or info.get("word") == "idle" and info.get("sentence")):
         reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
     said = "   ".join(filter(None, (drawn, reason)))
     # With no task the reason starts at the left edge.  2: the blanks `_indent` adds.
     under = " " * (PLACE + terminal.cells(info.get("name", "")) - 2) if drawn else ""
-    return [under + said, said], drawn, reason
+    return [under + said, said, short or reason], drawn, reason
 
 
 def _listing(fields, socket):

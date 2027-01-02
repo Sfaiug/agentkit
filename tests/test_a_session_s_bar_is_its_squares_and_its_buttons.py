@@ -135,6 +135,9 @@ class SquaresAndButtons(Sandbox):
             self.assertEqual(self.line(width, "3.3a")[1], f"{statusbar.HINT} ")
         self.assertEqual(self.line(120, "3.3a")[0], f"{UNDER}{TWO}   {REASON}")
         self.assertEqual(sum(map(len, self.line(40, "3.3a"))), 39)      # a blank between
+        for n, line in ((1, f" {'─' * 20} 1 "), (12, f" {'─' * 19} 12 ")):
+            self.dress([(2, "moving")] * n, "working")
+            self.assertEqual([self.line(w, "3.3a") for w in (40, 41)], [(line, f"{statusbar.HINT} ")] * 2)
 
 
 if __name__ == "__main__":

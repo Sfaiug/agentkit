@@ -132,7 +132,7 @@ class NamesWhatItTold(Sandbox):
         statusbar.redress({"name": "acme"}, {"word": "working"}, records=[])
         task = [(0, "moving")]
         drawn = {statusbar.LEFT: dict(statusbar.layout())[statusbar.LEFT],
-                 **dict.fromkeys(statusbar.WHYS, statusbar._task_text(task))}
+                 **dict(zip(statusbar.WHYS, map(str.strip, statusbar.whys({"name": "acme", "tasks": task}))))}
         for option in drawn:
             self.tmux("set-option", "-t", "=acme:", option, "  ■□□")
         self.assertFalse(statusbar.reconcile_tasks({"acme": task}, lambda _: task))

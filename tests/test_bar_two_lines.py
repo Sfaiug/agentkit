@@ -140,7 +140,7 @@ class TwoLines(Sandbox):
         self.going()
         statusbar.redress(self.seat, said)
         self.assertEqual([drawn(self.options[option]) for option in statusbar.WHYS],
-                         [f"{before} 1 {'─' * 22}   {reason}" for before in (" " * 30, " ")])
+                         [f"{' ' * 30} 1 {'─' * 22}   {reason}", f"  1 {'─' * 22}   {reason}", f"  1 {'─' * 20}"])
 
     def test_a_display_failure_is_harmless_and_a_stop_still_reaches_the_caller(self):
         self.going()
@@ -172,7 +172,8 @@ class TwoLines(Sandbox):
         self.assertEqual(len(versions), len(statusbar.WHYS))
         self.assertTrue(all("101" in drawn(version) for version in versions), versions)
         # from the left edge, which fits beside the key on a client 40 columns wide
-        self.assertEqual(drawn(versions[-1]), f" 101 {'─' * 20}")
+        self.assertEqual(drawn(versions[-1]), f" 101 {'─' * 18}")
+        self.assertLessEqual(len(drawn(statusbar._indent(versions[-1]))) + statusbar._KEY_CELLS + 1, 40)
 
     def test_f_a_seat_dressed_with_one_line_gets_two_and_a_legacy_seat_is_never_written(self):
         watch.announce_state(self.seat, cfg=self.cfg)
