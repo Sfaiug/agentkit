@@ -1562,16 +1562,18 @@ def _added_tests(lp, tip, tested, *, chosen=False):
     return required
 
 
-def _moved_tests(lp, tip, reviewed, suite, since=...):
+def _moved_tests(lp, tip, reviewed, suite, since=..., *, known=False):
     """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven."""
     from . import verification_history, verification_selection
     required = _added_tests(lp, tip, reviewed, chosen=True) if since is ... else set()
     if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):
         return None
     tree, env = _exact_tree(lp)
-    changed = _changes(lp, since, tree, env)
+    # A red go (`known`) keeps no times, the only proof that an added test ran.
+    changed = {*_changes(lp, since, tree, env), *(required if known else ())}
     if required or changed:
-        chosen = verification_selection.whole_files(lp.run_dir, reviewed, suite)
+        names = verification_selection.retry_files if known else verification_selection.whole_files
+        chosen = names(lp.run_dir, reviewed, suite)
         if not chosen or not required <= set(chosen.values()):
             return None
     if not changed:
@@ -1667,10 +1669,12 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
                 return False, ""
             # The probe head can predate a conflict fix, and HEAD can be a later rebase.
             reviewed = lp.state["review"].get("reviewed_head_sha")
-            if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
+            # What the target fails too, the review did not hold against it, nor would the line.
+            known = (lp.state["review"].get("target_red") or {}).get("rest_passed")
+            if suite and not ((known or history.check_passed(lp.run_dir, "chosen", reviewed, command=suite))
                               and verification_result.suite_passed(
                                   line, history.suite_repository(lp.state.get("repo")), suite)
-                              and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None):
+                              and (moved := _moved_tests(lp, tip, reviewed, suite, known=known)) is not None):
                 return False, ""
         # Only the line runs task # once checks.
         return (all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))

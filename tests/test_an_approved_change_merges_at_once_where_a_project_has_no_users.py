@@ -445,6 +445,22 @@ class Join(JoinBench):
             self.assertEqual(self.decided(lp), ahead, path)
         self.assertIn("false", (lp.wt / "test_release.sh").read_text())
 
+    def test_a_quick_test_the_target_fails_too_sends_nobody_to_the_line(self):
+        lp = self.passed(once="")
+        red = {"exit": 1, "selected": None}
+        for known, ahead in (({}, False), ({"tests": ["base.txt"]}, False),
+                             ({"tests": ["base.txt"], "rest_passed": True}, True)):
+            lp.state["review"]["target_red"] = known
+            self.assertEqual(self.ahead(lp, "base.txt", "release.py", **red), ahead, known)
+        # Its red go cannot show that a test the change adds ran: that one goes again first.
+        (lp.wt / "test_new.sh").write_text("true\n")
+        self.commit(lp)
+        lp.state["review"].update(gitcall.commit_identity(lp.wt))
+        self.assertFalse(self.ahead(lp, "base.txt", "test_new.sh", **red))
+        with patch.object(deliver, "_moved_tests_pass", return_value=True) as go:
+            self.assertTrue(self.decided(lp))
+        self.assertEqual(go.call_args.args[3], ["test_new.sh"])
+
     def chose_limit(self, price, **extra):
         lp = self.passed(suite=HANDED, warm=HANDED, kit=RUNNER, once="", chosen=None, price=price, **extra)
         (self.owner / "t").mkdir()

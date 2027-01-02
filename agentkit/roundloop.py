@@ -1241,6 +1241,8 @@ def chosen_tests(lp, named, head):
         run_checked = (checked[0], checked[1], "chosen-rest", *checked[3:])
     if ok is None and all_target:
         ok = True
+    elif ok and quick and all_target:
+        quick.target_red["rest_passed"] = True      # all delivery needs: an unfinished rest proves nothing
     if quick and ok is not False:
         quick.reds.clear()
     text = "\n\n".join(chunks)
