@@ -725,6 +725,75 @@ class GcHome(Sandbox):
             self.assertEqual(gc.cmd_gc(list(argv)), 0)
         return out.getvalue()
 
+    def checkout(self, name, state, age=DAY, **extra):
+        wt = config.WT / name
+        wt.mkdir()
+        fields = dict(repo=str(self.root), worktree=str(wt), merged=False,
+                      started_at=self.now - age - 60, finished_at=self.now - age)
+        self.ended(name, owner=None, state=state, **(fields | extra))
+        return wt
+
+    def test_automatic_preview_explains_only_retained_checkouts_and_excludes_their_data(self):
+        stopped = self.checkout("later", "stopped", 2 * DAY, stop_kept=True)
+        pending = self.checkout("pending", "pass", 3600, merge_note="private\nmessage")
+        failed = self.checkout("fix", "fail", handed_back=True, rounds=1, round_summaries=[{}])
+        blocked = self.checkout("question", "blocked", finished_at=None, error="private")
+        error = self.checkout("broken", "error", checkout_kept=True, finished_at=self.now + DAY)
+        selected = self.checkout("done", "fail", handed_back=True)
+        self.checkout("unrelated", "stopped", worktree=str(stopped))
+        self.checkout("wrong-id", "pass", run_id="pending")
+        self.checkout("active", "running")
+        self.checkout("scratch", "pass", scratch=True)
+        self.checkout("old", "pass", 8 * DAY)
+        (stopped / "notes").write_bytes(b"x" * 8192)
+        data = selected / "output"
+        data.write_bytes(b"y" * 4096)
+
+        removal = f"gc: would remove ended-worktree {selected}"
+        self.assertEqual(self.preview("--dry-run").splitlines(), [removal])
+        lines = self.preview("--dry-run", "--automatic").splitlines()
+        self.assertEqual(lines[0], removal)
+        self.assertCountEqual(lines[1:-1], [
+            f"gc: would keep worktree {stopped}: kept when the run stopped 2d ago",
+            f"gc: would keep worktree {pending}: passed 1h ago, no merge recorded",
+            f"gc: would keep worktree {failed}: run failed 1d ago",
+            f"gc: would keep worktree {blocked}: run blocked",
+            f"gc: would keep worktree {error}: run ended in error, could not save work"])
+        self.assertIn(f"estimate of {data.stat().st_blocks * 512} bytes", lines[-1])
+        self.assertEqual((stopped / "notes").read_bytes(), b"x" * 8192)
+
+    def test_keep_lines_are_safe_on_a_strict_terminal_with_partial_records(self):
+        self.checkout("caf\u00e9\n\x1b[31mred", "stopped", stop_kept="false", finished_at=True)
+        with io.TextIOWrapper(io.BytesIO(), "ascii") as out, redirect_stdout(out):
+            self.assertEqual(gc.cmd_gc(["--automatic", "--dry-run"]), 0)
+            out.seek(0)
+            kept, summary = out.read().splitlines()
+        self.assertTrue(kept.endswith(r"/caf\xe9 red: run stopped"), kept)
+        self.assertEqual(summary, "gc: no eligible artifacts")
+
+    def test_automatic_preview_follows_selection_when_records_change_before_the_checkout_visit(self):
+        gone = self.checkout("gone", "stopped", stop_kept=True)
+        selected = self.checkout("selected", "blocked", handed_back=True)
+        retry = self.checkout("retry", "error", 32 * DAY, finished_at=None, checkout_kept=True)
+        retry_dir = config.RUNS / retry.name
+        children = retention.children
+
+        def change_records(path, **kw):
+            if path == config.WT:
+                for wt in (gone, selected):
+                    (config.RUNS / wt.name / "run.json").unlink()
+                record.save_state(retry_dir, {**record.read_state(retry_dir), "finished_at": self.now})
+            return children(path, **kw)
+
+        with patch.object(retention, "children", change_records):
+            *actions, counts, estimate = self.preview("--automatic", "--dry-run").splitlines()
+        self.assertCountEqual(actions, [
+            f"gc: would remove ended-worktree {selected}",
+            f"gc: would retry saving old-run {retry_dir} and remove it only if the save succeeds"])
+        self.assertTrue(counts.startswith("gc: worktrees kept without a run record"))
+        self.assertTrue(counts.endswith(" 1 recent"))
+        self.assertIn("incomplete estimate", estimate)
+
     def test_scratch_old_run_preview_shows_and_estimates_workspace_once(self):
         old_dir, old_work = self.scratch_run("old-output", 32 * DAY, payload=b"n" * 131072)
         _, young_work = self.scratch_run("young-output", DAY, payload=b"y" * 131072)

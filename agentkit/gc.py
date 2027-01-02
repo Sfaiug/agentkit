@@ -794,6 +794,35 @@ def drop_remote_branch(state, report):
     report(f"gc: remove remote-branch {branch}")
 
 
+def _kept_worktree_reason(wt, state, now):
+    """Explain a recent checkout from the record seen at its own path."""
+    if (not state or state.get("run_id") != wt.name or state.get("worktree") != str(wt)
+            or state.get("repo") == str(wt) or state.get("scratch", False) is not False
+            or not worktrees.provably_final(state)):
+        return None
+    finished = state.get("finished_at")
+    age = ""
+    if record.finite_number(finished) and 0 < finished <= now:
+        if retention.expired(finished, now, GC_AGE):
+            return None
+        age = f" {terminal.format_age(now - finished)} ago"
+
+    end = state["state"]
+    if end == "stopped":
+        why = "kept when the run stopped" if state.get("stop_kept") is True else "run stopped"
+        why += age
+    elif end in record.FAILED:
+        outcome = {"fail": "failed", "error": "ended in error", "blocked": "blocked"}
+        why = f"run {outcome[end]}{age}"
+    elif end == "pass" and state.get("merged", False) is False:
+        why = f"passed{age}, no merge recorded"
+    else:
+        return None
+    if state.get("checkout_kept") is True:
+        why += ", could not save work"
+    return why
+
+
 def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
     """The collector's item for a checkout under ~/.agentkit/wt nothing comes back for, or None.
 
@@ -828,7 +857,7 @@ def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
             return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
                     "why": "no run record", **({"empty": True} if empty else {})}
         if kept is not None:
-            kept[str(directory)] = reason
+            kept[str(directory)] = None, reason
         return None
     state = retention.read_json(directory / "run.json")
     if _unmerged_pass_due(directory, state, now):
@@ -838,6 +867,8 @@ def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
                 "why": f"passed, never merged, ended {int((now - finished) // 86400)} days ago",
                 **({"retry_save": True} if kept_checkout(state) else {}),
                 **({"remote_branch": pushed[1]} if pushed else {})}
+    if kept is not None and (why := _kept_worktree_reason(wt, state, now)):
+        kept[str(directory)] = wt, why
     return None
 
 
@@ -2987,7 +3018,7 @@ def cmd_gc(argv):
         estimated = []
         incomplete_plan = False
         for item in plan:
-            # A run record can vanish between selecting its checkout and visiting wt.
+            # A record can change or vanish between selecting a run and visiting wt.
             kept.pop(item.get("run"), None)
             if automatic and item.get("retry_save"):
                 incomplete_plan = True
@@ -3006,8 +3037,14 @@ def cmd_gc(argv):
             if item.get("remote_branch") and item.get("remote_tree") not in trees:
                 print(f"gc: would remove remote-branch {item['remote_branch']}: "
                       f"{REMOTE_BRANCH_IF}")
-        if kept:
-            counts = Counter(kept.values())
+        counts = Counter()
+        for wt, why in kept.values():
+            if wt is None:
+                counts[why] += 1
+            else:
+                path = terminal.plain(gitcall.shown(str(wt)), spaced=True)
+                gitcall.tell(f"gc: would keep worktree {path}: {why}")
+        if counts:
             groups = [f"{counts[why]} {why}" for why in ("recent", "may hold work", "unrecognized")
                       if counts[why]]
             print("gc: worktrees kept without a run record", *groups, sep=terminal.separator())
