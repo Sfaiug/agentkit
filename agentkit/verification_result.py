@@ -355,7 +355,7 @@ def _pieces(db, run, after, through, kind, head, limit, measures):
     return rows
 
 
-def _recent(db, line, before=None):
+def _recent(db, line, before=None, *, timed=False):
     if before is not None:
         # A run can sleep through the entire recent window.
         yield from db.execute(
@@ -367,8 +367,9 @@ def _recent(db, line, before=None):
         yield from landing_history.recent_decisions(db, line)
         return
     # Older histories may index only holds and checks. Until the next pass builds the
-    # line index, stream the rest within the snapshot's instruction budget.
-    indexed = "ak_landing_batch_replay" in indexes
+    # line index, stream the rest within the snapshot's instruction budget. Once checks are `timed`,
+    # a newer tip can refuse an older check, so both stream together, newest first.
+    indexed = "ak_landing_batch_replay" in indexes and not timed
     if indexed:
         yield from _replay(db, line)
     yield from db.execute(
@@ -381,7 +382,9 @@ def suite_pass(line, repository, command, *, landed=False, before=None):
     """The latest recent landing or tip check that passed this project's whole suite on this line:
     `{"split": True}` when split, `{"split": False, "seconds": elapsed}` when whole, or None.
     With `landed`, only the landing check of a run that has finished counts.  With `before`, a
-    run's id and when it joined the line, the pass must predate both the join and any valid start."""
+    run's id and when it joined the line, the pass must predate both the join and any valid start.
+    None too where that latest pass ran whole and its times contradict the tests it ran: an older
+    pass cannot answer for what the newest one left in doubt."""
     if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
             and all(type(s) is str and len(s) <= TEXT and s.strip() and "\0" not in s
                     for s in (line, command))):
@@ -397,21 +400,22 @@ def suite_pass(line, repository, command, *, landed=False, before=None):
             last = db.execute(landing_history._CHECKS_END).fetchone()[0]
             columns = {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}
             alert = "verification_alert" if "verification_alert" in columns else "NULL"
+            timed = "timings_complete" in {col[1] for col in db.execute("PRAGMA table_info(checks)")}
             query = (
                 "SELECT decision, run_id, members, batch_size, tree_sha, head_sha, verification_shadow, "
                 f"started_at, finished_at, after_check, through_check, {alert} FROM landing_decisions "
                 "WHERE rowid=? AND line=? COLLATE BINARY AND outcome='pass' COLLATE BINARY "
                 "AND decision COLLATE BINARY IN ('check','behind')")
-            for rowid, in _recent(db, line, now if before else None):
+            for rowid, in _recent(db, line, now if before else None, timed=timed):
                 # An oversized decision or piece disqualifies only its own attempt.
                 with suppress(sqlite3.DataError):
                     row = db.execute(query, (rowid, line)).fetchone()
                     if row and (pieces := _passed_pieces(
-                            db, row, line, repository, command, digest, last, now, landed)):
+                            db, row, line, repository, command, digest, last, now, landed, timed)):
                         if len(pieces) > 1:
                             return {"split": True}
-                        *_, started, finished = pieces[0]
-                        return {"split": False, "seconds": finished - started}
+                        *_, started, finished, trusted = pieces[0]
+                        return {"split": False, "seconds": finished - started} if trusted else None
     except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError, TypeError):
         pass
     return None
@@ -433,7 +437,7 @@ def suite_passed(line, repository, command, *, landed=False, before=None, split_
         return False
 
 
-def _passed_pieces(db, row, line, repository, command, digest, last, now, landed):
+def _passed_pieces(db, row, line, repository, command, digest, last, now, landed, timed):
     decision, run, members, size, tree, head, seal, began, ended, after, through, raw = row
     if not (type(members) is str and (batch := batch_replay._batch(members, size))
             and run in batch and run.strip()
@@ -447,7 +451,10 @@ def _passed_pieces(db, row, line, repository, command, digest, last, now, landed
     if decision == "behind" and (len(json.loads(members)) != size or json.loads(seal)["base"] != tree):
         return None
     kind = "tip" if decision == "behind" else "landing"
-    rows = _pieces(db, run, after, through, kind, head, PIECES, ", round")
+    # Judged in SQL: a value too long to load would pass for a broken attempt and uncover an older one.
+    trusted = ("CASE typeof(timings_complete) WHEN 'null' THEN 1 WHEN 'integer' THEN timings_complete=1 "
+               "ELSE 0 END" if timed else "1")
+    rows = _pieces(db, run, after, through, kind, head, PIECES, f", {trusted}, round")
     if not rows or len(rows) > PIECES or any(row[-1] is not None for row in rows):
         return None
     if raw is not None:
@@ -462,15 +469,16 @@ def _passed_pieces(db, row, line, repository, command, digest, last, now, landed
     # Reconstruct the sealed plan in execution order, counting each split once.
     commands, matched = [], None
     for split, group in groupby(rows, lambda row: row[1]):
-        pieces = [row[:-1] for row in group]
+        pieces = list(group)
         if split is None:
-            for piece in pieces:
+            for *piece, trusted, _ in pieces:
                 if not _single(piece, owner[0], repository, began, ended):
                     return None
                 commands.append(piece[2])
                 if piece[2] == command:
-                    matched = [piece]
+                    matched = [(*piece, trusted)]
         else:
+            pieces = [row[:-2] for row in pieces]
             match = _PIECE.fullmatch(pieces[0][2]) if type(pieces[0][2]) is str else None
             if not match or complete(pieces, landing_history._command_digest([match[2]]), began, ended) != (
                     repository, split, len(pieces)):
