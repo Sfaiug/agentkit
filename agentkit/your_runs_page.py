@@ -181,15 +181,17 @@ def value(cfg):
     cannot be read the last figures stay."""
     global _value
     stamp, count, held, said = _value
-    newer, stamp = kept_count.read(since=stamp)
-    if newer or count and held != cfg:
-        plans, teams, _ = count = newer or count
+    newer, cur = kept_count.read(since=stamp)
+    # unreadable: drop the cached count so a config change keeps `said` until a count reads again
+    count = newer or (count if cur is not None and cur == stamp else None)
+    if count and (newer or held != cfg):
+        plans, teams, _ = count
         team = own.summed(own.teamed(teams, menu.team_over(cfg, cfg["defaults"])[1], cfg))
         clauses = own.said(team, own.UsageAmounts(money.month(cfg, plans)))
         held, said = copy.deepcopy(cfg), [[(" ".join(
             f"{number} {word}" for number, word in clause), "muted")]
             for clause in clauses[1:] or clauses]
-    _value = stamp, count, held, said
+    _value = cur, count, held, said
     return said
 
 

@@ -5603,10 +5603,11 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
                  and terminal.pointer_spot().what == here and not terminal.away()
                  and 0 <= (at := ptr.row - terminal.top()) < room and top + at in drawn)):
         return top, room
-    if listed and (full := [        # a list open is in view to its last edge where there is room
-            at for at in range(max(0, max(listed) + 2 - room), min(*listed, len(body) - room) + 1)
+    if listed and (full := [        # a list open is in view whole, both edges, where there is room
+            at for at in range(max(0, max(listed) + 2 - room),
+                               min(min(listed) - 1, len(body) - room) + 1)
             if page_said(body, places, at, room).keys().isdisjoint(
-                range(min(listed) - at, max(listed) + 2 - at))]):
+                range(min(listed) - 1 - at, max(listed) + 2 - at))]):
         return min(full, key=lambda at: abs(at - top)), room
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
@@ -6090,10 +6091,14 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
 
         keys, drawn_room = make_keys(True), terminal.layout_width()
         # the room is its longest key line's whatever is lit, so no move shifts a row
-        sized = keys if sheet else terminal.keys(
-            *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (not born),
-            *([APPLY_KEY] if under else []), "esc back", tab=True,
-            space="efforts" if born else "main", enter="start" if born else "efforts", lit=False)
+        sized = keys if sheet else max(
+            terminal.keys(*[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (not born),
+                          *([APPLY_KEY] if under else []), "esc back", tab=True,
+                          space="efforts" if born else "main", enter="start" if born else "efforts",
+                          lit=False),
+            terminal.keys("esc back", space="on or off", enter="close the list", move=("move",),
+                          lit=False),
+            key=lambda line: len(terminal.key_line(line)))
         in_use = {}
         boxes = {}
         body, places = config_body(cfg, None if terminal.away() else here, column,

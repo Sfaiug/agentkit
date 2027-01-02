@@ -172,7 +172,7 @@ class ModelsOpenOverIt(unittest.TestCase):
         term = self.boxed()
         self.step(term)
         term.keys("Down", "Down", "Down", "Enter", "Down", "Space")
-        term.wait("│ ■ max")
+        term.wait(lambda screen: "│ ■ xhigh" in screen and "│ ■ max" in screen)
         term.keys("Escape")
         term.wait("■ xhigh, max")       # Astra builds at each effort ticked
         term.keys("C-d")

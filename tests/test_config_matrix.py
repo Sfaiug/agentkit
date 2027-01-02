@@ -662,6 +662,37 @@ class Matrix(unittest.TestCase):
         screen.leave()
         self.assertEqual(screen.text().count("<notifications step>"), 1)
 
+    def test_settings_tab_grown_list_and_new_session_list_keep_their_room(self):
+        under = lambda ls: [(i, l) for i, l in enumerate(ls)
+                            if l.strip().startswith(("Notifications", "Version"))]
+        for rows in (37, 39):
+            screen = Screen(self, session=None, cols=32, rows=rows, metered=False)
+            screen.frame()
+            at = [under(screen.through(key)) for key in (TAB * 2, UP, DOWN)]
+            self.assertEqual(at[0], at[1], rows)
+            self.assertEqual(at[1], at[2], rows)
+            screen.leave()
+        screen = Screen(self, cols=100, rows=12, metered=False)
+        screen.frame()
+        before = screen.through(DOWN + RIGHT + SPACE)
+        fcntl.ioctl(screen.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 100, 0, 0))
+        screen.proc.send_signal(signal.SIGWINCH)
+        after = "\n".join(screen.frame(lambda ls: len(ls) > len(before)))
+        self.assertTrue("┌" in after and "└" in after, after)
+        screen.through(ESC)
+        screen.leave()
+        born = CHILD.replace("menu.show_config(False, keyboard, session)",
+                             "keyboard.take() and menu.config_matrix(config.load(), keyboard, "
+                             "None, dict(config.load()['defaults']), {}, born=True)", 1)
+        screen = Screen(self, cols=30, rows=24, metered=False, child=born, session=None,
+                        env={"LC_ALL": "C"})
+        screen.frame()
+        before = screen.through(DOWN * 4 + RIGHT)
+        after = screen.through(SPACE)
+        self.assertEqual(before.index(""), after.index(""))
+        screen.through(ESC)
+        screen.leave()
+
     def test_a_save_refused_on_settings_is_said_in_the_version_s_place(self):
         refuse = "config.save = lambda *_a, **_kw: (_ for _ in ()).throw(OSError('disk full'))\n"
         child = CHILD.replace("with closing(", refuse + "with closing(", 1)
@@ -913,12 +944,16 @@ class RowsSayWhatTheirPagesHold(unittest.TestCase):
             term.wait(f"Your team   {tasks} tasks")
             term.keys("Escape")
             term.wait(of(f" +{said} *"))
-        # the count then half written, or another ak's, and a builder unmarked: the figures stay
+        # mark a second builder with no tasks, break the count and unmark Bolt: the figures stay
+        screen = term.screen().split("\n")
+        bolt, col = next((n, line.index("■ max") + 1) for n, line in enumerate(screen, 1)
+                         if "■ max" in line)
+        crux = next(n for n, line in enumerate(screen, 1) if "Crux 2[" in line)
+        term.type(f"\x1b[<0;{col};{crux}M\x1b[<0;{col};{crux}m")
+        term.wait(lambda s: re.search(r"Crux 2\[ +□ +\[?■", s))
         count = home.path / ".agentkit/state/your-runs.json"
         count.write_text(count.read_text()[:500])
-        row, col = next((n, line.index("■ max") + 1) for n, line in enumerate(
-            term.screen().split("\n"), 1) if "■ max" in line)
-        term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
+        term.type(f"\x1b[<0;{col};{bolt}M\x1b[<0;{col};{bolt}m")
         term.wait(lambda s: re.search(r"Bolt 3 +□ +\[?□", s) and of(f" +{said} *")(s))
 
 
