@@ -957,11 +957,13 @@ def _target_reds(lp, command, tests, base, deadline, log_fn):
             setattr(ctx, a, saved[a]) if a in saved else (delattr(ctx, a) if hasattr(ctx, a) else None)
 
 
-def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill, primary=True):
-    """Run `tests` dealt into groups on `lp.wt` inside `deadline`, returning
+def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill, primary=True,
+                       moved=None):
+    """Run `tests` dealt into groups on `moved` (or `lp.wt`) inside `deadline`, returning
     `(ok, text, red_decidings, confirmed_tests, deadline)`."""
     from . import gate, helper, host, machines
     quick = getattr(lp, "quick", None)
+    check = quick or getattr(gitcall._RUN_CONTEXT, "check", None)
     clock = quick.monotonic if quick else time.monotonic
     def stop_check():
         run_record.stop_check(lp.run_dir)
@@ -970,22 +972,41 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
 
     stop_check()
     budget = max(0.0, deadline - clock())
+    if moved and (not tests or len(set(tests)) != len(tests)):
+        return False, "", [], [], clock() + budget
     snapshot = quick.snapshot if quick else check_activity.worker_state(lp.run_dir)
     timing = suite_times.snapshot(lp.wt)
     times = timing[1]
     cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
     mem, setup = gate.chosen_cost(cost_path, mem)
     cost = cpus, mem
-    initial = helper.places(*cost, lp.wt)
+    initial = 0 if moved else helper.places(*cost, lp.wt)
     deadline = clock() + budget
     groups = _deal_chosen(tests, suite_times.estimates(timing), host.cpu_count(), setup)
+    deadlines = [deadline] * len(groups)
+
+    def run_moved(index, path, group_checked, log_target):
+        seen, missing, flaky = [], [], []
+        # `night` also turns a green exit red where the runner named any test as failed.
+        with gate._record(snapshot=timing):
+            ok, text = gate.run_done_when(
+                [command], moved, path, None, max(0.0, deadlines[index] - clock()), log_target,
+                silence=lp.turn_limit, run_dir=lp.run_dir, checked=group_checked, shard="1/1",
+                only=groups[index], seen=seen, missing=missing, flaky=flaky, night=True,
+                retry_commands=False, snapshot=snapshot)
+        return (ok is True and not missing and not flaky
+                and suite_times.selected_ran(groups[index], seen)), text
+
+    if moved and len(groups) == 1:
+        ok, text = run_moved(0, log_path, checked, lp.log)
+        return ok, text, [], [], deadline
+
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, fill=fill,
                   blamed=True, snapshot=snapshot)
     confirmed_dicts, decidings = [{} for _ in groups], [{} for _ in groups]
-    deadlines = [deadline] * len(groups)
 
     # Read artifacts only around the whole set: siblings can have temporary files in flight.
-    with gate.checkout_artifacts(lp.wt, lp.artifacts):
+    with nullcontext() if moved else gate.checkout_artifacts(lp.wt, lp.artifacts):
         checkout = gitcall.integration.get()
         token = secrets.token_hex(12)
         parent = getattr(gitcall._RUN_CONTEXT, "state", {})
@@ -1000,8 +1021,9 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
         log_fn = safe_log if lp.log is not None else None
         logs = [log_path.parent / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
         # why each group is not there, and those that ran there once: here decides them
-        reasons, ran_there = ["no place on a suite helper"] * len(groups), set()
-        measure = [primary and checked is not None and checked[2] == "chosen"] * len(groups)
+        reasons = ["moved check runs locally" if moved else "no place on a suite helper"] * len(groups)
+        ran_there = set()
+        measure = [not moved and primary and checked is not None and checked[2] == "chosen"] * len(groups)
         # since when each group is not waiting here, and what broke on a helper (`helper.start`)
         gone, prepared = {}, {}
         def try_away(index, ask, group_checked, say, spare=None):
@@ -1072,9 +1094,11 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             if ask:
                 return try_away(index, ask, group_checked, say, spare)
             say(f"runs here: {reasons[index]}")
-            # Only local boxes yield their CPU and pause their clocks during review.
-            if quick:
-                gitcall._RUN_CONTEXT.check = quick
+            # Only local boxes yield their CPU and pause their clocks during review (or run ahead on delivery).
+            if check:
+                gitcall._RUN_CONTEXT.check = check
+            if moved:
+                return run_moved(index, logs[index], group_checked, log_fn)
             with gate._record(snapshot=timing):
                 result = gate.run_done_when(
                     [command], lp.wt, logs[index], None, max(0.0, deadlines[index] - clock()), log_fn,
@@ -1129,12 +1153,12 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         if not promotion and not here:
                             # A past peak can exceed today's cap. Let one group make progress.
                             fits = True
-                        elif quick:
+                        elif check:
                             # As for held pieces, a poll can pass before a start shows in live use.
                             starting = sum(at > now - gate.GATE_POLL for at in here.values())
                             placed = not promotion or gate.places(*cost) > starting
-                            fits = (placed or gate.idle_piece_fits(*cost, starting, quick.group)) and gate._piece_fits(
-                                cpus, mem * (1 + starting), None, waited=not promotion, group=quick.group,
+                            fits = (placed or gate.idle_piece_fits(*cost, starting, check.group)) and gate._piece_fits(
+                                cpus, mem * (1 + starting), None, waited=not promotion, group=check.group,
                                 strict=not placed)
                         else:
                             fits = gate._piece_fits(*cost, None)
@@ -1142,8 +1166,8 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             if due:
                                 next_fit = time.monotonic() + gate.GATE_POLL
                             spare_wake = False
-                            if initial:
-                                break    # already asked for every place offered on this pass
+                            if initial or moved:
+                                break    # already asked for every place offered on this pass, or kept local
                             # A helper full as the review began has room minutes later: asked only
                             # once, 16 of 23 reviews passed before these had ended (29 Dec 2026).
                             index = next((i for i in pending
@@ -1202,7 +1226,10 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             text = "\n\n".join(part for _, part in results if part)
             if primary and not quick:
                 log_path.write_text(text)
-    ok = False if any(g is False for g, _ in results) else None if all(g is None for g, _ in results) else True
+    if moved:
+        ok = bool(results) and all(g is True for g, _ in results)
+    else:
+        ok = False if any(g is False for g, _ in results) else None if all(g is None for g, _ in results) else True
     reds = [dec for (g, _), dec in zip(results, decidings) if g is False]
     seen = [t for (g, _), item in zip(results, confirmed_dicts) if g is False
             for names in item.get(command, {}).values() for t in names]
