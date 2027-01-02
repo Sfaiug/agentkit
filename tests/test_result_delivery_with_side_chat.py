@@ -118,10 +118,8 @@ class SideChat(MainResult):
     def parked(self, run="20260101-0900-ui"):
         directory = self.ended(run, "acme", state="running", finished_at=None, stalls=[{"step": "review"}] * 2)
         self.enterContext(patch.object(watch, "stall_clock", return_value=1))    # its first pass parks it
-        lines = lambda: watch.seat_read(config.resolve_session("acme")).get("owed_lines")
-        return (lambda: (watch.recover_runs(self.cfg, log=QUIET), [watch.tell_owed(name, QUIET) for name in config.session_records()]),
-                lambda: lines() and lines()[0].get("typed"),
-                lambda: bool(record.read_state(directory).get("stalled_notified") and not lines()))
+        of = lambda key: record.read_state(directory).get(key)
+        return lambda: watch.recover_runs(self.cfg, log=QUIET), lambda: of("stalled_typed"), lambda: bool(of("stalled_notified"))
 
     def told_once(self, send, mark, told, thread="main"):
         before = mark()
@@ -156,26 +154,26 @@ class SideChat(MainResult):
 
     def test_ak_s_own_lines_left_standing_together_each_begin_once(self):
         self.escaped, self.whole = True, 5.1        # the pass that queues a line has no time left to begin it
-        callers = [caller() for caller in (self.run_ending, self.job_result, self.wait_end, self.owed)]
+        callers = [caller() for caller in (self.run_ending, self.job_result, self.wait_end, self.owed, self.parked)]
 
         def passes(standing, done):
             for send, _mark, _told in callers:
                 send()
             self.assertEqual((len(self.standing), [told() for _send, _mark, told in callers], self.queued),
-                             (standing, [done] * 4, ["main"] * 4))
-        passes(4, False)
+                             (standing, [done] * 5, ["main"] * 5))
+        passes(5, False)
         sent, self.standing[3]["input"] = self.standing[3]["input"], [{"type": "text", "text": "edited by its owner"}]
-        passes(4, False)
+        passes(5, False)
         self.standing[3]["input"] = sent
         # its owner's answer, typed and then queued by a program that names no id
         typed = harness.load("codex").receipt(config.session_record("acme"), "main", "message_id", "owner")
         with harness.input_receipt("acme", typed):
             self.standing.append({"id": "theirs", "clientUserMessageId": None, "input": [{"type": "text", "text": "message_id"}]})
-        passes(5, False)
+        passes(6, False)
         self.standing.pop()
         kept = self.inputs.rename(self.inputs.with_suffix(".kept"))
         os.mkfifo(self.inputs)      # holds no pass up, and tells none of them ak's
-        passes(4, False)
+        passes(5, False)
         kept.replace(self.inputs)
         # its owner edits one as the receipts are read: never after the third, last read of the queue
         reads, opened = [], config.open_regular
@@ -192,7 +190,7 @@ class SideChat(MainResult):
 
     def test_a_line_its_owner_s_escape_leaves_standing_begins_once_where_it_may(self):
         self.escaped, theirs = True, {"id": "theirs", "clientUserMessageId": "theirs", "input": []}
-        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked:
             self.told_once(*caller())
         self.standing, (send, _mark, told) = [theirs], self.wait_end()
         send()
@@ -245,40 +243,38 @@ class SideChat(MainResult):
                 self.assertEqual((len(self.standing), told(), self.queued), (standing, done, ["main"]))
             self.queued.clear()
 
-    def test_a_parked_run_s_line_begins_after_its_owner_s_escape_too(self):
-        card, self.escaped = self.enterContext(patch.object(notify, "shaped", return_value=0)), True
-        send, _mark, told = self.parked()
-        for self.status, sent, done in ("active", 0, False), ("idle", 1, True), ("idle", 1, True):
-            send()
-            self.assertEqual((len(self.queued), len(self.turns), self.standing, told()), (sent, sent, [], done))
-        said = "run 20260101-0900-ui stalled three times at loop gone; parked: ak run resume 20260101-0900-ui"
-        self.assertEqual((self.turns[0]["items"][0]["content"][0]["text"], card.call_count), (said, 0))
+    def test_a_parked_run_s_line_goes_once_and_only_while_it_may(self):
+        card, flush = self.enterContext(patch.object(notify, "shaped", return_value=0)), record.Record.flush
+        theirs, self.escaped = {"id": "theirs", "clientUserMessageId": "theirs", "input": []}, True
 
-    def test_a_parked_run_s_line_is_told_once_past_a_failed_write_and_never_once_the_run_moved_on(self):
-        self.escaped, flush = True, record.Record.flush
-
-        def unwritten(state):
-            if state.get("stalled_notified"):
-                raise OSError("no space")
-            return flush(state)
-        seat = patch.object(watch, "_seat_put", side_effect=OSError("no space"))
-        for run, fault, sent in (("20260101-0901-ui", seat, 0),
-                                 ("20260101-0902-ui", patch.object(record.Record, "flush", unwritten), 1)):
+        def unwritten(key):
+            def write(state):
+                if state.get(key):
+                    raise OSError("no space")
+                return flush(state)
+            return patch.object(record.Record, "flush", write)
+        for run, key, sent in ("20260101-0901-ui", "stalled_typed", 0), ("20260101-0902-ui", "stalled_notified", 1):
             (send, _mark, told), self.queued = self.parked(run), []
-            with fault:
+            with unwritten(key):
                 send()
             self.assertEqual((len(self.queued), told()), (sent, False))
             send(), send()
             self.assertEqual((len(self.queued), self.standing, told()), (1, [], True))
-        self.standing, self.turns = [theirs := {"id": "theirs", "clientUserMessageId": "theirs", "input": []}], []
-        send, _mark, told = self.parked()
+        self.goes_on_in("next")     # heard already: nothing in the next conversation
         send()
-        self.assertEqual((len(self.standing), told()), (2, False))
-        with record.record(config.RUNS / "20260101-0900-ui") as state:
-            state["state"] = "stopped"
-        self.standing.remove(theirs)
-        send()
-        self.assertEqual((self.turns, told()), ([], True))
+        self.assertEqual(self.queued, ["main"])
+        for state, begun in ("stalled", 1), ("stopped", 0):
+            self.turns, self.standing = [], [theirs]
+            send, _mark, told = self.parked(run := f"20260101-0903-{state}")
+            send()
+            with patch.object(watch, "holds_typing", return_value=True):    # it asked its owner meanwhile
+                self.standing.remove(theirs)
+                send()
+            self.assertEqual((self.turns, len(self.standing), told()), ([], 1, False))
+            with record.record(config.RUNS / run) as kept:
+                kept["state"] = state
+            send(), send()      # begun, then seen
+            self.assertEqual((len(self.turns), told(), card.call_count), (begun, bool(begun), 0))
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True

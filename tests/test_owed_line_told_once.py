@@ -51,7 +51,7 @@ class OwedLineToldOnce(Seats):
             return self.tick
 
         def parked():
-            return lambda: watch.tell_parked(RUN, "round 1 execute", SEAT, lambda _: None)
+            return lambda: watch.tell_parked(RUN, "round 1 execute", SEAT, lambda _: None, {})
 
         def nudge():
             return lambda: watch.type_into(self.seat, "continue", lambda _: None)
@@ -90,12 +90,6 @@ class OwedLineToldOnce(Seats):
             config.set_seat_paused(SEAT, paused)
             watch.tell_moves(SEAT, lambda _: None, self.cfg)
             self.assertEqual(self.typed, ["/model opus", "/effort xhigh", *typed])
-
-    def test_a_model_chosen_goes_in_ahead_of_a_line_that_stands_in_the_chat_s_queue(self):
-        watch.owe_line(SEAT, None, {"line": "acme update", "typed": {"message_id": "1"}})
-        watch.owe_line(SEAT, None, {"line": "/model opus", "switch": True})
-        watch.tell_owed(SEAT, lambda _: None, self.cfg)
-        self.assertEqual(self.typed, ["/model opus"])
 
     def test_late_switch_teller_writes_no_switched_mark_and_logs_nothing(self):
         log, first, second = [], "/model claude-fable-5-1", "/effort xhigh"

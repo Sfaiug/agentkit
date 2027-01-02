@@ -1482,7 +1482,7 @@ def park_stalled(run_dir, state, entry):
     run_dir = Path(run_dir)
     stalls = list(state.get("stalls") or [])
     stalls.append(entry)
-    state.update(state="stalled", stalls=stalls, finished_at=None, stalled_notified=False,
+    state.update(state="stalled", stalls=stalls, finished_at=None, stalled_notified=False, stalled_typed=None,
                  error=f"stalled three times at {entry.get('step')}; parked: "
                        f"ak run resume {run_dir.name}")
     run_record.save_state(run_dir, state)

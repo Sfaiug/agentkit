@@ -177,7 +177,7 @@ class LinePastOwnersText(EditorSeat):
                 watch, "pane_text", side_effect=lambda seat: ANSWER if seat.get("pane") == PANE else "$ \n"), \
                 patch.object(notify, "shaped", return_value=0) as card:
             for self.launched in (True, False):
-                told = watch.tell_parked("20260101-0900-api", "review", self.seat["name"], lambda _: None)
+                told = watch.tell_parked("20260101-0900-api", "review", self.seat["name"], lambda _: None, {})
                 self.assertEqual((told, card.called), (not self.launched, not self.launched))
 
     def test_text_comes_back_at_once_though_the_line_s_enter_was_the_last_key_its_terminal_took(self):
