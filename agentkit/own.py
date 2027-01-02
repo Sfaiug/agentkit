@@ -280,8 +280,11 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
 
 def partners(teams, now, cfg):
     """For each (role, mark), its row with each partner it did FEW tasks or more with.
-    A task never reviewed counts only at the effort it was given. No check belongs to a pair,
-    and neither partner need be marked."""
+    A task never reviewed counts only at the effort it was given, and one whose builder or reviewer
+    was an unknown model in no pair, as in no row of `by_role` (`ours`). No check belongs to a
+    pair, and neither partner need be marked."""
+    teams = teamed(teams, dict.fromkeys(PAIR, {}), cfg)
+
     def with_each(teams, roles):
         did = {}
         for team in teams:
