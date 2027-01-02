@@ -252,8 +252,11 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
                 continue
             total[one] = total.get(one, 0) + team["tasks"]
             did.setdefault(one, [])
-            (did if all(ours(team, other, now, cfg) for other in PAIR if other != role)
-             else others).setdefault(one, []).append(team)
+            # with others: a role nobody had, or whose model is unknown (None), names no other
+            unmarked = [team[other] for other in PAIR
+                        if other != role and not ours(team, other, now, cfg)]
+            if all(partner and partner["name"] for partner in unmarked):
+                (others if unmarked else did).setdefault(one, []).append(team)
         # `others`: a model of too few tasks beside the partners marked says on the page what it did
         # with others, as its old ones once.  The owner, 25 Dec 2026: "it's kind of interesting to
         # compare an old model to a new model"

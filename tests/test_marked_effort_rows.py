@@ -97,13 +97,16 @@ reviewer = { acme = ["high"] }
                 patch.object(menu, "blink"), patch.object(own, "FEW", 1), \
                 patch.object(menu, "moving", read), patch.object(terminal, "read_key", read), \
                 patch.object(terminal, "on_screen", return_value=[]), \
-                patch.object(terminal, "frame", return_value={}), \
+                patch.object(terminal, "frame", return_value={}) as frame, \
                 patch.object(own, "by_role", wraps=own.by_role) as reports:
             menu.your_runs_page._show(self.cfg, hub)
 
         self.assertEqual([[one[-1] for one in call.args[1]["orchestrator"]]
                           for call in reports.call_args_list if any(call.args[1].values())],
                          [["high", "xhigh"], ["xhigh"], ["high"]])   # the partners' rows mark none
+        # Space acts on either while both are marked, and not on the one left
+        self.assertEqual(["in the team or not" in "".join(terminal.key_line(draw.args[2]))
+                          for draw in (frame.call_args_list[0], frame.call_args)], [True, False])
         self.assertEqual(self.cfg, before)
 
     def test_models_and_json(self):
