@@ -1050,6 +1050,16 @@ def _extra_entry(root, tracked):
     return None
 
 
+def unsaved_entry(state, wt):
+    """First file in `wt` that saving its work on its branch would leave behind, or None."""
+    env = {**_cleanup_env(state, wt)[3], "GIT_OPTIONAL_LOCKS": "0"}
+    # Saving skips gate output even where an index flag hides its edit. Naming none refuses that.
+    work, left, _ = gitcall._sort_dirty(wt, (), env, check=True)
+    output = gitcall.artifact_paths(state.get("artifacts", ()), work).intersection(work)
+    tracked = gitcall._listing(wt, "ls-files", "-z", check=True, env=env).split("\0")
+    return _extra_entry(wt, {*tracked, *work} - {*left, *output})
+
+
 def _proof_env():
     params = (f"'core.hooksPath={os.devnull}' 'core.splitIndex=false' "
               "'core.fsmonitor=false' 'advice.sparseIndexExpanded=false'")
@@ -1159,8 +1169,8 @@ def _take_checkout(state, wt, log, keep_branch, *,
     def check_removal():
         nonlocal tip
         # Project cleanup can leave a closed draft. Keep the process scan last.
-        if automatic and not keep_branch and not gc._expired_checkout_eligible(run_dir, state, tip=tip):
-            raise ValueError("it no longer matches its delivery")
+        if automatic and not gc._expired_checkout_eligible(run_dir, state, tip=tip):
+            raise ValueError("it may hold the only copy of some work")
         if keep_cleanup_work and not removed_tree and not keep_branch:
             head = _clean_after_cleanup(source, wt, locked)
             if tip and head != tip:

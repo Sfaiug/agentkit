@@ -1649,8 +1649,10 @@ def old_run_scratch(state, left):
 
 
 def _expired_checkout_eligible(directory, state, *, tip=None):
-    """Age does not release a merged checkout that holds work beyond its delivery."""
-    if not worktrees.merged_delivery(state):
+    """Age does not release what settlement keeps: a merged checkout that holds work beyond its
+    delivery, or a not_needed one that holds a file its branch would not get."""
+    merged = worktrees.merged_delivery(state)
+    if not merged and (state.get("state") != "not_needed" or state.get("scratch")):
         return True
     repo, value = record.text(state, "repo"), record.text(state, "worktree")
     if not value or value == repo:
@@ -1659,6 +1661,8 @@ def _expired_checkout_eligible(directory, state, *, tip=None):
     if _present_state(wt) is False:
         return True
     try:
+        if not merged:
+            return worktrees.unsaved_entry(state, wt) is None
         branch = record.text(state, "branch")
         if not repo or not branch or wt != config.WT / directory.name:
             return False
@@ -1678,7 +1682,7 @@ def _expired_checkout_eligible(directory, state, *, tip=None):
             return True
         with retention.reading(admins, directory=True) as fd:
             return not any(_points_to(admins / name, wt) for name in os.listdir(fd))
-    except (OSError, ValueError):
+    except (config.Error, OSError, ValueError):
         return False
 
 

@@ -2876,6 +2876,42 @@ class GcSweep(Sandbox):
                 self.assertFalse(d.exists())
                 self.assertEqual(self.git(self.repo, "show", f"{b}:tracked"), "resolved")
 
+    def test_automatic_expiry_keeps_what_a_not_needed_branch_would_not_get(self):
+        (self.repo / ".git/info/exclude").write_text("private/\n")
+        old = time.time() - 35 * DAY
+        planted = []
+        for name, leaf, extra in (
+                ("ignored", "private/notes", {}), ("output", "report.txt", {"artifacts": ["report.txt"]}),
+                ("edited-output", "tracked", {"artifacts": ["tracked"]}), ("venv", "venv/notes", {}),
+                ("draft", "notes", {}), ("cache", "__pycache__/mod.pyc", {})):
+            d, w, b = self.receipt(name, self.repo, state="not_needed", merged=False, verdict=None,
+                                   not_needed="done", started_at=old, finished_at=old, **extra)
+            (w / leaf).parent.mkdir(exist_ok=True)
+            (w / leaf).write_text("only copy")
+            planted.append((name, leaf, d, w, b))
+        with patch.object(gc, "pack_repositories"), patch.object(browser, "close_owned"):
+            for _, _, d, _, _ in planted[:-1]:
+                worktrees.settle_run(run_record.read_state(d), d)
+            preview = self.gc("--automatic", "--dry-run")
+            for _ in range(2):
+                gc.gc(lambda _: None, automatic=True)
+            for name, leaf, d, w, b in planted:
+                goes = name in ("draft", "cache")
+                with self.subTest(name):
+                    self.assertEqual(f"remove old-run {d}" in preview, goes)
+                    self.assertEqual((d.exists(), w.exists()), (not goes, not goes))
+                    self.assertTrue(self.branch_exists(self.repo, b))
+                    if not goes:
+                        self.assertEqual((w / leaf).read_text(), "only copy")
+            self.assertEqual(self.git(self.repo, "show", "ak/draft:notes"), "only copy")
+            # The project's own cleanup can leave such a file after the plan was made.
+            self._declare_cleanup("mkdir private; printf recovered > private/export")
+            d, w, _ = self.receipt("late", self.repo, state="not_needed", merged=False, verdict=None,
+                                   not_needed="done", started_at=old, finished_at=old)
+            gc.gc(lambda _: None, automatic=True)
+            self.assertTrue(d.is_dir() and (d / "cleanup.log").is_file())
+            self.assertEqual((w / "private/export").read_text(), "recovered")
+
     def test_automatic_expiry_recovers_after_transient_save_failure(self):
         old = time.time() - 40 * DAY
         cases = []
