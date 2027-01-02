@@ -4371,6 +4371,124 @@ class SelectionEvidence(Selection):
             with patch.object(vs, "_snapshot", side_effect=stop):
                 self.assertRaises(type(stop), vs.retry_evidence, run_dir, head, LINE)
 
+    def test_retry_evidence_allows_one_ordered_repeat_of_a_single_file_failed_group(self):
+        from agentkit import gate, worker
+
+        tests = ("t/a.sh", "t/b.sh", "t/c.sh", "./t/c.sh", "t/d.sh")
+        vs, run_dir, head, receipt, at, add = self._retry_setup(tests)
+        files = {name: name.removeprefix("./") for name in tests}
+        clean = frozenset({"t/a.sh", "t/b.sh", "t/c.sh", "./t/c.sh"})
+        tok, other, before = "1" * 24, "2" * 24, receipt.read_bytes()
+        g1, g2, g3 = (f"{tok}:{part}/3" for part in (1, 2, 3))
+
+        def check_valid():
+            self.assertEqual(vs.retry_evidence(run_dir, head, LINE), (files, clean))
+            self.assertEqual(vs.retry_files(run_dir, head, LINE), files)
+            self.assertEqual((vs.whole_files(run_dir, head, LINE), vs.whole_files(run_dir, head, None)), ({}, {}))
+            self.assertFalse(history.check_passed(run_dir, "chosen", head))
+            self.assertEqual(receipt.read_bytes(), before)
+
+        def base(repeat_code=1, repeat_t=at + 2, g1_times=None, repeat_first=False, **repeat_kw):
+            self._drop_chosen()
+            add(g2, 0, t=at + 1, selected={"t/a.sh": 0.1, "t/b.sh": None})
+            add(g3, 1, t=at + 1)
+            if repeat_first:
+                add(g3, repeat_code, t=repeat_t, **repeat_kw)
+                add(g1, 0, t=at + 1, selected={"./t/c.sh": 0.5, "t/c.sh": 0.4} if g1_times is None else g1_times)
+            else:
+                add(g1, 0, t=at + 1, selected={"./t/c.sh": 0.5, "t/c.sh": 0.4} if g1_times is None else g1_times)
+                add(g3, repeat_code, t=repeat_t, **repeat_kw)
+
+        for kw in ({}, {"repeat_code": 2}, {"repeat_t": at + 1.5}, {"repeat_first": True}):
+            with self.subTest(valid=kw):
+                base(**kw)
+                check_valid()
+
+        for bound, want in ((3, NOTHING), (4, (files, clean))):
+            with patch.object(vs, "CHECKS", bound):
+                self.assertEqual(vs.retry_evidence(run_dir, head, LINE), want)
+
+        rejected = (
+            ("third-full", lambda: (base(), add(g3, 1, t=at + 3))),
+            ("repeat-then-narrow", lambda: (base(), add(g3, 1, narrow=True, t=at + 3))),
+            ("narrow-then-repeat", lambda: (base(narrow=True), add(g3, 1, t=at + 3))),
+            ("two-missing-names", lambda: base(g1_times={"./t/c.sh": 0.5})),
+            ("unmeasured-clean", lambda: (self._drop_chosen(),
+                                          add(g2, 0, t=at + 1, selected={"t/a.sh": 0.1, "t/b.sh": 0.2,
+                                                                         "t/c.sh": 0.3, "./t/c.sh": 0.4}),
+                                          add(g1, 0, t=at + 1), add(g3, 1, t=at + 1), add(g3, 1, t=at + 2))),
+            ("two-failed-groups", lambda: (self._drop_chosen(),
+                                           add(g2, 0, t=at + 1, selected={"t/a.sh": 0.1, "t/b.sh": 0.2, "t/c.sh": 0.3}),
+                                           add(g1, 1, t=at + 1), add(g3, 1, t=at + 1), add(g3, 1, t=at + 2))),
+            ("two-repeated-groups", lambda: (self._drop_chosen(),
+                                             add(g2, 0, t=at + 1, selected={"t/a.sh": 0.1, "t/b.sh": 0.2, "t/c.sh": 0.3}),
+                                             add(g1, 1, t=at + 1), add(g3, 1, t=at + 1),
+                                             add(g1, 1, t=at + 2), add(g3, 1, t=at + 2))),
+            ("none-left", lambda: base(g1_times={"./t/c.sh": 0.5, "t/c.sh": 0.4, "t/d.sh": 0.2})),
+            ("outside-proposal", lambda: base(g1_times={"./t/c.sh": 0.5, "t/other.sh": 0.4})),
+            ("dup-clean-name", lambda: base(g1_times={"t/a.sh": 0.1, "./t/c.sh": 0.5, "t/c.sh": 0.4})),
+            ("repeat-passed", lambda: base(repeat_code=0)),
+            ("repeat-clean-group", lambda: (self._drop_chosen(),
+                                            add(g2, 0, t=at + 1, selected={"t/a.sh": 0.1, "t/b.sh": 0.2}),
+                                            add(g3, 1, t=at + 1),
+                                            add(g1, 0, t=at + 1, selected={"./t/c.sh": 0.5, "t/c.sh": 0.4}),
+                                            add(g1, 1, t=at + 2))),
+            ("partial-groups", lambda: (self._drop_chosen(),
+                                        add(g2, 0, t=at + 1, selected={"t/a.sh": 0.1, "t/b.sh": 0.2,
+                                                                       "t/c.sh": 0.3, "./t/c.sh": 0.4}),
+                                        add(g3, 1, t=at + 1), add(g3, 1, t=at + 2))),
+            ("other-token", lambda: (self._drop_chosen(),
+                                     add(g2, 0, t=at + 1, selected={"t/a.sh": 0.1, "t/b.sh": 0.2}),
+                                     add(g3, 1, t=at + 1),
+                                     add(g1, 0, t=at + 1, selected={"./t/c.sh": 0.5, "t/c.sh": 0.4}),
+                                     add(f"{other}:3/3", 1, t=at + 2))),
+            ("mixed-cmd", lambda: base(cmd="true")),
+            ("second-round", lambda: (base(), add(g3, 1, t=at + 3, rnd=2))),
+            ("early-repeat", lambda: base(repeat_t=at + 1.4)),
+            *((f"repeat-exit-{c}", lambda c=c: base(repeat_code=c))
+              for c in (None, gate.SUITE_BUSY, worker.TIMEOUT, 125, 126, 127, 137, -9)),
+        )
+        for label, build in rejected:
+            with self.subTest(rejected=label):
+                build()
+                self.assertEqual(vs.retry_evidence(run_dir, head, LINE), NOTHING)
+                self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+
+        with closing(sqlite3.connect(history.path())) as db:
+            base()
+            good_blob, = db.execute("SELECT selected_times FROM checks WHERE split_id=?", (g1,)).fetchone()
+            for col, val, which in (
+                ("selected_times", good_blob, "max"), ("selected_times", good_blob, "min"),
+                ("rerun", 0, "max"), ("rerun", 2, "max"), ("narrow", 2, "max"), ("narrow", None, "max"),
+                ("exit", 1.5, "max"), ("requested_at", at + 1.4, "max"), ("started_at", at + 1.9, "max"),
+                ("finished_at", at + 2.05, "max"), ("finished_at", None, "max"),
+                ("finished_at", at + 200, "max"), ("finished_at", float("nan"), "max"),
+            ):
+                with self.subTest(col=col, val=val, which=which):
+                    base()
+                    rid, = db.execute(f"SELECT {which}(rowid) FROM checks WHERE split_id=?", (g3,)).fetchone()
+                    with db:
+                        db.execute(f"UPDATE checks SET {col}=? WHERE rowid=?", (val, rid))
+                    self.assertEqual(vs.retry_evidence(run_dir, head, LINE), NOTHING)
+
+        # Two distinct spellings of one file across two groups still leave one exact failed name.
+        vs, run_dir, head, _, at, add = self._retry_setup(("./t/a.sh", "t/a.sh"))
+        self._drop_chosen()
+        add(f"{tok}:1/2", 0, t=at + 1, selected={"t/a.sh": 0.5})
+        add(f"{tok}:2/2", 1, t=at + 1)
+        add(f"{tok}:2/2", 1, t=at + 2)
+        self.assertEqual(vs.retry_evidence(run_dir, head, LINE),
+                         ({"./t/a.sh": "t/a.sh", "t/a.sh": "t/a.sh"}, frozenset({"t/a.sh"})))
+
+        # Single-group and unsplit selections never qualify as a multi-group repeat, even with one test.
+        vs, run_dir, head, _, at, add = self._retry_setup(("t/a.sh",))
+        for split in (None, f"{tok}:1/1"):
+            with self.subTest(single=split):
+                self._drop_chosen()
+                add(split, 1, t=at + 1)
+                add(split, 1, t=at + 2)
+                self.assertEqual(vs.retry_evidence(run_dir, head, LINE), NOTHING)
+
 
 if __name__ == "__main__":
     live_runs.REPO = rerun_on_tmpfs(live_runs.REPO)
