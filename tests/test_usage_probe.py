@@ -296,7 +296,9 @@ meter = "weekly_three"
         self.assertEqual(prov["stale_since"], NOW + usage.PROBE_EVERY)
         self.assertIn("429", prov["probe_error"])
         self.assertIsNone(prov["error"])         # the refusal is not the reading's own error
-        # The menu hides the retained bar and wears neither the refusal nor an age.
+        # The menu soon hides the retained bar and wears neither the refusal nor an age.
+        self.assertRegex(self.row(), r"60% left · resets \w+ \d\d:\d\d$")
+        self.now[0] += usage.AS_OF_AFTER + 1
         self.assertEqual(self.row().split(), ["—", "no", "reading", "yet"])
         self.assertEqual(self.detail(), "Alpha no reading yet")
         # `ak usage` says nothing about the refusal under its table either.
@@ -317,6 +319,7 @@ meter = "weekly_three"
         # The line that started this: a 429 whose text mentions a token. Nothing asks `auth`,
         # because the endpoint answered, and the row never reads `no login`.
         self.refused()
+        self.now[0] += usage.AS_OF_AFTER + 1
         self.assertEqual(self.asked("auth"), [])
         self.assertEqual(self.row().split(), ["—", "no", "reading", "yet"])
         self.assertEqual(self.detail(), "Alpha no reading yet")

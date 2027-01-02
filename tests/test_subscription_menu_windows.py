@@ -36,12 +36,12 @@ class SubscriptionMenuWindows(SubscriptionProbe):
         self.assertEqual((cell, "10% left" in grid, "Alpha 70% left" in detail),
                          ("10% left", True, True))
 
-        # HTTP 429 keeps scheduling data on disk but hides weekly bars and scoped notes.
+        # HTTP 429 keeps scheduling data on disk but soon hides weekly bars and scoped notes.
         failed = self.roundtrip(usage._kept(
             first, self.ask([], NOW + 60, error="unknown: HTTP 429 from api.acme.test"), NOW + 60))
         self.assertEqual([m["used"] for m in failed["meters"]], [90, 30])
         self.assertIsNone(usage.provider_budget(failed, NOW + 60)[1])
-        cell, grid, detail = self.view(NOW + 60)
+        cell, grid, detail = self.view(NOW + 1900)
         self.assertEqual((cell, "10% left" in grid, detail),
                          ("—  no reading yet", False, "Acme no reading yet"))
 
@@ -200,7 +200,7 @@ class SubscriptionMenuWindows(SubscriptionProbe):
         usage._patch("acme", usage._kept(first, self.ask([], NOW + 60, error="HTTP 429"), NOW + 60),
                      "default")
         usage._patch("acme", self.ask([self.meter("weekly_all", 25)], NOW + 60), "second")
-        self.assertEqual(self.view(NOW + 60, "Acme I")[0], "—  no reading yet")
+        self.assertEqual(self.view(NOW + 1900, "Acme I")[0], "—  no reading yet")
         self.assertEqual(self.view(NOW + 60, "Acme II")[0], "75% left")
 
     def test_session_detail_shows_only_measured_windows(self):
@@ -223,9 +223,9 @@ class SubscriptionMenuWindows(SubscriptionProbe):
             with self.subTest(case=case):
                 saved = self.roundtrip(row)
                 snap = copy.deepcopy(saved)
-                self.assertIsNone(menu.session_window(saved, NOW + 95))
+                self.assertIsNone(menu.session_window(saved, NOW + 1900))
                 self.assertEqual(saved, snap)
-                cell, _, detail = self.view(NOW + 95)
+                cell, _, detail = self.view(NOW + 1900)
                 self.assertTrue(cell.startswith(want_cell), (case, cell))
                 self.assertNotIn("5h ", detail)
 

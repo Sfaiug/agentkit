@@ -72,16 +72,16 @@ class SubscriptionMeasuredWindows(SubscriptionProbe):
         self.assertIn("Acme: Alpha 70% left", shown)
         self.assertIn("weekly_scoped 70% left", shown)
 
-        # 429 keeps the old 4%-left week for scheduling, but hides all display windows.
+        # 429 keeps the old 4%-left week for scheduling, but soon hides all display windows.
         failed = self.roundtrip(usage._kept(
             first, self.ask([], NOW + 60, error="unknown: HTTP 429 from api.acme.test"), NOW + 60))
         snap = copy.deepcopy(failed)
-        view = usage.display_reading(failed, NOW + 60)
+        view = usage.display_reading(failed, NOW + 1900)
         self.assertEqual(failed, snap)
         self.assertEqual([m["used"] for m in failed["meters"]], [96, 30])
         self.assertIsNone(usage.provider_budget(failed, NOW + 60)[1])
         self.assertEqual((view["meters"], usage.as_of(view, NOW + 3600)), ([], ""))
-        failed_shown = self.rendered(failed, NOW + 60)
+        failed_shown = self.rendered(failed, NOW + 1900)
         self.assertNotIn("Acme: Alpha", failed_shown)
         self.assertNotIn("weekly_scoped 70% left", failed_shown)
 
@@ -129,7 +129,7 @@ class SubscriptionMeasuredWindows(SubscriptionProbe):
                     usage._keep_probed("acme", None, first, failed)
                     kept_readings.assert_not_called()
                 row = self.roundtrip(usage._kept(first, failed, at))
-                self.assertEqual(usage.display_reading(row, at)["meters"], [])
+                self.assertEqual(usage.display_reading(row, at + 1801)["meters"], [])
                 self.assertEqual(row["fetched_at"], NOW)
                 self.assertEqual(row.get("probed_meters"), first["probed_meters"])
                 self.assertEqual(row["probe_error"], error)

@@ -1733,7 +1733,7 @@ def _record_turn_meters(cfg, provider, fresh, account, measured, asked):
     stamps = _meter_asked(cached)
     probed = {name: at for name, at in stamps.items() if name not in names}
     # This turn clears the failed probe below. Only its own meters become current again.
-    if _windows_hidden(cached):
+    if _refresh_failed(cached):
         for meter in old:
             meter["retained"] = True
     merged = [new.get(_key(m)) or ({"asked_at": stamps[m["name"]], **m}
@@ -2041,9 +2041,19 @@ def readable(prov, now):
     return [m for m in legible(prov, now) if m.get("window_secs") != SESSION_SECS]
 
 
-def _windows_hidden(row):
+def _refresh_failed(row):
     return bool(row.get("probe_error") or row.get("probe_failed_at") is not None
                 or row.get("logged_in") is False)
+
+
+def _windows_hidden(row, now):
+    """Whether what was read before a failed refresh is shown no more: at once where the login is
+    signed out, its plan over, or it has a balance, which only a refresh can confirm, else when
+    they have failed for AS_OF_AFTER.  One that timed out then moves no row of any page."""
+    since = _number(row.get("stale_since"))
+    return _refresh_failed(row) and bool(
+        not row.get("probe_error") or row.get("logged_in") is False or row.get("expired")
+        or credits_left(row) or since is None or not 0 <= now - since <= AS_OF_AFTER)
 
 
 def read_since(prov, at):
@@ -2067,7 +2077,7 @@ def _display_balance(record):
     has_probed = "probed_credits" in row
     probed = row.get("probed_credits")
     if (row.get("logged_in") is False or (has_probed and not isinstance(probed, dict))
-            or (not has_probed and _windows_hidden(row))):
+            or (not has_probed and _refresh_failed(row))):
         return None
     source = probed if has_probed else row
     credits = _balance_value(source.get("credits"))
@@ -2101,7 +2111,7 @@ def display_reading(record, now=None):
     """The human view of one account's reading at `now`, without mutating `record`.
 
     Only windows and balances this probe actually established are shown: a failed probe or
-    confirmed logout hides old windows and balances, a window `_beside` kept for scheduling
+    confirmed logout hides old balances and (`_windows_hidden`) windows, a window `_beside` kept
     (`retained`) stays hidden even after the measured window beside it rolls over, and a
     genuine balance from a probe with no usable meters stays valid at its own measurement time
     across later session-only turns, rollovers and resets.  Where `_beside` merged a spent
@@ -2110,7 +2120,7 @@ def display_reading(record, now=None):
     """
     now = time.time() if now is None else now
     out = dict(_record(record))
-    hidden = _windows_hidden(out)
+    hidden = _windows_hidden(out, now)
     meters = ([] if hidden
               else [dict(m) for m in legible(out, now) if not m.get("retained")])
     out["meters"] = meters

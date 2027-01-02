@@ -85,7 +85,7 @@ class UsageRowAge(Sandbox):
             self.assertRegex(self.row(), r"60% left · resets \w+ \d\d:\d\d$")
 
     def test_a_refusal_says_nothing_fresh_or_old(self):
-        for taken in (NOW - 60, OLD):
+        for taken in (NOW - 1801, OLD):
             for error in ("unknown: HTTP 429 from api.acme.example/usage",
                           "unknown: HTTP 503 from api.acme.example/usage"):
                 prov = {"meters": [self.meter()], "fetched_at": taken, "probe_error": error,

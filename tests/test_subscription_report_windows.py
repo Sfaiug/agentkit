@@ -57,7 +57,7 @@ class SubscriptionReportWindows(SubscriptionProbe):
                          else self.ask([self.meter("session", 100, SESSION,
                                                    resets_at=NOW + SESSION)], at))
                 mid = self.roundtrip(usage._kept(first, probe, at))
-                row, layouts = self.report(mid, at)
+                row, layouts = self.report(mid, at + 1801 * (kind == "429"))
                 self.assertEqual((row["left"], row["resets"], row["week elapsed"],
                                   row["headroom"], row["budget"]),
                                  ("-", "-", "-", "-", "unknown"))
@@ -100,7 +100,7 @@ class SubscriptionReportWindows(SubscriptionProbe):
                 again = self.roundtrip(usage._kept(
                     restored, self.ask([], restored_at + 60, error="unknown: HTTP 429"),
                     restored_at + 60))
-                row, layouts = self.report(again, restored_at + 60)
+                row, layouts = self.report(again, restored_at + 1900)
                 self.assertEqual((row["left"], row["resets"], row["session"], row["outlook"]),
                                  ("-", "-", "-", "unknown"))
                 self.assert_layouts(layouts, absent=("60%", "as of"))
@@ -176,7 +176,7 @@ class SubscriptionReportWindows(SubscriptionProbe):
                 # Hidden exhausted private cap and hidden shared week leave no spent/credits.
                 failed = self.roundtrip(usage._kept(
                     first, self.ask([], NOW + 60, error="unknown: HTTP 429"), NOW + 60))
-                row, layouts = self.report(failed, NOW + 60)
+                row, layouts = self.report(failed, NOW + (60 if extra else 1900))
                 self.assertEqual((row["left"], row["resets"], row["outlook"]),
                                  ("-", "-", "unknown"))
                 self.assertIn("no use read in a month", row["a month"])
