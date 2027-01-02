@@ -937,36 +937,42 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 row.update(kind="note", dropped=reason)
                 lp.log(f"Dropped follow-up {row['path']}:{row['line']}: {reason}")
         records.append(row if row["kind"] == was else {**row, "handed": was})
+    handed = [row for row in records if isinstance(row.get("evidence"), dict)]
+    again, standing = [row for row, _, _ in replayed], []
+    # a scratch run replays only what its fixer disputed: the rest is known from the last review
+    for row in [*again, *(row for row in earlier_findings(lp.state) if row not in again)]:
+        # where the fix left its line, whatever base has there: git's diff tells neither a
+        # moved line nor one the change added from one it put back as base has it
+        line, touched, sites = placed(lp, row, since, head)
+        # a later dispute's review still reads what `first` proved it, and evidence a review upheld
+        # it against, so ak ran it again, is refused the next time (`hand_in.checked`)
+        against = [*row.get("upheld_against", ()), *(
+            [each["evidence"].get("run"), each["evidence"].get("quote")]
+            for each in dispute_rows(lp) if row in again and each["finding"] == row)]
+        standing.append(({"first": {**row["evidence"], "why": row["why"]}, **row, "upheld_against": against,
+                          "line": line, "finding_id": history.finding_id(row)}, touched, sites))
+    for each in handed:
+        # the reviewer's own copy of one, in its words wherever it may stand, by its proof, is that
+        # finding still: it keeps both, and giving it up gives up each report of it (`history`)
+        same = [row for row, _, sites in standing if each["kind"] == "finding" and each["line"] in sites
+                and all(each[key] == row[key] for key in ("path", "what"))
+                and each["evidence"].get("run") == row["evidence"].get("run")]
+        if same:    # of two the fix rewrote together, the one for its reason, then the nearest
+            row = min(same, key=lambda row: (row["why"] != each["why"], abs(row["line"] - each["line"])))
+            each.update({key: row[key] for key in ("first", "upheld_against", "finding_id")})
     if replayed:
-        handed = [row for row in records if isinstance(row.get("evidence"), dict)]
         extra = []
-        for row, now, failing in replayed:
-            # where the fix left its line, whatever base has there: git's diff tells neither a
-            # moved line nor one the change added from one it put back as base has it
-            line, touched, sites = placed(lp, row, since, head)
-            # a later dispute's review still reads what `first` proved it, and evidence a review upheld
-            # it against is refused the next time (`hand_in.checked`)
-            against = [*row.get("upheld_against", ()), *(
-                [each["evidence"].get("run"), each["evidence"].get("quote")]
-                for each in dispute_rows(lp) if each["finding"] == row)]
-            row = {"first": {**row["evidence"], "why": row["why"]}, **row, "upheld_against": against, "line": line,
-                   "finding_id": history.finding_id(row)}
-            # the reviewer's own copy of it, in its words wherever it may stand, by its proof, is that
-            # finding still: it keeps both, and giving it up gives up each report of it (`history`)
-            for each in handed:
-                if (each["kind"] == "finding" and each["evidence"].get("run") == now["run"]
-                        and each["line"] in sites
-                        and all(each[key] == row[key] for key in ("path", "what"))):
-                    each.update(first=row["first"], finding_id=row["finding_id"], upheld_against=[
-                        one for one in against if one in each.get("upheld_against", against)])
+        for (row, touched, sites), (_, now, failing) in zip(standing, replayed):
             if not failing:
                 extra.append({**row, "handed": row["kind"], "kind": "note", "evidence": now,
                               "replayed": "fixed; its proof passes now"
                               if now["returncode"] == 0 and not now.get("killed")
                               else replay_word(row, now, failing)})
                 continue
-            # Count a blocking proof the reviewer also submitted at this site only once.
+            # Count a blocking proof the reviewer also submitted at this site only once, unless as
+            # its copy of another finding.
             if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
+                   and each.get("finding_id", row["finding_id"]) == row["finding_id"]
                    and each["path"] == row["path"] and each["line"] in sites for each in handed):
                 continue
             # the next fixer weighs it against base as the first one did, unless main moved since

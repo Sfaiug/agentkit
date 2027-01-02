@@ -169,6 +169,36 @@ class DisputedProof(unittest.TestCase):
             for answer, code in zip(self.fixer_disputes(*disputes), refused, strict=True):
                 self.assertEqual((answer.returncode, "that very evidence" in answer.stderr), (code, code == 2))
 
+    def test_two_findings_rewritten_together_each_keep_their_own_history(self):
+        check = gate.probe('api.mode == api.flag == "fixed"')
+        mode, flag = (["finding", f"api.py:{line}", "wrong default", f"breaks {name}", "--run", check]
+                      for line, name in enumerate(("mode", "flag"), 1))
+        upheld = [["uphold", f"api.py:{line}", "Required"] for line in (1, 2)]
+        disputes = [["api.py:1", "--run", "grep -q mode api.py"], ["api.py:2", "--run", "grep -q flag api.py"]]
+        self.assertEqual(self.review(mode, flag), "FAIL")
+        # the reviewer repeats both, then one: ak carries the other on
+        for value, copies, code in (("other", (mode, flag), 0), ("another", (mode,), 2)):
+            self.assertEqual([answer.returncode for answer in self.fixer_disputes(
+                *disputes, *([site, "--run", f"test {value}"] for site, *_ in disputes))], [code, code, 0, 0])
+            self.write(f'mode = "{value}"\nflag = "{value}"\nextra = 1\n', "Change both defaults")
+            self.assertEqual(self.review(*upheld, *copies), "FAIL")
+            rows = hand_in.Review(self.lp.state["review_records"]).findings
+            self.assertEqual(sorted((row["line"], row["first"]["why"]) for row in rows),
+                             [(1, "breaks mode"), (2, "breaks flag")])
+            self.assertEqual(len({row["finding_id"] for row in rows}), 2)
+
+    def test_a_scratch_finding_repeated_with_no_dispute_keeps_its_history(self):
+        self.lp.scratch, self.lp.validation = True, {}
+        flag, evidence = gate.finding("api.py:2", "flag is wrong", self.flag_fixed), ["api.py:2", "--run", "true"]
+        self.assertEqual(self.review(flag), "FAIL")
+        self.assertEqual(self.fixer_disputes(evidence)[0].returncode, 0)
+        self.assertEqual(self.review(["uphold", "api.py:2", "Required"]), "FAIL")
+        [upheld] = hand_in.Review(self.lp.state["review_records"]).findings
+        self.assertEqual(self.review(flag), "FAIL")
+        [copy] = hand_in.Review(self.lp.state["review_records"]).findings
+        self.assertEqual(copy["first"], upheld["first"])
+        self.assertEqual(self.fixer_disputes(evidence)[0].returncode, 2)
+
     def test_a_dispute_after_a_replay_shows_what_first_proved_the_finding(self):
         gate.run.history.start_run("gate-fixture", repo="acme")
         told = "python3 -S -c 'import api; print(api.mode, api.flag); raise SystemExit(7)'"
