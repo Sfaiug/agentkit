@@ -16,9 +16,11 @@ Where the target itself fails a piece's tests, the other confirmed pieces are tr
 before the pass ends: each failing there joins the target's red, and any other blames nobody.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -97,6 +99,66 @@ class ARedCheckSPiecesAreTriedBeforeTheNextWholeCheck(unittest.TestCase):
 
     def test_a_test_the_target_lacks_is_not_the_targets(self):
         self.assertEqual(self.target_red("a", "", **{"t/2-new.sh": "false\n"}), ["1-a.sh"])
+
+    def moved_target(self, commit_files, mutate=None):
+        script = PIECES.replace(
+            "code=0",
+            'common=$(git rev-parse --git-common-dir)\n'
+            'if test -f fresh; then echo "$share $tests" >>"$common/fresh.log"; fi\n'
+            'test -e "$common/old" || { touch "$common/wanted"; '
+            'while test ! -e "$common/old"; do sleep 0.1; done; }\ncode=0')
+        line = Line({**TESTS, "suite.sh": script})
+        self.addCleanup(line.close)
+        for n, name in enumerate(("a", "c", "good"), 1):
+            line.member({f"{name}.txt": "bad\n", f"change-{n}": "x\n"})
+        common = line.rig.path / ".git"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(line.land)
+            try:
+                deadline = time.monotonic() + 120
+                while not (common / "wanted").exists():
+                    self.assertFalse(task.done(), lambda: task.result())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.1)
+                line.rig.commit({"fresh": "yes\n", **commit_files})
+            finally:
+                (common / "old").touch()
+            first = task.result()
+        self.assertEqual(first.code, 0, first.out + first.err)
+        verdicts = lambda: [line.verdict(n).get("fix", {}).get("tests")
+                            or ("land" if "land" in line.verdict(n) else None) for n in (1, 2, 3)]
+        self.assertEqual(verdicts(), [["1-a.sh"], None, None])
+        self.assertEqual(line.whole(), 1)
+        if mutate:
+            path = (line.members[0].parent / line.line).with_suffix(".passes")
+            snap = json.loads(path.read_text())
+            self.assertTrue(snap.get("carried"))
+            mutate(snap["carried"])
+            path.write_text(json.dumps(snap))
+        second = line.land()
+        self.assertEqual(second.code, 0, second.out + second.err)
+        return line, verdicts(), (common / "fresh.log").read_text().splitlines()
+
+    def test_moved_target_tries_confirmed_pieces_before_the_next_whole_check(self):
+        for mutate, whole in ((None, 2), (lambda c: c.__setitem__("code", "e" * 40), 2),
+                              (lambda c: c["parts"][0].__setitem__("piece", "9" * 5000 + "/2"), 3)):
+            with self.subTest(whole=whole, mutate=bool(mutate)):
+                line, verdicts, _ = self.moved_target({}, mutate)
+                self.assertEqual(verdicts, [["1-a.sh"], ["2-c.sh"], "land"])
+                self.assertEqual(line.whole(), whole, line.runs())
+
+    def test_moved_target_fixing_second_test_still_lands_through_whole_check(self):
+        for mutate in (None, lambda c: c.__setitem__("code", "e" * 40)):
+            with self.subTest(updated=bool(mutate)):
+                line, verdicts, fresh = self.moved_target({"t/2-c.sh": "true\n"}, mutate)
+                self.assertEqual(verdicts, [["1-a.sh"], "land", "land"])
+                self.assertEqual(line.whole(), 2, line.runs())
+                self.assertTrue(fresh[0].startswith("1/1 "), fresh)
+
+    def test_moved_target_with_new_suite_drops_old_leads(self):
+        line, verdicts, _ = self.moved_target({"AGENTS.md": rules(SUITE + " moved"), "t/2-c.sh": "true\n"})
+        self.assertEqual(verdicts, [["1-a.sh"], "land", "land"])
+        self.assertEqual((line.whole("moved"), line.whole()), (1, 1), line.runs())
 
 
 if __name__ == "__main__":

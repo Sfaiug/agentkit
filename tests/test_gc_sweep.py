@@ -20,7 +20,8 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import SHM, Sandbox
-from agentkit import browser, config, file_blocks, gc, gitcall, land, orch, retention, run, stop, worktrees
+from agentkit import (browser, config, file_blocks, gc, gitcall, land, orch, retention, run,
+                      status, stop, transitions, worktrees)
 from agentkit import record as run_record
 
 DAY = 86400
@@ -660,23 +661,68 @@ class GcSweep(Sandbox):
         self.assertTrue(any("index unavailable" in line for line in logs), logs)
         worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
         self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
-        # Clean controls, pre-existing ignored/submodules, metadata/junk rewrites, unreadable dirs, and deletions remove.
-        declared, meta_files = None, ((".pytest_cache/lastfailed", b"old"), ("out/deps/app-1", b"built"))
+        # Pre-existing drafts, ignored files, deletions, and unverified submodule stores stay through retries.
+        declared = None
+        for name, state, merged, cmd, setup in (
+                ("pre-draft", "pass", True, f'echo "$PWD" >> "{runs}"; true', "draft"),
+                ("pre-ignored", "not_needed", False, f'echo "$PWD" >> "{runs}"; true', "ignored"),
+                ("pre-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; true', "submodule"),
+                ("pre-sub-commit", "pass", True, f'echo "$PWD" >> "{runs}"; true', "sub-commit"),
+                ("deinit-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; git submodule deinit -f --all', "sub-commit"),
+                ("deleted-committed", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf build dist', "build")):
+            with self.subTest(preexisting=name):
+                runs.unlink(missing_ok=True)
+                if cmd != declared:
+                    self._declare_cleanup(cmd)
+                    declared = cmd
+                extra = ({"verdict": None, "not_needed": "done", "delivery_sha": None,
+                          "base_sha": self.git(self.repo, "rev-parse", "HEAD")}
+                         if state == "not_needed" else {})
+                directory, wt, branch = self.receipt(name, self.repo, state=state, merged=merged, **extra)
+                if setup == "draft":
+                    (wt / "notes").write_text("only copy")
+                elif setup == "ignored":
+                    (wt / "ignored").mkdir()
+                    (wt / "ignored/out.o").write_text("only copy")
+                elif setup == "build":
+                    (wt / "build").mkdir()
+                    (wt / "build/out.o").write_bytes(b"x")
+                else:
+                    self.git(wt, *sub, "update", "-q", "--init")
+                    if setup == "sub-commit":
+                        folder = wt / "config"
+                        self.git(folder, "switch", "-qc", "private")
+                        (folder / "draft").write_text("local only")
+                        self.git(folder, "add", "draft")
+                        self.git(folder, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+                                 "commit", "-qm", "new")
+                        self.git(folder, "switch", "-q", "--detach", "HEAD~1")
+                        self.assertEqual(self.git(wt, "status", "--porcelain"), "")
+                for _ in range(2):
+                    worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                self.assertTrue((directory / "cleanup.log").is_file() and runs.read_text().splitlines() == [str(wt)])
+                self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+                if setup == "draft":
+                    self.assertEqual((wt / "notes").read_text(), "only copy")
+                elif setup == "ignored":
+                    self.assertEqual((wt / "ignored/out.o").read_text(), "only copy")
+                elif setup == "sub-commit":
+                    git_dir = self.repo / ".git/worktrees" / wt.name / "modules/config"
+                    self.assertEqual(self.git(git_dir, "show", "private:draft"), "local only")
+        # Clean controls, junk rewrites, unreadable dirs removed by cleanup, and removed generated files remove.
+        junk_files = ((".pytest_cache/lastfailed", b"old"),)
         for name, state, merged, cmd, extra, files in (
                 ("clean-pass", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf __pycache__ scratch.tmp', {},
                  (("__pycache__/mod.pyc", b"pyc"), ("scratch.tmp", b"temp\n"), ("other.pyc", b"pyc"))),
                 ("clean-not-needed", "not_needed", False, f'echo "$PWD" >> "{runs}"; true',
                  {"verdict": None, "not_needed": "done", "delivery_sha": None}, ()),
-                ("ignored-build", "pass", True, f'echo "$PWD" >> "{runs}"; true', {}, (("ignored/out.o", b"built"),)),
-                ("with-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; true', {}, "submodule"),
-                ("deinit-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; git submodule deinit -f --all', {}, "submodule"),
+                ("removed-ignored", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf ignored out', {},
+                 (("ignored/out.o", b"built"), ("out/deps/app-1", b"built"))),
                 ("private-data", "pass", True, f'echo "$PWD" >> "{runs}"; chmod -R u+rwx data && rm -rf data', {}, "private"),
-                ("deleted-hard-link", "pass", True, f'echo "$PWD" >> "{runs}"; rm -f out/app', {}, meta_files),
-                ("rewritten-junk", "pass", True, f'echo "$PWD" >> "{runs}"; printf new > .pytest_cache/lastfailed', {}, meta_files),
-                ("restored-tracked", "pass", True, f'echo "$PWD" >> "{runs}"; printf tmp > tracked && git checkout -q -- tracked', {}, meta_files),
-                ("chmod-worktree", "pass", True, f'echo "$PWD" >> "{runs}"; chmod -R u+w .', {}, meta_files),
-                ("emptied-folder", "pass", True, f'echo "$PWD" >> "{runs}"; rm -f build/*', {}, (("build/out.o", b"x"),)),
-                ("deleted-committed", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf build dist', {}, (("build/out.o", b"x"),))):
+                ("rewritten-junk", "pass", True, f'echo "$PWD" >> "{runs}"; printf new > .pytest_cache/lastfailed', {}, junk_files),
+                ("restored-tracked", "pass", True, f'echo "$PWD" >> "{runs}"; printf tmp > tracked && git checkout -q -- tracked', {}, junk_files),
+                ("chmod-worktree", "pass", True, f'echo "$PWD" >> "{runs}"; chmod -R u+w .', {}, junk_files),
+                ("emptied-folder", "pass", True, f'echo "$PWD" >> "{runs}"; rm -f build/*', {}, (("build/out.o", b"x"),))):
             with self.subTest(clean=name):
                 runs.unlink(missing_ok=True)
                 if cmd != declared:
@@ -686,9 +732,7 @@ class GcSweep(Sandbox):
                 if state == "not_needed":
                     extra = {**extra, "base_sha": self.git(self.repo, "rev-parse", "HEAD")}
                 directory, wt, branch = self.receipt(name, self.repo, state=state, merged=merged, **extra)
-                if files == "submodule":
-                    self.git(wt, *sub, "update", "-q", "--init")
-                elif files == "private":
+                if files == "private":
                     (wt / "data").mkdir()
                     (wt / "data" / "PG_VERSION").write_text("16")
                     (wt / "data").chmod(0)
@@ -697,8 +741,6 @@ class GcSweep(Sandbox):
                     for rel, data in files:
                         (wt / rel).parent.mkdir(parents=True, exist_ok=True)
                         (wt / rel).write_bytes(data)
-                    if files is meta_files:
-                        os.link(wt / "out/deps/app-1", wt / "out/app")
                 worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
                 self.assertTrue((directory / "cleanup.log").is_file() and runs.read_text().splitlines() == [str(wt)])
                 self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
@@ -839,7 +881,7 @@ class GcSweep(Sandbox):
                     worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
                     expect = case != "clean"
                     self.assertEqual((wt.is_dir(), self.branch_exists(sparse_repo, branch)), (expect, expect))
-            # Projects that ran a cleanup command keep their existing behaviour.
+            # Projects that ran a cleanup command use the same settlement proof.
             for name, cmd in (("index-lock", "touch $(git rev-parse --git-path index.lock)"),
                               ("head-lock", "touch $(git rev-parse --git-path HEAD.lock)"),
                               ("ita-gone", "touch gen && git add -N gen && rm gen"),
@@ -847,9 +889,140 @@ class GcSweep(Sandbox):
                 with self.subTest(after_cleanup=name):
                     self._declare_cleanup(cmd)
                     directory, wt, branch = self.receipt(f"after-{name}", self.repo)
-                    worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                    for _ in range(2):
+                        worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
                     self.assertTrue((directory / "cleanup.log").is_file())
-                    self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+                    self.assertTrue(wt.is_dir() and self.branch_exists(self.repo, branch))
+
+    def test_settle_missing_checkout_keeps_unconfirmed_branch_and_reports_honestly(self):
+        head = self.git(self.repo, "rev-parse", "HEAD")
+        redundant = {"state": "not_needed", "merged": False, "verdict": None,
+                     "not_needed": "fixed", "delivery_sha": None, "base_sha": head}
+        with patch.object(browser, "close_owned"):
+            for name, extra, remove_kind in (
+                    ("merged-rm", {}, "worktree"),
+                    ("redundant-rm", redundant, "worktree"),
+                    ("merged-rmtree", {}, "rmtree"),
+                    ("redundant-packed", redundant, "packed")):
+                with self.subTest(case=name):
+                    directory, wt, branch = self.receipt(name, self.repo, **extra)
+                    (wt / "tracked").write_text(f"extra {name}\n")
+                    self.git(wt, "commit", "-qam", "local only")
+                    if remove_kind == "rmtree":
+                        shutil.rmtree(wt)
+                    else:
+                        self.git(self.repo, "worktree", "remove", str(wt))
+                    if remove_kind == "packed":
+                        self.git(self.repo, "pack-refs", "--all", "--prune")
+                    logs = []
+                    for _ in range(2):
+                        worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                    worktrees._drop_told(run_record.read_state(directory), logs.append, directory)
+                    with run_record.recovery_lock(directory):
+                        worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                    with run_record.recovery_lock(directory):
+                        worktrees._drop_told(run_record.read_state(directory), logs.append, directory)
+                    self.assertFalse((directory / "cleanup.log").exists())
+                    self.assertFalse((self.repo / ".git/worktrees" / wt.name).exists())
+                    self.assertTrue(self.branch_exists(self.repo, branch))
+                    self.assertEqual(self.git(self.repo, "show", f"{branch}:tracked"), f"extra {name}")
+                    self.assertTrue(any(f"WARN kept branch {branch}:" in line for line in logs), logs)
+                    saved = run_record.read_state(directory)
+                    self.assertFalse(run_record.branch_gone(saved))
+                    self.assertEqual(status.workspace_location(saved, False), "removed; branch/PR retained")
+                    self.assertEqual(transitions.change_on(branch, self.repo), directory.name)
+                    # A clean retry once the branch matches its settled commit releases it and updates status.
+                    self.git(self.repo, "branch", "-f", branch, head)
+                    if remove_kind == "packed":
+                        self.git(self.repo, "pack-refs", "--all", "--prune")
+                    with run_record.recovery_lock(directory):
+                        worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                    self.assertFalse(self.branch_exists(self.repo, branch))
+                    settled = run_record.read_state(directory)
+                    self.assertTrue(run_record.branch_gone(settled))
+                    self.assertEqual(status.workspace_location(settled, False), "removed; branch removed")
+                    self.assertIsNone(transitions.change_on(branch, self.repo))
+
+            # Uncertainty fails closed and keeps reporting truthful: unresolvable expected commit,
+            # branch moving during verification, and staged work in a leftover registration.
+            directory, wt, branch = self.receipt(
+                "missing-expected", self.repo, state="not_needed", merged=False, verdict=None,
+                not_needed="fixed", delivery_sha=None, base_sha=None, base="missing-target")
+            self.git(self.repo, "worktree", "remove", str(wt))
+            worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+            self.assertTrue(self.branch_exists(self.repo, branch))
+            self.assertFalse(run_record.branch_gone(run_record.read_state(directory)))
+
+            directory, wt, branch = self.receipt("moving-tip", self.repo)
+            self.git(self.repo, "worktree", "remove", str(wt))
+            (self.repo / "tracked").write_text("late commit\n")
+            self.git(self.repo, "add", "tracked")
+            late = self.git(self.repo, "commit-tree", self.git(self.repo, "write-tree"),
+                            "-p", head, "-m", "late")
+            self.git(self.repo, "reset", "--hard", "-q", "HEAD")
+            expected = worktrees._expected_commit
+
+            def race(state, repo, env):
+                result = expected(state, repo, env)
+                self.git(self.repo, "update-ref", f"refs/heads/{branch}", late, head)
+                return result
+
+            with patch.object(worktrees, "_expected_commit", side_effect=race):
+                worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+            self.assertEqual(self.git(self.repo, "rev-parse", branch), late)
+            self.assertFalse(run_record.branch_gone(run_record.read_state(directory)))
+
+            # Refusals before branch drop (staged registration or branch held by another checkout)
+            # keep the branch and report it retained honestly.
+            for name, extra, hold in (
+                    ("merged-staged", {}, "staged"),
+                    ("redundant-staged", redundant, "staged"),
+                    ("merged-primary", {}, "primary"),
+                    ("merged-other-wt", {}, "worktree")):
+                with self.subTest(refused=name):
+                    directory, wt, branch = self.receipt(name, self.repo, **extra)
+                    (wt / "tracked").write_text(f"extra {name}\n")
+                    self.git(wt, "commit", "-qam", "local only")
+                    holder = self.root / f"holder-{name}"
+                    if hold == "staged":
+                        self.stage_only(wt)
+                        shutil.rmtree(wt)
+                    else:
+                        self.git(self.repo, "worktree", "remove", str(wt))
+                        if hold == "primary":
+                            self.git(self.repo, "switch", "-q", branch)
+                        else:
+                            self.git(self.repo, "worktree", "add", "-q", str(holder), branch)
+                    for _ in range(2):
+                        worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                    saved = run_record.read_state(directory)
+                    self.assertTrue(self.branch_exists(self.repo, branch))
+                    self.assertFalse(run_record.branch_gone(saved))
+                    self.assertEqual(status.workspace_location(saved, False), "removed; branch/PR retained")
+                    self.assertEqual(transitions.change_on(branch, self.repo), directory.name)
+                    if hold == "staged":
+                        admin = self.repo / ".git/worktrees" / wt.name
+                        self.assertTrue((admin / "index").is_file())
+                        self.assertEqual(self.git(self.repo, f"--git-dir={admin}", "show", ":tracked"),
+                                         "only staged")
+                    else:
+                        if hold == "primary":
+                            self.git(self.repo, "switch", "-q", "main")
+                        else:
+                            self.git(self.repo, "worktree", "remove", str(holder))
+                        self.git(self.repo, "branch", "-f", branch, head)
+                        worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                        self.assertFalse(self.branch_exists(self.repo, branch))
+                        self.assertTrue(run_record.branch_gone(run_record.read_state(directory)))
+
+            # Intentional stop still drops a missing checkout's advanced branch.
+            directory, wt, branch = self.receipt("stopped-missing", self.repo, state="running", merged=False)
+            (wt / "tracked").write_text("discard on stop\n")
+            self.git(wt, "commit", "-qam", "local only")
+            self.git(self.repo, "worktree", "remove", str(wt))
+            with patch.object(stop, "_stop_processes"), patch.object(stop.transitions, "history_finish"):
+                stop.end(directory, keep=False, why="stopped")
+            self.assertFalse(self.branch_exists(self.repo, branch))
 
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))

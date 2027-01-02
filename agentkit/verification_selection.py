@@ -320,18 +320,20 @@ def retry_evidence(run_dir, head, command):
         if not rows or len(rows) > CHECKS:
             return nothing
         now, primary, narrowed, recorded = time.time(), {}, set(), set()
-        packed, expanded, unmeasured = RECEIPT, RECEIPT, 0
+        packed, expanded, unmeasured, repeated = RECEIPT, RECEIPT, 0, False
         for index, (cmd, split, rerun, code, narrow, requested, started, finished, blob) in enumerate(rows):
             if (cmd != command or not all(type(v) is int for v in (rerun, code, narrow))
                     or rerun != int(index > 0) or narrow not in (0, 1) or not gate.ran_to_end(code)):
                 return nothing
-            if narrow:
+            # A failed one-test group reruns as a full go (`narrow=0`), not a narrowed one.
+            if narrow or split in primary:
                 if (blob is not None or code == 0 or split not in primary or split in narrowed
                         or primary[split][0] == 0
                         or not batch_replay._in_order(primary[split][1], requested, started, finished, now)):
                     return nothing
                 narrowed.add(split)
-            elif split in primary or not batch_replay._in_order(written, requested, started, finished, now):
+                repeated = repeated or not narrow
+            elif not batch_replay._in_order(written, requested, started, finished, now):
                 return nothing
             else:
                 if code != 0 or blob is None:
@@ -348,9 +350,11 @@ def retry_evidence(run_dir, head, command):
                         return nothing
                     recorded.update(group)
                 primary[split] = (code, finished)
+        missing = len(files) - len(recorded)
         if (not history.complete_chosen_groups(primary)
                 or not any(code != 0 for code, _ in primary.values())
-                or len(files) - len(recorded) < unmeasured):
+                or missing < unmeasured
+                or (repeated and (len(primary) < 2 or missing != 1))):
             return nothing
         return files, frozenset(recorded)
     except (gitcall.Stopped, record.StopRequested):

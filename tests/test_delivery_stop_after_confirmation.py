@@ -119,6 +119,46 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.assertEqual(self.line.land().code, 0)
         self.assertEqual((self.line.whole(), self.line.verdict(4).get("behind")), (2, None))
 
+    def gained(self, test, timed):
+        (self.line.rig.path / ".git" / "release").touch()
+        for name in ("leaves", "breaks-it", "fine"):
+            self.line.member({f"{name}.txt": "x"})
+        runs = [member / "run.json" for member in self.line.members]
+        waiting = [run.read_text() for run in runs]
+        self.assertEqual(self.line.land().code, 0)
+        for run, text in zip(runs, (waiting[0].replace('"waiting"', '"stopped"'), *waiting[1:])):
+            run.write_text(text)
+        self.line.rig.commit({test: RAN + "test ! -f breaks-it.txt\n"})
+        record, = (self.home.path / ".agentkit/state").glob("test-times-*.json")
+        record.write_text(json.dumps({**json.loads(record.read_text()), **timed}))
+        self.assertEqual(self.line.land().code, 0)
+        self.assertEqual(self.line.verdict(2)["fix"]["tests"], [test])
+        self.assertIn("land", self.line.verdict(3))
+
+    def test_a_test_the_target_gained_and_timed_since_runs_with_what_a_full_check_proved(self):
+        self.gained("t/5", {"t/5": 0.001})
+
+    def test_a_test_file_the_target_gained_since_runs_before_anything_timed_it(self):
+        self.gained("t/test_gained", {})
+
+    def test_a_change_behind_one_that_rewrites_the_suite_goes_on_from_the_same_full_check(self):
+        for marker in ("ran-2", "release"):
+            (self.line.rig.path / ".git" / marker).touch()
+        self.line.member({"first.txt": "x"})
+        self.line.member({"AGENTS.md": TESTS["AGENTS.md"].replace(SUITE, "sh quick.sh"), "quick.sh": "true\n",
+                          "api.txt": "bad"})
+        self.line.member({"third.txt": "x"})
+        runs = [member / "run.json" for member in self.line.members]
+        waiting = [run.read_text() for run in runs]
+        self.assertEqual(self.line.land().code, 0)
+        self.assertEqual(self.line.verdict(2)["fix"]["tests"], ["t/1"])
+        self.assertTrue(all(self.line.verdict(n).get("behind") for n in (1, 3)))
+        runs[0].write_text(waiting[0].replace('"waiting"', '"stopped"'))
+        runs[2].write_text(waiting[2])
+        self.assertEqual(self.line.land().code, 0)
+        self.assertTrue(self.line.verdict(3).get("behind"))
+        self.assertEqual(self.line.whole(), 1)
+
     def test_a_full_check_answers_nobody_again_whose_own_delivery_came_back(self):
         (self.line.rig.path / ".git" / "release").touch()
         for name in ("leaves", "comes-back", "behind-it"):
