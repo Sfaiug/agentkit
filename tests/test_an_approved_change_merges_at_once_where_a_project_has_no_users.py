@@ -246,7 +246,7 @@ class Join(JoinBench):
         (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: true\n---\n")
         self.advance()
         self.parked(lp)
-        lp.state["waiting_on"].update(land=lp.state["review"]["tree_sha"], after={})
+        self.line_passes(lp)
         with patch.object(deliver.shutil, "which", return_value="/fixture/gh"), \
                 patch.object(deliver, "rights", return_value=("acme/widget", "WRITE")), \
                 self.assertRaisesRegex(run.Blocked, "health:"):
@@ -1055,27 +1055,60 @@ class Join(JoinBench):
         self.assertEqual(sent[1:], [old])
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
-    def test_a_pass_of_the_line_does_not_cover_the_target_rolled_back_under_it(self):
-        lp, old, roll_back = self.rolls_back(chosen=None)
-        self.parked(lp)
+    def line_passes(self, lp):
+        """The lander passes this tree on the target as it is now; the checks it ran."""
+        run.git(lp.wt, "fetch", "origin")
+        tree = lp.state["review"]["tree_sha"]
+        checks = land._landing_checks(lp.run_dir, lp.state, lp.wt, "origin/main")
+        lp.state["waiting_on"].update(land=tree, after={})
+        land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=checks)
+        return checks
+
+    def pass_needs_the_old_suite(self, lp, roll_back):
         joined, tree = lp.state["waiting_on"]["joined"], lp.state["review"]["tree_sha"]
-
-        def checked():
-            checks = land._landing_checks(lp.run_dir, lp.state, lp.wt, lp.base_sha)
-            lp.state["waiting_on"].update(land=tree, after={})
-            land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=checks)
-            return checks
-
-        self.assertEqual(checked(), ("true",))
+        self.assertEqual(self.line_passes(lp), ("true",))
         roll_back()
-        with patch.object(deliver, "rejoin_line", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            deliver.join_line(lp, lp.upstream, self.fail)
-        lp.state = record.read_state(lp.run_dir)    # a restart cannot deliver on that pass either
         self.parked(lp)
-        self.assertEqual((lp.base_sha, lp.state["waiting_on"]["joined"]), (old, joined))
-        self.assertIn("test ! -f work.txt", checked())
+        self.assertEqual((lp.state["waiting_on"]["joined"], lp.state["review"]["tree_sha"]), (joined, tree))
+        self.assertIn("test ! -f work.txt", self.line_passes(lp))
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"]["suite"], "test ! -f work.txt")
+
+    def test_a_pass_of_the_line_does_not_cover_an_older_target(self):
+        lp, _, roll_back = self.rolls_back(chosen=None)
+        self.parked(lp)
+        self.pass_needs_the_old_suite(lp, roll_back)
+
+    def test_a_pass_of_the_line_does_not_cover_a_rewritten_target(self):
+        lp, old, _ = self.rolls_back(chosen=None)
+        self.parked(lp)
+
+        def rewrite():
+            run.git(self.owner, "reset", "--hard", old)
+            run.git(self.owner, "commit", "--allow-empty", "-m", "rewritten")
+            run.git(self.owner, "push", "--force", "origin", "main")
+
+        self.pass_needs_the_old_suite(lp, rewrite)
+
+    def test_a_pass_on_a_newer_target_does_not_cover_the_one_the_branch_is_on(self):
+        lp = self.passed(suite="test ! -f work.txt", once="", chosen=None, **{"AGENTS.md": contract(users="none")})
+        self.parked(lp)
+        (self.owner / "AGENTS.md").write_text(contract(users="none"))
+        self.advance()
+        self.pass_needs_the_old_suite(
+            lp, lambda: run.git(self.owner, "push", "--force", "origin", f"{lp.base_sha}:main"))
+
+    def test_a_pass_over_a_targets_own_red_does_not_cover_one_without_it(self):
+        lp, _, roll_back = self.rolls_back("true", chosen=None)
+        self.parked(lp)
+        turn, tree = deliver.turn_path(lp, lp.upstream), lp.state["review"]["tree_sha"]
+        red = run.git(lp.wt, "rev-parse", f"{lp.base_sha}^{{tree}}")
+        lp.state["waiting_on"].update(land=tree, after={}, over=["old"])
+        land.note(turn, [], lp.run_dir.name, red={red: {"probe": {"command": "true"}, "tests": ["old"]},
+                                                  tree: {"as": red}})
+        self.assertTrue(deliver._pass_covers(lp, turn, lp.state["waiting_on"], lp.base_sha))
+        roll_back()
+        self.parked(lp)
 
     def test_an_origin_replaced_while_github_refuses_is_not_read(self):
         lp = self.passed()
@@ -1109,8 +1142,8 @@ class Join(JoinBench):
 
     def test_one_the_line_passed_lands_on_that_where_its_target_stood_still(self):
         lp = self.passed()
-        lp.state["waiting_on"] = {"line": deliver.turn_path(lp, lp.upstream).name, "joined": 1,
-                                  "land": run.git(lp.wt, "rev-parse", "HEAD^{tree}")}
+        lp.state["waiting_on"] = {"line": deliver.turn_path(lp, lp.upstream).name, "joined": 1}
+        self.line_passes(lp)
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"]["where"], "landing")
 

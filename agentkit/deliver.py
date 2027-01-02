@@ -1436,6 +1436,17 @@ def _line_checks(lp, turn, verdict, tip):
     return {"line_checks": []} if not suite else None
 
 
+def _pass_covers(lp, turn, wait, tip):
+    """Whether the lander's pass of the tree `wait` names, the one on `tip` now, covers `tip`.
+
+    A target rolled back or rewritten can leave that tree as it was, yet ask for another suite
+    or no longer fail what the tree passed over."""
+    if "over" in wait:
+        target = gitcall.git(lp.wt, "rev-parse", f"{tip}^{{tree}}")
+        return landing._red(turn, wait["land"])[0] == landing._red(turn, target)[0]
+    return _line_checks(lp, turn, wait, tip) is not None
+
+
 def _saved_line_pass(lp, tip, suite, own):
     passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
     if not passed or passed != _approval(lp.state):
@@ -1971,14 +1982,6 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 if "rewrite" in wait:
                     _finish_rewrite(lp, interrupted=True)
                     lp.write()
-                if (not wait.get("behind") and tip != lp.base_sha
-                        and gitcall.git_out(lp.wt, "merge-base", "--is-ancestor", tip, lp.base_sha)[0] == 0):
-                    # A rollback leaves the tree the lander checked, not the checks it owes. That pass
-                    # goes as the new base is saved, so a restart between the two cannot deliver on it.
-                    del wait["land"]
-                    roundloop.set_base(lp, tip)
-                    return rejoin_line(lp, upstream, f"{upstream} was rolled back to {tip[:12]}",
-                                       checked_turn=turn)
                 if (not wait.get("behind")
                         and _merges_ahead(lp, tip, turn.name,
                                           checked=(kept := _line_checks(lp, turn, wait, tip)) is not None)[0]
@@ -2024,6 +2027,9 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                               f"not the {wait['land'][:12]} the lander checked: a change stacked "
                               f"ahead of it has not landed yet, or {upstream} moved")
                     return rejoin_line(lp, upstream, reason, checked_turn=turn)
+                if not wait.get("behind") and not _pass_covers(lp, turn, wait, tip):
+                    return rejoin_line(lp, upstream, f"the lander's pass does not cover {upstream} at "
+                                       f"{tip[:12]}", checked_turn=turn)
                 if gitcall.git_out(lp.wt, "diff", "--quiet", tip, "HEAD")[0] == 0:
                     if not on_checked_line(lp, upstream, turn):
                         return False
