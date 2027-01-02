@@ -14,12 +14,12 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
+from fixtures.akline import SUITE, proven
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
 FILE = "tests/test_sprout.py"
 ANCHOR = "tests/test_anchor.py"
-SUITE = ': "$AK_SHARD"; sh suite.sh'
 RUNNER = f"""if [ -n "${{AK_ONLY:-}}" ]; then
   : "${{AK_RAN:?}}"
   while read -r test; do
@@ -61,6 +61,9 @@ class Landing(unittest.TestCase):
             "suite.sh": RUNNER, ANCHOR: f"{anchor}\n",
             "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n",
             **({FILE: f"{before}\n"} if before is not None else {})})
+        # RUNNER times FILE only in piece 2, and a suite is split only once its split has passed.
+        for suite in (SUITE, *([SUITE + " anchor"] if revised else [])):
+            proven(rig, suite)
         gh = GitHub(home)
         gh.grant(rig.slug, "WRITE")
         akconfig.write(home, {"maker": "claude", "judge": "codex"},
