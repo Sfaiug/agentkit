@@ -4966,6 +4966,22 @@ def _role_lined(places, shows, was, here, column, act, top, first, on_page):
     return here, column, top
 
 
+def _stands(drawn, boxes, here, column):
+    """(the column, how far across the page the highlight stands), for ↑/↓ to go over or under it.
+    On a meter or a choice of Apply's, which has no column, it stays what it was where that role
+    is over or under it, and else is the nearest one's; `boxes` is config_body's."""
+    cells = [cell for _, cells, *_ in sorted(drawn, key=lambda line: line[0] != here) for cell in cells]
+    own = next((cell for cell in cells if cell[3:] == (here,)), None)
+    at = sum((own or next((cell for cell in cells if cell[2:] == (column,)), (0, 0)))[:2]) / 2
+    if own:
+        roles = {key[1]: (first, first + width - 1)
+                 for key, (_, first, width) in boxes.items() if isinstance(key, tuple)}
+        column += min(roles, key=lambda role: (
+            max(roles[role][0] - own[1], own[0] - roles[role][1], 0), role != column % 3,
+            abs(sum(roles[role]) / 2 - at)), default=column % 3) - column % 3
+    return column, at
+
+
 def _model_keyed(places, here, column):
     """Line index(es) within `here` in `places` that `matrix_page` keeps visible for `column`."""
     if here[0] != "model":
@@ -5710,7 +5726,7 @@ def note_lines(note):
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
                over_places=None, lead=None, keyed=None, placed=None, doing="",
-               room_keys=None, flash=None, wake=None, ticks=False, decorate=None, beside=None):
+               room_keys=None, flash=None, wake=None, ticks=False, decorate=None, beside=None, across=0):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -5721,7 +5737,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `body`'s, and `over_places` are `over`'s, each cell on a line a row of its own (a meter on
     `c`).  ↑/↓, k/j and the wheel move `here` through `rows`, turning the pages of a row
     taller than the page, as far as its line `keyed` stays shown (matrix_page), before
-    they leave it, and ←/→ along those that share a line (terminal.moved).  A click on a row
+    they leave it, from `across` where a row's cells are columns, and ←/→ along those that
+    share a line (terminal.moved).  A click on a row
     makes it `here`, and one on a cell makes that the column, acting `space` on the first
     `marks` columns and `click` on another's; `column` is None where
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
@@ -5827,7 +5844,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         if mine and (mine[-1] >= top + room if step > 0 else mine[0] < top) and turned != top:
             top = turned          # a row taller than the page: its next page before the next row
         else:
-            here = terminal.moved(here, rows, drawn, step)
+            here = terminal.moved(here, rows, drawn, step, across=across)
     elif act in ("left", "right") and here in rows:
         here = terminal.moved(here, rows, drawn, along=1 if act == "right" else -1)
     return act, here, column, top
@@ -6075,6 +6092,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                    for row, _, part in visible.values())):
                 keys, room_keys = make_keys(False, apply), keys
         terminal.rows_are({None: here})     # what the key line's keys act on
+        column, across = _stands([*meters.values(), *places.values()], boxes, here, column)
         was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
                                             timeout=STIR, going=asked.is_alive if dropped and asked
@@ -6084,7 +6102,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                             keyed=keyed,
                                             room_keys=room_keys,
                                             decorate=keep_in_use if in_use else None,
-                                            wake=hub.fd, beside=listed and drop_list.BESIDE)
+                                            wake=hub.fd, beside=listed and drop_list.BESIDE,
+                                            across=across)
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
         here, column, top = _role_lined(places, shows, was, here, column, act, top, first, on_page)
         if act is None:

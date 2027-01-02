@@ -452,6 +452,19 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.saved()["models"]["opus"]["effort"], "xhigh")
         screen.leave()
 
+    def test_up_and_down_keep_to_their_side_between_the_models_and_the_meters(self):
+        for session, over in ("fix-api", 1), (None, 2):      # new seats' are under harnesses' rows
+            with self.subTest(session=session):
+                screen = Screen(self, session=session)
+                screen.frame()
+                meter = lambda keys: next(
+                    line for line in screen.through(keys) if " resets " in line).split()[0]
+                self.assertEqual(meter(UP * over + RIGHT), "MiMo")
+                lines = screen.through(DOWN * over + SPACE)     # the mark under it: `reviews`
+                self.assertEqual(row(lines, "fable")[1].split()[-2:], ["■", "xhigh"])
+                self.assertEqual(meter(SPACE + UP * over), "MiMo")
+                screen.leave()
+
     def test_space_opens_an_effort_s_list_and_picks_or_ticks_in_it(self):
         screen = Screen(self, workers=["opus", "haiku"])
         screen.frame()
