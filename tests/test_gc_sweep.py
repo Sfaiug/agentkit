@@ -819,6 +819,37 @@ class GcSweep(Sandbox):
             worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
             self.assertFalse(wt.exists())
             self.assertEqual(self.git(self.repo, "show", f"{branch}:draft.txt"), "saved")
+            # Sparse repo: clean excluded paths settle; hidden edits/deletions still hold.
+            sparse_repo = self.make_repo("sparse-repo")
+            for rel, body in (("docs/guide", "guide\n"), ("src/app", "app\n")):
+                (sparse_repo / rel).parent.mkdir(exist_ok=True)
+                (sparse_repo / rel).write_text(body)
+            self.git(sparse_repo, "add", ".")
+            self.git(sparse_repo, "commit", "-qm", "folders")
+            self.git(sparse_repo, "sparse-checkout", "set", "src")
+            for case in ("clean", "included-del", "excluded-edit"):
+                with self.subTest(sparse=case):
+                    directory, wt, branch = self.receipt(f"sparse-{case}", sparse_repo)
+                    if case == "included-del":
+                        self.git(wt, "update-index", "--skip-worktree", "src/app")
+                        (wt / "src/app").unlink()
+                    elif case == "excluded-edit":
+                        (wt / "docs").mkdir()
+                        (wt / "docs/guide").write_text("edited\n")
+                    worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                    expect = case != "clean"
+                    self.assertEqual((wt.is_dir(), self.branch_exists(sparse_repo, branch)), (expect, expect))
+            # Projects that ran a cleanup command keep their existing behaviour.
+            for name, cmd in (("index-lock", "touch $(git rev-parse --git-path index.lock)"),
+                              ("head-lock", "touch $(git rev-parse --git-path HEAD.lock)"),
+                              ("ita-gone", "touch gen && git add -N gen && rm gen"),
+                              ("cache-fifo", "mkdir -p node_modules && mkfifo node_modules/pipe")):
+                with self.subTest(after_cleanup=name):
+                    self._declare_cleanup(cmd)
+                    directory, wt, branch = self.receipt(f"after-{name}", self.repo)
+                    worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                    self.assertTrue((directory / "cleanup.log").is_file())
+                    self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
 
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))
