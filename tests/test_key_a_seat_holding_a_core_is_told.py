@@ -1,10 +1,10 @@
-"""A seat whose own scope holds `cores.FLOOR` of a core over two ticks in a row is told so once,
-and again each hour while it goes on.
+"""A seat whose own scope holds `cores.FLOOR` of a core for an hour is told so once, and again each
+hour while it goes on.
 
 From 12 to 17 Nov 2026 a seat waited on a log with `read -t 20 < /dev/zero`, which never sleeps,
 and held a core for five days that nothing saw.  Each tick reads how much CPU time each seat's
 scope used or waited for since the tick before (its `cpu.pressure`'s `some` total, where it has
-one): `cores.FLOOR` or more, averaged over the time between them, two ticks in a row, and the
+one): `cores.FLOOR` or more, averaged over the time between them, at each tick of an hour, and the
 seat is typed one line at its quiet prompt naming how much of a core, to one decimal, how long,
 its busiest command and where a wait belongs; the tick's log says the same.  Only a difference
 over a known interval counts: a seat seen first, a scope new since the last tick and a late tick
@@ -42,20 +42,21 @@ START = 1_800_000_000
 # a core from the first interval on, after five days' use before it was first seen; acme-idle
 # 0.4 of one, and a core's worth of three minutes over the late last interval; acme-once a core
 # every other interval; acme-new a core in the interval before its scope was made again, at once
-# holding more than its old one did; acme-waits 0.45 of one, and 0.85 over the late last interval;
-# acme-slow 0.4.  The last tick is over an hour after acme was first told.
+# holding more than its old one did, and the next; acme-waits 0.45 of one, and one over the last
+# interval; acme-slow 0.4.  The fourth tick is over an hour after the first and under one after the
+# third, and the last over an hour after acme was first told.
 TICKS = [(0, {ACME: 432_000, IDLE: 0, ONCE: 0, OLD: 0, WAITS: 0, SLOW: 0}),
          (180, {ACME: 432_180, IDLE: 72, ONCE: 180, OLD: 180, WAITS: 81, SLOW: 72}),
          (360, {ACME: 432_360, IDLE: 144, ONCE: 190, NEW: 1_000, WAITS: 162, SLOW: 144}),
-         (540, {ACME: 432_540, IDLE: 216, ONCE: 370, NEW: 1_180, WAITS: 243, SLOW: 216}),
-         (4_000, {ACME: 436_000, IDLE: 396, ONCE: 470, NEW: 1_180, WAITS: 3_184, SLOW: 1_600})]
+         (3_780, {ACME: 435_780, IDLE: 1_512, ONCE: 3_610, NEW: 4_420, WAITS: 1_701, SLOW: 1_512}),
+         (7_400, {ACME: 439_400, IDLE: 1_692, ONCE: 3_710, NEW: 4_420, WAITS: 5_321, SLOW: 2_960})]
 # The CPU seconds by each tick in which a task of a scope with a `cpu.pressure` was ready and had
 # none: acme-waits waits 0.15 of a core while another of its threads runs (`full` stays 0), 0.6
-# with what it uses and a core over the last interval, 0.946 since it was first seen; acme-slow
+# with what it uses and 1.15 over the last interval, 0.87 since it was first seen; acme-slow
 # none since it was first seen.
 WAITED = [{WAITS: 0, SLOW: 60}, {WAITS: 27, SLOW: 60}, {WAITS: 54, SLOW: 60},
-          {WAITS: 81, SLOW: 60}, {WAITS: 600, SLOW: 60}]
-TOLD = [0, 0, 1, 1, 2]      # the lines acme and acme-waits have taken by the end of each tick
+          {WAITS: 567, SLOW: 60}, {WAITS: 1_110, SLOW: 60}]
+TOLD = [0, 0, 0, 1, 2]      # the lines acme and acme-waits have taken by the end of each tick
 BOUND = 120     # seconds what a tick started may outlive it, or a typed line take to arrive
 # acme's scope holds a process that spends a fifth of a second on a CPU before each tick, and a
 # younger one that spent its first second there and sleeps since: the larger share of its life,
@@ -147,16 +148,16 @@ class ASeatHoldingACoreIsTold(unittest.TestCase):
     def lines(self, name):
         return [lines[name] for _, lines in self.ticks]
 
-    def test_a_seat_over_a_core_two_ticks_in_a_row_is_told_once_naming_its_busiest_command(self):
+    def test_a_seat_over_a_core_for_an_hour_is_told_once_naming_its_busiest_command(self):
         heard = self.lines("acme")
-        self.assertEqual([len(lines) for lines in heard][:4], [0, 0, 1, 1], heard)
-        [line] = heard[2]
+        self.assertEqual([len(lines) for lines in heard][:4], [0, 0, 0, 1], heard)
+        [line] = heard[3]
         self.assertIn("acme-busy-wait", line)
         self.assertNotIn("acme-done-helper", line)
         self.assertNotIn("acme-moved-helper", line)
         self.assertIn("`sleep`", line)
         self.assertIn("`ak wait`", line)
-        self.assertIn(line, self.ticks[2][0].out)
+        self.assertIn(line, self.ticks[3][0].out)
 
     def test_a_seat_still_over_an_hour_later_hears_a_second_line(self):
         heard = self.lines("acme")[-1]
@@ -167,8 +168,8 @@ class ASeatHoldingACoreIsTold(unittest.TestCase):
     def test_a_seat_given_less_than_the_floor_and_waiting_past_it_is_told_how_much_it_held(self):
         heard = self.lines("acme-waits")
         self.assertEqual([len(lines) for lines in heard], TOLD, heard)
-        self.assertIn("0.6", heard[2][0])
-        self.assertIn(heard[2][0], self.ticks[2][0].out)
+        self.assertIn("0.6", heard[3][0])
+        self.assertIn(heard[3][0], self.ticks[3][0].out)
         self.assertIn("0.9", heard[-1][1])      # what it held since it was first seen
 
     def test_a_seat_using_less_than_the_floor_and_waiting_for_none_hears_nothing(self):
