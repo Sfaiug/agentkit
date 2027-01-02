@@ -9,6 +9,7 @@ spent across its runs and may still spend.
 
 from bisect import bisect_left
 from collections import Counter
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -2157,22 +2158,20 @@ def _push_source(env, url):
 
 
 def _steady(read, tries=3):
-    """What `read` gives, asked again where Git's files were written anew meanwhile (`_Rewritten`): worktrees
-    share one config, and a branch started, tracked or deleted in any of them writes that anew."""
+    """What `read` gives, asked again where any worktree's branch wrote Git's files anew meanwhile (`_Rewritten`)."""
     for _ in range(tries):
-        try:
+        with suppress(_Rewritten):
             return read()
-        except _Rewritten:
-            pass
     raise config.Error("origin changed")
 
 
 def origin_branch_sha(wt, ref, *, for_push=False, fetch=False):
     """Read origin's exact branch tip, optionally fetching its objects without publishing a ref."""
-    return _steady(lambda: _origin_branch_sha(wt, ref, for_push=for_push, fetch=fetch))
+    first = {}
+    return _steady(lambda: _origin_branch_sha(wt, ref, first, for_push=for_push, fetch=fetch))
 
 
-def _origin_branch_sha(wt, ref, *, for_push, fetch):
+def _origin_branch_sha(wt, ref, first, *, for_push, fetch):
     from . import deliver  # here, not at the top: deliver imports transitions
     if not isinstance(wt, (str, os.PathLike)) or not str(wt):
         raise config.Error("missing checkout")
@@ -2183,14 +2182,15 @@ def _origin_branch_sha(wt, ref, *, for_push, fetch):
         raise config.Error(f"invalid origin ref: {ref!r}")
 
     env, head = gitcall.base_env(wt), f"refs/heads/{branch}"
-    origin = _steady(lambda: _origin_settings(wt, env, for_push=for_push))
+    origin = _origin_settings(wt, env, for_push=for_push)
+    if first.setdefault("addresses", origin[:3]) != origin[:3]:     # asked again, but never of another origin
+        raise config.Error("origin changed")
     url, destination = origin[:2]
     source, read_env = ("origin", env) if url == destination else _push_source(env, destination)
 
     def same_origin():
-        current = _steady(lambda: _origin_settings(wt, env, for_push=for_push))
-        if current != origin:
-            raise (_Rewritten if current[:3] == origin[:3] else config.Error)("origin changed")
+        if _origin_settings(wt, env, for_push=for_push) != origin:
+            raise _Rewritten("origin changed")
 
     def advertised():
         try:
