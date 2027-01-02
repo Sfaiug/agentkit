@@ -304,7 +304,7 @@ def show(read, add):
         under = "\n".join(filter(None, (said, why)))
         picks = [*ids[:len(made)], *words, RANGE, MOMENTS] if here == table.OPEN else None
         plus = here != table.OPEN and (here != ADD or bool(terminal.OVER.lit()))
-        usual = terminal.keys(*["+ add"] * plus, "esc back", tab=True,
+        usual = terminal.keys(*["+ add"] * plus, "esc back", tab=here != table.OPEN,
                               space="mark" if on in MARKS else None,
                               enter={ADD: "open", table.OPEN: on in words and "add"}.get(
                                   here, words.get(on)),

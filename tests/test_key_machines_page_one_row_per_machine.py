@@ -495,10 +495,10 @@ class AddedInItsLine(unittest.TestCase):
         self.click("type its address")
         self.term.wait(lambda s: "   studio   type its address" in s and "⏎ save" in s)
         self.term.type("a" * 60 + "-end")
-        self.term.resize(40, 16)        # the end of what is typed stays in sight, as the top does
+        self.term.resize(40, 15)        # the end of what is typed stays in sight, as the top does
         self.term.wait(lambda s: re.search(
             r"^agentkit.*\n.*\n  Found .*\n.*\n.*aaa-end\n\n  A new .*\n"
-            r"    /bin/sh (.*\n){3}.{30,39}…\n\n\n  ⏎ save", s))
+            r"    /bin/sh (.*\n){3}.{30,39}…\n\n  ⏎ save", s))
         self.term.keys("Escape")        # too short for all of the line to run: what fits under it
         self.term.wait(lambda s: re.search(r"^agentkit.*\n.*\n› Found .*\n.*\n\n  A new .*\n"
                                            r"    /bin/sh (.*\n){4}.{30,39}…\n\n  ↑", s))
@@ -507,9 +507,9 @@ class AddedInItsLine(unittest.TestCase):
             self.term.resize(*size)     # none cut, nor the line to run
             tall = self.term.wait(lambda s: f"\n{first.rstrip()}\n{second}\n" in s and "ak'\n" in s)
         rows = tall.rstrip().splitlines()
-        need = 4 + len(rows) - next(n for n, l in enumerate(rows) if "Found on" in l)
-        self.term.resize(40, need + 2)  # room with tabs up at 40 cols: command stands whole
-        self.term.wait(lambda s: s.splitlines()[4].rstrip() == self.FOUND[:35].rstrip() and "ak'\n" in s)
+        need = 2 + len(rows) - next(n for n, l in enumerate(rows) if "Found on" in l)
+        self.term.resize(40, need + 2)  # room for all of it at 40 cols: command stands whole
+        self.term.wait(lambda s: s.splitlines()[2].rstrip() == self.FOUND[:35].rstrip() and "ak'\n" in s)
         new = (path := self.home.path / ".agentkit/config.toml").with_name("new")
         new.write_text(path.read_text() + f'\n[machines."ak@studio.{ran.NET}"]\n')
         new.replace(path)       # as another ak saves it
