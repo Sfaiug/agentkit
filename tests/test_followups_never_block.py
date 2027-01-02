@@ -171,16 +171,41 @@ class Weighed(unittest.TestCase):
 
     def test_a_failure_of_another_cause_on_base_shows_no_older_defect(self):
         self.lp.cmds = ["python3 api.py"]       # a check naming the product leaves base its own
-        for now, then, code, verdict in (
+        for now, then, code, verdict, *own in (
                 ("no price", "no price", 8, "FAIL"), ("no price", "", 7, "FAIL"), ("1", "", 7, "FAIL"),
                 ("KeyError: no price", "ImportError: no price", 7, "FAIL"),
-                ("no mode\\n1 failed in 0.2s", "no mode\\n1 failed, 3 passed in 0.2s", 7, "FAIL"),
-                # an older defect, whatever stands above the last line and whatever it counts or names
-                ("no mode\\nValueError: 3 rows in /tmp/a\\n\\n", "ValueError: 5 rows in /tmp/b", 7, "PASS"), ("", "", 7, "PASS")):
-            with self.subTest(now=now, then=then):
+                # each word counts, wherever it stands and whatever printed it
+                ("AssertionError: 0 != 100\\nFAILED (failures=1)", "AssertionError: 2 != 1\\nFAILED (failures=1)", 7, "FAIL"),
+                ("  total: 0\\nexpected\\n  total: 9\\nRan all", "  total: 5\\nexpected\\n  total: 9\\nRan all", 7, "FAIL"),
+                ("no out/1.csv", "no out/2.csv", 7, "FAIL"), ("waited 5s", "waited 9s", 7, "FAIL"),
+                ("no mode", "no mode\\n3 passed", 7, "FAIL"),
+                # but where the reviewer's run and ak's own on this commit print different words
+                ("no mode in /tmp/b\\n1 failed in 0.3s", "no mode in /tmp/c\\n1 failed in 0.4s", 7, "PASS", "no mode in /tmp/a 1 failed in 0.2s"),
+                ("no mode in /tmp/b\\n1 failed in 0.3s", "no rows in /tmp/c\\n1 failed in 0.4s", 7, "FAIL", "no mode in /tmp/a 1 failed in 0.2s"),
+                ("no mode in /tmp/b", "no mode in /tmp/c", 7, "FAIL", "no mode"),
+                ("no mode", "no  mode\\n", 7, "PASS"), ("", "", 7, "PASS")):
+            with self.subTest(now=now, then=then, own=own):
                 command = f"if grep -q branch api.py; then printf -- '{now}'; exit 7; fi; printf -- '{then}'; exit {code}"
                 row = {**followup(".gitignore:1", "the price is off", command), "kind": "finding"}
+                row["evidence"]["output"] = own[0] if own else now.replace("\\n", "\n")
                 self.assertEqual(self.weigh(row)[0].verdict, verdict)
+
+    def test_a_mix_of_both_versions_never_speaks_for_the_old_one(self):
+        # each version fails: the old one for its mode or by a crash, the change for its rows.  Its api.py, which
+        # a check names, among the old one's files passes, as no version did
+        self.lp.cmds = ["python3 api.py"]
+        command = """python3 -c 'import api, rows; print(api.mode, "mode"); raise SystemExit(0 if api.mode == "branch" and rows.shown else 7)'"""
+        for old, printed in ("", "base mode"), ("import os; os.abort()", ""):
+            for mode, rows, start in ("base", 1, old), ("branch", 0, ""):
+                (self.wt / "api.py").write_text(f'{start}\nmode = "{mode}"\n')
+                (self.wt / "rows.py").write_text(f"shown = {rows}\n")
+                self.commit(f"Mode {mode}")
+                self.lp.state["base_sha"], self.head = self.head, run.git(self.wt, "rev-parse", "HEAD")
+            with self.subTest(old=old):
+                submitted, row = self.weigh(followup("rows.py:1", "no row is shown", command))
+                self.assertEqual(submitted.verdict, "PASS")
+                self.assertNotEqual(row["evidence"]["base"]["returncode"], 0)
+                self.assertIn(printed, row["evidence"]["base"]["output"])
 
     def test_a_follow_up_the_change_caused_blocks_in_a_later_round_too(self):
         for rnd in (2, 3):

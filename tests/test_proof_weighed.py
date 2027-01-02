@@ -108,6 +108,7 @@ out = pathlib.Path(sys.argv[6])
         self.lp.rnd = 1
         self.lp.validation = run.commit_identity(self.wt)
         self.fails = "python3 -c " + shlex.quote('import api; print("proof on", api.mode); print("old bug"); exit(7)')
+        self.older = "python3 -c " + shlex.quote('import api; print("old bug"); exit(7)')
         self.regression = "PYTHONPATH=. python3 'tests/proof [1].py'"
 
     def commit(self, message):
@@ -146,7 +147,7 @@ out = pathlib.Path(sys.argv[6])
     def test_replays_do_not_share_bytecode_across_commits_or_findings(self):
         # Same-size sources and equal whole-second mtimes make stale bytecode look valid.
         python = 'import os; os.utime("same.py", (1700000000, 1700000000)); import same; '
-        old = "python3 -c " + shlex.quote(python + 'print("saw", same.value); print("old bug"); exit(9)')
+        old = "python3 -c " + shlex.quote(python + 'print("old bug"); exit(9)')
         new = "python3 -c " + shlex.quote(
             python + 'print("saw", same.value); exit(7 if same.value == "head" else 0)')
         self.assertEqual(self.review(finding("legacy.py:1", "old defect", old),
@@ -176,8 +177,8 @@ out = pathlib.Path(sys.argv[6])
         own = "echo 'reviewer follow-up proof'; exit 9"
         with patch.object(worker, "boxed", wraps=worker.boxed) as limited:
             verdict = self.review(
-                finding("api.py:2", "old failure in a changed file", self.fails),
-                finding("legacy.py:1", "old failure in an untouched file", self.fails),
+                finding("api.py:2", "old failure in a changed file", self.older),
+                finding("legacy.py:1", "old failure in an untouched file", self.older),
                 finding("api.py:5", "old quoted defect", quote="tail = True"),
                 finding("legacy.py:1", "reviewers own follow-up", own, kind="follow-up",
                         before=f"base {self.base}"))
@@ -185,8 +186,8 @@ out = pathlib.Path(sys.argv[6])
         self.assertFalse(handback.review_failed(self.lp.state))
         self.assertEqual(self.lp.state["round_summaries"][0]["finding_count"], 0)
         self.assertEqual(len(self.lp.state["followups"]), 3)
-        self.assertIn("proof on base", self.lp.state["followups"][0])
-        self.assertEqual(list(self.lp.state["followup_checks"].values()), [self.fails, self.fails, own])
+        self.assertIn(f"Base {self.base}", self.lp.state["followups"][0])
+        self.assertEqual(list(self.lp.state["followup_checks"].values()), [self.older, self.older, own])
         self.assertTrue(any(call.args[0] == ["bash", "-c", own] for call in limited.call_args_list))
         [note] = self.lp.state["notes"]
         self.assertIn("old quoted defect", note)
@@ -321,7 +322,7 @@ out = pathlib.Path(sys.argv[6])
         command = "if test -f reviewer-only; then exit 7; fi; echo 'passing note proof'"
         calls = self.rounds([
             {"commands": [finding("legacy.py:1", "blocking regression", self.regression),
-                          finding("api.py:2", "old follow-up", self.fails),
+                          finding("api.py:2", "old follow-up", self.older),
                           finding("api.py:1", "unproven note", command)],
              "edits": {"reviewer-only": "defect\n"}},
             {}])

@@ -33,7 +33,7 @@ class FixerReport(unittest.TestCase):
             proof.finding("api.py:3", "different exits", on_branch + "exit 2"),
             proof.finding("legacy.py:1", "regression", self.regression),
             proof.finding("same.py:1", "unavailable on base", on_branch + "exit 127"),
-            proof.finding("api.py:2", "old follow-up", self.fails),
+            proof.finding("api.py:2", "old follow-up", self.older),
             proof.finding("api.py:5", "design note", quote="tail = True")), "FAIL")
         state = record.read_state(self.directory)
         report = prompts.saved_findings(self.directory, state)
@@ -171,6 +171,9 @@ class FixerReport(unittest.TestCase):
             commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
         tried = prompts.proof_before(self.lp, "python3 bin/export", self.directory / "proof.log", *commits)
         self.assertEqual(tried["returncode"], 0)
+        # Laying the new test over a failure would replace the program with a directory.
+        tried = prompts.proof_before(self.lp, "test -d bin/export", self.directory / "proof.log", *commits)
+        self.assertEqual(tried["returncode"], 1)
 
     def test_base_keeps_a_program_folder_where_the_change_has_one_file_a_check_names(self):
         tool, commits = self.wt / "bin/export", []
