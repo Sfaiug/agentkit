@@ -506,7 +506,7 @@ class Join(JoinBench):
             self.parked(lp)         # nor where its go was cut off
             go.assert_not_called()
 
-    def test_a_target_moving_again_before_the_lock_leaves_a_changed_chosen_test_unproven(self):
+    def test_a_target_moving_again_before_the_lock_gets_a_go_of_its_own(self):
         lp = self.chose_limit("101")
         self.limit(100, push=True)
         with self.goes(lp) as go:
@@ -516,15 +516,18 @@ class Join(JoinBench):
             with self.assertRaises(KeyboardInterrupt):      # resumed, it delivers on the pass it has
                 deliver.join_line(lp, lp.upstream, Mock(side_effect=KeyboardInterrupt))
             joined, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
-            # The same files, as a test can still count commits; then the test as the review ran it.
-            for least in (100, 98):
+            # The same files, as a test can still count commits; a limit it fails; its tests, then one of
+            # them, as the review ran them, which another file can break.
+            for least, lands, ran, more in ((100, True, 2, []), (102, False, 3, []), (98, False, 3, []),
+                                            (100, False, 3, ["t/ok.sh"])):
                 self.limit(least)
                 run.git(self.owner, "commit", "--allow-empty", "-am", "release")
                 run.git(self.owner, "push", "origin", "main")
                 lp.state = json.loads(joined)
+                [asked.extend(more) for asked in lp.state["moved_tests"].values()]
                 run.git(lp.wt, "reset", "--hard", head)
-                self.parked(lp)
-            go.assert_called_once()
+                self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
+                self.assertEqual(go.call_count, ran)
         lp.state, lock = json.loads(joined), deliver.merge_lock
         run.git(lp.wt, "reset", "--hard", head)
         lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED], line_tree=lp.state["review"]["tree_sha"])
