@@ -1136,6 +1136,7 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
             return command
 
         case = {"tests/test_fee.py": CASE}
+        go = {"go.mod": "module acme.test/demo\n", "fee_test.go": "package fee\nfunc TestFee(t *testing.T) {}\n"}
         for files, expected in (
                 (case, f"{node} && {unit}"),
                 ({"test_fee.py": CASE}, f"{node} && {suite_entry.ROOT_UNITTEST}"),
@@ -1145,11 +1146,12 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                 # Without one clear Python suite, the npm script alone still decides.
                 ({}, node), ({"fees.py": "fee = 4\n"}, node), ({"tests/test_fee.py": "def test_fee(:\n"}, node),
                 ({**case, "tests/test_tax.py": "def test_tax(:\n"}, node),
+                ({"tests/test_fee.py": "def test_fee(): assert await fee() == 4\n"}, node),
+                ({"tests/test_fee.py": CASE.replace("(self)", "(self, self)")}, node),
                 ({**case, "tests/test_tax.py": plain}, node), ({**case, "tests/conftest.py": ""}, node),
                 ({**case, "pyproject.toml": "[tool.tox]\n"}, node), ({**case, "pyproject.toml": "["}, node),
                 ({**case, "web/package.json": package}, node), ({**case, "fees.py": Path("prices.py")}, node),
-                ({"go.mod": "module acme.test/demo\n", "fee_test.go": "package fee\nfunc TestFee(t *testing.T) {}\n"},
-                 node),
+                ({**go, "test_fee.py/index.js": ""}, node),
                 ({**case, "package.json": '{"scripts":{"test":"node t.js"}}'}, "npm test"),
                 ({**case, ".npmrc": ""}, "npm test"), ({**case, "test.sh": "#!/bin/sh\nsh t/main.sh\n"}, None),
                 ({**case, "AGENTS.md": "---\ntests: none\n---\n"}, None),
@@ -1157,10 +1159,22 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
             with self.subTest(files=files):
                 self.assertEqual(found(files), expected)
 
-        # Folders beside tests/ are not walked where there is no Python test to find.
-        with patch.object(verification_history, "_listing", wraps=verification_history._listing) as listing:
-            self.assertEqual(found({}), node)
-        self.assertNotIn(self.git("rev-parse", "HEAD:src"), [call.args[1] for call in listing.call_args_list])
+        # Folders beside tests/ are not walked where no plain Python suite can be found.
+        for files in ({}, {**case, **go}):
+            with patch.object(verification_history, "_listing", wraps=verification_history._listing) as listing:
+                self.assertEqual(found(files), node)
+            self.assertNotIn(self.git("rev-parse", "HEAD:src"), [call.args[1] for call in listing.call_args_list])
+
+        # Notes that may declare tests stop Python discovery in both readers.
+        self.git("rm", "-rfq", ".")
+        for path, source in {**base, "fee_test.py": plain, "AGENTS.md": "Run the tests before merging.\n"}.items():
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text(source)
+        self.git("add", ".")
+        self.git("commit", "-qm", "notes")
+        head = self.git("rev-parse", "HEAD")
+        self.assertEqual(gitcall.declared_suite(self.repo, ref=head), node)
+        self.assertIsNone(verification_history.subject(self.repo, head))
 
         # A Python half that cannot be read is not a missing one.
         found(case)

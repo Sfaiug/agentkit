@@ -12,6 +12,7 @@ import posixpath
 import re
 import shlex
 import tomllib
+import warnings
 from urllib.parse import quote
 
 # Node reports even an empty file as a passing test (sometimes with a relative name).
@@ -1003,6 +1004,18 @@ def _js_suite(sources):
 def _inert(node):
     return isinstance(node, ast.Pass) or (
         isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
+
+
+def compiles(sources):
+    """Whether Python accepts each module. Parsing alone misses a stray await or a repeated argument."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for path, source in sources.items():
+                compile(source, path, "exec", dont_inherit=True)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return True
 
 
 def flat_suite(sources):

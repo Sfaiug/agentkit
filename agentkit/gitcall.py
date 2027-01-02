@@ -3168,11 +3168,12 @@ def suite_at_tip(wt, oid, env, text):
     if line is not None:
         return line
     env = {**env, **LOCAL_OBJECTS}
-    return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
-                                lambda native=False: (_background_suite(wt, oid, env, native=True) if native
-                                                      else _flat_suite(wt, oid, env)),
-                                mode=lambda path: git(wt, "ls-tree", "-z", "--full-tree", oid, "--", path,
-                                                      env={**env, **EXACT_PATHS}).partition(" ")[0])
+    suite = suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
+                                 lambda native=False: None if native else _flat_suite(wt, oid, env),
+                                 mode=lambda path: git(wt, "ls-tree", "-z", "--full-tree", oid, "--", path,
+                                                       env={**env, **EXACT_PATHS}).partition(" ")[0])
+    # Only the background check looks for plain Python tests beside a native Node script.
+    return suite == suite_entry.NODE_TEST and _background_suite(wt, oid, env) or suite
 
 
 def _flat_suite(wt, oid, env):
@@ -3202,10 +3203,9 @@ def _flat_suite(wt, oid, env):
     return suite_entry.flat_suite(sources)
 
 
-def _background_suite(wt, oid, env, native=False):
+def _background_suite(wt, oid, env):
     """The background check refuses some trees and rules that launch reads. Only tests/test_*.py
-    projects already rely on the difference, so for any other module name its rules decide. With
-    `native`, only its tree limits do, for the Python half beside a native Node script."""
+    projects already rely on the difference, so for any other module name its rules decide."""
     from . import verification_history     # verification_history imports this module
 
     # Each read below stops on anything Git says on stderr, where a trace would go too. Git's own
@@ -3228,8 +3228,7 @@ def _background_suite(wt, oid, env, native=False):
                 shown(f"cannot read {oid} in {wt}: {diagnostic(err.strip(), env) or 'missing objects'}"))
         return subprocess.CompletedProcess(args, 0, out, b"")
 
-    return verification_history.tree_suite(read, git(wt, "rev-parse", "--verify", f"{oid}^{{tree}}", env=env),
-                                           native)
+    return verification_history.tree_suite(read, git(wt, "rev-parse", "--verify", f"{oid}^{{tree}}", env=env))
 
 
 def _suite_at(wt, ref, env, *, checkout=False):

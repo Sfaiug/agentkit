@@ -153,12 +153,9 @@ def subject(checkout, commit):
     return _stored(checkout, commit, rules=True)
 
 
-def tree_suite(git, tree, native=False):
-    """The suite command `subject` finds in this root tree, read through the caller's `git`,
-    or with `native` only the plain Python half beside a native Node script."""
+def tree_suite(git, tree):
+    """The suite command `subject` finds in this root tree, read through the caller's `git`."""
     try:
-        if native:
-            return _flat_suite(git, cache(lambda oid: _listing(git, oid)), tree, native=True)
         found = _subject(git, tree)
     except ValueError:
         return None
@@ -259,10 +256,13 @@ def _flat_blobs(listing, tree, native):
     """Each file's blob by path, without those a native Node script accounts for.
     A Go module has one level of folders, as its suite allows."""
     if native:
-        # Most Node projects hold no Python tests: learn that without walking all their folders.
-        entry, oid = _tree_entry(listing, tree, "tests")
-        tests = listing(oid) if entry == "040000 tree" else ()
-        if not any(map(suite_entry.is_python_test, (*listing(tree), *(f"tests/{name}" for name in tests)))):
+        # Most Node projects hold no plain Python suite: learn that without walking all their folders.
+        root = listing(tree)
+        entry, oid = root.get("tests", ("", None))
+        tests = listing(oid) if entry == "040000 tree" else {}
+        near = {**root, **{f"tests/{name}": found for name, found in tests.items()}}
+        if "go.mod" in root or not any(entry in _REGULAR and suite_entry.is_python_test(path)
+                                       for path, (entry, _) in near.items()):
             return {}
     go = "go.mod" in listing(tree)
     blobs, folders, room = {}, [("", tree)], TREE_BYTES
@@ -325,6 +325,9 @@ def _flat_suite(git, listing, tree, native=False):
             raise ValueError("truncated Git blob")
     if stream.read(1):
         raise ValueError("unexpected Git output")
+    # Beside a working Node suite, a module Python cannot load is no evidence of a second one.
+    if native and not suite_entry.compiles(sources):
+        return None
     return suite_entry.flat_suite(sources)
 
 
