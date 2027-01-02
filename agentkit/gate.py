@@ -5366,7 +5366,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                 def fresh(index=None):
                     nonlocal early, replay, retries
-                    if (not full_landing or not hold or away or helper_starts
+                    if (not (full_landing or whole_tip) or not hold or away or helper_starts
                             or len(first_shards) != count or unavailable()
                             or not (turn := pieces_left.retry(index, over))):
                         return
