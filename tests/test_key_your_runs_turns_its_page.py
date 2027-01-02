@@ -108,6 +108,13 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.term.type(point(5, shown.index("", 3) + 1))
         settled(self.term, page[4:5], page[3:], ORCH_KEYS, "Down", head=HEAD)
         settled(self.term, page[3:4], page[:10], KEYS, "Up", head=HEAD)
+        settled(self.term, page[12:], page[3:], KEYS, *["Down"] * 5, head=HEAD)
+        for press, row, body in (("\x1b[<65;5;3M", page[12:], page[3:]),     # the wheel: on from there
+                                 ("\x1b[B", page[3:4], page[:10])):     # ↓: the first row, the page at its top
+            self.term.type(point(5, 3))         # the pointer on a tab
+            self.term.wait("⏎ open")
+            self.term.type(press)
+            settled(self.term, row, body, KEYS, head=HEAD)
 
 
 if __name__ == "__main__":

@@ -360,7 +360,7 @@ def show(cfg):
             continue
         if press and menu._stale(cfg):
             raise menu.Changed
-        if act == "back" or not press and len(was) > len(here):       # ↑ off the first row
+        if act == "back" or len(was) > len(here) and terminal.step(terminal.Key(act, act)) < 0:    # ↑ off them
             here = ("row", key)
         elif press and len(here) == 2 or not press and len(here) > len(was):    # ↓ onto the rows
             key = (here if press else was)[1]       # those of the setting lit, by the pointer too

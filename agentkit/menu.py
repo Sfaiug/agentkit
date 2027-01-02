@@ -5901,8 +5901,11 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
             at = terminal.moved(at, rows, drawn, step, across=across)
     elif act in ("left", "right") and at in rows:
         at = terminal.moved(at, rows, drawn, along=1 if act == "right" else -1)
-    if head.at and at not in meters:        # ↓ gives the page its light back, where it was
-        act, at = None, here
+    if head.at and at not in meters:        # ↓ is onto the page's first line, at its top
+        if key.name.startswith("wheel") or any({here, at} <= rows_on(places, line) for line in places):
+            at = here       # the wheel goes on from where the light was, ↓ too on that line
+        else:
+            top = 0
     if step and at != head.at and at in meters and at[0] == "tab":
         at = "tab", head.tab       # from a line above or below: the open one
     was_over, head.at = bool(head.at), at if at in meters else None
@@ -6186,8 +6189,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                    for row, _, part in visible.values())):
                 keys = make_keys(False, apply)
         terminal.rows_are({None: here})     # what the key line's keys act on
+        lit = terminal.OVER.lit()
         column, across = _stands([*terminal.OVER.drawn()[1].values(), *places.values()], boxes,
-                                 shows, here if terminal.OVER.tab else terminal.OVER.lit() or here, column)
+                                 shows, here if terminal.OVER.tab else lit or here, column)
         try:
             was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
@@ -6203,7 +6207,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             opening, = pressed.args
             continue
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
-        here, column, top = _role_lined(places, shows, was, here, column, act, top, first, on_page)
+        here, column, top = _role_lined(places, shows, lit or was, here, column, act, top, first, on_page)
         if act is None:
             here = was if here == drop_list.BESIDE else here    # the pointer off an open list
             hub.drain()               # the warm server's word, if one woke it, taken
