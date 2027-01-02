@@ -1130,6 +1130,8 @@ def _attempt(event, *, session=None, after=None):
         event["next_attempt"] = None
     _write_event(event)
     if paged_at is not None:
+        if event.get("asked"):
+            _tell(session, event["asked"])
         # Persist the receipt first (and defer past outbox_lock when asked) so a history lookup
         # waiting on a harness lock cannot leave a delivered event pending on disk.
         if after is not None:
@@ -1474,10 +1476,7 @@ def _covered(current, delivered):
 
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
-    carried = {"completed": card["completed"]} if card.get("completed") else {}
-    asked = _asked_now(session)
-    if told := {q: at for q, since in _told(card).items() if (at := asked.get(q) if since is True else since)}:
-        carried["told"] = told      # one that stands on is known by when it was asked
+    carried = {field: card[field] for field in ("completed", "told") if card.get(field)}
     went = {} if _queue_settled(card) else _retire(card)
     seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
             for q in ids if isinstance(q, str) and q]
@@ -1673,7 +1672,7 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
     Of the questions in the seat's notice, `card` stands for each its alert named, each its owner was
-    told of (`_told`), and each asked on a card or in other words before it (its two dates lie either
+    told of (`_tell`), and each asked on a card or in other words before it (its two dates lie either
     side): one that joined them since gets an alert of its own once none of them is open. So does a
     dialog that shows no id, where the owner answered one since that alert.
     """
@@ -1700,11 +1699,10 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     if event and (chat or answer.get("question") and answer.get("question_rule") != QUEUED_RULE):
         notice, went = notice or last(session) or {}, event["created_at"]
         named, asked = f"{ALSO}{question_key(event['text'])}{ALSO}".casefold(), notice.get("asked_at") or {}
-        told = _told(card)
         return not _queue_card_open(session, card, notice=notice) and not any(
-            _known(told.get(key), when) or f"{ALSO}{key}{ALSO}".casefold() in named
+            key in card.get("told", ()) or f"{ALSO}{key}{ALSO}".casefold() in named
             or (asked.get(key, went) <= went) != (said(notice, key) <= went)
-            for key, when in _asked_when(notice=notice if watch.owner_question(notice) else None).items()) and (
+            for key in map(question_key, questions(notice) if watch.owner_question(notice) else ())) and (
             chat or any(at > went for at, *_ in dialog_answers(session)))
     if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
             or event["status"] not in ("delivered", "disabled") and _queue_asked(session, event, retry=False) is not False):
@@ -1733,38 +1731,39 @@ def _asked_now(session):
                        notice if watch.owner_question(notice) else None)
 
 
-def _told(card):
-    """{words: since} of the questions that seat's owner was told of (`_known`): True while one stands that the
-    card's alert noted, once delivered.  What the card itself keeps (`_over`) is newer, and holds over that."""
-    event = None
-    with suppress(OSError, ValueError, RecursionError):     # an alert that cannot be read told nobody
-        event = _read_event(_card_key(card["episode"])) if card.get("word") == "needs you" and card.get("sent") else None
-    noted = event.get("asked", ()) if event and event["status"] == "delivered" else ()
-    return {**dict.fromkeys(noted, True), **card.get("told", {})}
+def _tell(session, asked):
+    """An alert was delivered: its owner was told of each of those `asked` that is still open.  The seat's card keeps
+    it in `told`, {words: "alert"}, from one episode to the next, for as long as the question stands.  A message that
+    puts it away leaves its own moment there (`_over`), and one asked again within a minute of that is "again" (`_knows`)."""
+    with suppress(OSError, ValueError, RecursionError):     # it is out, whatever becomes of this
+        card, still = _card_read(session), _asked_now(session)
+        _card_write(session, {**card, "told": {**{q: "alert" for q in asked if q in still}, **card.get("told", {})}})
 
 
-def _known(since, when):
-    """Whether its owner was told of a question asked at `when`: it stands since (True), or was asked at that
-    moment or within a minute after it.  None: it is news."""
-    return since is True or bool(since and when) and 0 <= when - since <= CARD_WAIT
+def _knows(told, when):
+    """What `told` says to a question asked at `when`: "alert" or "again" where its owner was told of it, else None."""
+    if when and isinstance(told, str):
+        return told
+    return "again" if when and told and 0 <= when - told <= CARD_WAIT else None
 
 
 def _over(session, asked, at=None):
-    """Those questions, {words: when asked}, are put away.  By a message of its owner's at `at`, each they were
-    told of is asked again at once if that left it open (`AGAIN`), and is no news then (`needs_transition`).
-    By an answer of its own or its seat's word, no `at`, one asked again is news."""
+    """Those questions, {words: when asked}, are put away.  By a message of its owner's at `at`, which the seat asks
+    again at once if it left one open (`AGAIN`): that one is no news then.  By anything else, no `at`, it is."""
     with suppress(OSError, ValueError, RecursionError):     # what put them away is on record: none of this undoes it
-        card = _card_read(session) if asked else {}
-        if card.get("word") == "needs you" or card.get("told"):
-            told = _told(card)
-            _card_write(session, {**card, "told": {**card.get("told", {}), **{
-                q: at if _known(told.get(q), when) else None for q, when in asked.items()}}})
+        card = _card_read(session)
+        if told := card.get("told"):
+            left = {q: since for q, since in told.items() if q not in asked}
+            if at:
+                left.update((q, at) for q, when in asked.items() if _knows(told.get(q), when))
+            _card_write(session, {**card, "told": left})
 
 
-def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False, known=None):
+def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
     covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed.
-    One whose questions its owner was told of already (`known`) is kept as delivered, and goes nowhere."""
+    One is kept as delivered, and goes nowhere, where all the seat has open was asked again at once after a
+    message of its owner's that put it away, and they had been told of it (`_tell`)."""
     from . import watch
     key = _card_key(card["episode"])
     asking = kind == "needs" and _read_event(key) is None
@@ -1801,13 +1800,15 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                      "session": session, "kind": kind, "text": text, "files": [],
                      "payload": payload, "message": f"{TITLES[kind]} · {session}: {text}",
                      "created_at": time.time(), "sink": sink() is not None,
-                     "status": "delivered" if known else "pending", "attempts": 0, "next_attempt": 0}
+                     "status": "pending", "attempts": 0, "next_attempt": 0}
             if kind == "done" and completion:
                 event["completion"] = completion
             if kind == "needs":
-                event["asked"] = list(known or _asked_now(session))
-                if "told" in card:      # this alert says it of them from here on
-                    card["told"] = {q: since for q, since in card["told"].items() if q not in event["asked"]}
+                event["asked"] = list(_asked_now(session))
+                # A queue whose ids the screen does not confirm may hold one that is on no record.
+                if event["asked"] and (answer.get("question_source") == "chat" or question_ids) and all(
+                        card.get("told", {}).get(q) == "again" for q in event["asked"]):
+                    event["status"] = "delivered"
             if question_ids:
                 event["question_ids"] = question_ids
                 if "question_rule" in answer:       # confirmed on screen, not in the chat
@@ -1829,7 +1830,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         _card_write(session, card)
         if fresh:
             prior = card.get("terminal_queue")
-            already = known or terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
+            already = event["status"] == "delivered" or (
+                terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue))
             enabled = True     # a broken destination blocks delivery, not the seat's own notice
             with suppress(config.Error):
                 enabled = channels.settings()[kind]
@@ -1987,21 +1989,10 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         card = {"word": "needs you", "since": since,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):
-        # One they were told of that joined stands as such, however often it is said from here on.  One that is
-        # gone is news, unless a message put it away within this minute.
-        told, asked = _told(card), _asked_now(session)
-        stands = {q: (_known(since, asked[q]) if q in asked else since is not True and _known(since, now) and since) or None
-                  for q, since in told.items()}
-        if stands != told:
-            _card_write(session, {**card, "told": stands})
         return 0
     card = _update_displayed(card, answer, now)
     if card is not previous:
         _card_write(session, card)
-    if (told := card.get("told")) and (chat or answer.get("question_rule") == QUEUED_RULE) and (
-            asked := _asked_now(session)) and all(_known(told.get(q), when) and told[q] != when for q, when in asked.items()):
-        # All that is open was asked again within a minute of the message that put it away.
-        return _send_card(session, "needs", card, answer, recheck=wait > 0, known=asked)
     if answered_here and not chat:
         return 0
     # His keys hold back a card that is not out yet, and a client in the seat holds back a
@@ -2073,6 +2064,12 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
         with session_lock(session) as name:
             at = time.time() if now is None else now
             card = _card_read(name)
+            if told := card.get("told"):    # one that is gone without a word is news, as is one asked again too late
+                asked = _asked_now(name)
+                card["told"] = {q: left for q, since in told.items() if (left := _knows(since, asked[q]) if q in asked
+                                else not isinstance(since, str) and at - since <= CARD_WAIT and since)}
+                if card["told"] != told:
+                    _card_write(name, card)
             records = menu.run_records(seat=None if seat is None else name)
             declared = last(name, include_seen=True)
             previous = watch.seat_read(name)
@@ -2549,6 +2546,8 @@ def ask_kept(name, ended=False, *, observed=None):
     if not kept:
         return False
     asking = questions.unskipped(name, kept)
+    # One its owner skipped goes unasked, and one without a date is dated at that end: neither is one they were told of.
+    _over(name, _asked_when([q for q in kept if q not in asking or "at" not in q]))
     if not asking:
         watch.kept_asked(name, kept)
         return False

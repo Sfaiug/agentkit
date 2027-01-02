@@ -807,14 +807,17 @@ class CodexLiveQuestions(Sandbox):
         types(), both("c"), look(6), look(7)
         types(), both("d"), look(7), look(7)
         types(), both("e"), notify.main(["settled"]), both("f"), look(7), look(8)       # taken back, they are news
+
+        def ends():
+            watch.turn_ended(SEAT)
+            with notify.session_lock(SEAT):
+                self.assertTrue(notify.ask_kept(SEAT))
         for call, early in (("g", False), ("h", True)):      # that message read after its turn's end, or before it
             types(), watch.keep_questions(SEAT, [("Which port?", codex.question_id(call, 0))])
             if early:
                 notify.answer_typed(log=str)
             self.now += 70      # asked again at once, though a look finds it only once its turn's end has asked it in the chat
-            watch.turn_ended(SEAT)
-            with notify.session_lock(SEAT):
-                self.assertTrue(notify.ask_kept(SEAT))
+            ends()
             look(8, "worked-on"), look(8, "worked-on")
 
         def pair(call):
@@ -843,6 +846,36 @@ class CodexLiveQuestions(Sandbox):
         watch.seat_write(SEAT, unasked=watch._kept(watch.questions_kept(watch.seat_read(SEAT)["unasked"])[1:]))
         look(14), port("q"), look(14, "queued")     # gone without a word, and asked anew beside the other
         types(), pair("r"), look(14, "queued"), look(15, "queued")
+        types(), port("s"), self.looked("worked-on", advance=1)     # both on record, and off the screen, before that message is read
+        notify.answer_typed(log=str), watch.keep_questions(SEAT, [("Which host?", codex.question_id("t", 0))])
+        self.looked("queued", advance=1), self.looked("worked-on", advance=1), ends(), look(15, "worked-on"), look(15, "worked-on")
+        types(), notify.answer_typed(log=str)
+        watch.seat_write(SEAT, unasked=watch._kept([{"text": "Which port?", "id": codex.question_id("u", 0)}]))
+        ends(), look(16, "worked-on"), look(16, "worked-on")        # nobody can say when it was asked
+        config._write_json(config.notify_path(SEAT), {k: v for k, v in notify.last(SEAT).items() if k not in (
+            "asked_at", "question_times", "card_times")})
+        types(), port("v"), look(16), look(17)      # nor when that one was, which the message put away
+        types(), port("w"), look(17, "queued"), look(18, "queued")      # the screen draws one more, which is on no record
+        write = notify._card_write
+
+        def full(name, card):
+            if card.get("sent"):
+                raise OSError("disk")
+            write(name, card)
+        types(), notify.answer_typed(log=str), self.looked("worked-on"), ask(0), look(18)
+        with patch.object(notify, "_card_write", side_effect=full):
+            look(18)
+        notify.retry_pending(log=str)       # delivered, though its card never said it was sent
+        types(), ask(0), look(19), look(19)
+        types(), notify.answer_typed(log=str)
+        self.status = "pending"
+        pair("x"), look(19, "queued"), look(20, "queued"), types(replies=[codex.question_id("x", 0)]), notify.answer_typed(log=str)
+        self.status, self.now = "delivered", self.now + 100000
+        notify.retry_pending(log=str)       # delivered only after one of them was answered: it tells of the other alone
+        port("y"), types(), pair("z"), look(21, "queued"), look(22, "queued")
+        with patch("agentkit.questions.unskipped", return_value=[]), notify.session_lock(SEAT):
+            watch.turn_ended(SEAT), self.assertFalse(notify.ask_kept(SEAT))
+        port("1"), types(), port("2"), look(22), look(23)       # skipped, and asked anew
         watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
         types(), notify.answer_typed(log=str)
 
@@ -1953,7 +1986,7 @@ class CodexLiveQuestions(Sandbox):
         with patch.object(notify, "_card_write", side_effect=write_locked):
             self.assertTrue(notify.answered(SEAT, reply + 1, typed=reply, replies=ids[:1]))
         self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids[1:])
-        self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:], "told": {**card["told"], "Which size? 0?": None}})
+        self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:], "told": {"Which size? 1?": "alert"}})
         self.now = reply + 2
         self.assertTrue(watch.keep(SEAT, "Which port?", question_id=ids[1]))
         self.assertTrue(notify.answered(SEAT, self.now, typed=reply, replies=ids[1:]))
@@ -1978,7 +2011,7 @@ class CodexLiveQuestions(Sandbox):
         card = {**notify._card_read(SEAT), "delivered_question_ids": [*ids, other], "delivered_form": ["f1"]}
         notify._card_write(SEAT, card)
         self.assertEqual((notify.answered(SEAT, self.now + 1), notify.answered(SEAT, self.now + 1, replies=[other]), notify._card_read(SEAT)), (False, False, card))
-        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._card_read(SEAT)), (True, {**card, "delivered_question_ids": [ids[1], other], "told": {"Which shape?": None}}))
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._card_read(SEAT)), (True, {**card, "delivered_question_ids": [ids[1], other], "told": {}}))
         with notify.session_lock(SEAT):
             notify._said(SEAT, "needs", "Standing?", at=self.now + 10, question_ids={"Standing?": ids[1]})
         self.assertEqual((notify.answered(SEAT, self.now + 2, typed=self.now + 1, replies=[ids[1]]), notify._card_read(SEAT)["delivered_question_ids"]), (True, [ids[1], other]))

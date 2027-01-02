@@ -189,7 +189,7 @@ class QuestionsDuringWork(Sandbox):
         self.assertEqual([typed(SECOND), typed(SECOND), typed(SECOND, tick=True)], [1] * 3)
         self.asks(SECOND)           # said again at its turn's end, minutes later
         self.assertEqual(len(self.carded()), 1)
-        self.assertEqual(typed(SECOND, FIRST), 1)               # one that joins it waits until it is over, as ever
+        self.assertEqual(typed(SECOND, FIRST), 2)               # beside one that is news, the alert goes out for both
         self.assertTrue(notify.answered(SEAT, self.now, replies=[[SECOND]]))
         self.assertEqual(len(self.carded()), 2)
         self.asks(SECOND)
