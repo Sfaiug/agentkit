@@ -1615,26 +1615,22 @@ def _moved_tests_pass(lp, tip, suite, tests, *, run):
     if tests and not run and wait.get("behind") and here not in goes and {*before} <= {*tests}:
         raise _Reintegrate(f"the chosen tests to run again have not run on {tip[:12]}", tip)
     if run and tests and here not in goes:
-        from . import gate, suite_times
         goes = lp.state["moved_tests"] = {**goes, here: []}
         lp.write()
-        seen, missing, flaky = [], [], []
+        limit = 3600 * run_record.CEILING_HOURS if lp.done_when_limit is None else lp.done_when_limit
         with roundloop._ahead(lp), roundloop.replay_checkout(lp, base=head) as checkout:
             scratch = landing._scratch_env(checkout)
             refs = gitcall.git_bytes(checkout, "show-ref", "--head", env=scratch)
             if refs.partition("\n")[0] == f"{head} HEAD":
-                # `night` also turns a green exit red where the runner named any test as failed.
-                ok, _ = gate.run_done_when(
-                    [suite], checkout, lp.run_dir / f"moved-tests-{head[:12]}.log", set(), lp.done_when_limit,
-                    lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
-                    checked=(lp.run_dir, lp.rnd, "chosen-moved", head), shard="1/1", only=tests,
-                    seen=seen, missing=missing, flaky=flaky, night=True, retry_commands=False)
+                ok, *_ = roundloop._run_chosen_groups(
+                    lp, suite, tests, (lp.run_dir, lp.rnd, "chosen-moved", head),
+                    lp.run_dir / f"moved-tests-{head[:12]}.log", time.monotonic() + limit,
+                    fill=(), moved=checkout)
                 # A test can read files, the index or HEAD. The go could write the checkout's `.git`, so
                 # the run's own compares the first two, and HEAD and refs stand only where none changed.
                 exact, env = _exact_tree(lp)
                 env.update(GIT_WORK_TREE=str(checkout), GIT_INDEX_FILE=str(checkout / ".git/index"))
-                if (ok and not missing and not flaky and suite_times.selected_ran(tests, seen)
-                        and exact == tree and landing._clean_checkout(checkout, env)
+                if (ok is True and exact == tree and landing._clean_checkout(checkout, env)
                         and gitcall.git_bytes(checkout, "show-ref", "--head", env=scratch) == refs):
                     goes[here] = [head, *tests]
                     lp.write()
