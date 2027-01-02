@@ -48,7 +48,7 @@ class ApplyDraftGrid(Sessions):
         if mouse:       # its first model stands above the page
             self.term.type("\x1b[<64;5;5M" * 7)
             self.term.wait("› Fable 5.1")
-        self.click("builds ", "■") if mouse else self.term.keys(*["Up"] * 7, "Right", "Right", "Space")
+        self.click("builds ", "■") if mouse else self.term.keys(*["Up"] * 7, "Space")
         screen = self.term.wait(lambda s: "□ orchestrates" in s and "■ builds" in s and "□ reviews" in s
                                 and "2 of 3 sessions will change" in s)
         self.assertNotIn("restart", screen)
