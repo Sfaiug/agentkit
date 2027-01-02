@@ -794,6 +794,35 @@ def drop_remote_branch(state, report):
     report(f"gc: remove remote-branch {branch}")
 
 
+def _kept_worktree_reason(wt, state, now):
+    """Explain a recent checkout from the record seen at its own path."""
+    if (not state or state.get("run_id") != wt.name or state.get("worktree") != str(wt)
+            or state.get("repo") == str(wt) or state.get("scratch", False) is not False
+            or not worktrees.provably_final(state)):
+        return None
+    finished = state.get("finished_at")
+    age = ""
+    if record.finite_number(finished) and 0 < finished <= now:
+        if retention.expired(finished, now, GC_AGE):
+            return None
+        age = f" {terminal.format_age(now - finished)} ago"
+
+    end = state["state"]
+    if end == "stopped":
+        why = "kept when the run stopped" if state.get("stop_kept") is True else "run stopped"
+        why += age
+    elif end in record.FAILED:
+        outcome = {"fail": "failed", "error": "ended in error", "blocked": "blocked"}
+        why = f"run {outcome[end]}{age}"
+    elif end == "pass" and state.get("merged", False) is False:
+        why = f"passed{age}, no merge recorded"
+    else:
+        return None
+    if state.get("checkout_kept") is True:
+        why += ", could not save work"
+    return why
+
+
 def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
     """The collector's item for a checkout under ~/.agentkit/wt nothing comes back for, or None.
 
@@ -828,7 +857,7 @@ def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
             return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
                     "why": "no run record", **({"empty": True} if empty else {})}
         if kept is not None:
-            kept[str(directory)] = reason
+            kept[str(directory)] = None, reason
         return None
     state = retention.read_json(directory / "run.json")
     if _unmerged_pass_due(directory, state, now):
@@ -838,6 +867,8 @@ def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
                 "why": f"passed, never merged, ended {int((now - finished) // 86400)} days ago",
                 **({"retry_save": True} if kept_checkout(state) else {}),
                 **({"remote_branch": pushed[1]} if pushed else {})}
+    if kept is not None and (why := _kept_worktree_reason(wt, state, now)):
+        kept[str(directory)] = wt, why
     return None
 
 
@@ -893,7 +924,9 @@ def holds_work(wt, dirs, *, automatic):
     (`land.SCRATCH_MARK`) -- is a killed lander's: its output is nobody's.  A seat builds on
     a branch in a worktree, whose branches and commits stay in its repository when the
     checkout goes: it holds no work while `git status` lists nothing, staged or not,
-    untracked files included; what git ignores is output.  Anything else holds work, or may:
+    untracked files included. Without a run record, automatic collection cannot tell
+    ignored build output from a private draft. Only manual collection treats it as output.
+    Anything else holds work, or may:
     a clone, a repository inside it (`inner_repository`), a checkout locked, one detached,
     and one git cannot read.  What else `git status` does not show, gc does not see.
     """
@@ -920,7 +953,8 @@ def holds_work(wt, dirs, *, automatic):
     # The checkout itself, read without taking git's index lock or running its file monitor
     code, out = orch.git_in(wt, f"--work-tree={wt}", "--no-optional-locks", "-c",
                             "core.fsmonitor=false", "status", "--porcelain",
-                            "--untracked-files=all", "--ignore-submodules=none")
+                            "--untracked-files=all", "--ignore-submodules=none",
+                            "--ignored=matching" if automatic else "--ignored=no")
     return code != 0 or out != b""
 
 
@@ -1584,6 +1618,36 @@ def old_run_tree(state, left):
     return None
 
 
+def old_run_scratch(state, left):
+    """The scratch workspace under ~/.agentkit/work an old-run removal takes with its record.
+
+    Returns (path, None) when confirmed removable, (path, reason) when collection may still
+    remove it but the target cannot be verified, or (None, None) when nothing there goes.
+    """
+    if not state.get("scratch") or not worktrees.tree_released(state, with_run=True):
+        return None, None
+    tree = own_tree(state)
+    if tree is None or tree.parent != config.WORK:
+        return None, None
+    if left is not None and str(tree) in left:
+        return None, None
+    if (not retention.safe(config.WORK) or not config.WORK.is_dir()
+            or worktrees.under_code(config.WORK)):
+        return None, None
+    present = _present_state(tree)
+    if present is False:
+        return None, None
+    if present is None:
+        return tree, "scratch output could not be inspected"
+    if not clearable(tree):
+        return None, None
+    if left is None:
+        return tree, "leftovers ledger unreadable"
+    if state.get("scratch") is not True:
+        return tree, "run record scratch flag is not a boolean"
+    return tree, None
+
+
 def _expired_checkout_eligible(directory, state, *, tip=None):
     """Age does not release a merged checkout that holds work beyond its delivery."""
     if not worktrees.merged_delivery(state):
@@ -1771,7 +1835,8 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
     age = retention.PRESSURE_AGE if pressure else GC_AGE
     held = set()
     paths = retention.process_paths(held=held)
-    left = leftovers()
+    left_ledger = _read_leftovers()
+    left = left_ledger or {}
     fragments = {}
     yield from gone_jobs(now)
     for directory in retention.children(config.RUNS):
@@ -1816,6 +1881,8 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
                     continue
                 tree = old_run_tree(state, left) if scope == "whole" else None
                 pushed = pushed_branch(state) if tree is not None else None
+                scratch, scratch_why = (
+                    old_run_scratch(state, left_ledger) if scope == "whole" else (None, None))
                 yield {"action": "remove", "kind": "old-run", "path": str(directory),
                        "run": str(directory), "whole": True, "final": not interrupted,
                        "interrupted_at": interrupted,
@@ -1824,7 +1891,10 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
                        **({"entries": entries} if undated else {}),
                        **({"retry_save": True} if retry_kept and kept_checkout(state) else {}),
                        **({"remote_branch": pushed[1],
-                           "remote_tree": str(tree)} if pushed else {})}
+                           "remote_tree": str(tree)} if pushed else {}),
+                       **({"scratch_output": str(scratch),
+                           **({"scratch_uncertain": scratch_why} if scratch_why else {})}
+                          if scratch is not None else {})}
                 continue
         # The seat reads result.md. The local branch stays: a run that never
         # pushed holds its only copy there.
@@ -2949,20 +3019,35 @@ def cmd_gc(argv):
         automatic = "--automatic" in argv
         trees = {item["path"] for item in plan if item["kind"].endswith("-worktree")}
         estimated = []
+        incomplete_plan = False
         for item in plan:
-            # A run record can vanish between selecting its checkout and visiting wt.
+            # A record can change or vanish between selecting a run and visiting wt.
             kept.pop(item.get("run"), None)
             if automatic and item.get("retry_save"):
+                incomplete_plan = True
                 gitcall.tell(f"gc: would retry saving {item['kind']} {item['path']} "
                              "and remove it only if the save succeeds")
                 continue
             estimated.append(item)
             gitcall.tell(f"gc: would {item['action']} {item['kind']} {item['path']}{gc_why(item)}")
+            if scratch := item.get("scratch_output"):
+                if why := item.get("scratch_uncertain"):
+                    incomplete_plan = True
+                    gitcall.tell(f"gc: may also remove scratch output {scratch} with this run ({why})")
+                else:
+                    estimated.append({"action": "remove", "kind": "old-run", "path": scratch})
+                    gitcall.tell(f"gc: would also remove scratch output {scratch} with this run")
             if item.get("remote_branch") and item.get("remote_tree") not in trees:
                 print(f"gc: would remove remote-branch {item['remote_branch']}: "
                       f"{REMOTE_BRANCH_IF}")
-        if kept:
-            counts = Counter(kept.values())
+        counts = Counter()
+        for wt, why in kept.values():
+            if wt is None:
+                counts[why] += 1
+            else:
+                path = terminal.plain(gitcall.shown(str(wt)), spaced=True)
+                gitcall.tell(f"gc: would keep worktree {path}: {why}")
+        if counts:
             groups = [f"{counts[why]} {why}" for why in ("recent", "may hold work", "unrecognized")
                       if counts[why]]
             print("gc: worktrees kept without a run record", *groups, sep=terminal.separator())
@@ -2970,7 +3055,7 @@ def cmd_gc(argv):
             print("gc: no eligible artifacts")
         elif automatic:
             size, incomplete = file_blocks.estimate(estimated)
-            incomplete = incomplete or len(estimated) < len(plan)
+            incomplete = incomplete or incomplete_plan
             print(f"gc: {'incomplete ' if incomplete else ''}estimate of {size} bytes of file data. "
                   "The disk may gain less. Compressions excluded.")
         return 0

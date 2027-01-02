@@ -21,18 +21,18 @@ def _row(at, who, load, cores=4, free=500, stall=None, disk=1000, dfree=400, hos
 class AMonthOfReadingsIsParsedOnce(unittest.TestCase):
     def test_one_burst_straddling_a_day_boundary_counts_once(self):
         until = BASE + 7 * DAY
-        rows = [(BASE + DAY - 240, 30000, None), (BASE + DAY - 120, 20000, None),
-                (BASE + DAY, 10000, None)]
+        rows = [(BASE + DAY - 240, None, 30000, None), (BASE + DAY - 120, None, 20000, None),
+                (BASE + DAY, None, 10000, None)]
         with patch.object(readings, "_days", return_value=[(rows, None)]):
             self.assertIsNone(readings.simulated_reserve(until, 0))
-            rows.extend([(BASE + 3 * DAY - 120, None, 10000), (BASE + 3 * DAY, None, 6500)])
+            rows.extend([(BASE + 3 * DAY - 120, None, None, 10000), (BASE + 3 * DAY, None, None, 6500)])
             self.assertEqual(readings.simulated_reserve(until, 0), (7000, 3))
             self.assertEqual(readings.simulated_reserve(until + 60, 0), (7000, 2))
 
     def test_the_two_independent_falls_can_straddle_the_largest_one(self):
         rows = []
         for at, amount in ((BASE + DAY, 50), (BASE + DAY + 18 * H, 110), (BASE + DAY + 36 * H, 70)):
-            rows.extend([(at - 120, amount, None), (at, 0, None)])
+            rows.extend([(at - 120, None, amount, None), (at, None, 0, None)])
         with patch.object(readings, "_days", return_value=[(rows, None)]):
             self.assertEqual(readings.simulated_reserve(BASE + 7 * DAY, 0), (100, 2))
 
@@ -103,6 +103,76 @@ class AMonthOfReadingsIsParsedOnce(unittest.TestCase):
                     hours = readings.hours("acme", BASE + count * H, count, home=True)
                     self.assertEqual([h.storage_free_mb for h in hours[:7]], [600, 90, 0, 600, 600, 600, 600])
                 self.assertEqual(readings.disk_hour(BASE + 3 * DAY), 0)
+
+    def test_disk_capacity_change_is_discounted_raw_and_packed(self):
+        self.assertEqual(readings.Hour._fields, ("start", "processors", "memory", "storage", "storage_free_mb"))
+        until = BASE + 7 * DAY
+        cases = (("changed", 3000, 6), ("same", 30000, 7), ("legacy", 30000, 7),
+                 ("legacy_then_known", 30000, 7), ("zero_free", 3000, 6))
+        for mode, want, days in cases:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(config, "STATE", Path(tmp)), patch.object(socket, "gethostname", return_value="acme"):
+                folder = Path(tmp) / "readings"
+                folder.mkdir()
+                rows = []
+                for day in range(7):
+                    for j in (0, 1):
+                        before = (day, j) < (5, 1)
+                        if mode == "legacy" or (mode == "legacy_then_known" and before):
+                            capacity = None
+                        elif mode in ("same", "legacy_then_known") or before:
+                            capacity = 100000
+                        else:
+                            capacity = 50000
+                        if mode == "zero_free" and not before:
+                            free = 0 if j else 3000
+                        else:
+                            free = (89000 if before else 21000) - j * (30000 if day == 2 else 3000)
+                        rows.append(_row(BASE + day * DAY + H + (j * 120 - 60), ("acme",), 1, disk=capacity, dfree=free))
+                path = folder / "2026-11-01.jsonl"
+                path.write_text("\n".join(rows) + "\n")
+                # An old-version sum with a matching stat stamp is invalidated and rebuilt from JSONL.
+                old_hdr = json.dumps({"s": readings._STAMP(path.stat()), "n": 0, "m": {}}).encode()
+                (sum_path := folder / "2026-11-01.sum").write_bytes(readings._HEAD.pack(b"AKRD0003", len(old_hdr)) + old_hdr)
+                self.assertEqual(readings.simulated_reserve(until, 0), (2 * want, days))
+                actual = readings.disk_hour(until)
+                self.assertEqual((actual, type(actual)), (want, int))
+                self.assertEqual(sum_path.read_bytes()[:8], readings._MAGIC)
+                with patch.object(readings, "_usable", side_effect=AssertionError("reparsed packed day")):
+                    self.assertEqual(readings.simulated_reserve(until, 0), (2 * want, days))
+                    packed = readings.disk_hour(until)
+                    self.assertEqual((packed, type(packed)), (want, int))
+
+    def test_disk_change_back_never_reconnects_while_backing_still_counts(self):
+        until = BASE + 7 * DAY
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)), \
+                patch.object(socket, "gethostname", return_value="acme"):
+            folder = Path(tmp) / "readings"
+            folder.mkdir()
+            rows = []
+            for day in (0, 2, 3, 4):
+                fall = 30000 if day == 2 else 3000
+                rows.append(_row(BASE + day * DAY + H - 60, ("acme",), 1, disk=100000, dfree=89000))
+                rows.append(_row(BASE + day * DAY + H + 60, ("acme",), 1, disk=100000, dfree=89000 - fall))
+            # Invalid disk_mb values do not break comparability on an unchanged disk.
+            for dt, cap, free in ((-60, 100000, 89000), (60, 0, 88000), (180, "bad", 87000),
+                                  (300, False, 86500), (420, 100000, 86000)):
+                rows.append(_row(BASE + DAY + H + dt, ("acme",), 1, disk=cap, dfree=free))
+            # Change 100000 -> 50000 -> 100000 across adjacent hours and a short window, with a backing fall.
+            for dt, cap, free, host in ((-60, 100000, 89000, 30000), (60, 50000, 20000, 18000),
+                                        (180, 100000, 10000, 18000)):
+                rows.append(_row(BASE + 5 * DAY + H + dt, ("acme",), 1, disk=cap, dfree=free, host=host))
+            # Change back through a reading with valid disk_mb but missing disk_free_mb still separates the series.
+            for dt, cap, free in ((-60, 100000, 89000), (60, 50000, None), (180, 100000, 10000)):
+                rows.append(_row(BASE + 6 * DAY + H + dt, ("acme",), 1, disk=cap, dfree=free))
+            (folder / "2026-11-01.jsonl").write_text("\n".join(rows) + "\n")
+            self.assertEqual(readings.simulated_reserve(until, 0), (24000, 6))
+            self.assertEqual(readings.disk_hour(until), 3000)
+            with patch.object(readings, "_usable", side_effect=AssertionError("reparsed packed day")):
+                self.assertEqual(readings.simulated_reserve(until, 0), (24000, 6))
+                self.assertEqual(readings.disk_hour(until), 3000)
+                day5 = readings.hours("acme", until, 169, home=True)[1 + 5 * 24:3 + 5 * 24]
+                self.assertEqual([h.storage_free_mb for h in day5], [30000, 10000])
 
     def test_month_cached_invalidated_recovered_and_pruned(self):
         with tempfile.TemporaryDirectory(prefix="ak-month-") as tmp, patch.object(config, "HOME", Path(tmp)), patch.object(socket, "gethostname", return_value="acme-home"):

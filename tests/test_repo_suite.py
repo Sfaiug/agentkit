@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -209,7 +210,10 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
         for name, shell, expected in (("scripts/test.sh", "/usr/bin/env bash", "bash"),
                                       ("test.sh", "/bin/sh", "sh"),
                                       ("tests/run.sh", "/bin/bash", "bash"),
-                                      ("tests/test.sh", "/usr/bin/env sh", "sh")):
+                                      ("tests/test.sh", "/usr/bin/env sh", "sh"),
+                                      ("run_tests.sh", "/bin/sh", "sh"),
+                                      ("scripts/run_tests.sh", "/bin/bash", "bash"),
+                                      ("scripts/run_local_tests.sh", "/usr/bin/env bash", "bash")):
             with self.subTest(path=name):
                 path = self.repo / name
                 path.parent.mkdir(exist_ok=True)
@@ -221,11 +225,61 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                 suite = f"{expected} {name}"
                 self.assertEqual(gitcall.declared(self.repo, "tests"), suite)
                 self.assertEqual(gitcall.declared_suite(self.repo, "main"), suite)
+                self.assertEqual(verification_history.subject(self.repo, self.git("rev-parse", "HEAD"))[2], suite)
                 run.require_project_contract(self.repo)
                 if name == "scripts/test.sh":
                     self.launch("inferred", ["true"])
                     self.assertEqual(self.finals(), [["true"], [suite]])
                 self.git("rm", "-f", name)
+
+    def test_a_package_test_that_only_calls_the_one_shell_suite_is_one_suite(self):
+        package = self.repo / "package.json"
+
+        def suite(files, test, agents="", **fields):
+            self.git("rm", "-rfq", "--ignore-unmatch", ".")
+            for name, text in files.items():
+                (self.repo / name).parent.mkdir(exist_ok=True)
+                (self.repo / name).write_text(text)
+            package.write_text(json.dumps({**fields, "scripts": {
+                "pretest": "echo 100 > price", "test": test, "posttest": "touch passed"}}))
+            self.git("add", ".")
+            self.commit(f"---\nhealth: none\n{agents}---\n")
+            package.write_text("{}")  # Only the commit counts.
+            head = self.git("rev-parse", "HEAD")
+            found = gitcall.declared_suite(self.repo, ref=head)
+            stored = verification_history.subject(self.repo, head)
+            self.assertEqual(stored and stored[2], found)
+            self.git("checkout", "-q", "package.json")
+            self.assertFalse((self.repo / "price").exists(), "ran during discovery")
+            return found
+
+        for name, shell in (("scripts/test.sh", "bash"), ("test.sh", "sh"), ("tests/run.sh", "bash"),
+                            ("tests/test.sh", "sh")):
+            runner = {name: f"#!/usr/bin/env {shell}\ngrep -qx 100 price\n"}
+            self.assertEqual(suite(runner, f"{shell} {name}"), "npm test", name)
+        runner = {"scripts/test.sh": "#!/bin/bash\ngrep -qx 100 price\n"}
+        same = "bash scripts/test.sh"
+        self.assertEqual(suite({**runner, "pytest.ini": "[pytest]\n"}, same), "npm test")
+        for test in ("sh scripts/test.sh", "bash ./scripts/test.sh", "bash test.sh", "scripts/test.sh", f"{same} fast",
+                     f"bash -e {same[5:]}", f"{same} && true", f"{same}\n", f" {same}", f"CI=1 {same}", "node --test"):
+            self.assertIsNone(suite(runner, test), test)
+        self.assertIsNone(suite({**runner, "test.sh": "#!/bin/sh\nexit 1\n"}, same))
+        self.assertIsNone(suite({**runner, ".npmrc": "ignore-scripts=true\n"}, same))
+        self.assertIsNone(suite(runner, same, workspaces=["packages/*"]))
+        self.assertIsNone(suite(runner, same, config={"price": "99"}))
+        self.assertIsNone(suite(runner, same, "tests: none\n"))
+        self.assertEqual(suite(runner, same, "tests: false\n"), "false")
+        if not shutil.which("npm"):
+            return
+        for price, passes in ((100, True), (99, False)):
+            with self.subTest(price=price):
+                command = suite({"scripts/test.sh": f"#!/bin/bash\ngrep -qx {price} price\n"}, same)
+                result = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, timeout=60,
+                                        env={**os.environ, "npm_config_offline": "true"})
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+                self.assertEqual((self.repo / "passed").exists(), passes)
+                for made in ("price", "passed"):
+                    (self.repo / made).unlink(missing_ok=True)
 
     def test_shell_placeholders_do_not_declare_or_compete_with_a_suite(self):
         (self.repo / "scripts").mkdir()
@@ -476,6 +530,52 @@ def main(args=None, plugins=()):
         self.assertFalse((self.repo / "shadowed").exists())
         self.assertEqual(list(self.repo.rglob("__pycache__")), [])
 
+    def test_inferred_pytest_requires_its_own_process_to_finish(self):
+        if subprocess.run(["python3", "-B", "-E", "-P", "-c", "import pytest"], capture_output=True).returncode:
+            self.skipTest("needs pytest")
+        (self.repo / "tests").mkdir()
+        module, conftest = self.repo / "tests/test_price.py", self.repo / "tests/conftest.py"
+        env = {**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_PLUGINS": "", "PYTHONPATH": ""}
+        head = "import atexit, os, signal, time\n"
+        good, bad = "def test_price(): assert 4 == 4\n", "def test_price(): assert 4 == 5\n"
+        # The fork reaches the end of the launcher before the process it came from exits zero.
+        fork = "def test_fork():\n    pid = os.fork()\n    if pid:\n        os.waitpid(pid, 0)\n        "
+        # A daemon that holds the pipe until the test below ends it: a launcher that waits for it hangs.
+        daemon = ("def test_daemon():\n    if os.fork() == 0:\n        null = os.open(os.devnull, os.O_RDWR)\n"
+                  "        os.dup2(null, 1), os.dup2(null, 2)\n        open('daemon', 'w').write(str(os.getpid()))\n"
+                  "        signal.pause()\n    while not (os.path.exists('daemon') and open('daemon').read()):\n"
+                  "        time.sleep(0.01)\n")
+        stopped = b"pytest stopped before it finished"
+        cases = ((good, "", 0, b""), (bad, "", 1, b""),
+                 ("def test_price(): os._exit(0)\n", "", 1, stopped),
+                 (good + "def test_late(): os._exit(0)\n", "", 1, stopped),
+                 (bad, "os._exit(0)\n", 1, stopped),
+                 ("def test_price(): os.execlp('true', 'true')\n", "", 1, stopped),
+                 ("atexit.register(os._exit, 0)\n" + bad, "", 1, stopped),
+                 ("atexit.register(os._exit, 7)\n" + good, "", 7, b""),
+                 (fork + "os._exit(0)\n", "", 1, stopped),
+                 (fork + "assert True\n", "", 0, b""),
+                 ("def test_price(): os.kill(os.getpid(), signal.SIGKILL)\n", "", 137, b""),
+                 # Ctrl-C in a terminal reaches the observer and pytest alike.
+                 ("def test_price():\n    os.killpg(0, signal.SIGINT)\n    time.sleep(60)\n", "", 2, b""))
+        for command in (suite_entry.PYTEST, suite_entry.CONFIGURED_PYTEST):
+            for source, setup, expected, says in cases:
+                with self.subTest(configured=command == suite_entry.CONFIGURED_PYTEST, source=source, setup=setup):
+                    module.write_text(head + source)
+                    conftest.write_text(head + setup)
+                    ended = subprocess.run(["bash", "-c", command], cwd=self.repo, env=env, capture_output=True,
+                                           start_new_session=True)
+                    self.assertEqual(ended.returncode, expected, ended.stderr)
+                    self.assertEqual(ended.stderr.strip(), says)
+            module.write_text(head + daemon)
+            conftest.write_text("")
+            ended = subprocess.run(["bash", "-c", command], cwd=self.repo, env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True, timeout=300)
+            held = self.repo / "daemon"
+            os.kill(int(held.read_text()), signal.SIGKILL)     # alive, or this raises
+            held.unlink()
+            self.assertEqual(ended.returncode, 0)
+
     def test_unittest_package_on_the_rules_tip_runs_at_landing(self):
         tests = self.repo / "tests"
         tests.mkdir()
@@ -610,6 +710,122 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                        CASE + "    def test_fee(self): pass\n", CASE + "    test_fee = None\n"):
             with self.subTest(source=source):
                 self.assertFalse(accepts(source))
+
+    def test_pytest_driver_needs_one_unconfigured_collection_on_the_pinned_tree(self):
+        driver = """import os, subprocess, sys
+from pathlib import Path
+Path("loaded").touch()
+test = "tests/test_fee.py"
+if not os.getenv("AK_ONLY"):
+    cmd = [sys.executable, "-B", "-m", "pytest", "-q", test]
+    code = subprocess.run(cmd).returncode
+    Path(os.environ["AK_RAN"]).write_text(test)
+    if code:
+        Path(os.environ["AK_FAILED"]).write_text(test)
+    sys.exit(code)
+"""
+        case = "def test_fee(fee): assert fee == 4\n"
+        fixture = "import pytest\n@pytest.fixture\ndef fee(): return 4\n"
+        files = {"tests/run.py": driver, "tests/test_fee.py": case, "tests/conftest.py": fixture,
+                 "units/fee.service": "", "units/fee.timer": "", "scripts/build.sh": "",
+                 ".version": "", "settings.toml": "", "data/fees.json": "{}"}
+        for path, body in files.items():
+            file = self.repo / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(body)
+        self.git("add", ".")
+        self.git("commit", "-qm", "project")
+        base = self.git("rev-parse", "HEAD")
+        (self.repo / "tests/run.py").write_text("raise SystemExit(1)\n")
+
+        def check(head, expected):
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=head), expected)
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(subject and subject[2], expected)
+            self.assertFalse((self.repo / "loaded").exists())
+
+        check(base, suite_entry.PYTEST_DRIVER)
+        self.assertFalse(check_gate.names_shard(suite_entry.PYTEST_DRIVER))
+        with patch.object(verification_history, "RULE_BYTES", len(driver) + len(case) + len(fixture) - 1):
+            check(base, None)
+        self.git("rm", "--cached", "tests/test_fee.py")
+        self.git("commit", "-qm", "no test modules")
+        check(self.git("rev-parse", "HEAD"), None)
+        for path, source, expected in (
+                ("AGENTS.md", "---\ntests: none\n---\n", None),
+                ("AGENTS.md", "---\ntests: custom\n---\n", "custom"),
+                ("test.sh", "#!/bin/sh\npython3 verify.py\n", "sh test.sh"),
+                ("Makefile", "test:\n\tpytest\n", suite_entry.MAKE_TEST),
+                ("pytest.ini", "[pytest]\n", suite_entry.CONFIGURED_PYTEST),
+                ("package.json", '{"scripts":{"test":"node --test"}}', suite_entry.NODE_TEST),
+                ("pyproject.toml", '[tool.pytest]\nini_options = "bad"\n', None),
+                ("setup.cfg", "[tool:pytest]\n[tool:pytest]\n", None),
+                ("pytest.toml", "[pytest]\n", None), ("web/package.json", "{}", None),
+                ("fee.test.js", "", None), ("scripts/test", "", None), ("test_tax.py", case, None),
+                ("tests/test_fee.py", "def test_fee(:", None), ("scripts/test_all.sh", "", None),
+                ("tests/run.py", None, None), ("tests/test_link.py", None, None), ("tests/__init__.py", None, None)):
+            with self.subTest(path=path):
+                self.git("read-tree", base)
+                mode = "120000" if source is None else "100644"
+                blob = self.root / "blob"
+                blob.write_text("missing" if source is None else source)
+                oid = self.git("hash-object", "-w", str(blob))
+                self.git("update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+                self.git("commit", "-qm", "other evidence")
+                check(self.git("rev-parse", "HEAD"), expected)
+
+    def test_pytest_driver_requires_literal_keys_and_an_adjacent_command(self):
+        keys = '"AK_ONLY", "AK_RAN", "AK_FAILED"\n'
+        argv = '[sys.executable, "-m", "pytest", *tests]'
+        saved = f"cmd = {argv}\n"
+        run = "subprocess.run(cmd).returncode"
+        direct = f"subprocess.run({argv})"
+
+        def suite(body, prefix=keys):
+            return suite_entry.flat_suite({"tests/run.py": (prefix + body).encode(),
+                                           "tests/fee_test.py": b"def test_fee(): assert 1\n"})
+
+        self.assertEqual(suite(direct), suite_entry.PYTEST_DRIVER)
+        self.assertEqual(suite(f"def main():\n    {saved}    return {run}"), suite_entry.PYTEST_DRIVER)
+        for body in ("return " + direct, direct.replace("pytest", "other"), direct.replace("sys.", "other."),
+                     direct.replace("subprocess.", "other."), "print(" + direct + ")", "if True:\n    " + run,
+                     f"for cmd in commands:\n    {run}", f"results = [{run} for cmd in commands]",
+                     f"f = lambda cmd: {run}", f"def main():\n    return {run}", "cmd.clear()\n" + run,
+                     "alias = cmd\nalias[:] = other\n" + run, "pass\n" + run, "cmd = other\n" + run,
+                     "subprocess.run(cmd, check=cmd.clear())", f"cmd = alias = {argv}\n{run}"):
+            with self.subTest(body=body):
+                self.assertIsNone(suite(saved + body))
+        for key in ("AK_ONLY", "AK_RAN", "AK_FAILED"):
+            self.assertIsNone(suite(direct, keys.replace(f'"{key}"', f'f"{key}{{suffix}}"')))
+
+    def test_pytest_driver_requires_fresh_reports_and_keeps_failures(self):
+        (self.repo / "tests").mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AK_")}
+        ran, failed = self.root / "ran", self.root / "failed"
+
+        def run(body, **paths):
+            (self.repo / "tests/run.py").write_text(
+                'import os\nfrom pathlib import Path\nran = Path(os.environ["AK_RAN"])\n'
+                'failed = Path(os.environ["AK_FAILED"])\n' + body)
+            return subprocess.run(["bash", "-c", suite_entry.PYTEST_DRIVER], cwd=self.repo,
+                                  env={**env, **paths}, capture_output=True).returncode
+
+        report = 'ran.write_text("tests/test_fee.py")\n'
+        self.assertEqual(run(report), 0)
+        for body in ("", 'ran.write_text("  ")', 'ran.symlink_to("tests/run.py")',
+                     report + 'failed.write_text("tests/test_fee.py")'):
+            self.assertNotEqual(run(body), 0)
+        self.assertEqual(run("raise SystemExit(7)"), 7)
+        self.assertEqual(run("os.kill(os.getpid(), 9)"), 137)
+        self.assertEqual(run(report, AK_RAN=ran, AK_FAILED=failed), 0)
+        self.assertNotEqual(run('ran.write_text("old")', AK_RAN=ran), 0)
+        self.assertEqual(ran.read_text(), "tests/test_fee.py")
+        failed.symlink_to(ran)
+        self.assertNotEqual(run(report + 'failed.write_text("")', AK_FAILED=failed), 0)
+        self.assertEqual(ran.read_text(), "tests/test_fee.py")
+        failed.unlink()
+        self.assertNotEqual(run(report + 'failed.write_text("test_fee")', AK_FAILED=failed), 0)
+        self.assertEqual(failed.read_text(), "test_fee")
 
     def test_plain_assertions_need_one_collection_on_the_pinned_tree(self):
         tests = self.repo / "tests"
@@ -1104,11 +1320,89 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         self.assertEqual(verification_history.subject(self.repo, head)[2], command)
 
         files["pytest.ini"] = b"[tool:pytest]\n"
-        self.assertEqual(suite_entry.discover(lambda *p: files, self.fail), suite_entry.NODE_TEST)
+        self.assertEqual(suite_entry.discover(lambda *p: files), suite_entry.NODE_TEST)
         files["pyproject.toml"] = b"[tool.pytest.ini_options]\n"
         self.assertEqual(suite_entry.discover(lambda *p: files), command)
         files["test.sh"] = b"#!/bin/sh\nsh t/main.sh\n"
         self.assertIsNone(suite_entry.discover(lambda *p: files))
+
+    def test_native_node_and_a_plain_python_suite_are_both_verified(self):
+        node, unit = suite_entry.NODE_TEST, suite_entry.UNITTEST
+        plain = "def test_fee(): assert 1 + 2 == 3\n"
+        package = '{"scripts":{"test":"node --test"}}'
+        base = {"AGENTS.md": "---\nusers: none\nhealth: none\n---\n", "package.json": package,
+                "package-lock.json": "{}", "src/web/price.js": "exports.price = 1;\n",
+                "tests/fee.test.cjs": "require('node:test')('fee', () => {});\n"}
+
+        def found(files):
+            self.git("rm", "-rfq", "--ignore-unmatch", ".")
+            for path, source in {**base, **files}.items():
+                (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(source, Path):
+                    (self.repo / path).symlink_to(source)
+                else:
+                    (self.repo / path).write_text(source)
+            self.git("add", ".")
+            self.git("commit", "-qm", "project")
+            head = self.git("rev-parse", "HEAD")
+            (self.repo / "package.json").write_text("{}")
+            command = gitcall.declared_suite(self.repo, ref=head)
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(subject and subject[2], command)
+            return command
+
+        case = {"tests/test_fee.py": CASE}
+        go = {"go.mod": "module acme.test/demo\n", "fee_test.go": "package fee\nfunc TestFee(t *testing.T) {}\n"}
+        for files, expected in (
+                (case, f"{node} && {unit}"),
+                ({"test_fee.py": CASE}, f"{node} && {suite_entry.ROOT_UNITTEST}"),
+                ({"test_fee.py": CASE, "tests/test_tax.py": CASE}, f"{node} && {suite_entry.ROOT_UNITTEST} && {unit}"),
+                ({"tests/test_fee.py": plain, "fees/__init__.py": ""}, f"{node} && {suite_entry.PYTEST}"),
+                ({**case, "pytest.ini": "[pytest]\n"}, f"{node} && {suite_entry.CONFIGURED_PYTEST}"),
+                # Without one clear Python suite, the npm script alone still decides.
+                ({}, node), ({"fees.py": "fee = 4\n"}, node), ({"tests/test_fee.py": "def test_fee(:\n"}, node),
+                ({**case, "tests/test_tax.py": "def test_tax(:\n"}, node),
+                ({"tests/test_fee.py": "def test_fee(): assert await fee() == 4\n"}, node),
+                ({"tests/test_fee.py": CASE.replace("(self)", "(self, self)")}, node),
+                ({**case, "tests/test_tax.py": plain}, node), ({**case, "tests/conftest.py": ""}, node),
+                ({**case, "pyproject.toml": "[tool.tox]\n"}, node), ({**case, "pyproject.toml": "["}, node),
+                ({**case, "web/package.json": package}, node), ({**case, "fees.py": Path("prices.py")}, node),
+                ({**go, "test_fee.py/index.js": ""}, node),
+                ({**case, "package.json": '{"scripts":{"test":"node t.js"}}'}, "npm test"),
+                ({**case, ".npmrc": ""}, "npm test"), ({**case, "test.sh": "#!/bin/sh\nsh t/main.sh\n"}, None),
+                ({**case, "AGENTS.md": "---\ntests: none\n---\n"}, None),
+                ({**case, "AGENTS.md": "---\ntests: sh check.sh\n---\n"}, "sh check.sh")):
+            with self.subTest(files=files):
+                self.assertEqual(found(files), expected)
+
+        # Folders beside tests/ are not walked where no plain Python suite can be found.
+        for files in ({}, {**case, **go}):
+            with patch.object(verification_history, "_listing", wraps=verification_history._listing) as listing:
+                self.assertEqual(found(files), node)
+            self.assertNotIn(self.git("rev-parse", "HEAD:src"), [call.args[1] for call in listing.call_args_list])
+
+        # Notes that may declare tests stop Python discovery in both readers.
+        self.git("rm", "-rfq", ".")
+        for path, source in {**base, "fee_test.py": plain, "AGENTS.md": "Run the tests before merging.\n"}.items():
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text(source)
+        self.git("add", ".")
+        self.git("commit", "-qm", "notes")
+        head = self.git("rev-parse", "HEAD")
+        self.assertEqual(gitcall.declared_suite(self.repo, ref=head), node)
+        self.assertIsNone(verification_history.subject(self.repo, head))
+
+        # A Python half that cannot be read is not a missing one.
+        found(case)
+        head = self.git("rev-parse", "HEAD")
+        for path in ("tests", "tests/test_fee.py"):
+            oid = self.git("rev-parse", f"{head}:{path}")
+            stored = self.repo / ".git/objects" / oid[:2] / oid[2:]
+            stored.rename(self.root / "lost")
+            with self.subTest(path=path), self.assertRaises(config.Error):
+                gitcall.declared_suite(self.repo, ref=head)
+            self.assertIsNone(verification_history.subject(self.repo, head))
+            (self.root / "lost").rename(stored)
 
     def test_a_small_makefile_is_the_last_fallback_on_the_pinned_tree(self):
         makefile = self.repo / "Makefile"
@@ -1842,7 +2136,9 @@ process.exitCode = 0;
         (self.repo / "tests").mkdir()
         (self.repo / "tests/test.sh").symlink_to("../other/test.sh")
         (self.repo / "tests/run.sh").write_text("\n#!/bin/bash\nexit 1\n")
-        (other / "test.sh").write_text("#!/bin/sh\nexit 1\n")
+        (self.repo / "run_tests.sh").symlink_to("other/test.sh")
+        for name in ("test.sh", "run_tests.sh", "run_local_tests.sh"):
+            (other / name).write_text("#!/bin/sh\nexit 1\n")
         self.git("add", ".")
         self.git("commit", "-qm", "unrelated files")
         (self.repo / "test.sh").write_text("#!/bin/bash\nexit 1\n")
@@ -1869,6 +2165,7 @@ process.exitCode = 0;
         self.commit("---\nhealth: none\n---\n")
         self.assertEqual(gitcall.declared_suite(self.repo), "sh test.sh")
         for path, text in (("scripts/test.sh", "#!/bin/bash\nexit 1\n"),
+                           ("scripts/run_local_tests.sh", "#!/bin/bash\nexit 1\n"),
                            ("package.json", '{"scripts":{"test":"node check.js"}}')):
             other = self.repo / path
             other.parent.mkdir(exist_ok=True)

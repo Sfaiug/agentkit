@@ -71,6 +71,8 @@ class SpentResetLightsItsMeter(unittest.TestCase):
         term = self.opened(home)
         term.keys("Right")
         term.wait("⏎ reset")
+        term.keys("Enter", "Left")
+        term.wait("⏎ yes")
         self.at(home, BACK)
         term.keys("Enter")
         term.wait(said)

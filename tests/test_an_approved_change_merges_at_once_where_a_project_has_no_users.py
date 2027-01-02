@@ -1227,23 +1227,83 @@ class Join(JoinBench):
 
 
 class RealUsers(JoinBench):
-    def approved(self, **files):
-        return self.passed(users="real", **files)
+    def approved(self, *, risk=("none", "presentation only"), **files):
+        lp = self.passed(users="real", **files)
+        if risk is not None:
+            lp.state["review"]["risk"] = {"kind": risk[0], "why": risk[1]}
+            lp.write()
+        return lp
 
     def test_ordinary_code_tests_and_prose_go_ahead(self):
         lp = self.approved(**{"web/table.css": "width: auto", "app/table.py": "login(session)",
-                              "tests/billing/a.sql": "payment", "auth.spec.js": "password",
-                              "docs/stripe.MD": "refund", "app/test_checkout.py": "secret",
-                              "AGENTS.md": contract() + "# Payments\n"})
+                              "app/billing/tax.py": "stripe.Refund.create()\n# truncate long lines\n",
+                              "web/Floor.tsx": '<button>Add table</button><p className="truncate block">\n',
+                              "tests/billing/a.sql": "CREATE TABLE x (id INT)\n",
+                              "tests/test_db.py": "ALTER TABLE t ADD COLUMN c INT\n",
+                              "auth.spec.js": "password", "docs/stripe.MD": "DROP TABLE orders;\n",
+                              "app/test_checkout.py": "secret", "AGENTS.md": contract() + "# Payments\n"})
         with patch.object(deliver, "_merges_ahead", wraps=deliver._merges_ahead) as ahead:
             self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         ahead.assert_called_once()
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
-    def test_a_risky_path_says_why(self):
-        lp = self.approved(**{"app/billing/tax.py": "tax"})
+    def test_what_the_reviewer_says_a_mistake_could_do_decides(self):
+        self.assertFalse(hasattr(deliver, "RISK_PATH"))
+        self.assertFalse(hasattr(deliver, "RISK_LINE"))
+        lp = self.approved(kit="DROP INDEX old_idx\n", **{"app/prices.py": "x <= limit\n"})
+        plain = run.git(lp.wt, "rev-parse", "HEAD")
+        for kind, why in (("payments", "the early price ends a day later"),
+                          ("access", "free tier stays open past its limit"),
+                          ("database", "rewrites stored totals in place")):
+            with self.subTest(kind=kind):
+                lp.state.pop("waiting_on", None)
+                lp.state["review"]["risk"] = {"kind": kind, "why": why}
+                self.parked(lp)
+                self.assertEqual(lp.state["error"], f"waiting for the whole suite: {kind} ({why})")
+        # Nobody answered (no reviewer, approved before this, or malformed): waits too.
+        for bad in (None, {}, {"kind": "other", "why": "x"}, {"kind": "none", "why": " "}):
+            with self.subTest(bad=bad):
+                lp.state.pop("waiting_on", None)
+                lp.state["review"].pop("risk", None)
+                if bad is not None:
+                    lp.state["review"]["risk"] = bad
+                self.parked(lp)
+                self.assertEqual(lp.state["error"], "waiting for the whole suite: no reviewer answer")
+        # Kept across a clean rebase, and SQL DDL stays a check even when the reviewer said none.
+        lp.state.pop("waiting_on", None)
+        lp.state["review"]["risk"] = {"kind": "payments", "why": "the early price ends a day later"}
+        (self.owner / "other").write_text("target moved\n")
+        self.advance()
+        self.assertTrue(roundloop.integrate(lp, lp.upstream))
+        self.assertEqual(lp.state["review"]["risk"], {"kind": "payments", "why": "the early price ends a day later"})
+        plain = run.git(lp.wt, "rev-parse", "HEAD")
+        lp.state["review"]["risk"] = {"kind": "none", "why": "only a refactor"}
+        for name, text in (*(("app/store.py", f"{line}\n") for line in (
+                             "ALTER TABLE orders ALTER COLUMN total TYPE numeric(12,2)",
+                             "  ALTER total TYPE integer", "  ADD COLUMN discount INT",
+                             "create or replace materialized view totals as select 1",
+                             'db.execute("DROP TABLE " + name)', "<sql>DROP TABLE old_orders</sql>",
+                             'psql --command "TRUNCATE orders"',
+                             r'db.executescript("BEGIN;\nDROP INDEX old;\nCOMMIT;")')),
+                           ("release.py", "ok\n")):
+            with self.subTest(sql=(name, text.strip())):
+                run.git(lp.wt, "reset", "--hard", plain)
+                (lp.wt / name).parent.mkdir(parents=True, exist_ok=True)
+                (lp.wt / name).write_text(text)
+                run.git(lp.wt, "add", name)
+                run.git(lp.wt, "commit", "-m", "sql")
+                lp.state["review"].update(gitcall.commit_identity(lp.wt))
+                lp.state.pop("waiting_on", None)
+                self.parked(lp)
+                self.assertEqual(lp.state["error"], f"waiting for the whole suite: a database change ({name})")
+        run.git(lp.wt, "reset", "--hard", plain)
+        (lp.wt / "AGENTS.md").write_text(contract(users="none"))
+        run.git(lp.wt, "add", "AGENTS.md")
+        run.git(lp.wt, "commit", "-m", "users")
+        lp.state["review"].update(gitcall.commit_identity(lp.wt))
+        lp.state.pop("waiting_on", None)
         self.parked(lp)
-        self.assertEqual(lp.state["error"], "waiting for the whole suite: payments or access (app/billing/tax.py)")
+        self.assertEqual(lp.state["error"], "waiting for the whole suite: tests or users (AGENTS.md)")
 
     def test_database_changes(self):
         lp = self.approved(**{"migrations/0012_tax.py": "table"})
@@ -1253,16 +1313,9 @@ class RealUsers(JoinBench):
             self.assertTrue(change_rules.schema(path), path)
 
     def test_neither_context_nor_file_headers_are_edits(self):
-        lp = self.approved(kit="secret\nold\n", **{"release.py": "secret\nnew\n", "2fa.py": "ok"})
+        lp = self.approved(kit="ALTER TABLE t ADD COLUMN x INT\nold\n",
+                           **{"release.py": "ALTER TABLE t ADD COLUMN x INT\nnew\n", "create_table.py": "ok"})
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
-
-    def test_an_added_payment_waits(self):
-        lp = self.approved(**{"app/members.py": "stripe.Refund.create()"})
-        self.parked(lp)
-        self.assertEqual(lp.state["error"], "waiting for the whole suite: payments or a secret (app/members.py)")
-
-    def test_a_removed_secret_waits(self):
-        self.parked(self.approved(kit="PASS.key\n", **{"release.py": "ok"}))
 
     def test_changing_the_suite_waits(self):
         self.parked(self.approved(**{"AGENTS.md": contract("false")}))
@@ -1291,10 +1344,11 @@ class RealUsers(JoinBench):
         (self.owner / "AGENTS.md").write_text(contract())
         self.advance()
         self.parked(lp)
-        self.assertIn("payments or access (author.py)", lp.state["error"])
+        self.assertIn("no reviewer answer", lp.state["error"])
 
     def checked(self, **files):
-        lp = self.approved(chosen=None, **{"app/Sign_In.py": "work", **files})
+        lp = self.approved(chosen=None, risk=("access", "changes sign-in checks"),
+                           **{"app/Sign_In.py": "work", **files})
         self.parked(lp)
         tree = lp.state["review"]["tree_sha"]
         lp.state["waiting_on"].update(land=tree, after={})
@@ -1324,7 +1378,7 @@ class RealUsers(JoinBench):
         self.parked(lp)
 
     def test_a_changed_suite_rejoins_with_updated_review_then_reuses_new_pass(self):
-        lp = self.approved(once="true", **{"app/Sign_In.py": "work"})
+        lp = self.approved(once="true", risk=("access", "changes sign-in checks"), **{"app/Sign_In.py": "work"})
         self.parked(lp)
         turn = deliver.turn_path(lp, lp.upstream)
 
@@ -1348,7 +1402,8 @@ class RealUsers(JoinBench):
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
     def test_an_independent_check_only_temporarily_matches_the_suite(self):
-        lp = self.approved(once="true  # once\ntest -f base.txt", **{"app/Sign_In.py": "work"})
+        lp = self.approved(once="true  # once\ntest -f base.txt", risk=("access", "changes sign-in checks"),
+                           **{"app/Sign_In.py": "work"})
         rules = self.owner / "AGENTS.md"
         rules.write_text(contract("test -f base.txt"))
         self.advance()
@@ -1360,7 +1415,7 @@ class RealUsers(JoinBench):
                          ["test -f base.txt", "test -f work.txt"])
 
     def test_an_absent_receipt_goes_back(self):
-        lp = self.approved(once="", **{"app/Sign_In.py": "work"})
+        lp = self.approved(once="", risk=("access", "changes sign-in checks"), **{"app/Sign_In.py": "work"})
         self.parked(lp)
         lp.state["waiting_on"].update(land=lp.state["review"]["tree_sha"], after={})
         (self.owner / "other").write_text("merged meanwhile")
@@ -1368,7 +1423,7 @@ class RealUsers(JoinBench):
         self.parked(lp)
 
     def test_an_expired_receipt_cannot_substitute_the_base_suite(self):
-        lp = self.approved(once="", **{"app/Sign_In.py": "work"})
+        lp = self.approved(once="", risk=("access", "changes sign-in checks"), **{"app/Sign_In.py": "work"})
         self.parked(lp)
         rules = self.owner / "AGENTS.md"
         original = rules.read_text()
@@ -1415,7 +1470,7 @@ class RealUsers(JoinBench):
         self.assertTrue(roundloop.current_review(lp))
 
     def test_a_saved_line_pass_without_checks_needs_checks_only_for_a_suite(self):
-        lp = self.approved(once="", **{"app/Sign_In.py": "work"})
+        lp = self.approved(once="", risk=("access", "changes sign-in checks"), **{"app/Sign_In.py": "work"})
         lp.state["line_pass"] = lp.state["review"]["head_sha"]
         self.parked(lp)
         lp.state.pop("waiting_on")
@@ -1454,7 +1509,7 @@ class RealUsers(JoinBench):
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
     def test_a_target_with_no_suite_needs_no_command_proof(self):
-        lp = self.approved(once="", **{"app/Sign_In.py": "work"})
+        lp = self.approved(once="", risk=("access", "changes sign-in checks"), **{"app/Sign_In.py": "work"})
         (self.owner / "AGENTS.md").write_text(contract("none"))
         self.advance()
         run.git(lp.wt, "fetch", "origin")
@@ -1541,7 +1596,7 @@ class RealUsers(JoinBench):
         with patch.object(roundloop, "execute", side_effect=lambda *args: step.resolve(lp.wt)) as fixer:
             self.parked(lp)
         fixer.assert_called_once()
-        self.assertIn("payments or access (app/Sign_In.py)", lp.state["error"])
+        self.assertIn("no reviewer answer", lp.state["error"])
 
 
 if __name__ == "__main__":

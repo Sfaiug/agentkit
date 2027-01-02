@@ -42,7 +42,7 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
             def spend():
                 state["left"], state["now"] = spend_left, back
                 on_spent()
-            return {("spend", None): spend}
+            return {("login", None): spend}         # an act that asks nothing first
 
         def matrix(title, body, places, rows, here, top, note, keys, *, moves, **kwargs):
             above, _, led = terminal.OVER.drawn()

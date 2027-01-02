@@ -84,8 +84,9 @@ def handed_in(notes):
 
 def hand_ins(fakes, commit):
     """Each hand-in the fakes' turns made, as the `ak` of `commit` notes it."""
-    return sorted([commit, "hand-in", *hand["argv"]] for fake in fakes.values()
-                  for call in fake.runs() for hand in call["hand_ins"])
+    return sorted([commit, "hand-in", *argv] for fake in fakes.values()
+                  for call in fake.runs() for hand in call["hand_ins"]
+                  for argv in (hand["argv"], *hand.get("retried", ())))
 
 
 def processes():

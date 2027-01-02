@@ -12,6 +12,7 @@ import posixpath
 import re
 import shlex
 import tomllib
+import warnings
 from urllib.parse import quote
 
 # Node reports even an empty file as a passing test (sometimes with a relative name).
@@ -74,6 +75,31 @@ _NODE_REPORTER_ARG = "--test-reporter=data:text/javascript," + quote(_NODE_REPOR
 NODE_TEST = shlex.join(["npm", "test", "--", _NODE_REPORTER_ARG])
 _DIRECT_NODE_TEST = shlex.join(["node", "--test", _NODE_REPORTER_ARG])
 
+# Require a completion token from the child so os._exit(0) or exec cannot certify an unfinished run.
+# Only the child goes on past this text. The pipe closes on exec, and the parent reads only what
+# is there once the child ends, so a descendant still holding the pipe delays nothing.
+def _observed(runner, killed="1"):
+    return f"""r, w = os.pipe()
+token = os.urandom(16)
+pid = os.fork()
+if pid:
+    os.close(w)
+    _, status = os.waitpid(pid, 0)
+    os.set_blocking(r, False)
+    try:
+        done = os.read(r, 32)
+    except BlockingIOError:
+        done = b""
+    os.close(r)
+    if not os.WIFEXITED(status) or os.WEXITSTATUS(status):
+        sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else {killed})
+    if done != token:
+        sys.exit("{runner} stopped before it finished")
+    sys.exit(0)
+os.close(r)
+"""
+
+
 # Load the installed runner before exposing the checkout and PYTHONPATH to test imports.
 # A project can rewrite what pytest.main returns, so the plugin keeps what pytest itself saw:
 # reports count as in pytest's own Session, and pytest_sessionfinish gets the original status.
@@ -81,7 +107,14 @@ _DIRECT_NODE_TEST = shlex.join(["node", "--test", _NODE_REPORTER_ARG])
 # The shell sees only a status's low byte, so 256, a raw os.system() failure, would read as 0.
 # A host's PYTEST_ADDOPTS can silently deselect tests. Keep only the value ak marked as the
 # project's own (gitcall.addopts_digest): a marker left from another value vouches for nothing.
-CONFIGURED_PYTEST = """python3 -B -E -P -c $'import hashlib, os, sys
+# Ctrl-C reaches the whole group: the observer leaves it to pytest. A signal death keeps the status
+# a shell gives it, as 137 is how the gate knows a memory kill. A forked test can run on to the end
+# of this script too, so only the observed process writes the token.
+CONFIGURED_PYTEST = ("""python3 -B -E -P -c $'import hashlib, os, signal, sys
+
+interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
+""" + _observed("pytest", killed="128 + os.WTERMSIG(status)") + """signal.signal(signal.SIGINT, interrupt)
+observed = os.getpid()
 
 options = os.environ.pop("PYTEST_ADDOPTS", "")
 if hashlib.sha256(os.fsencode(options)).hexdigest() == os.getenv("AK_PROJECT_PYTEST_ADDOPTS_SHA256"):
@@ -126,12 +159,44 @@ status = (status or results.status
           or not results.passed and "pytest reported no passing test calls")
 if isinstance(status, int):
     status = status & 255 or bool(status)
-sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
+if not status and os.getpid() == observed:
+    os.write(w, token)
+sys.exit(status)' pytest -p no:cacheprovider""").replace("\n", r"\n")
 
 # Without local settings pytest searches parent directories, where even a home
 # pytest.ini can deselect failing tests. Keep discovery inside the checkout.
 PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTEST
           + " -c /dev/null --rootdir=. --confcutdir=.")
+
+# The first whole run may have neither report path. A caller owns its reports,
+# so refuse old ones before the runner can overwrite them or claim them as fresh.
+DRIVER = "tests/run.py"
+PYTEST_DRIVER = "python3 -I -c 'exec(" + json.dumps("""import os, stat, subprocess, sys, tempfile
+
+def reported(path):
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        sys.exit(f"Not a regular report file: {path}")
+    with open(path, encoding="utf-8", errors="surrogateescape") as report:
+        return any(line.strip() for line in report)
+
+with tempfile.TemporaryDirectory() as folder:
+    ran = os.environ.setdefault("AK_RAN", os.path.join(folder, "ran"))
+    failed = os.environ.setdefault("AK_FAILED", os.path.join(folder, "failed"))
+    for path in (ran, failed):
+        if os.path.lexists(path):
+            sys.exit(f"Report already exists: {path}")
+    code = subprocess.run([sys.executable, "-B", sys.argv[1]]).returncode
+    if code:
+        sys.exit(code if code > 0 else 128 - code)
+    if not reported(ran):
+        sys.exit("No tests named in AK_RAN")
+    if reported(failed):
+        sys.exit("Failures reported in AK_FAILED")
+""") + ")' " + DRIVER
 
 # A different Python or a conftest may be needed just to import a pytest module. Ask that
 # pytest about only the files unittest could not load, without changing make or running tests twice.
@@ -497,7 +562,6 @@ class MixedLoader(unittest.TestLoader):
 # from elsewhere (for root discovery, a test_*.py module in each required directory, not an imported helper).
 # A coroutine or generator that a test returns never ran, which unittest itself counts as a success. It fails
 # the run by itself too, because @expectedFailure would swallow the error.
-# Require a completion token from the child so os._exit(0) or exec cannot certify an unfinished run.
 # Project code can create a link after the walk. A cached import only stats its source,
 # so check that path as well as every file opened under the discovered root.
 # An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
@@ -539,25 +603,7 @@ from importlib.machinery import SourceFileLoader
 
 tests = {target}
 
-r, w = os.pipe()
-token = os.urandom(16)
-pid = os.fork()
-if pid:
-    os.close(w)
-    _, status = os.waitpid(pid, 0)
-    os.set_blocking(r, False)
-    try:
-        done = os.read(r, 32)
-    except BlockingIOError:
-        done = b""
-    os.close(r)
-    if not os.WIFEXITED(status) or os.WEXITSTATUS(status):
-        sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
-    if done != token:
-        sys.exit("unittest stopped before it finished")
-    sys.exit(0)
-os.close(r)
-
+{_observed("unittest")}
 unrun = []
 def reject_unrun(value):
     if inspect.isawaitable(value) or inspect.isgenerator(value) or inspect.isasyncgen(value):
@@ -762,21 +808,22 @@ MAKE_TEST = "env -u MAKEFLAGS -u GNUMAKEFLAGS -u MFLAGS -u MAKEFILES make -f Mak
 
 
 def discover(read, fallback=None, *, mode=None):
-    shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh")
+    shell = ("scripts/test.sh", "test.sh", "tests/run.sh", "tests/test.sh",
+             "run_tests.sh", "scripts/run_tests.sh", "scripts/run_local_tests.sh")
     files = read("package.json", *shell, *(path for path, _ in _PYTEST_INI), "pyproject.toml")
     commands = []
     # Even a symlink can configure npm. Git readers give a path's mode, empty if absent, without reading it.
     mode = mode or (lambda path: "100644" if path in read(path) else "")
-    if "package.json" in files and (npm := _npm_test(files["package.json"], mode)):
-        commands.append(npm)
     for path in shell:
         first, _, body = files.get(path, b"").decode(errors="replace").partition("\n")
         match = re.fullmatch(r"#!\s*(?:/(?:usr/)?bin/|/usr/bin/env\s+)(bash|sh)\s*", first)
         if match and "\0" not in body and not all(map(_SHELL_PLACEHOLDER.fullmatch, body.split("\n"))):
             commands.append(f"{match[1]} {path}")
-    # The native Node runner cannot collect pytest tests. Other scripts may already run both.
-    if commands == [NODE_TEST] and _python_suite(files) == CONFIGURED_PYTEST:
-        return f"{NODE_TEST} && {CONFIGURED_PYTEST}"
+    if "package.json" in files:
+        commands = _with_npm_test(commands, files["package.json"], mode)
+    # The native Node runner cannot collect Python tests. Other scripts may already run both.
+    if commands == [NODE_TEST] and (python := _python_suite(files, fallback and (lambda: fallback(native=True)))):
+        return f"{NODE_TEST} && {python}"
     if commands:
         return commands[0] if len(commands) == 1 else None
     return _python_suite(files, lambda: _make_test(read, mode) or (fallback and fallback()))
@@ -870,6 +917,7 @@ _KEPT = (".gitignore", ".gitattributes", ".keep", ".gitkeep")
 _PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
 _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
                      ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
+_DRIVER_ASSETS = (".service", ".timer", ".sh", ".version", ".toml", ".json")
 # `./...` passes over testdata, vendor and names that start with a dot or an underscore.
 _GO_SOURCE = re.compile(r"(?!(?:testdata|vendor)/)(?:[^\W_][\w.-]*/)?[^\W_][\w.-]*\.go", re.ASCII)
 # Go's internal/syslist includes retired targets. A final GOARCH also covers GOOS_GOARCH.
@@ -880,6 +928,7 @@ _GO_PLATFORM = re.compile(
 # A build tag line or go.mod's ignore leaves tests out, and whether they belong is a guess.
 _GO_BUILD_TAG = re.compile(rb"^(?:\xef\xbb\xbf)?[^\S\n]*//(?:go:build|[^\S\n]*\+build)\b", re.M)
 _GO_TEST_FUNCTION = re.compile(rb"^func[ \t]+Test(?!Main\b|[a-z])\w*[ \t]*\(", re.M)
+_PYTHON_TEST = re.compile(r"(?:tests/)?(?:test_\w+|\w+_test)\.py", re.ASCII)
 _JS_SUFFIXES = (".js", ".cjs", ".mjs")
 _JS_NAME = r"[^\W_][\w-]*"
 # Node collects every module in test/, but only these names in the root and tests/.
@@ -889,20 +938,39 @@ _JS_RUNNER = r"(?:jest|vitest|mocha|ava|jasmine|cypress|playwright|bun|deno|tape
 _JS_OTHER_IMPORT = re.compile(rf"""\b(?:from|require|import)(?:\s*\()?\s*['"]@?{_JS_RUNNER}""")
 
 
-def unittest_paths(paths):
+def is_python_test(path):
+    return bool(_PYTHON_TEST.fullmatch(path))
+
+
+def is_native_node(path):
+    """Whether a project's plain `node --test` script already accounts for this file."""
+    return path in ("package.json", "package-lock.json") or path.endswith(_JS_SUFFIXES)
+
+
+def unittest_paths(paths, *, driver=None):
     """The files `flat_suite` reads to name the suite, none where another could hide."""
     if "go.mod" in paths:
         return _go_paths(paths)
     if any(path.endswith(_JS_SUFFIXES) for path in paths):
         return _js_paths(paths)
+    if driver is None:
+        driver = DRIVER in paths
     modules = []
     for path in paths:
-        if path.rpartition("/")[2] in (*_KEPT, "py.typed"):
+        name = posixpath.basename(path)
+        if name in (*_KEPT, "py.typed"):
             continue
-        if re.fullmatch(r"(?:tests/)?(?:test_\w+|\w+_test)\.py", path, re.ASCII):
+        if driver and name in ("pyproject.toml", "setup.cfg", "package.json", "package-lock.json",
+                               "Cargo.toml", "tox.toml", "deno.json"):
+            return None
+        if is_python_test(path) or driver and path in (DRIVER, "tests/conftest.py"):
+            if driver and not path.startswith("tests/"):
+                return None
             modules.append(path)
             continue
-        if path.startswith("tests/"):
+        if driver and path.endswith(_DRIVER_ASSETS):
+            path = path.removeprefix("tests/")
+        elif path.startswith("tests/"):
             path = path.removeprefix("tests/")
             if path == "__main__.py" or not re.fullmatch(r"\w+\.py", path, re.ASCII):
                 return None
@@ -995,6 +1063,64 @@ def _inert(node):
         isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
 
 
+def compiles(sources):
+    """Whether Python accepts each module. Parsing alone misses a stray await or a repeated argument."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for path, source in sources.items():
+                compile(source, path, "exec", dont_inherit=True)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return True
+
+
+def _pytest_argv(argv):
+    match argv:
+        case ast.List([ast.Attribute(ast.Name("sys"), "executable"), *args]):
+            match args:
+                case [ast.Constant("-m"), ast.Constant("pytest"), *_]:
+                    return True
+                case [ast.Constant("-B"), ast.Constant("-m"), ast.Constant("pytest"), *_]:
+                    return True
+    return False
+
+
+def _runs_pytest(statement, previous):
+    if not isinstance(statement, (ast.Expr, ast.Return, ast.Assign)):
+        return False
+    call = statement.value
+    if isinstance(call, ast.Attribute) and call.attr == "returncode":
+        call = call.value
+    match call:
+        case ast.Call(ast.Attribute(ast.Name("subprocess"), "run"), [argv]):
+            match previous, argv:
+                case ast.Assign([ast.Name(name)], value), ast.Name(arg) if name == arg:
+                    # A keyword expression could still mutate the saved list before the call.
+                    if any(isinstance(n, ast.Name) and n.id == name for k in call.keywords for n in ast.walk(k)):
+                        return False
+                    argv = value
+            return _pytest_argv(argv)
+    return False
+
+
+def _pytest_driver(tree):
+    # JoinedStr also holds Constant nodes for the text between substitutions.
+    literals = {child.value for node in ast.walk(tree) if not isinstance(node, ast.JoinedStr)
+                for child in ast.iter_child_nodes(node) if isinstance(child, ast.Constant)}
+    if not {"AK_ONLY", "AK_RAN", "AK_FAILED"} <= literals:
+        return None
+    # A saved list counts only in the very next statement of this same block.
+    for node in ast.walk(tree):
+        for _, body in ast.iter_fields(node):
+            if isinstance(body, list) and body and isinstance(body[0], ast.stmt):
+                previous = None
+                for statement in body:
+                    if _runs_pytest(statement, previous):
+                        return PYTEST_DRIVER
+                    previous = statement
+
+
 def flat_suite(sources):
     if "go.mod" in sources:
         if re.search(rb"^[ \t]*ignore\b", sources["go.mod"], re.M) or any(map(_GO_BUILD_TAG.search, sources.values())):
@@ -1004,6 +1130,10 @@ def flat_suite(sources):
         return None
     commands = set()
     try:
+        if DRIVER in sources:
+            if any(map(is_python_test, sources)) and compiles(sources):
+                return _pytest_driver(ast.parse(sources[DRIVER]))
+            return None
         if any(path.endswith(_JS_SUFFIXES) for path in sources):
             return _js_suite(sources)
         for path, source in sources.items():
@@ -1144,19 +1274,23 @@ def _commands(text):
             yield line
 
 
-def _npm_test(raw, mode):
+def _with_npm_test(shells, raw, mode):
+    """These shell commands and the package's test, which replaces the only one if it is that very command."""
     try:
         package = json.loads(raw.decode("utf-8-sig"))
         test = package["scripts"]["test"]
     except (ValueError, KeyError, TypeError, RecursionError):
-        return None
+        return shells
     if not isinstance(test, str) or "\0" in test:
-        return None
+        return shells
     # npm appends arguments to the script. Even a trailing newline can start another command.
-    if (test.strip(" \t") == "node --test" and "workspaces" not in package
+    native = test.strip(" \t") == "node --test"
+    # npm stays the entry point to a shell runner: a pretest may create what it needs.
+    if ((native or shells == [test]) and "workspaces" not in package
             and "config" not in package and not mode(".npmrc")):
-        return NODE_TEST
+        return [NODE_TEST, *shells] if native else ["npm test"]
     # npm init supplies an echo followed by exit 1.
     placeholder = r"(?:(?:echo|printf)\b[^;&|]*(?:(?:&&|;)\s*exit\s+\d+)?|exit\s+\d+|true|false|:);?"
     if any(not re.fullmatch(placeholder, line) for line in _commands(test)):
-        return "npm test"
+        return ["npm test", *shells]
+    return shells

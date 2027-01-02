@@ -85,7 +85,7 @@ class AResetOfOneCap(unittest.TestCase):
         listed = term.wait(lambda screen: offered(screen) and UNLIT in lines(screen))
         term.keys(*["Right"] * (offered(listed).index(f"reset {kind}") + 1))
         term.wait(lambda screen: LIT.format(f"reset {kind}") in lines(screen))
-        term.keys("Enter")
+        term.keys("Enter", "Left", "Enter")         # `yes` to `spend it?`
         term.wait(lambda screen: re.search(r"Claude · \d+% left", screen)
                   and MAIN_KEYS not in lines(screen))
         self.assertEqual([call["argv"] for call in fake.calls("reset")], [[kind]])
