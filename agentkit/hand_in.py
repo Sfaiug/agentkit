@@ -525,6 +525,14 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     if "--quote" in flags:
         evidence = {"quote": flags["--quote"]}
     else:
+        from . import gitcall
+        # ak runs it again on the commit alone, where a test only this copy holds fails for want of
+        # itself, with the exit it had here. 20 of 15,683 reviews left anything there (Dec 2026)
+        if own := gitcall.reviewer_edits(root):
+            raise config.Error(gitcall.shown(
+                f"{', '.join(own[:3])} changed in this copy since the review began, and ak tries your command on "
+                "the commit alone: put the copy back, have the command write and remove what it needs, and hand "
+                "it in again"))
         env = dict(os.environ)
         env.pop(ENV, None)
         env.pop(CONTINUE, None)

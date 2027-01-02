@@ -1217,6 +1217,20 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
             yield checkout
 
 
+FIRST_LOOK = ".git/first-look"      # the index of a reviewer's copy as its turn began
+
+
+def reviewer_edits(wt):
+    """The `dirty_paths` of a reviewer's copy against its first look, none where none was kept.
+    What git ignores is no edit: tests write such files, as 21 of 34 kept copies of one app show
+    (Jan 2027), and a reviewer runs tests."""
+    first = Path(wt, FIRST_LOOK)
+    if not first.exists():
+        return []
+    env = {**_worktree_env(wt), "GIT_INDEX_FILE": str(first)}
+    return dirty_paths(wt, env=env, check=True, rev=git(wt, "write-tree", env=env))
+
+
 @contextmanager
 def reviewer_changes(wt, out_dir, log):
     """Keep what a review turn changed in its copy as its round's patch, a failed turn's too: the
@@ -1233,7 +1247,7 @@ def reviewer_changes(wt, out_dir, log):
 
         def snapshot():
             try:
-                git(wt, "add", "--ignore-errors", "-A", "--", ".", env=index)
+                git(wt, "-c", "core.ignoreStat=false", "add", "--ignore-errors", "-A", "--", ".", env=index)
             except Stopped:
                 raise
             except config.Error as exc:
@@ -1242,6 +1256,8 @@ def reviewer_changes(wt, out_dir, log):
             return git(wt, "write-tree", env=index)
 
         tree = snapshot()
+        if not skipped:
+            shutil.copyfile(path, Path(wt, FIRST_LOOK))
         try:
             yield
         finally:

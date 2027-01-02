@@ -60,7 +60,7 @@ class ProofWeighed(unittest.TestCase):
         (self.wt / "legacy.py").write_text("old_bug = True\n")
         (self.wt / "keep.txt").write_text("keep\n")
         (self.wt / "same.py").write_text('value = "base"\n')
-        (self.wt / ".gitignore").write_text("__pycache__/\n")
+        (self.wt / ".gitignore").write_text("__pycache__/\nreviewer-only\n")
         (self.wt / "tests").mkdir()
         (self.wt / "tests/removed.py").write_text("assert True\n")
         self.commit("Existing behaviour")

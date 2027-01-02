@@ -234,6 +234,27 @@ class FreshReviewerCopy(unittest.TestCase):
         self.assertEqual((os.listdir(self.round), work(repo, exact=True)),
                          (["reviewer-changes.patch"], before))
 
+    def test_a_reviewers_edits_are_what_its_copy_did_not_begin_with(self):
+        repo = self.make_repo()
+        gitcall.git(repo, "clone", "-q", ".", "inner")
+        (repo / "inner/build.out").write_text("made by a suite\n")
+        settings = self.root / "gitconfig"      # git then takes what it once read for unchanged
+        settings.write_text("[core]\n\tignoreStat = true\n")
+        with patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(settings)), \
+                gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            self.assertEqual(gitcall.reviewer_edits(copy), [])      # no link, nested repository or its output
+            (copy / ".git/info/exclude").write_text("*.log\n")
+            (copy / "suite.log").write_text("made by a suite\n")
+            (copy / "rel.link").unlink()
+            gitcall.git(copy, "update-index", "--skip-worktree", "work.txt")
+            for name in ("work.txt", "note.txt"):
+                (copy / name).write_text("round one edit\n")
+            self.assertEqual(gitcall.reviewer_edits(copy), ["rel.link", "work.txt", "note.txt"])
+            gitcall.git(copy, "add", "note.txt")
+            gitcall.git(copy, "-c", "user.name=Reviewer", "-c", "user.email=reviewer@example.invalid",
+                        "commit", "-qm", "Keep a draft")
+            self.assertEqual(gitcall.reviewer_edits(copy), ["rel.link", "work.txt", "note.txt"])
+
     def test_partial_cleanup_handles_transient_and_permanent_unlink_errors(self):
         repo = self.make_repo()
         (repo / "build").mkdir()
