@@ -160,7 +160,7 @@ def item_text(row, site=None):
                         if base.get("cited_path_restored") else "")
             restored += ", as an earlier review ran it, maybe with older tests" if older else ""
             text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
-    if "since" in evidence:
+    if "since" in evidence and not (older and row.get("replayed")):
         text += f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since"
     elif (row["kind"] == "finding" and row.get("handed") == "follow-up" and base and not older
           and base["returncode"] == 0 and not base.get("killed")):      # base may fail it by a later replay

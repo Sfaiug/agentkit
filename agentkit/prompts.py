@@ -969,11 +969,17 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
                    and each["path"] == row["path"] and each["line"] in sites for each in handed):
                 continue
-            # the next fixer weighs it against base as the first one did, wherever main stands by now
+            # the next fixer weighs it against base as the first one did, wherever main stands by now,
+            # and an earlier commit's pass (`since`) stands only while this commit's tests still pass there
             base = {} if lp.scratch else {"base": {"sha": lp.base_sha, **proof_before(
                 lp, now["run"], lp.round_dir / f"replay-{index}-base.log", lp.base_sha, head,
                 cited=row["path"], proof=now)}}
-            extra.append({**row, "kind": "finding", "evidence": {**row["evidence"], **now, **base}, "replayed": (
+            prev = None if lp.scratch else row["evidence"].get("since")
+            on_since = (proof_before(lp, now["run"], lp.round_dir / f"replay-{index}-since.log",
+                                     prev, head, proof=now)
+                        if prev and prev != head and only_added_to(lp, prev, head) else None)
+            kept_since = {"since": prev} if on_since and on_since["returncode"] == 0 and not on_since["killed"] else {}
+            extra.append({**row, "kind": "finding", "evidence": {**now, **base, **kept_since}, "replayed": (
                 "still failing; it blocks until its proof passes"
                 + ("; the fix changed its line" if touched else ""))})
             lp.log(f"Earlier finding {row['path']}:{row['line']} still fails on this commit")
