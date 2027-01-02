@@ -942,10 +942,15 @@ def dirty_paths(wt, env=None, check=False, *, rev="HEAD"):
     reader's: an index of its own (`GIT_INDEX_FILE`) for a checkout another process works in,
     whose own index is then neither locked nor rewritten. `check` raises on a listing git
     could not finish, as `git` does, for a caller that must not read part of one as all of it.
+    With no revision compare against the index alone, after refreshing its file stats.
     """
     # The parent records only the gitlink. Build output inside a submodule must not mark
     # that link as a gate artifact and hide a later change to its commit.
-    tracked = _diff_paths(wt, rev, check=check, env=env, ignore_submodules="dirty")
+    if rev is None:
+        git(wt, "-c", "core.ignoreStat=false", "update-index", "-q", "--refresh", env=env)
+        tracked = _diff_paths(wt, command="diff-files", check=check, env=env, ignore_submodules="dirty")
+    else:
+        tracked = _diff_paths(wt, rev, check=check, env=env, ignore_submodules="dirty")
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env)
     return tracked + [p for p in untracked.split("\0") if p]
@@ -1228,7 +1233,9 @@ def reviewer_edits(wt):
     if not first.exists():
         return []
     env = {**_worktree_env(wt), "GIT_INDEX_FILE": str(first)}
-    return dirty_paths(wt, env=env, check=True, rev=git(wt, "write-tree", env=env))
+    # The box may hide the repository this clone borrows its objects from. The index alone
+    # holds every hash we need, even for files put back by hand.
+    return dirty_paths(wt, env=env, check=True, rev=None)
 
 
 @contextmanager
@@ -1686,12 +1693,12 @@ def _sort_dirty(wt, artifacts=(), env=None, check=False, *, rev="HEAD"):
     return real, sandbox, displaced
 
 
-def _diff_paths(wt, *args, env=None, check=False, ignore_submodules="none"):
+def _diff_paths(wt, *args, env=None, check=False, ignore_submodules="none", command="diff"):
     # `--` disambiguates `HEAD` from a path of that name; silence ref-ambiguity and CRLF
     # advisories so a checked tracked listing fails only on real read errors.
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "-c", "core.ignoreStat=false", "-c", "advice.sparseIndexExpanded=false",
-                   "-c", f"diff.orderFile={os.devnull}", "diff", f"--ignore-submodules={ignore_submodules}",
+                   "-c", f"diff.orderFile={os.devnull}", command, f"--ignore-submodules={ignore_submodules}",
                    "--no-renames", "--name-only", "-z", *args, "--",
                    check=check, env=env)
     return [p for p in out.split("\0") if p]

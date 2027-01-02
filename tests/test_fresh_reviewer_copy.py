@@ -265,6 +265,21 @@ class FreshReviewerCopy(unittest.TestCase):
             (copy / "rel.link").symlink_to(os.readlink(repo / "rel.link"))
             self.assertEqual(gitcall.reviewer_edits(copy), [])
 
+    def test_the_box_can_hide_the_repository_the_copy_borrows_from(self):
+        repo = self.make_repo()
+        with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            hidden = repo.rename(self.root / "hidden")
+            try:
+                self.assertEqual(gitcall.reviewer_edits(copy), [])
+                work = copy / "work.txt"
+                before = work.read_bytes()
+                work.write_bytes(before.upper())
+                self.assertEqual(gitcall.reviewer_edits(copy), ["work.txt"])
+                work.write_bytes(before)
+                self.assertEqual(gitcall.reviewer_edits(copy), [])
+            finally:
+                hidden.rename(repo)
+
     def test_partial_cleanup_handles_transient_and_permanent_unlink_errors(self):
         repo = self.make_repo()
         (repo / "build").mkdir()
