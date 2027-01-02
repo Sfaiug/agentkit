@@ -3061,7 +3061,9 @@ def _turn_questions(name, data=None):
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     """{id: whether its card still waits} of the questions looks saw in the queue or held hidden, for a
     side chat hides which left it: one is gone, as a skip no receipt names leaves it, once the seat's
-    own chat, tall enough for the queue, draws its composer and no queue."""
+    own chat, tall enough for the queue, draws its composer and no queue.  While its server has a side
+    chat loaded, a pane without that chat's tabs may be it all the same: as its window narrows they
+    are cut off, for up to three seconds (0.180.0)."""
     limit = screen(harness)["queue_rows"]
     if limit is None:       # moved off the harness whose queue it was
         return None
@@ -3076,7 +3078,8 @@ def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     if (waits and not side_chat(harness, pane) and waits.intersection(q["id"] for q in _turn_questions(name))
             and (launch := frame()) and launch[0] >= limit
             and not side_chat(harness, launch[1]) and composer_draft(harness, launch[1]) is not None
-            and screen_state(harness, launch[1])[1] != notify.QUEUED_RULE):
+            and screen_state(harness, launch[1])[1] != notify.QUEUED_RULE
+            and not orch.harness_plugin(harness).side_chat_open(config.session_record(name) or {})):
         cards = dict.fromkeys(cards, False)
     return cards or None
 
