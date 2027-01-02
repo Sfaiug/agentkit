@@ -2111,15 +2111,16 @@ for harness, names in offered.items():
   "$WORK/usage-real.json" "$SMOKE_CALLER_HOME" >"$WORK/6h-seats" ||
   no "6h: the config's models could not be read"
 SIGNAL_6H=""   # the signal that ends the suite, in its shell and in each probe's beside it
-probe_6h() {   # probe_6h <harness> <model> <seat>: open it, probe it, stop it; the probe's exit
-  local HARNESS=$1 MODEL=$2 SEAT=$3 PROBERC
+probe_6h() {   # probe_6h <harness> <model> <seat>: open it, probe it, stop it; PROBERC is its exit
+  local HARNESS=$1 MODEL=$2 SEAT=$3
   # A line ak puts off waits for its next pass; here one more seat, a new one, is asked instead.
   for _ in 1 2; do
     newseat "$MODEL" "$SEAT" >"$WORK/seat-6h-$HARNESS.log" 2>&1
-    PROBERC=143   # as a probe TERM ended, where a signal came before it began
+    PROBERC=cut   # by the signal, before it began or as what ended it
     [ -n "$SIGNAL_6H" ] || {
       python3 "$REPO/tests/probe_seat.py" "$SEAT" --send-status >"$WORK/probe-$HARNESS.log" 2>&1
       PROBERC=$?
+      [ -z "$SIGNAL_6H" ] || [ "$PROBERC" != $((128 + $(kill -l "$SIGNAL_6H"))) ] || PROBERC=cut
     }
     # A signal to the whole process group ends the probe, never the stops of its seat.
     ( trap '' HUP INT TERM; ak orch stop "$SEAT"; ak orch stop "$SEAT" ) \
@@ -2127,7 +2128,6 @@ probe_6h() {   # probe_6h <harness> <model> <seat>: open it, probe it, stop it; 
     [ "$PROBERC" = 75 ] && [ -z "$SIGNAL_6H" ] && ! tm has-session -t "=$SEAT" 2>/dev/null &&
       [ ! -e "$HOME/.agentkit/state/session-$SEAT.json" ] || break
   done
-  return "$PROBERC"
 }
 report_6h() {   # report_6h <probe's exit> <harness> <model> <seat>: in the suite's shell, which counts
   local PROBERC=$1 HARNESS=$2 MODEL=$3 SEAT=$4 WHY="" CHECK
@@ -2137,7 +2137,7 @@ report_6h() {   # report_6h <probe's exit> <harness> <model> <seat>: in the suit
     tm kill-session -t "=$SEAT" 2>/dev/null
   fi
   # A probe the suite's own signal cut short says nothing of its harness.
-  [ -z "$SIGNAL_6H" ] || [ "$PROBERC" -le 128 ] || return 0
+  [ -z "$SIGNAL_6H" ] || [ "$PROBERC" != cut ] || return 0
   if [ -z "$WHY" ]; then
     ok_call "6h $HARNESS: $MODEL's seat took ak's longest line, read working on it, and came back to its prompt"
   else
@@ -2175,17 +2175,18 @@ while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
   SMOKE_LOGIN=seat skip_spent "6h $HARNESS" "$MODEL" && continue
   if [ -z "$PROVIDER" ]; then
     probe_6h "$HARNESS" "$MODEL" "$SEAT"
-    report_6h $? "$HARNESS" "$MODEL" "$SEAT"
+    report_6h "$PROBERC" "$HARNESS" "$MODEL" "$SEAT"
     continue
   fi
   HELD_6H=1
   [ -n "$PID_6H" ] || for SIGNAL in HUP INT TERM; do trap "signal_6h $SIGNAL" "$SIGNAL"; done
   [ "$SEAT" != "${LAST_6H[2]}" ] && [ "$PROVIDER" != "${LAST_6H[3]}" ] || join_6h
   [ -z "$SIGNAL_6H" ] || break
-  : >"$WORK/probe-$HARNESS.exit"
+  echo cut >"$WORK/probe-$HARNESS.exit"   # until its shell is ready for a signal
   ( for SIGNAL in HUP INT TERM; do trap "SIGNAL_6H=$SIGNAL" "$SIGNAL"; done
+    : >"$WORK/probe-$HARNESS.exit"
     probe_6h "$HARNESS" "$MODEL" "$SEAT"
-    echo $? >"$WORK/probe-$HARNESS.exit" ) &
+    echo "$PROBERC" >"$WORK/probe-$HARNESS.exit" ) &
   join_6h
   PID_6H=$! LAST_6H=("$HARNESS" "$MODEL" "$SEAT" "$PROVIDER")
   HELD_6H=""

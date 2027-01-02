@@ -213,25 +213,30 @@ class SeatsSideBySide(unittest.TestCase):
 
     def test_a_stopped_probe_is_waited_for_under_job_control(self):
         done, log = self.alone(self.THREE[:2], SHELLOPTS="monitor", PROBE_alpha=(
-            "p=$BASHPID; (sleep 0.3; kill -CONT $p) & kill -STOP $p; (exit 80)"))
+            "sh -c 'echo $PPID >pid'; read -r p <pid; "   # BASHPID is not in macOS's bash
+            "(sleep 0.3; kill -CONT $p) & kill -STOP $p; (exit 80)"))
         self.assertIn("fail 6h.before-enter alpha: said by alpha (exit 80)", done.stdout, log)
 
     def test_a_signal_ends_the_suite_after_every_seat_is_stopped(self):
         # To the suite alone or its whole group, while it waits for a probe or checks the next.
         beside = {"PROBE_alpha": "await 'open b'; await signalled; (exit 81)"}
         tell = "echo signalled >>log; kill -TERM -- "
+        probing = "(echo probing >>log; sleep 60)"
         checking = "[[ $2 != gamma ]] || { await '%s'; " + tell + "%s; }"
         # A probe in parentheses dies of the group's signal, as the real one does.
         for why, env, verdicts in (
                 ("waiting", {**beside, "PROBE_beta": tell + "$$; sleep 0.5"},
                  ["fail 6h.after-enter alpha", "fail 6h beta"]),
-                ("waiting, the group", {"PROBE_alpha": "(sleep 60)",
-                                        "PROBE_beta": "(await 'open a'; " + tell + "-$$; sleep 60)"},
+                ("waiting, the group", {"PROBE_alpha": probing,
+                                        "PROBE_beta": "(await probing; " + tell + "-$$; sleep 60)"},
                  []),
                 ("checking", {"CHECKING": checking % ("stop b", "$$"), "PROBE_beta": "(exit 81)"},
                  ["pass 6h alpha", "fail 6h.after-enter beta"]),
-                ("checking, the group", {"CHECKING": checking % ("open b", "-$$"),
-                                         "PROBE_beta": "(sleep 60)"}, ["pass 6h alpha"])):
+                ("checking, after a probe was killed",
+                 {"CHECKING": checking % ("stop b", "$$"), "PROBE_beta": "sh -c 'kill -TERM $$'"},
+                 ["pass 6h alpha", "fail 6h beta"]),
+                ("checking, the group", {"CHECKING": checking % ("probing", "-$$"),
+                                         "PROBE_beta": probing}, ["pass 6h alpha"])):
             with self.subTest(why):
                 done, log = self.alone(self.THREE, STUCK="b", **env)
                 said = done.stdout + done.stderr
