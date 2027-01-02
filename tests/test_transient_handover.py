@@ -173,6 +173,27 @@ class TransientHandover(unittest.TestCase):
         self.assertEqual(calls[4][2], calls[0][2])      # the whole review asked anew
         self.assertLessEqual(max(sleeps), 300)
 
+    def test_a_conversation_refused_once_or_answered_in_is_not_given_up(self):
+        self.cfg["models"]["alpha"]["harness"] = "codex"
+        refused, passed = "cyber_policy", (0, "VERDICT: PASS\n\n## Findings\n- none\n", "last")
+        for name, answers, kinds, sessions in (
+                ("the one before it was lost after a refusal",
+                 [(1, "", "one"), (1, "no rollout found for thread id one\n", "one"), (1, "", "two"), passed],
+                 (refused, "", refused, ""), [None, "one", None, "two"]),
+                ("the second refusal left words, which end the call",
+                 [(1, "", "one"), (1, "Let me check the diff.\n", "one"), passed],
+                 (refused, refused, ""), [None, "one", "one"])):
+            lp = self.loop(executor="charlie", reviewer="alpha", reviewers=["alpha", "bravo"])
+            calls, fake = self.worker(answers)
+            left = lambda *a, **kw: (fake(*a, **kw), Path(a[4], "error_kind").write_text(
+                kinds[len(calls) - 1]))[0]
+            with self.subTest(name), patch.object(run.time, "sleep"), \
+                    patch.object(run.worker, "call", side_effect=submitting(left)), \
+                    patch.object(staffing, "collect_usage", return_value=self.providers):
+                self.assertEqual(run.review(lp, "Work done.", True, "$ true\n[exit 0]"), "PASS")
+                self.assertEqual([(args[1], args[6]) for args in calls],
+                                 [("alpha", session) for session in sessions])
+
     def test_no_other_worker_retries_the_same_session_with_the_growing_waits(self):
         lp = self.loop(executor="alpha", reviewer="bravo", reviewers=["bravo"])
         calls, fake = self.worker([

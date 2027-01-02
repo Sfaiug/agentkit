@@ -1340,19 +1340,19 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         spare, room = usage.account(cfg, entry["provider"], model=name)
         if room and spare != account:
             log(f"{role} {name} ran dry on account {account}: {message}; going on with account "
-                f"{spare}" + (f", resuming session {session}" if session else ""))
+                f"{spare}{onward}")
         return room and spare != account
 
     def start_over(why):
-        """The role continues in a new conversation."""
-        nonlocal body, session
+        """The role continues in a new conversation, which nothing has refused yet."""
+        nonlocal body, session, refusals
         log(f"{why}; fresh conversation")
         if isinstance(resume_note, dict):
             resume_note["restarted"] = True
             resume_note["at"] = time.time()
         if fresh_body is not None:
             body = opened(fresh_body)
-        session = None
+        session, refusals = None, 0
 
     def abandoned(target, code, text, killed, asked=None):
         """Whether the call just made could not resume `session`: the role then continues in a
@@ -1365,6 +1365,8 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         return True
 
     while True:
+        if refusals > 1:    # here, where a turn follows: one that ends the call keeps its conversation
+            start_over(f"{role} {name}: its provider's safety check refused this conversation twice")
         target = out_dir if not calls else out_dir.with_name(f"{out_dir.name}-retry{calls}")
         # An empty exit abandons only the conversation the caller handed in. An id this ladder's
         # own first attempt left behind is a fresh turn's, and an empty exit on it is the
@@ -1382,9 +1384,10 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         refusals = refusals + 1 if refused else 0
         if refused:
             handover = None
-        if code and refusals > 1:
-            start_over(f"{role} {name}: its provider's safety check refused this conversation twice")
-            attempt, refusals = 1, 0
+        if refusals > 1:
+            attempt = 1
+        onward = (", in a new conversation" if refusals > 1
+                  else f", resuming session {session}" if session else "")
         # A harness that never ran the turn says so on stderr, and that outranks the refusal
         # words below: a 404 for a model it does not have reads `API Error` like a 500, and
         # Codex's missing model suggests `try a different model` like its capacity refusal.
@@ -1425,8 +1428,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
                     log(f"WARN {role} {name} {detail}; no other worker can take it")
                 delay = transient_delay(attempt)
                 log(f"WARN {role} {name} transient {mark!r}: {message} "
-                    f"(attempt {attempt}); retrying in {delay}s"
-                    + (f", resuming session {session}" if session else ""))
+                    f"(attempt {attempt}); retrying in {delay}s{onward}")
                 attempt += 1
                 transient_wait(out_dir, delay)
                 continue
@@ -1449,8 +1451,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
                 raise Killed(f"{role} {name} {sig} twice within a minute; "
                              f"see {target}*/stderr.log", session)
             last_kill = now
-            log(f"WARN {role} {name} {sig}; resuming once"
-                + (f", resuming session {session}" if session else ""))
+            log(f"WARN {role} {name} {sig}; resuming once{onward}")
             continue
         why = (f"emitted no event for {orch.span(limit)} and was killed with everything it "
                f"spawned (session {session or 'not recorded'})" if killed else transient(code, text))
@@ -1468,7 +1469,6 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
                 raise TransientHandover(name, new, session, detail)
             log(f"WARN {role} {name} {detail}; no other worker can take it")
         delay = transient_delay(attempt)
-        log(f"WARN {role} {name} {why} (attempt {attempt}); retrying in {delay}s"
-            + (f", resuming session {session}" if session else ""))
+        log(f"WARN {role} {name} {why} (attempt {attempt}); retrying in {delay}s{onward}")
         attempt += 1
         transient_wait(out_dir, delay)
