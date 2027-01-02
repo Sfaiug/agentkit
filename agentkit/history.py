@@ -1946,10 +1946,10 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
 def finding_id(row):
     """Keep the original finding across replays without storing its proof output in history.
     The loop adds inside_fix only to history's copy, after handing the finding to the fixer, and
-    `first` from the earlier finding one repeats."""
+    `proofs` from earlier reviews' runs of its command."""
     if "finding_id" in row:
         return row["finding_id"]
-    snapshot = {key: value for key, value in row.items() if key not in ("inside_fix", "first")}
+    snapshot = {key: value for key, value in row.items() if key not in ("inside_fix", "proofs")}
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
 
 

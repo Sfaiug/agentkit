@@ -164,27 +164,26 @@ class DisputedProof(unittest.TestCase):
         for again in (), (said,):      # ak's own run of it, then beside the next review's
             self.assertEqual(self.review(*again), "FAIL")
         [row] = [row for row in self.lp.state["review_records"] if row["kind"] == "finding"]
-        self.assertEqual(history.finding_id(row), history.finding_id({key: row[key] for key in row if key != "first"}))
+        self.assertEqual(history.finding_id(row), history.finding_id({key: row[key] for key in row if key != "proofs"}))
         self.dispute("api.py", 2, "flag is wrong", "true")
         self.assertEqual(self.review(CONCEDE), "PASS")
-        self.assertIn(f"As this command first proved it:\n  Commit {first}:\n  [exit 7]\n  branch branch\n  \n"
-                      f"  Base {self.base}:\n  [exit 7]\n  base base\n  \n  Dispute: it is right", self.prompt())
+        self.assertIn("As earlier reviews handed this command in here:\n"
+                      f"  Commit {first}:\n  [exit 7]\n  branch branch\n  \n  Base {self.base}:\n  [exit 7]\n  base base\n  \n  Dispute: it is right", self.prompt())
 
-    def test_findings_one_command_proves_each_keep_their_own_first_run(self):
+    def test_every_run_a_review_handed_in_stays_as_one_command_can_prove_several_findings(self):
         told = "python3 -S -c 'import api; print(api.mode, api.flag); raise SystemExit(7)'"
         mode, flag = gate.finding("api.py:1", "mode is wrong", told), gate.finding("api.py:2", "flag is wrong", told)
-
-        def first(*handed):
-            self.assertEqual(self.review(*handed), "FAIL")
-            return {row["line"]: row["first"]["commit"] for row in self.lp.state["review_records"] if "first" in row}
-        self.assertEqual(first(mode), {})
-        began = self.head
-        self.write('mode = "other"\nflag = "off"\nextra = 1\n', "Rewrite both settings")
-        self.assertEqual(first(flag, mode), {1: began})
-        broke = self.head
-        self.write('mode = "another"\nflag = "disabled"\nextra = 1\n', "Rewrite both again")
-        mode[2] = "mode must be fixed"
-        self.assertEqual(first(mode, flag), {1: began, 2: broke})
+        runs = []
+        # a new finding beside the old one's line, both, ak's own run alone, one in new words
+        for lines, handed in ({1}, [mode]), ({2}, [flag]), ({1, 2}, [mode, flag]), ({1, 2}, []), (
+                {1}, [[*mode[:2], "mode must be fixed", *mode[3:]]]):
+            with self.subTest(reviews=self.lp.rnd):
+                self.assertEqual(self.review(*handed), "FAIL")
+                self.assertEqual({row["line"]: [run["commit"] for run in row.get("proofs", [])]
+                                  for row in self.lp.state["review_records"] if row["kind"] == "finding"},
+                                 dict.fromkeys(lines, runs))
+            runs = [*runs, self.head] if handed else runs
+            self.write(f'mode = "{self.lp.rnd}"\nflag = "{self.lp.rnd}"\nextra = 1\n', "Rewrite both settings")
 
     def test_a_dispute_shows_where_the_proof_first_passed(self):
         def extra(mode, value):

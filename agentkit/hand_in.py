@@ -139,8 +139,8 @@ def item_text(row, site=None):
         return f"{row['path']}:{row['line']} - {row['why']}"
     if row["kind"] == "dispute":
         text = item_text(row["finding"], row.get("answer_site"))
-        if first := row["finding"].get("first"):      # a later run took its place (`prompts.weigh_review`)
-            text += "\nAs this command first proved it:\n" + proof_runs(first)
+        if proofs := row["finding"].get("proofs"):      # a later run took their place (`prompts.weigh_review`)
+            text += "\nAs earlier reviews handed this command in here:\n" + "\n".join(map(proof_runs, proofs))
         text += "\nDispute: " + row["why"]
     else:
         site = site or f"{row['path']}:{row['line']}"
