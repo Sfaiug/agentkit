@@ -23,6 +23,7 @@ from pathlib import Path
 from .akbin import AK, REPO
 
 SERVER = "agentkit-term"
+TABS = {"Machines": 1, "Settings": 2}       # the presses of `tab` on `c` to its other tabs
 KEPT = ".agentkit/state/background"     # where a menu keeps its terminal's answer, light or dark
 # Every row is the program's.  The server outlives its last terminal, so the next one never
 # meets it on its way out ("server exited unexpectedly"); the Home's close ends it.
@@ -97,7 +98,9 @@ class Terminal:
         lit = lambda screen: re.search(r"^[›>] (.+?)(?:  .*)?$", screen, re.M)
         name = lambda screen: (row := lit(screen)) and row[1]
         self.wait("esc leave")
-        self.keys("c")
+        self.keys("c", *["Tab"] * TABS.get(page, 0))
+        if page in TABS:
+            return
         at = name(self.wait(last))
         while at != page:
             self.keys("Up")

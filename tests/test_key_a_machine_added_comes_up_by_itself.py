@@ -124,8 +124,8 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
     def afresh(self):
         """Machines opened afresh on this home, highlight settled on `LIT` past the three rows."""
         self.term.keys("Escape")
-        self.term.wait(lambda screen: "› Machines" in screen and added.ADD not in screen)
-        self.term.keys("Enter")
+        self.term.wait("esc leave")
+        self.term.keys("c", "Tab")
         self.term.wait(added.ADD)
         self.term.keys("Down", "Down", "Down")   # past this one, FIRST and SECOND
         self.term.wait(machines.LIT)

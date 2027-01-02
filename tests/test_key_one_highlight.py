@@ -56,14 +56,14 @@ def ground(shown):
 
 def grounds(shown):
     """Every background a cell of the screen is on, None for the terminal's own."""
-    return {ground(look) for line in shown for _, look in line}
+    return {ground(look) for line in shown if "   Machines" not in plain(line) for _, look in line}
 
 
 def lit_rows(shown, on=SELECTION):
     """{row, from 1: its columns on the selection, or `on`} of the rows that have any."""
     return {row: columns for row, line in enumerate(shown, 1)
             if (columns := [column for column, (_, look) in enumerate(line, 1)
-                            if ground(look) == on])}
+                            if ground(look) == on]) and "  Machines" not in plain(line)}    # a tab
 
 
 def starts(shown, text, row=None):
@@ -271,16 +271,16 @@ class OneHighlight(unittest.TestCase):
         self.assertEqual(shown[row - 1], keyed)
 
     def test_a_key_a_resize_moves_under_the_still_pointer_is_lit_as_it_next_lands_alone(self):
-        row = self.row(self.config(), "Machines")[1]
+        row = self.row(self.config(), "Notifications")[1]
         self.term.type(point(1, row))
-        shown = self.calm(lambda shown: starts(shown, "› Machines", row))
+        shown = self.calm(lambda shown: starts(shown, "› Notifications", row))
         col = self.row(shown, "esc back")[0]        # where a row's key line, `⏎ open`, has it
         self.term.type(point(col + 1, row))
-        self.calm(lambda shown: starts(shown, "› Machines", row))
+        self.calm(lambda shown: starts(shown, "› Notifications", row))
         self.term.resize(WIDTH, row + 2)            # the key line rises under the still pointer
         shown = self.calm(lambda shown: "esc back" in plain(shown[row - 1]))
         self.assertEqual([plain(shown[at - 1]).split()[:2] for at in lit_rows(shown)],
-                         [["›", "Machines"]])
+                         [["›", "Notifications"]])
         self.term.type(point(col + 2, row))
         shown = self.calm(lambda shown: col + 2 in lit_rows(shown).get(row, []))
         self.assertEqual(list(lit_rows(shown)), [row])

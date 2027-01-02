@@ -62,18 +62,18 @@ class OnATerminal(unittest.TestCase):
         self.assertEqual(sum(at("Fable 5.1")), every)
 
     def test_a_row_cut_by_the_count_stays_under_the_pointer_and_takes_a_click(self):
-        term = Terminal(self._home(), size=(100, 42))
+        term = Terminal(self._home(), size=(100, 39))
         term.wait("esc leave")
         term.keys("c")
         line = lambda screen, text: next(
             (n for n, row in enumerate(screen.splitlines(), 1) if row.startswith(text)), 0)
-        before = line(term.wait(lambda s: line(s, "  Settings") and "↓" in s), "  Settings")
+        before = line(term.wait(lambda s: line(s, "  Subs") and "↓ 2 more" in s), "  Subs")
         term.type(f"\x1b[<35;5;{before}M")
-        self.assertEqual(line(term.wait(lambda s: line(s, "› Settings")), "› Settings"), before)
+        self.assertEqual(line(term.wait(lambda s: line(s, "› Subs")), "› Subs"), before)
         term.type("\x1b[<35;1;1M")
-        term.wait(lambda screen: line(screen, "  Settings") == before)
+        term.wait(lambda screen: line(screen, "  Subs") == before)
         term.type(f"\x1b[<35;5;{before - 1}M")
-        term.wait(lambda screen: line(screen, "  Settings") == before and "↓" in screen)
+        term.wait(lambda screen: line(screen, "  Subs") == before and "↓ 2 more" in screen)
         term.keys("Escape")
         term.wait("esc leave")
         term.press("acme-fix", "models")

@@ -97,8 +97,8 @@ class AMachineJustAddedComesUp(unittest.TestCase):
             self.assertTrue(ink not in (rest, back) and all(
                 min(one) <= own <= max(one) for own, *one in zip(ink, rest, back)), (ink, rest))
         self.term.keys("Escape")
-        self.term.wait(lambda screen: "› Machines" in screen and added.ADD not in screen)
-        self.term.keys("Enter")
+        self.term.wait("esc leave")
+        self.term.keys("c", "Tab")
         self.term.wait(added.ADD)
         self.term.keys("Down", "Down")  # past this one and the new machine, where the add left it
         self.term.wait(LIT)

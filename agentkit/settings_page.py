@@ -26,14 +26,6 @@ _named = lambda on, name: terminal.styled(("●○", "*.")[not terminal.utf8()][
                                           else "dim") + " " + (terminal.bright(name) if on else name)
 
 
-def value(cfg):
-    """`Settings`' value on `c`, the two limits a task meets first: `300 lines a task, 3 reviews`."""
-    held = config.host_policy(cfg)
-    lines, reviews = held["executor_lines"], held["review_rounds"]
-    return (f"{'no line limit' if lines == 'no limit' else config.whole(lines) + ' lines a task'}"
-            f", {config.whole(reviews)} review{'s' * (reviews != 1)}")
-
-
 def _counted(key, value):
     """A typed limit inside a ten can be chosen, but the count cannot split that ten."""
     return key not in STEPS or value == "no limit" or value % same_work.LINES == 0
@@ -257,10 +249,10 @@ def _sentences(held):
 
 
 def _said(held, lit, width):
-    """The sentences' lines, wrapped at words, a blank line before each, and places; `lit`'s lit."""
+    """The sentences' lines, wrapped at words, a blank line between, and places; `lit`'s lit."""
     lines, places = [], {}
     for sentence in _sentences(held):
-        lines += ["", "  "]
+        lines += [""] * bool(lines) + ["  "]
         for text, key in [word[::-1] if type(word) is tuple else (word, None) for part in sentence
                           for word in ([part] if type(part) is tuple else part.split())]:
             text = terminal.cut(text, width - 4)        # a number typed longer than a line
@@ -281,7 +273,7 @@ def _said(held, lit, width):
 
 @terminal.clicks_its_own
 def show(cfg):
-    """`config · settings` until Esc: the sentences (`_said`), a rule and the table (`_table`) of the
+    """`c`'s tab Settings until Esc: the sentences (`_said`), a rule and the table (`_table`) of the
     setting a key or a press last went to.  Enter, Space, a click or ↓ off the last sentence lights
     the row in force; Enter and Space save a lit row at once, a click the row it is on, which
     blinks where the ● moved to it; Esc and ↑ go back to the setting's sentence."""
@@ -312,7 +304,7 @@ def show(cfg):
         act, here, _, top = menu.matrix_key(
             "config · settings", body, places,
             [*(("row", one) for one in ORDER), *(("row", key, value) for value in values)],
-            here, top, note, terminal.keys("esc back", space="choose", enter=None),
+            here, top, note, terminal.keys("esc back", space="choose", enter=None, tab=True),
             timeout=menu.STIR, clock=clock, flash=flash)
         flash = None
         if act is None:       # the pointer on its way to a row passes other sentences: it brings

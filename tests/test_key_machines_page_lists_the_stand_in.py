@@ -4,8 +4,7 @@ then `stand-in · copy 3m old`, with `takes over when this one stops` where its 
 `home goes back to it once it is steady` where it says `back`, or `stand-in · its record cannot
 be read`.  Lit, the row offers `make home` where it takes over, else nothing, ↓ reaches it
 below a machine ak uses of its name too, and the highlight stays on whichever of the two it is on
-as rows come and go above it and its record changes.  `c`'s
-count stays the machines ak gives work, and a home no machine copies lists none.  Records
+as rows come and go above it and its record changes.  A home no machine copies lists none.  Records
 that cannot be listed are said to be so, on the page and by `ak standby`, which fails.
 
 Black-box: AK_BIN under a terminal in a temporary HOME, the home's clocks from AK_NOW (`wall
@@ -50,11 +49,6 @@ class TheMachinesPageListsTheStandIn(unittest.TestCase):
     def page(self, *rows):
         """The page's words, one space between each, once it shows `rows`."""
         self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1", "AK_NOW": LATER})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.config_screen = self.term.wait(lambda screen: "agentkit · config " in screen
-                                            and "Machines" in screen and "esc back" in screen)
-        self.term.keys("Escape")
         self.term.open("Machines")
         # A new title can still have the preceding config body beneath it.
         screen = self.term.wait(lambda screen: "config · machines" in screen
@@ -75,7 +69,6 @@ class TheMachinesPageListsTheStandIn(unittest.TestCase):
         self.assertNotIn(GOES_BACK, shown)
         self.assertLess(shown.index("acme-mac"), shown.index("acme-vm"))
         self.assertLess(shown.index("acme-vm"), shown.index("+ add a machine"))
-        self.assertIn("Machines 2 machines Settings", " ".join(self.config_screen.split()))
         self.term.keys("Down", "Down")
         row = self.term.wait("› acme-vm")
         keys = next(line for line in reversed(row.splitlines()) if line.strip())

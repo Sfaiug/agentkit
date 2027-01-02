@@ -259,7 +259,7 @@ class Notifications(unittest.TestCase):
         code = start()
         term.resize(40, 18)
         term.wait(f"\n     https://t.me/acme_bot?start={code[:7]}\n{code[7:]}\n")
-        self.assertIn(f"start={code} ", term.screen(copied=True))   # one line to copy
+        self.assertRegex(term.screen(copied=True), rf"start={code}\s")      # one line to copy
         self.assertFalse(path.exists())
         api.waiting = [message(2, f"/start {code}", 77)]
         term.wait(lambda s: "✓ sent" in s and "│ Telegram" in s)

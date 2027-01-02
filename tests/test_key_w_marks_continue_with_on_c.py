@@ -27,7 +27,7 @@ MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude", "
 
 
 def lines(screen):
-    return [line.rstrip() for line in screen.split("\n")]
+    return [line.rstrip() for line in screen.replace("tab next tab   ", "").split("\n")]
 
 
 def key_line(screen):

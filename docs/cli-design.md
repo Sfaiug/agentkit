@@ -5,8 +5,8 @@ Screens use `terminal.py`'s drawing helpers. Code and tests define behaviour.
 ## Frame
 
 Every screen but `menu.box` shares one frame. Header: `agentkit`, screen name and job left,
-clock right. Under it: `border` rule, rows, blank line, key line. On main and `c`, usage sits
-under the header. The rule is ak's one progress indicator: a counted job fills it; the rainbow
+clock right. Under it: `border` rule, usage on main and `c`, `c`'s tabs (`tab`: next), rows,
+blank line, key line. The rule is ak's one progress indicator: a counted job fills it; the rainbow
 glides along it while a screen waits. Helpers:
 `terminal.header_line`, `terminal.rule_line`, `terminal.key_line`, `terminal.layout_width`.
 

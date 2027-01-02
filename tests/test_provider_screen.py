@@ -136,8 +136,8 @@ def open_page(screen):
     for _ in range(40):
         if any(line.startswith("› Subscriptions") for line in lines):    # none, a meter lit
             # a phone wraps the key line in two
-            screen.case.assertTrue(" ".join(" ".join(lines[-2:]).split()).endswith(
-                " ".join(KEYS["row"].split())), lines[-2:])
+            keys = " ".join(" ".join(lines[-2:]).split()).replace("tab next tab ", "")
+            screen.case.assertTrue(keys.endswith(" ".join(KEYS["row"].split())), lines[-2:])
             return screen.press(ENTER, lambda lines: title(lines) == PAGE)
         lines = screen.through(DOWN)
     screen.case.fail(f"no `Subscriptions`: {lines}")
@@ -446,7 +446,7 @@ terminal.read_key = read_key
                            "mark another first")
 
     def test_a_phone_draws_the_row_and_the_add_step_in_forty_columns(self):
-        screen = Screen(self, child=CHILD, rows=24, cols=40)
+        screen = Screen(self, child=CHILD, rows=26, cols=40)
         lines = screen.frame()
         self.assertEqual(providers(lines), ["ChatGPT", "Claude", "Gemini", "Grok", "MiMo", "Muse"])
         for line in lines + open_providers(screen):

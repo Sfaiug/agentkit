@@ -113,7 +113,8 @@ def texts(grid):
 def marked(grid, kind):
     """{row: the text of the cells drawn `lit` or `reverse` on it}."""
     return {row: "".join(cell.char for cell in line if getattr(cell, kind)).strip()
-            for row, line in grid.items() if any(getattr(cell, kind) for cell in line)}
+            for row, line in grid.items() if any(getattr(cell, kind) for cell in line)
+            and "  Machines  " not in "".join(cell.char for cell in line)}  # nor the open tab
 
 
 def highlighted(grid):
@@ -280,7 +281,7 @@ class Screens(Sandbox):
                 self.assertEqual({text: at(last, text) for text in rows}, rows)
         # on a screen too short for them all, the pointer on the last model's first mark lights
         # it, the page as it was; a click on its name acts on nothing and leaves it so
-        self.stack.enter_context(patch.object(terminal, "height", return_value=28))
+        self.stack.enter_context(patch.object(terminal, "height", return_value=30))
         first = self.matrix()[0]
         label, mark = at(first, names[-1]), first_mark(first, names[-1])
         screens = self.matrix(move(*mark), ESC)
@@ -468,10 +469,10 @@ class Screens(Sandbox):
 
     def test_a_setting_lights_alone_in_its_sentence_and_a_row_under_it_whole(self):
         self.stack.enter_context(no_frame_passes())
-        first, cell, _, row = run(lambda: menu.settings_page.show(self.cfg), b"", move(16, 6),
-                                  b"\x1b[<0;16;6M\x1b[<0;16;6m", move(5, 15), ESC, ESC)[1][:4]
+        first, cell, _, row = run(lambda: menu.settings_page.show(self.cfg), b"", move(16, 5),
+                                  b"\x1b[<0;16;5M\x1b[<0;16;5m", move(5, 14), ESC, ESC)[1][:4]
         self.assertEqual([marked(grid, "lit") for grid in (first, cell, row)],
-                         [{4: "300"}, {6: "3"}, {15: "› ○ 2 reviews"}])
+                         [{3: "300"}, {5: "3"}, {14: "› ○ 2 reviews"}])
 
     def test_the_new_session_screen_lights_a_model_and_its_mark(self):
         def picking(keys):

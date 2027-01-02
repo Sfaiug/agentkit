@@ -119,8 +119,8 @@ ESC, UP, DOWN, RIGHT, LEFT, ENTER, SPACE = (b"\x1b", b"\x1b[A", b"\x1b[B", b"\x1
                                             b"\r", b" ")
 TAB = b"\t"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # on a mark
-OPEN_KEYS = "  ↑↓←→ move   ⏎ open   a apply to current sessions   esc back"   # on a row
-NEW_KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   a apply to current sessions"
+OPEN_KEYS = "  ↑↓←→ move   tab next tab   ⏎ open   a apply to current sessions   esc back"  # a row
+NEW_KEYS = ("  ↑↓←→ move   tab next tab   ␣ main   w ▒ continue with   a apply to current sessions"
             "   esc back")   # new seats'
 # What a worker's own run leaves in the environment; nothing here may act on that run.
 INHERITED = ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_JOB_DIR", "AK_RUN_ROLE",
@@ -228,7 +228,7 @@ class Screen:
                 # a row's band ends in blanks, which show as none
                 lines = Lines(terminal.ANSI.sub("", line).rstrip() for line in raw)
                 lines.lit = next(((number, (terminal.ANSI.sub("", found[1]).split() or [""])[-1])
-                                  for number, line in enumerate(raw)
+                                  for number, line in [*enumerate(raw)][::-1]   # not the open tab
                                   for found in [SELECTED.search(line)] if found), None)
                 mode = self.mode.read_text() if self.mode.exists() else None
                 if mode == "1":
@@ -458,14 +458,14 @@ class Matrix(unittest.TestCase):
         screen.leave()
 
     def test_up_and_down_keep_to_their_side_between_the_models_and_the_meters(self):
-        for session, over in ("fix-api", 1), (None, 2):      # new seats' are under harnesses' rows
+        for session, over, keys, back in ("fix-api", 1, b"", "MiMo"), (None, 3, RIGHT * 2, "Gemini"):
             with self.subTest(session=session):
                 screen = Screen(self, session=session)
                 screen.frame()
-                self.assertEqual(meter(screen.through(UP * over + RIGHT)), "MiMo")
+                self.assertEqual(meter(screen.through(keys + UP * over + RIGHT)), "MiMo")
                 screen.through(DOWN * over + SPACE)     # the mark under it: `reviews`
                 screen.frame(lambda lines: row(lines, "fable")[1].split()[-2:] == ["■", "xhigh"])
-                self.assertEqual(meter(screen.through(UP * over)), "MiMo")
+                self.assertEqual(meter(screen.through(UP * over)), back)    # on `c` off the open tab
                 screen.leave()
 
     def test_up_and_down_go_by_what_is_drawn_not_by_its_column_or_its_clicks(self):
@@ -591,7 +591,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.proc.wait(15), 0)
 
     def test_a_row_whose_keys_wrap_stays_under_the_pointer_for_the_click(self):
-        screen = Screen(self, cols=74, rows=18, session=None)
+        screen = Screen(self, cols=74, rows=20, session=None)
         screen.frame()
         lines = screen.through(UP)
         number = next(n for n, line in enumerate(lines, 1) if line.startswith("  Spark 1.3 Contributor"))
@@ -663,11 +663,10 @@ class Matrix(unittest.TestCase):
         screen.through(ENTER)                             # the step, then the screen again
         screen.saw("<notifications step>", after=mark)
         self.assertNotIn("\x1b[?1049l", screen.text()[mark:])   # typed on the matrix's keys
-        lines = screen.press(DOWN, lambda lines: highlighted(lines).startswith("› Machines"))
-        self.assertEqual(lines[-1], OPEN_KEYS)
         # the last stop: the build under the page is read, and never highlighted
         lines = screen.press(DOWN * 4, lambda lines: highlighted(lines) == "› Your runs"
                      and versioned(lines))
+        self.assertEqual(lines[-1], OPEN_KEYS)
         screen.leave()
         self.assertEqual(screen.text().count("<notifications step>"), 1)
 
@@ -697,7 +696,7 @@ class Matrix(unittest.TestCase):
         self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])      # and on the last
         self.assertNotIn("6 Astra cannot build: not logged in", "\n".join(lines))  # till a key
         # Wait for selection: the row is already visible on the first Up redraw.
-        lines = screen.press(UP * 4, lambda lines: highlighted(lines).startswith("› Subscr"))
+        lines = screen.press(UP * 2, lambda lines: highlighted(lines).startswith("› Subscr"))
         self.assertLessEqual(len(lines), 23)
         screen.leave()
 
@@ -737,13 +736,15 @@ path.write_text("x")
 now = time.time()
 os.utime(path, (now, 2 * now - watch.token_ends(now) + 8.5 * 86400))
 with closing(""", 1)
+        folds = CHILD.replace("with closing(", "menu.subscriptions_value = menu.your_runs_page."
+                              'value = lambda *_: "a value " * 6\nwith closing(', 1)
         for rows, cols, session, child, presses, lit in (
                 (14, 40, "fix-api", CHILD, 0, "› Fable"),
                 (16, 40, "fix-api", CHILD, 0, "› Fable"),
                 (12, 40, "fix-api", noted, 3, "› Opus"),
                 (15, 40, None, noted, 3, "› Opus"),
-                (12, 46, None, CHILD, 32, "› Settings"),        # a value on two lines
-                (15, 44, None, CHILD, 32, "› Settings")):
+                (12, 46, None, folds, 32, f"› {menu.CONFIG_ROWS[-1]}"),     # a value on two lines
+                (15, 44, None, folds, 32, f"› {menu.CONFIG_ROWS[-1]}")):
             with self.subTest(rows=rows, cols=cols, lit=lit):
                 screen = Screen(self, workers=["opus"], rows=rows, cols=cols, session=session,
                                 child=child)

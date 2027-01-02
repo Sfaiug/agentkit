@@ -44,7 +44,7 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
             return next(line for line in shown if "■ Anvil" in line)
 
         partial = page()
-        self.assertRegex(partial[4], r"   building 1\.0%\*   ")
+        self.assertRegex("\n".join(partial), r"   building 1\.0%\*   ")
         self.assertRegex(builder(partial), r"\s1\.0%\*$")
         # said once, under the tables
         self.assertEqual(screen.body_lines(partial)[-4:], [

@@ -87,10 +87,12 @@ class LimitsKeepsALimitLit(unittest.TestCase):
         self.calm(lambda s: "› ● waits for me" in lines(s))
         self.term.keys("Escape")
 
-        # clicking `esc back` returns to `c`, where the header still puts the highlight out
+        # clicking `esc back` leaves `c`, where the header still puts the highlight out on Models
         self.term.type(point(*back))
         self.calm(lambda s: back[1] in lit_rows(s))
         self.term.type(click(*back))
+        self.calm(lambda s: any("c config" in line for line in lines(s)))
+        self.term.keys("c")
         self.calm(lambda s: any("Your runs" in plain(line) for line in s) and starts(s, "›"))
         self.term.type(point(8, 1))
         self.calm(lambda s: not starts(s, "›") and not lit_rows(s))

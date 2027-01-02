@@ -119,15 +119,15 @@ class Sessions(unittest.TestCase):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ApplyToAllListsItsSessions(Sessions):
     def test_it_starts_folded_and_opens_with_every_model_in_view(self):
-        self.up(size=(100, 24))         # too short for the models and the whole list
+        self.up(size=(100, 26))         # too short for the models and the whole list
         models = [line.replace("›", " ").replace("[■]", " ■ ")
-                  for line in lines(self.term.screen())[2:8]]
+                  for line in lines(self.term.screen())[4:10]]
         self.term.keys(*BUILDS, "a")
-        self.assertEqual(lines(self.term.wait("⏎ apply to 3").replace("−", "□"))[2:12], [
+        self.assertEqual(lines(self.term.wait("⏎ apply to 3").replace("−", "□"))[4:14], [
             *models, "", "  Apply to current sessions    □ orchestrates › ■ builds   □ reviews",
             "  ▸ Choose sessions  All 3 selected", "  3 sessions  + Fable 5.1 xhigh"])
         self.click("Choose sessions", "Choose")
-        self.assertEqual(lines(self.term.wait("› ↓ Choose sessions").replace("−", "□"))[2:8], models)
+        self.assertEqual(lines(self.term.wait("› ↓ Choose sessions").replace("−", "□"))[4:10], models)
 
     def test_many_sessions_restarting_leave_every_model_in_view(self):
         self.up({f"acme-component-{n}-tools": SEATS["acme-docs"] for n in range(12)}, size=(80, 18))

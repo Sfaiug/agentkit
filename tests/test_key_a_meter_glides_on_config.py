@@ -117,7 +117,7 @@ class MeterGlidesOnConfig(MovingMeters, unittest.TestCase):
     def test_a_reading_a_short_screen_had_no_room_for_shows_at_once_as_it_grows(self):
         home = self.home(20)
         term = self.opened(home)
-        term.keys("Up", "Up")                   # onto Claude I's meter
+        term.keys("Up", "Up", "Up")             # past the tabs onto Claude I's meter
         term.wait(lambda screen: any(line.strip() == "Claude I" for line in screen.splitlines()))
         term.resize(100, 12)                    # none on it: the light is the page's
         term.wait(lambda screen: "Claude Code ›" in screen and "left" not in screen)

@@ -44,7 +44,7 @@ class SubscriptionActs(Sandbox):
             drawn.append([terminal.plain(line, spaced=True) for line in body])
             act, row = next(script)
             if row and row[0] == "usage":
-                raise over.Pressed(row[1])      # Enter with the light on that meter
+                raise over.Pressed(row)         # Enter with the light on that meter
             return act, row or here, None, top
         with patch.object(menu, "matrix_key", side_effect=matrix_key):
             screen()

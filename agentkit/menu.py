@@ -4725,10 +4725,8 @@ def show_notices(messages):
 # The rows under the models, each running its own step.  Owner, 10 Nov 2026: "Remove the weekly
 # audit feature for now. Dont delete it, but remove it."  `Weekly audit` (AUDIT), its value
 # audit_value's, stood between `Notifications` and `Machines`.
-CONFIG_ROWS = ("Subscriptions", "Notifications", "Machines", "Settings", "Your runs")
+CONFIG_ROWS = ("Subscriptions", "Notifications", "Your runs")
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
-MACHINES = ("row", "Machines")
-SETTINGS = ("row", "Settings")   # config.POLICY's numbers and the safety pause (settings_page)
 YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_page)
 GRID = "model", "effort"    # what a row over Apply's panel is: a model, its efforts
 # What a subscription offers on its row of `Subscriptions`, each where it applies
@@ -5040,8 +5038,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     workers -- each marked one followed by the effort the model runs that role at
     (config_columns): words, ranges or their count (effort_row.cell).  With
     no `selected` the marks are new seats'; `moves` gets marks' and efforts' clock moves.
-    A model `providers` read as spent is dim.  Then
-    `Subscriptions`, `Notifications`, `Machines`, `Settings` and `Your runs`, with their values, as
+    A model `providers` read as spent is dim.  Then CONFIG_ROWS with their values, as
     a page's rows (page_body), unless `rows` is empty (a session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
     happens to be called `Notifications` is still a model; `at` is the highlighted one and `column`
@@ -5166,8 +5163,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                              if at == row else part.rstrip())
     if not rows:
         return lines, places
-    values = (subscriptions_value(cfg, usage_rows(cfg)), notifications_page.value(),
-              machines_value(), settings_page.value(cfg), "")
+    values = subscriptions_value(cfg, usage_rows(cfg)), notifications_page.value(), ""
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
     start, marked = len(lines) + 1, []
@@ -5827,7 +5823,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         if spot.what is None:         # a key-line item does what its key does
             item = {"esc": "back", "⏎": "enter", "␣": "space", "←": "left", "<": "left",
                     "→": "right", ">": "right"}.get(spot.cell, spot.cell or "")
-            act = (item if item in ("back", "close", "enter", "space", "left", "right")
+            act = (item if item in ("back", "close", "enter", "space", "left", "right", "tab")
                    or len(item) == 1 and item.isalpha()
                    or item == "+" else None)
             here, act = (beside, "enter") if act is None and beside else (here, act)
@@ -5842,10 +5838,10 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         head.at = None            # the light is the page's again, or the row's it goes back to
         return "eof" if terminal.BOX and act == "eof" else "back", here, column, top
     at, rows, drawn = head.at or here, [*meters, *rows], [*heads.values(), *places.values()]
-    if act == "enter" and head.at:
-        raise over.Pressed(at[1])
+    if pressed := head.pressed(act):
+        raise over.Pressed(pressed)
     step = terminal.step(key)
-    if step and rows and (at is not None or step < 0):
+    if step and rows and (step < 0 or at in rows):     # with no row of its own ↓ stays
         mine = [line for line, (row, _) in places.items() if row == at]
         # a short page's top line is not its own once turned past the row's first (page_shown)
         turn = room - (1 < room < page_least(body, places))
@@ -5859,6 +5855,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if head.at and at not in meters:        # ↓ gives the page its light back, where it was
         act, at = None, here
     was_over, head.at = bool(head.at), at if at in meters else None
+    if step and head.at and at[0] == "tab":
+        head.at = "tab", head.tab       # from a line above or below: the open one
     if head.at:                   # the page's own row stays, and no key of a row is its
         return None if was_over and step or act in ("left", "right", "space") else act, here, None, top
     return act, at, column, top
@@ -5899,10 +5897,9 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     A harness on `c` drops its models open the same way (model_lists).
     A model's label takes no click: only its marks and efforts do.  Enter or a
     click on `Subscriptions` opens its page
-    (config_subscriptions), and on `Settings` and `Your runs` theirs.
-    ↑ past the first model, and the pointer, reach, and ←/→ go along,
-    the meters over the page: one is lit as the main screen lights it, and Enter or a click
-    opens its row on `Subscriptions` (config_subscriptions); `Notifications` opens
+    (config_subscriptions), and on `Your runs` the tables of your own runs (your_runs_page).
+    ↑ past the first model, and the pointer, reach, and ←/→ go along, what stands over the page
+    (over.Over): Enter or a click opens it, `tab` the next tab (_pressed).  `Notifications` opens
     notifications_page.show.  agentkit's build is read under `c`'s rows, dim, where a page has
     room for it: `Version` alone until git, asked once a visit off the drawing thread, has answered.
     On a screen too short for every row the part the highlight is on is shown under the column
@@ -5912,7 +5909,8 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     """
     global _held, _stood, _presses
     outer = _held, _stood, _presses, terminal.OVER
-    _stood, _presses, terminal.OVER = {}, None, over.Over(lambda: cfg if born else _held[0])
+    _stood, _presses, terminal.OVER = {}, None, over.Over(
+        lambda: cfg if born else _held[0], None if session or born else over.TABS[0])
     if not born:
         _held = cfg, NOT_READ
     try:
@@ -5920,6 +5918,25 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
             return _config_matrix(cfg, keyboard, session, selected or {}, providers, born, hub)
     finally:
         _held, _stood, _presses, terminal.OVER = outer
+
+
+def _pressed(cfg, keyboard, place):
+    """Open the place pressed over `c`: what to say on Models then, None where Esc left `c`."""
+    while True:
+        (what, name), head = place, terminal.OVER
+        head.at = place if what == "usage" else None
+        head.tab = name if what == "tab" else head.tab and over.TABS[0]
+        try:
+            if what == "usage":
+                return config_subscriptions(cfg, keyboard, name)
+            if name == over.TABS[0]:
+                return ""
+            return (config_machines if name == "Machines" else settings_page.show)(_held[0])
+        except over.Pressed as exc:
+            place, = exc.args
+        except (Changed, config.Error) as exc:      # its page closed, and why
+            head.tab = over.TABS[0]
+            return str(exc) or CHANGED
 
 
 def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet=None):
@@ -5944,7 +5961,17 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     presses = _Presses()
     if under:
         _presses = presses
+    opening = None    # the place pressed over this page or one a row opened (over.Pressed)
     while True:
+        if opening:
+            if sheet and opening[0] == "tab":
+                raise over.Pressed(opening)     # a tab leaves Apply
+            clock.forget()
+            if (note := _pressed(cfg, keyboard, opening)) is None:
+                return _held[0]
+            if opening[0] == "tab":
+                here, top, opened, dropped = None, 0, None, None
+            opening = None
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
             clock.forget()
         if session:     # by the name it has now: one given while its page is open
@@ -6038,7 +6065,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                      enter="close the list", move=("move",))
             return terminal.keys(
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
-                *([APPLY_KEY] if under else []), "esc back",
+                *([APPLY_KEY] if under else []), "esc back", tab=not sheet,
                 space="mark" if ticks else None if not (acts and shown) else
                 ("efforts" if born else None) if column >= 3 else
                 "main" if continues or not (born or column) else "mark",
@@ -6073,7 +6100,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
 
         # agentkit's build, read under every page with room for it, or what was said in its place
         going = build.is_alive if build and build.is_alive() else None
-        said = note or (standing if page_room(note_lines(standing), keys) > 1 else "")
+        said = note or under and unloaded() or (
+            standing if page_room(note_lines(standing), keys) > 1 else "")
         version_line = ("" if not build or note or page_room(note_lines(f"Version\n{said}"), keys)
                         < page_least(body, places) else "Version" if going else
                         f"Version {build.answer() or '?'}")
@@ -6107,7 +6135,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 keys, room_keys = make_keys(False, apply), keys
         terminal.rows_are({None: here})     # what the key line's keys act on
         column, across = _stands([*terminal.OVER.drawn()[1].values(), *places.values()], boxes,
-                                 shows, terminal.OVER.lit() or here, column)
+                                 # with the tabs between a meter and a mark neither is the other's
+                                 shows, not terminal.OVER.tab and terminal.OVER.lit() or here, column)
         try:
             was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
@@ -6120,8 +6149,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                             wake=hub.fd, beside=listed and drop_list.BESIDE,
                                             across=across)
         except over.Pressed as pressed:
-            clock.forget()
-            note = config_subscriptions(cfg, keyboard, pressed.args[0])
+            opening, = pressed.args
             continue
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
         here, column, top = _role_lined(places, shows, was, here, column, act, top, first, on_page)
@@ -6177,10 +6205,6 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 if act == "enter":
                     if here == AUDIT:
                         config_audit(cfg)
-                    elif here == MACHINES:
-                        config_machines(cfg)
-                    elif here == SETTINGS:
-                        settings_page.show(cfg)
                     elif here == YOUR_RUNS:
                         your_runs_page.show(cfg)
                     else:
@@ -6233,7 +6257,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 if mine := [line for line, (row, _) in places.items() if row == here]:
                     top = min(top, mine[1 + column % 3 if _model_folded(places, mine) else 0])
         except over.Pressed as pressed:     # over a page a row opened, or one from that
-            note = config_subscriptions(cfg, keyboard, pressed.args[0])
+            opening, = pressed.args
         except Changed:     # the page it was made on closed; the next pass reads the file
             note = CHANGED
         except config.Error as exc:     # a page reading config.toml mid-edit closed, and why
@@ -7805,16 +7829,13 @@ def price_field(cfg, provider, plan, draw, most):
     return write("paid", updated, **moved) or ("" if same else New())
 
 
-def machines_value():
-    """`Machines`' count, with no probe; it loads config.toml as it is now, so one that will not
-    load is shown as the error that says why, `c` drawn over it while it goes on with the config
-    it read last."""
+def unloaded():
+    """Why config.toml will not load as it is now, `c` going on with the one it read last, or ""."""
     try:
         config.load()
-        count = len(machines.known())
+        return ""
     except config.Error as exc:
         return str(exc)
-    return f"{count} machine{'' if count == 1 else 's'}"
 
 
 def stand_in_value(age, takes):

@@ -64,7 +64,8 @@ _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.mon
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
 _LINES = False     # this process's screens are read a line at a time: no colour (`screens`)
 BOX = None         # the seat whose models are drawn alone, in the box over it (`menu.box`)
-NOTHING = SimpleNamespace(at=None, read=None, lit=lambda: None, drawn=lambda: ((), {}, ()))
+NOTHING = SimpleNamespace(at=None, read=None, tab=None, lit=lambda: None, pressed=lambda act: None,
+                          drawn=lambda: ((), {}, ()))
 OVER = NOTHING     # what stands over the page on every screen of `c` (an `over.Over`)
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
 _SETS = re.compile(r"([34]8);(?:5|2;\d+;\d+);\d+;")     # an ink or a background one sets, `;` last
@@ -617,10 +618,10 @@ ARROWS = (("↑↓", "←→"), ("up/down", "left/right"))   # ... where each pa
 MOVING = {*(text.split()[0] for text in MOVE_KEYS), *ARROWS[0], *ARROWS[1]}
 
 
-def keys(*rest, space=None, enter, move=True):
+def keys(*rest, space=None, enter, move=True, tab=False):
     """A screen's key line: MOVE_KEYS, left out where `move` is False
     as nothing moves there (a field typed in), or for words what ↑↓, then ←→, do there,
-    `↑↓ move`, then what Space does there (`space`) and what Enter
+    `↑↓ move`, then on a `tab` of `c` the key to the next one, what Space does (`space`) and Enter
     does (`enter`), each left out where None, as it does nothing there, then that screen's own keys, `rest`.  Enter has no word of its own: each screen names what it does there.  Space only
     changes the highlighted thing in place -- marks it, moves the ● to it, opens its efforts --
     and a click on a mark does the same; Enter goes forward -- opens, starts, answers -- and
@@ -630,9 +631,12 @@ def keys(*rest, space=None, enter, move=True):
         space, enter, move = None, "open", True
     named = ([MOVE_KEYS[ascii_]] if move is True else
              [f"{arrows} {word}" for arrows, word in zip(ARROWS[ascii_], move or ())])
-    named += [f"{'space' if ascii_ else '␣'} {space}"] if space else []
-    named += [f"{'enter' if ascii_ else '⏎'} {enter}"] if enter else []
-    return "   ".join((*named, *rest))
+    acts = [f"{'space' if ascii_ else '␣'} {space}"] if space else []
+    acts += [f"{'enter' if ascii_ else '⏎'} {enter}"] if enter else []
+    line = "   ".join((*named, "tab next tab", *acts, *rest))
+    if tab and OVER.tab and (cells(line) <= layout_width() - 2 or not OVER.drawn()[0]):
+        return line         # all on one line, or nothing else says so, no tab being drawn
+    return "   ".join((*named, *acts, *rest))
 
 
 def key_line(text, term_width=None, first=None):

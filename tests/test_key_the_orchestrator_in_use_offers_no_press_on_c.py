@@ -32,7 +32,7 @@ SEAT_TAIL = "esc back"
 
 def last_line(shown):
     """The last non-blank line of `shown`, its cells plain and trailing blanks stripped."""
-    return ([line for line in (plain(row).rstrip() for row in shown) if line] or [""])[-1]
+    return "\n".join(map(plain, shown)).rstrip().split("\n")[-1].replace("tab next tab   ", "")
 
 
 def calm(term, ready):

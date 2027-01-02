@@ -49,11 +49,13 @@ AT_40 = [*OWN_40[:2], "", *OWN_40[2:5], "  ○ Acme…     low        25%       
          *OWN_40[5:8], "  □ gale      high       50%         –", *OWN_40[8:]]
 NOVA_40, BOLT_40, CRUX_40, ECHO_40 = (AT_40[n:n + 1] for n in (5, 9, 13, 14))
 KEYS_40 = "  esc back"      # the last of the two lines KEYS takes there
-FULL_40 = (40, len(AT_40) + 7)
+FULL_40 = (40, len(AT_40) + 9)      # the tabs take two
 
 
 def body_lines(shown):
     """The lines from the team's to the last before the key line's, one line or two."""
+    tabs = next((n + 2 for n, line in enumerate(shown) if "  Machines" in line), 2)
+    shown = [*shown[:2], *shown[tabs:]]
     end = max((i for i in range(2, len(shown)) if not shown[i] and any(shown[i:])), default=2)
     # and the lit row without its `›`, as `ak models` prints it
     return [line.replace("›", " ", 1) for line in shown[2 + (shown[2:3] == [""]):end]]

@@ -24,7 +24,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
-KEYS = "  ↑↓←→ move   ⏎ efforts   a apply to current sessions   esc back"
+KEYS = "  ↑↓←→ move   tab next tab   ⏎ efforts   a apply to current sessions   esc back"
 NO_LOGIN = "token expired; run claude, type /login and sign in again to open a seat here"
 # named so long that their reason, every name before it, takes two lines
 SIX = [f"acme-fix-{number}" for number in range(1, 7)]
@@ -137,13 +137,13 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
     def test_a_shorter_terminal_keeps_every_row_and_says_how_many_more(self):
         self.other()
         after, before = self.applied()
-        self.term.resize(100, 27)       # a line too short for both reasons under the rows
+        self.term.resize(100, 29)       # a line too short for both reasons under the rows
         shorter = self.term.wait(lambda screen: "  1 more reason" in lines(screen))
         other, more = said(shorter)
         self.assertEqual(other, f"  {OTHER}: {OTHER_WHY}", shorter)
         self.assertEqual(matrix(shorter), matrix(before))
         self.assertIn("⏎ apply to 7", key_line(shorter))
-        self.term.resize(100, 26)       # the rows leave one line: the first reason takes it
+        self.term.resize(100, 28)       # the rows leave one line: the first reason takes it
         first = [f"  {OTHER}: {OTHER_WHY}"]
         shortest = self.term.wait(lambda screen: "⏎ apply to 7" in key_line(screen)
                                   and said(screen) == first)
