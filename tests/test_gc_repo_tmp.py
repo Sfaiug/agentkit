@@ -285,6 +285,35 @@ class GcRepoTmp(Sandbox):
             self.assertEqual(file_blocks.estimate(plan), (stable, True))
         self.assertEqual(log.stat().st_size, 0)
 
+    def test_preview_requires_write_and_search_access_to_the_immediate_parent(self):
+        tree = self.entry(self.tmp, "tree")
+        held = tree / "inner"
+        held.write_bytes(b"h" * 16384)
+        good = self.entry(tree, "writable") / "inner"
+        good.chmod(0o444)
+        alias = self.tmp / "alias"
+        size = good.stat().st_blocks * 512
+        total = size + held.stat().st_blocks * 512
+        self.assertGreater(total, size)
+
+        def preview(*paths):
+            return file_blocks.estimate([dict(kind="tmp-entry", action="remove", path=str(p)) for p in paths])
+
+        self.assertEqual(preview(tree), (total, False))
+        try:
+            tree.chmod(0o555)
+            self.assertEqual(preview(good), (size, False))
+            self.assertEqual(preview(tree), (size, True))
+            self.assertEqual(preview(held, good), (size, True))
+            os.link(held, alias)
+            self.assertEqual(preview(tree, alias), (size, True))
+            self.assertEqual(preview(alias, held, good), (size, True))
+            tree.chmod(0o666)
+            self.assertEqual(preview(tree, alias), (0, True))
+        finally:
+            tree.chmod(0o700)
+        self.assertEqual(preview(alias, held, good), (total, False))
+
     def test_preview_streams_empty_files_beside_one_allocation(self):
         base = self.var_tmp / "ak-acme"
         old = base / "old"
