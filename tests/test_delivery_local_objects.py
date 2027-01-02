@@ -1,6 +1,6 @@
 """Costly-file evidence can borrow objects, never fetch them."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib, itertools, json
 import os
 from pathlib import Path
@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import (config, delivery_latency, gate, gitcall, landing_history, record, suite_entry,
-                      verification_checkout as vc, verification_coverage, verification_delta, verification_history as vh,
+                      verification_checkout as vc, verification_coverage, verification_delta,
+                      verification_history as vh, verification_inputs,
                       verification_patterns, verification_result, verification_service as vs, verification_worker as vw,
                       worker)
 from agentkit.suite_maintenance import expensive
@@ -808,27 +809,40 @@ class LocalObjects(Sandbox):
                 result, _, runs = compare(good, limit=limit)
             self.assertEqual(([run.args[1] for run in runs.call_args_list], result is not None), (want, limit == 91))
 
-        subject, command, partition = vh.subject, worker.box.command, verification_coverage.partition
+        # Whichever step spends the budget is the last one started, a run's own or the comparison's.
+        steps, spend = [], None
 
-        def late(call):
-            def slow(*args, **kw):
-                now[0] += 50
-                return call(*args, **kw)
-            return slow
+        def step(name, call):
+            def timed(*args, **kw):
+                steps.append(name)
+                answer = call(*args, **kw)
+                if name == spend:
+                    now[0] = 60
+                return step("guard", answer) if name == "freeze" else answer
+            return timed
 
-        # Each spends the budget where no run is under way to be stopped: (checkouts, launches).
-        for where, name, call, want in (
-                (vh, "subject", late(subject), (0, 0)), (worker.box, "command", late(command), (1, 0)),
-                (verification_coverage, "partition", late(partition), (3, 3))):
+        def stepped():
             now[0] = 0
-            with (self.subTest(name), patch.object(vw, "time", clock), patch.object(where, name, call),
-                  patch.object(vc, "opened", wraps=opened) as opens,
-                  patch.object(worker, "limited", wraps=worker.limited) as launches):
-                self.assertIsNone(compare(good, limit=50)[0])
-                self.assertEqual((opens.call_count, launches.call_count), want)
+            steps.clear()
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(vw, "time", clock))
+                for where, name in ((vw, "_times_sha256"), (vh, "subject"), (vc, "opened"), (verification_inputs, "freeze"),
+                                    (worker.box, "command"), (worker, "limited"), (vw, "_names"), (vw, "_cut"),
+                                    (vw, "_piece"), (verification_coverage, "partition")):
+                    stack.enter_context(patch.object(where, name, step(name, getattr(where, name))))
+                return compare(good, limit=60)[0], list(steps)
 
-        # The box itself adds a variable from the second run on, as it does Go's cache once there is one.
-        added = iter(({}, {"GOCACHE": "/warm"}))
+        result, every = stepped()
+        self.assertTrue(result)
+        self.assertEqual(len(set(every)), 11)
+        for spend in dict.fromkeys(every):
+            with self.subTest(spend=spend):
+                self.assertEqual(stepped(), (None, every[:every.index(spend) + 1]))
+
+        command = worker.box.command
+
+        # The box itself gives the second run another variable, as it does once Go has a cache.
+        added = iter(({"GOCACHE": "/cold"}, {"GOCACHE": "/warm"}))
 
         @contextmanager
         def warming(*args, **kw):

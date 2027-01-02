@@ -15,6 +15,7 @@ from functools import partial
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -66,6 +67,10 @@ REPORTS = (("AK_RAN", RAN), ("AK_FAILED", "ak-failed"),
 # history. A shallow or partial source lacks some, and a suite reading them fails for the
 # checkout's sake, not its own; a test the suite names failed is its own.
 HISTORY = ["git", "rev-list", "--objects", "--quiet", "HEAD", "--"]
+
+
+class _Spent(config.Error):
+    """A comparison whose time is spent or whose environment changed: nothing more is worth starting."""
 
 
 def check(repo, commit, target, env, *, unsharded=False):
@@ -208,40 +213,48 @@ def compare_partition(repo, commit, target, env, total, times, limit):
     any background sample, cover everything, checkouts included, and the first answer no later
     share could mend ends it.  It compares one split on these inputs: never a whole check, nor a
     receipt to deliver on."""
-    began = time.monotonic()
+    started = time.monotonic()
     digest = _times_sha256(total, times, limit)
     if digest is None or limit > max(delivery_latency.TARGETS):
         return None
-    deadline = began + limit
     env, same = dict(env), {}
+
+    def left():
+        if (seconds := started + limit - time.monotonic()) <= 0:
+            raise _Spent("the comparison's time is spent")
+        return seconds
 
     def ready(inside):
         # Only the box knows it: it names Go's build cache once the host has one, say.
         held = sorted((key, value) for key, value in inside.items() if key not in DROPPED)
         seen = hashlib.sha256(json.dumps(held).encode()).hexdigest()
-        left = deadline - time.monotonic()
-        if same.setdefault("environment_sha256", seen) != seen or left <= 0:
-            raise config.Error("the comparison's environment changed or its time is spent")
-        return left
+        if same.setdefault("environment_sha256", seen) != seen:
+            raise _Spent("the comparison's environment changed")
+        return left()
 
-    reference, pieces, left = None, [], set()
-    for index in range(total + 1):
-        share = f"{index}/{total}" if index else None
-        result = _run(repo, commit, target, env, partial(_piece, share, digest), share,
-                      deadline=deadline, frozen_times=times, ready=ready)
-        if result is None or result["outcome"] != "pass" or time.monotonic() >= deadline:
-            return None
-        if index:
-            if not left.issuperset(result["ran"]):
+    reference, pieces, unnamed = None, [], set()
+    try:
+        for index in range(total + 1):
+            share = f"{index}/{total}" if index else None
+            result = _run(repo, commit, target, env, partial(_piece, share, digest), share,
+                          left=left, frozen_times=times, ready=ready)
+            if result is None or result["outcome"] != "pass":
                 return None
-            left.difference_update(result["ran"])
-            pieces.append({**result, **same})
-        else:
-            reference, left = {**result, **same, "total": total}, set(result["ran"])
-        if len(left) < total - index:    # each share still to run has to name a test
-            return None
-    summary = verification_coverage.partition(reference, pieces)
-    return summary if time.monotonic() < deadline else None
+            left()
+            if index:
+                if not unnamed.issuperset(result["ran"]):
+                    return None
+                unnamed.difference_update(result["ran"])
+                pieces.append({**result, **same})
+            else:
+                reference, unnamed = {**result, **same, "total": total}, set(result["ran"])
+            if len(unnamed) < total - index:    # each share still to run has to name a test
+                return None
+        summary = verification_coverage.partition(reference, pieces)
+        left()
+        return summary
+    except _Spent:
+        return None
 
 
 def _times_sha256(total, times, limit):
@@ -258,15 +271,17 @@ def _times_sha256(total, times, limit):
     return hashlib.sha256(raw).hexdigest() if len(raw) <= verification_delta.LIMIT else None
 
 
-def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, deadline=None, **given):
-    """One run of `share`, for `limit` seconds, until `deadline` on the monotonic clock, its
-    checkout included, or a background sample's own ceiling, `given` `worker.boxed`'s inputs.
+def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, left=lambda: math.inf, **given):
+    """One run of `share`, for `limit` seconds or a background sample's own ceiling, `given`
+    `worker.boxed`'s inputs.  `left`, asked before each step, answers the seconds a caller's own
+    budget still has, or raises to start nothing more.
     `judge` turns its raw reports, exit code and whether that is no clean ending into its result,
     or None to decline; without one the run is a whole check."""
+    left()
     pinned = verification_history.subject(repo, commit)
-    if (pinned is None or judge and not gate.names_shard(pinned[2])
-            or deadline is not None and time.monotonic() >= deadline):
+    if pinned is None or judge and not gate.names_shard(pinned[2]):
         return None
+    left()
     tree, rules, suite = pinned
     env = {key: value for key, value in env.items()
            if not key.startswith("GIT_") and key not in DROPPED} | OWN
@@ -275,7 +290,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, deadlin
         env["AK_SHARD"] = share
     failed, flaky, absent, used = [], [], [], {}
     with verification_checkout.opened(repo, commit, target) as wd:
-        guard = wd and verification_inputs.freeze(wd)
+        guard = wd and left() and verification_inputs.freeze(wd)
         if not guard:
             return None
         if judge:
@@ -284,9 +299,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, deadlin
             boxed = partial(worker.boxed, silence=60 * record.SILENCE_MINUTES, env=env, cwd=str(wd),
                             activity=log, output=output, stdin=subprocess.DEVNULL,
                             stderr=subprocess.STDOUT, offline=True, worktree_view=True)
-            ceiling = limit or min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS))
-            if deadline is not None and (ceiling := deadline - time.monotonic()) <= 0:
-                return None
+            ceiling = min(left(), limit or min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS)))
             try:
                 began = time.monotonic()
                 code, _, killed = boxed(
@@ -298,6 +311,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, deadlin
                     try:
                         loaded = []
                         for _, name in REPORTS:
+                            left()
                             items = _names(git_fd, name)
                             if items is None:
                                 return None
@@ -309,11 +323,11 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, deadlin
                 # Git process stopped short never delivered could have been tests, so then only a
                 # failure the suite names stands.
                 ended = (gate.ran_to_end(code) and not killed and not flaky and not absent
-                         and guard() and (cut := _cut(wd / TRACE)) is not None
+                         and left() and guard() and left() and (cut := _cut(wd / TRACE)) is not None
                          and (not cut or code and failed))
                 if not judge and ended and code and not failed:
-                    left = began + ceiling - time.monotonic()
-                    ended = left > 0 and not boxed(HISTORY, left)[0]
+                    rest = began + ceiling - time.monotonic()
+                    ended = rest > 0 and not boxed(HISTORY, rest)[0]
             except gitcall.Stopped:
                 raise
             # No box: no bwrap, a command past one argument's size, a folder the box cannot see
@@ -324,6 +338,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, deadlin
     if not judge:
         return {"kind": "whole", **meta,
                 "outcome": "fail" if ended and code else "pass" if ended and not failed else "unknown"}
+    left()
     result = judge(ran, failed, flaky, absent, code, bool(killed or not ended))
     return None if result is None else {**meta, **result}
 
