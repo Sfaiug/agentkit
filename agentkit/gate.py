@@ -3648,7 +3648,7 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
         sharded = command and cwd and names_shard(command)
         hold = _GATE_HELD.hold = _first_turn(command) if sharded and not defer else None
         if sharded:    # even a helper joining later shares the list's AK_TIMES
-            _, times = record.enter_context(_record(cwd))
+            _, times = record.enter_context(_record(cwd, commit=commit))
             if defer:
                 _GATE_HELD.first = ()    # between commands until the suite is reached
                 yield
@@ -3688,16 +3688,16 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
 
 
 @contextmanager
-def _record(cwd=None, env=None, *, snapshot=None):
-    """Read the repository ID and test times once for all pieces. A suite inside another's
-    turn (`gate_turn`) uses the same snapshot already sent to its helper, and a caller with
-    one already read (`roundloop._run_chosen_groups`) scopes it for this thread's run."""
+def _record(cwd=None, env=None, *, commit=None, snapshot=None):
+    """Read the repository ID and test times once for all pieces, those of `commit` where they
+    run that. A suite inside another's turn (`gate_turn`) uses the same snapshot already sent to
+    its helper, and a caller with one already read (`roundloop._run_chosen_groups`) scopes it for
+    this thread's run."""
     previous = getattr(_GATE_HELD, "times", None)
     if snapshot is None and previous is not None:
         yield previous
         return
-    _GATE_HELD.times = (suite_times.snapshot(cwd, **({"env": env} if env is not None else {}))
-                        if snapshot is None else snapshot)
+    _GATE_HELD.times = snapshot or suite_times.snapshot(cwd, env=env, ref=commit or "HEAD")
     try:
         yield _GATE_HELD.times
     finally:
@@ -4325,14 +4325,14 @@ def check_cheaper(argv):
     with tempfile.TemporaryDirectory(prefix="cheaper-") as scratch:
         checkout = Path(scratch, "checkout")
         roundloop._check_checkout(here, checkout, tip)
-        # Handed over as every suite's is: a runner may print its times only where ak gives it these.
-        record = Path(scratch, "AK_TIMES")
-        record.write_text(suite_times.handed(here))
         for side, root in (("target", checkout), ("here", here)):
             asked = [file for file in files if (root / file).is_file()]
             only, *told = (Path(scratch, f"{side}-{key}") for key in (
                 "AK_ONLY", "AK_RAN", "AK_FAILED", "AK_NOT_THERE"))
             only.write_text("".join(f"{file}\n" for file in asked), errors="surrogateescape")
+            # Handed over as every suite's is: a runner may print its times only where ak gives it these.
+            record = Path(scratch, f"{side}-AK_TIMES")
+            record.write_text(suite_times.handed(root))
             env = {**suite_env(), "AK_SHARD": "1/1", "AK_TIMES": str(record),
                    **{path.name.removeprefix(f"{side}-"): str(path) for path in (only, *told)}}
             # a branch that took each of its files out has nothing to run
@@ -4699,7 +4699,7 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
     reds = {}    # also where no caller asks: they decide which goes a suite's pieces get
     flakes = [] if flaky is not None or checked is not None else None
     try:
-        with _record(kwargs["cwd"], env=git_env) as (project, times):
+        with _record(kwargs["cwd"], env=git_env, commit=kwargs.get("commit")) as (project, times):
             return _run_suite(command, limit, project=project, times=times, confirmed=reds,
                               flaky=flakes, checked=checked, known=known, blamed=blamed,
                               git_env=git_env, **kwargs)

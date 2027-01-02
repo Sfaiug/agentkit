@@ -449,7 +449,7 @@ class Admission(Sandbox):
                 enter = lambda: env
                 with patch.object(suite_times, "handed", side_effect=gitcall.Stopped) as read:
                     self.assertRaises(gitcall.Stopped, attempt)
-                    read.assert_called_once_with(r, limit=verification_delta.LIMIT)
+                    read.assert_called_once_with(r, limit=verification_delta.LIMIT, ref=row["tip"])
                 enter = lambda: self.pin(r, OTHER) and env
                 self.assertIsNone(attempt())
                 worker_check.assert_not_called()
