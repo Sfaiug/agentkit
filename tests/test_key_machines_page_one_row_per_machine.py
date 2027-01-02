@@ -7,6 +7,7 @@ narrower screen columns go, never a name or its marks.  Under the table stands t
 machine the light last stayed on, for a day, a week or a month.
 ←→ or a click light a lit row's mark, and Space or a click then turns it; Enter does nothing there.
 `rename` takes its name in its row, and `remove` asks there before it goes from config.toml.
+`+ add a machine` opens on the machines the Tailscale network has and a field for an address.
 The pointer on a column of the charts, or ←→ in them, says what that moment was, and when.
 
 Black-box: AK_BIN under a terminal in a temporary HOME with invented machines and recorded
@@ -16,6 +17,7 @@ while drawing.
 
 from pathlib import Path
 import json
+import os
 import re
 import socket
 import sys
@@ -28,6 +30,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.aklooks import ink, look, plain, settled
 from fixtures.akterm import Terminal
 from test_key_one_highlight import click, point
+import test_key_a_machine_that_ran_the_line_is_added_by_itself as ran
 
 TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's request
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
@@ -395,7 +398,7 @@ class EachMoment(unittest.TestCase):
         self.said("124%", "48%", "111 GB")
         self.term.keys(*["Down"] * 7)           # past the other machines, still the home's
         top, _ = self.said("away", "", "", back=0)
-        self.assertIn("↑↓ move   ←→ back in time   ", self.term.screen())
+        self.assertIn("↑↓ move   ←→ back in time   tab next tab   + add   ", self.term.screen())
         self.term.keys("Right", "Left", "Left")         # no further than the last
         self.said("300%", "75%", "98 GB", back=2)
         shown = settled(self.term, "300%")      # bright in all three, but not what is over full
@@ -427,6 +430,93 @@ class EachMoment(unittest.TestCase):
         self.said("300%", "75%", "98 GB", back=0, days=30, form="%-d %b")
         self.assertEqual(self.config.read_bytes(), saved)
         self.leave()
+
+
+@unittest.skipUnless(REAL_TMUX and ran.REAL_SSH, "no tmux or ssh installed")
+class AddedInItsLine(unittest.TestCase):
+    OFF, LOOKING = "  + add a machine", "› Looking on your network  [type its address]"
+    FOUND = "› Found on your network   acme-box   studio  [type its address]"
+    let_in = ran.AMachineThatRanTheLineIsAddedByItself.let_in
+
+    def setUp(self):        # two machines on the network ran the line; answers once `go` is there
+        ran.AMachineThatRanTheLineIsAddedByItself.setUp(self)
+        peers = ran.NEW, ("studio", True, "linux", 1)
+        self.status.write_text(ran.status(*peers))
+        self.let_in(*peers)
+        self.go, self.looked, self.pid = (self.home.root / name for name in ("go", "looked", "pid"))
+        self.addCleanup(self.go.touch)
+        self.home.fake("tailscale", f"#!/bin/sh\necho $$ >{self.pid}\necho >>{self.looked}\n"
+                       f"until [ -e {self.go} ]; do sleep 0.1; done\nexec cat {self.status}\n")
+        self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1"})
+        self.term.open("Machines")
+        self.above = self.over(self.OFF, "+ add")
+        self.assertFalse(self.looked.exists())      # never as the page itself opens
+
+    def over(self, last, key):      # how each line over `last` begins, once the key line has `key`
+        lines = self.term.wait(lambda s: last in map(str.rstrip, s.splitlines())
+                               and key in s.rpartition(" move")[2]).splitlines()
+        return [line[1:50] for line in lines[1:[*map(str.rstrip, lines)].index(last)]]
+
+    def click(self, text):
+        row, line = next((at, l) for at, l in enumerate(self.term.screen().splitlines(), 1)
+                         if text in l)
+        self.term.type(click(line.index(text) + 2, row))
+
+    def test_it_looks_beside_the_page_once_an_opening_and_adds_the_one_picked(self):
+        self.click("+ add   esc")
+        for last, key, then in ((self.LOOKING, "⏎ add", "Escape"),
+                                ("›" + self.OFF[1:], "⏎ open", "Enter"),
+                                (self.LOOKING, "⏎ add", "Up"), (self.OFF, "+ add", "+")):
+            self.assertEqual(self.over(last, key), self.above)
+            self.term.keys(then)
+        self.assertEqual(self.over(self.LOOKING, "⏎ add"), self.above)
+        self.go.touch()
+        self.assertEqual(self.over(self.FOUND, "⏎ add"), self.above)     # lit as it was
+        self.assertIn("\n  A new machine runs this first:\n    /bin/sh -c ", self.term.screen())
+        self.assertEqual(len(self.looked.read_text()), 3)
+        self.term.keys("Left", "Enter")
+        self.over(self.OFF, "⏎ rename")
+        self.assertIn("\n› studio ", self.term.screen())
+        self.assertEqual(akconfig.read(self.home)["machines"],
+                         {"acme-known": {}, f"ak@studio.{ran.NET}": {}})
+        self.go.unlink()
+        self.pid.unlink()
+        self.term.keys("+")
+        self.over(self.LOOKING, "⏎ add")
+        self.term.wait(lambda _: self.pid.exists() and self.pid.read_text().strip())
+        self.term.keys("Escape", "Escape", "Escape", "Escape")
+        self.assertEqual(self.term.exit_code(), 0)
+        os.kill(int(self.pid.read_text()), 0)   # left without waiting for the network look-up
+
+    def test_a_click_opens_it_and_adds_one_and_its_address_is_typed_where_it_stands(self):
+        self.go.touch()
+        self.click("+ add a machine")
+        self.over(self.FOUND, "⏎ add")
+        self.click("type its address")
+        self.term.wait(lambda s: "   studio   type its address" in s and "⏎ save" in s)
+        self.term.type("a" * 60 + "-end")
+        self.term.resize(40, 15)        # the end of what is typed stays in sight, as the top does
+        self.term.wait(lambda s: re.search(
+            r"^agentkit.*\n.*\n  Found .*\n.*\n.*aaa-end\n\n  A new .*\n"
+            r"    /bin/sh (.*\n){3}.{30,39}…\n\n  ⏎ save", s))
+        self.term.keys("Escape")        # too short for all of the line to run: what fits under it
+        self.term.wait(lambda s: re.search(r"^agentkit.*\n.*\n› Found .*\n.*\n\n  A new .*\n"
+                                           r"    /bin/sh (.*\n){4}.{30,39}…\n\n  ↑", s))
+        for size, first, second in (((60, 22), self.FOUND[:44], "   [type its address]"),
+                                    ((40, 25), self.FOUND[:35], "    studio  [type its address]")):
+            self.term.resize(*size)     # none cut, nor the line to run
+            tall = self.term.wait(lambda s: f"\n{first.rstrip()}\n{second}\n" in s and "ak'\n" in s)
+        rows = tall.rstrip().splitlines()
+        need = 2 + len(rows) - next(n for n, l in enumerate(rows) if "Found on" in l)
+        self.term.resize(40, need + 2)  # room for all of it at 40 cols: command stands whole
+        self.term.wait(lambda s: s.splitlines()[2].rstrip() == self.FOUND[:35].rstrip() and "ak'\n" in s)
+        new = (path := self.home.path / ".agentkit/config.toml").with_name("new")
+        new.write_text(path.read_text() + f'\n[machines."ak@studio.{ran.NET}"]\n')
+        new.replace(path)       # as another ak saves it
+        self.term.wait(f"\n{self.FOUND[:34]}\n   [type its address]\n")
+        self.click("acme-box")
+        self.over(self.OFF, "⏎ rename")
+        self.assertIn(f"ak@acme-box.{ran.NET}", akconfig.read(self.home)["machines"])
 
 
 if __name__ == "__main__":

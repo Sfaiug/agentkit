@@ -116,9 +116,12 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
 def offered(lead, words, width, on=None):
     """(lines, `matrix_key`'s places from 0) of row OPEN: `lead`, then `words`, (text, identity)
     each and that a row of its own, number `on` lit, wrapped in `width` between two of them,
-    under the first; one wider than a line of its own is cut, as a name in a table is."""
-    line = f"  {lead}" if on is None else terminal.highlight(f"  {lead}", band=False)
-    lines, begins, spots, gap = [], terminal.cells(lead) + 4, {}, 2
+    under the first where that leaves them two thirds of it; one wider than a line of its own is
+    cut, as a name in a table is."""
+    *lines, line = [f"  {part}" if on is None else terminal.highlight(f"  {part}", not n, False)
+                    for n, part in enumerate(terminal.wrap(lead, width - 2))]
+    begins, spots, gap = terminal.cells(lead) + 4, {}, 2
+    begins = begins if 3 * begins <= width else 3
     for n, (word, identity) in enumerate(words):
         word = terminal.cut(word, width - begins - 2)
         size, start = terminal.cells(word) + 2, terminal.cells(line) + gap

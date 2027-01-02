@@ -7,7 +7,6 @@ checks.
 """
 
 from collections import namedtuple
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 import fcntl
 import json
@@ -19,6 +18,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -36,6 +36,7 @@ TIMEOUT = 10        # the seconds a machine that does not answer holds the tick,
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={TIMEOUT}",
        "-o", "ServerAliveInterval=15")
 KEY = "machines-ssh"    # in config.SECRETS: the key pair ak reaches the machines it adds by
+NO_ANSWER = "No machine on your Tailscale network answered ak's key"
 DAY = 86400
 KEPT = 3 * DAY      # the checks "always on" is judged on; older ones go
 # What the probe says, each read as its type; an answer missing one is no answer.
@@ -515,10 +516,8 @@ def add(name):
     return ""
 
 
-# The owner, 7 Dec 2026, asked whether a joined Linux machine on their Tailscale network should
-# appear by itself while `add a machine` is open: "Leave it as it is".  Enter on the empty
-# field stays the one ask: it would save one key on Linux alone, as Tailscale names no Mac's
-# user, and would knock at every peer every few seconds for it.
+# Asked once as `+ add a machine` opens, never again while it is open (the owner, 7 Dec 2026, of a
+# machine that joins then: "Leave it as it is"): it would knock at every peer every few seconds.
 def found():
     """Each machine that ran the line (join_line) on the home's Tailscale network: of each peer
     online, on Linux, of the home's Tailscale user and no machine already (a listed one known by
@@ -531,7 +530,7 @@ def found():
     except (OSError, ValueError):       # no tailscale here, or no status from it
         status = {}
     if status.get("BackendState") != "Running":
-        return [], "no Tailscale network here to look through"
+        return [], "No Tailscale network here to look through"
     named = _listed()
     hosts = {line.partition(" ")[2].lower().removesuffix(".")
              for name, (shown, _) in zip(named, ask([["ssh", "-G", "--", name] for name in named]))
@@ -550,7 +549,7 @@ def found():
     now = time.time()
     answers = ask([[*SSH, *alone, "--", name, shlex.join(_probe(HERE))] for name in names])
     names = [name for name, (answer, _) in zip(names, answers) if _recorded(name, answer, now)]
-    return names, "" if names else "no machine on your Tailscale network answered ak's key"
+    return names, "" if names else NO_ANSWER
 
 
 def _recorded(name, answer, now):
@@ -708,15 +707,35 @@ def _start(command, *, pass_fds=()):
 
 @contextmanager
 def _asking(commands):
-    # Drain each pipe as it runs, so a long ssh banner cannot hold up an answer.
-    def read(proc):
-        with proc:
-            return _answer(proc, deadline)
+    # Drain each pipe as it runs, so a long ssh banner cannot hold up an answer; daemon threads
+    # so a background look-up left running never holds Python at exit (ThreadPoolExecutor does).
+    deadline, procs = time.monotonic() + TIMEOUT, [_start(command) for command in commands]
+    got = [None] * len(procs)
 
-    deadline = time.monotonic() + TIMEOUT
-    procs = [_start(command) for command in commands]
-    with ThreadPoolExecutor(max(1, len(procs))) as pool:
-        yield pool.map(read, procs), deadline
+    def read(n, proc):
+        try:
+            with proc:
+                got[n] = True, _answer(proc, deadline)
+        except BaseException as exc:
+            got[n] = False, exc
+
+    workers = [threading.Thread(target=read, args=(n, proc), daemon=True)
+               for n, proc in enumerate(procs)]
+    for worker in workers:
+        worker.start()
+
+    def replies():
+        for n, worker in enumerate(workers):
+            worker.join()
+            ok, value = got[n]
+            if not ok:
+                raise value
+            yield value
+    try:
+        yield replies(), deadline
+    finally:
+        for worker in workers:
+            worker.join()
 
 
 def _backing(deadline):

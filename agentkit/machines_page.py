@@ -12,6 +12,7 @@ from . import (config, history, kept_count, machines, motion, readings, standby,
                watch)
 
 TITLE, ADD, ADDING, RANGE = "config · machines", ("row", "add"), "  + add a machine", ("range",)
+ADDRESS = "type its address"    # of what that line opens on, the one that turns into a field
 MOMENTS = ("moments",)      # the charts, a cell a column: each a moment of all three
 RANGES = (("24 hours", 86400, "%a %H:%M"), ("7 days", 7 * 86400, "%a %H:%M"),
           ("30 days", 30 * 86400, "%-d %b"))        # each with how it says a moment of it
@@ -195,40 +196,65 @@ def charts(made, found, known, shown, at, lit, moment):
 @terminal.clicks_its_own
 def show(read, add):
     """←→ move along the lit row's marks and words or along RANGES; `remove` asks there first. Keep
-    the selection by name so a disappearing word leaves nothing selected. `+ add a machine` calls
-    `add(draw)`."""
+    the selection by name so a disappearing word leaves nothing selected. `+ add a machine` opens
+    on the machines found on the network (machines.found), looked for beside the page, and ADDRESS:
+    `add(name, typed)` adds one, "" once it has, else why not, None called off."""
     from . import menu
     here, spot, top, said, was, placed, clock = None, 0, 0, "", None, {}, motion.Clock(page=True)
     # the machine whose history stands, its range, the charts' column picked, the lit row's lit
     # word, "" its first past its marks, `yes` or `no` while it asks, a row just renamed, the places
     shown, at, moment, on, flash, places = machines.HERE, 1, 0, "", None, {}
+    # `+ add a machine` open: network fetch, its lead, what a new one runs, a failed address
+    looked, lead, join, failed = None, "", "", ""
 
     def takers(found):
         return {("machine", same) if same else ("stand-in", host): host
                 for same, host, _, takes in found if takes in standby.OVER}
 
-    def lay(made, lit, words):  # the table of `made`, row `lit` lit, then `+ add a machine`
+    def page(lit, words):       # the table, then the history, or what `+ add a machine` opens on
+        offers, width = [(text, what) for what, text in words.items()], terminal.layout_width()
+        nth = [*words].index(on) if on in words else None
         lines, spots = table.laid(
-            COLUMNS, NARROWER, made, terminal.layout_width(), lit,
-            {lit: [(text, what) for what, text in words.items()]} if lit else None,
-            [*words].index(on) if on in words else None, places,
+            COLUMNS, NARROWER, made, width, lit, {lit: offers} if lit else None, nth, places,
             own=(5, 6) if MARKS[0] in words else (), runs=True)
+        if here == table.OPEN:
+            adding, cells = table.offered(lead, offers, width, nth if lit else None)
+            spots.update({len(lines) + 1 + n: place for n, place in cells.items()})
+            lines += ["", *adding, "", terminal.styled("  A new machine runs this first:", "dim"),
+                      *terminal.unbroken(f"    {join}")]
+            return lines, {**spots, len(lines) - 1: (here, [(1, 0, None)])}     # in view with it
         spots[len(lines) + 1] = ADD, []
-        return [*lines, "", terminal.highlight(ADDING) if lit == ADD else ADDING], spots
-
-    def page(lit, words):               # and the history under it
-        lines, spots = lay(made, lit, words)
-        lines += ["", terminal.rule_line()]
+        lines += ["", terminal.highlight(ADDING) if lit == ADD else ADDING,
+                  "", terminal.rule_line()]
         for line, row, cells in charts(made, found, known, shown, at, lit, moment):
             spots[len(lines)] = row, cells or [(1, 0, None)]        # paged with it, never lit
             lines.append(line)
         return lines, spots
+
+    def keyed(places):      # the line of the lit row to keep in view: its lit word's, or range's
+        word = on if here == table.OPEN else at
+        mine = [cells for row, cells in places.values() if row == here != MOMENTS]
+        return next((n for n, cs in enumerate(mine) if any(c[-1] == word for c in cs)), None)
+
+    def behind(lines, places, at_row):      # the page with a field on line `at_row`: its row
+        note = menu.note_lines(under)       # a word said keeps its line
+        at_top = (min(line for line, (row, _) in places.items() if row == here)
+                  if here == table.OPEN else top)
+        first, room = menu.matrix_page(lines, places, here, at_top, note,
+                                       usual if here == table.OPEN else widest, keyed=keyed(places))
+        note += [""] * (len(terminal.key_line(usual)) - len(terminal.key_line(keys)))  # as high
+        terminal.frame(TITLE, [*lines[first:first + room], *note], keys)
+        return terminal.top() + at_row - first
+
+    def columns(line):      # one entry per screen column, so wide characters align with column indices
+        return [part for ch in terminal.cell_texts(line)
+                for part in (ch, *[""] * (terminal.cells(ch) - 1))]
     keys = terminal.keys("esc back", enter="save", move=False)      # over a field
-    widest = terminal.keys("esc back", enter="make home")
+    widest = terminal.keys("+ add", "esc back", enter="make home")
     while True:
         cfg = read()
         made, found, why, known = rows(cfg)
-        ids = [key for key, _ in made] + [ADD, RANGE, MOMENTS]
+        ids = [key for key, _ in made] + [here if here == table.OPEN else ADD, RANGE, MOMENTS]
         seen = [(key, *row) for key, row in made]
         if here not in ids:     # gone: the row that takes its place
             if on in ("yes", "no"):
@@ -253,6 +279,14 @@ def show(read, add):
             words = {None: "remove it?", "yes": "yes", "no": "no"}
         else:       # keep the machine the question was asked about through every redraw
             drawn = next((machine for machine in known if here == ("machine", machine.name)), None)
+        looking = here == table.OPEN and looked.is_alive()
+        if here == table.OPEN:
+            names, lead = ([], "Looking on your network") if looking else looked.answer()
+            listed = [machine.name for machine in known]
+            words = {name: machines.label(name, listed + names, cfg=cfg)
+                     for name in names if name not in listed}
+            lead = lead or ("Found on your network" if words else machines.NO_ANSWER)
+            words[ADDRESS], on = ADDRESS, on if on in words else ADDRESS
         terminal.keep_lit(asked)        # the pointer off every row leaves it asked
         on = on or next((what for what in words if what not in MARKS), None)
         terminal.rows_are({None: (here, on)})   # what the key line's keys act on
@@ -262,23 +296,28 @@ def show(read, add):
         # passing other machines on its way down to the charts, the light leaves those as they are
         passes = lit and lit[0] == "machine" and lit[1] != shown
         lines, places = page(lit, words)
+        if here == table.OPEN:      # at the top of a page too short for all it opens on
+            top = min(line for line, (row, _) in places.items() if row == here)
         # a row with nothing to do takes no pointer or click (config_page)
         places = {line: (row, [(1, 0, None)] if row[0] == "stand-in" and row not in over else cells)
                   for line, (row, cells) in places.items()}
-        ranged = [len(cells) for row, cells in places.values() if row == RANGE]
         under = "\n".join(filter(None, (said, why)))
-        usual = terminal.keys("esc back", tab=True, space="mark" if on in MARKS else None,
-                              enter="open" if here == ADD else words.get(on),
+        picks = [*ids[:len(made)], *words, RANGE, MOMENTS] if here == table.OPEN else None
+        plus = here != table.OPEN and (here != ADD or bool(terminal.OVER.lit()))
+        usual = terminal.keys(*["+ add"] * plus, "esc back", tab=here != table.OPEN,
+                              space="mark" if on in MARKS else None,
+                              enter={ADD: "open", table.OPEN: on in words and "add"}.get(
+                                  here, words.get(on)),
                               move={RANGE: ("move", "range"), MOMENTS: ("move", "back in time")}.get(
                                   here, True))
         still = time.monotonic() - terminal.pointer_moved() if terminal.pointer() else STAYS
         wait = max(0.0, STAYS - still) if still < STAYS else STAYS
         act, moved, clicked, top = menu.matrix_key(
-            TITLE, lines, places, ids, here, top, under, usual,
+            TITLE, lines, places, picks or ids, on if picks else here, top, under, usual,
             timeout=wait if passes else menu.STIR, ticks=True, marks=0, clock=clock,
-            placed=placed, flash=flash,
-            keyed=None if here == MOMENTS else ranged.index(len(RANGES)),
-            room_keys=widest, moves=[
+            placed=placed, flash=flash, keyed=keyed(places),
+            room_keys=usual if here == table.OPEN else widest,
+            going=looked.is_alive if looking else None, moves=[
                 (line, ("came", row), None, motion.fading(lines[line]))
                 for line, (row, _) in places.items()])
         if act == "tick":       # no key and no pointer move for as long: it stays
@@ -286,6 +325,8 @@ def show(read, add):
                                  or time.monotonic() - terminal.pointer_moved() >= STAYS)
             act, shown = None, here[1] if stayed else shown
         menu.came_in_view(clock)
+        if picks and moved in words:    # a choice, itself a row to the keys
+            moved, on = table.OPEN, moved
         spot, was, said = ids.index(moved) if moved in ids else spot, seen, "" if act else said
         if moved == MOMENTS:    # the pointer's, else by ←→ the next, from the last on entering
             columns = max(len(cells) for row, cells in places.values() if row == MOMENTS)
@@ -300,35 +341,45 @@ def show(read, add):
             on = [*words][clicked]
         flash, what = None, on if on in words and act in (
             "click", "space" if on in MARKS else "enter") else None
-        if act == "back" and not asked:
+        if act == "back" and here == table.OPEN:
+            here, on = ADD, ""
+        elif act == "back" and not asked:
             return
-        if act == "back" or what in ("remove", "no"):
+        elif act == "back" or what in ("remove", "no"):
             on = "no" if what == "remove" else "remove"
         elif here == RANGE and act in ("left", "right", "click"):
             at = clicked if act == "click" else min(max(at + (act == "right") - (act == "left"),
                                                         0), len(RANGES) - 1)
-        elif act in ("left", "right") and words:
+        elif act in ("left", "right") and words and here != table.OPEN:
             on = terminal.moved(on, [*filter(None, words)], (), 1 if act == "right" else -1)
-        elif act == "enter" and here == ADD:
-            def draw(under):    # the page as it is now behind a field, its rows as seen
-                nonlocal was
-                now, _, why, _ = rows(read())
-                was, note = [(key, *row) for key, row in now], menu.note_lines(why)
-                shown = [*lay(now, None, {})[0], *under]
-                at = len(shown) - len(under)
-                first, room = menu.matrix_page(
-                    shown, {line: ("lines", []) for line in range(at, len(shown))},
-                    "lines", top, note, keys, keyed=0)
-                page = shown[first:first + room]
-                # Keep an unbroken line with its wrapped blank rows, or drop it whole so it never scrolls.
-                cut = next((i for i, line in enumerate(page)
-                            if i + len(terminal.unbroken(line)) > len(page)), len(page))
-                terminal.frame(TITLE, [*page[:cut], *note], keys)
-                return terminal.top() + at - first
-            clock.forget()          # drawn off the clock: the page back is drawn as it is
-            said = add(draw) or ""
+        elif act == "+" and here != table.OPEN or act == "enter" and here == ADD:
+            join = machines.join_line()     # makes ak's key, by which the network is asked
+            here, on, looked, failed = table.OPEN, ADDRESS, menu.Fetch(machines.found), ""
+            terminal.OVER.at = None
+        elif here == table.OPEN and what:
+            def around(line, empty):    # the field in its place, 30 cells at least to type in
+                nonlocal made, why, was
+                made, _, why, _ = rows(read())      # the rows as they are now, and seen so
+                was, width = [(key, *row) for key, row in made], terminal.layout_width()
+                lines, places = page(None, {**words, ADDRESS: "x" * min(30, width - 7)})
+                at_row, begins = next((line, cell[0]) for line, (_, cells) in places.items()
+                                      for cell in cells if cell[-1] == ADDRESS)
+                typed = terminal.cell_texts(line)
+                while terminal.cells(text := "".join(typed)) >= max(1, width - begins):
+                    typed.pop(0)        # too long for the line: its end
+                lines[at_row] = "".join(columns(lines[at_row])[:begins]) + text
+                return behind(lines, places, at_row), begins + 1 + (0 if empty else terminal.cells(text))
+            name = what
+            if what == ADDRESS:
+                clock.forget()          # drawn off the clock: the page back is drawn as it is
+                name = terminal.field("", ADDRESS, around=around, text=failed, most=120)
+                name = "" if not name or terminal.is_esc(name) else name.strip()
+            said = add(name, what == ADDRESS) if name else None
+            failed = name if what == ADDRESS and said != "" else ""
+            here, on = (("machine", name), "") if said == "" else (here, on)
+            said = said or ""
         elif what == "rename":
-            row, note = dict(made)[here], menu.note_lines(under)    # a word said keeps its line
+            row = dict(made)[here]
 
             def around(line, _empty):       # the field over its name, and on as it grows
                 lines, places = page(None, {})
@@ -338,18 +389,14 @@ def show(read, add):
                 if not lines[at_row].startswith(f"  {row[0]}"):
                     name = min(name, machines.MAX_NAME)
                 end = 3 + max(terminal.cells(line), name)
-                cells = [part for text in terminal.cell_texts(lines[at_row])    # one a column
-                         for part in (text, *[""] * (terminal.cells(text) - 1))]
+                cells = columns(lines[at_row])
                 rest = max(end, next((n for n in range(end - 2, len(cells)) if all(
                     terminal.plain(cell, spaced=True) == " " for cell in cells[n:n + 2])),
                     len(cells)))        # past a text it would cut in two
                 wide = line + " " * (end - 2 - terminal.cells(line))    # two spaces typed are two
                 lines[at_row] = terminal.highlight(terminal.selected(f"  {wide}", 2, end) + " " * (
                     rest - end) + "".join(cells[rest:]), band=False)
-                first, room = menu.matrix_page(lines, places, here, top, note, widest)
-                as_high = len(terminal.key_line(usual)) - len(terminal.key_line(keys))
-                terminal.frame(TITLE, [*lines[first:first + room], *note, *[""] * as_high], keys)
-                return terminal.top() + at_row - first, 3 + terminal.cells(line)
+                return behind(lines, places, at_row), 3 + terminal.cells(line)
             clock.forget()
             typed = terminal.field("", around=around, text=row[0], most=machines.MAX_NAME)
             if typed not in (None, row[0]) and not terminal.is_esc(typed):

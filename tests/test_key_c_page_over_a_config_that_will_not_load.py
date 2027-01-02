@@ -55,8 +55,8 @@ class CPageOverAConfigThatWillNotLoad(unittest.TestCase):
     def test_a_field_open_as_the_file_breaks(self):
         self.term.keys("j", "j")
         self.term.wait("› + add a machine")
-        self.term.keys("Enter")
-        self.term.wait("its ssh address")
+        self.term.keys("Enter", "Enter")
+        self.term.wait("⏎ save")
         self.breaks()
         self.term.keys("j")
         self.back_on_c()

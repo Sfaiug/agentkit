@@ -69,6 +69,8 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
         with mock.patch.object(machines, "Terminal", terminal):
             machines.AMachineJustAddedComesUp.setUp(self)
         self.add(FIRST, f"{FIRST} {added.SIZE}")
+        self.term.keys("Down")              # off the one just added
+        self.term.wait(machines.LIT)
         self.at(self.now + machines.PAST)
         if not env:
             self.when(lambda rows: all(
@@ -111,8 +113,8 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
     def add_first(self, address):
         """Submit `address` into `+ add a machine` and return the looks of the very first
         synchronized update back on the Machines page."""
-        self.term.keys("Enter")
-        self.term.wait("its ssh address")
+        self.term.keys("Enter", "Enter")
+        self.term.wait("⏎ save")
         self.term.type(address)
         self.term.wait(address)
         self.term.wait(lambda _: self._at_after(address) is not None)
@@ -122,15 +124,15 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
         return self.replay(self.first_back(since))
 
     def afresh(self):
-        """Machines opened afresh on this home, highlight settled on `LIT` past the three rows."""
+        """Machines opened afresh on this home, highlight settled on SECOND, as the add left it."""
         self.term.keys("Escape")
         self.term.wait("esc leave")
         self.term.keys("c", "Tab")
         self.term.wait(added.ADD)
-        self.term.keys("Down", "Down", "Down")   # past this one, FIRST and SECOND
-        self.term.wait(machines.LIT)
+        self.term.keys("Down", "Down")      # past this one and FIRST
+        self.term.wait(f"› {SECOND_LABEL}")
         self.at(self.now + machines.PAST)
-        return settled(self.term, machines.LIT)
+        return settled(self.term, f"› {SECOND_LABEL}")
 
     def check_comes_up_by_itself(self):
         first = self.add_first(SECOND)
@@ -152,7 +154,7 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
         self.at(self.now + machines.PAST)
         self.when(lambda rows: len(rows) >= end and all(
             cell != was for cell, was in zip(cells(rows), cells(mid))))
-        past = settled(self.term, machines.LIT)
+        past = settled(self.term, f"› {SECOND_LABEL}")
 
         # header, rule, every row that was there and `+ add a machine` stood at rest throughout
         self.assertEqual(without(first, new_rows), without(past, new_rows),
@@ -191,8 +193,8 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
                 ("save", SECOND, SECOND_LABEL, True)):
             with self.subTest(action=action):
                 self.open_with_one()
-                self.term.keys("Enter")
-                self.term.wait("its ssh address")
+                self.term.keys("Enter", "Enter")
+                self.term.wait("⏎ save")
                 self.home.write(".agentkit/tmp/copies/acme-standby",
                                 "1789000000 50000 acme-boot-1\nyes\n")
                 self.term.type(address)

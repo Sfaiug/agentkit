@@ -66,8 +66,8 @@ class AMachineIsAdded(unittest.TestCase):
 
     def add(self, address, shown):
         """The screen once `address`, typed into the last row's field, has come to `shown`."""
-        self.term.keys("Enter")
-        self.term.wait("its ssh address")
+        self.term.keys("+", "Enter")
+        self.term.wait("⏎ save")
         self.term.type(address)
         self.term.keys("Enter")
         return self.term.wait(lambda screen: shown in " ".join(screen.split()))
@@ -77,7 +77,7 @@ class AMachineIsAdded(unittest.TestCase):
         return self.asked.read_text().split() if self.asked.exists() else []
 
     def leave(self):
-        self.term.keys("Escape", "Escape", "Escape")
+        self.term.keys("Escape", "Escape", "Escape", "Escape")      # one its line's, left open
         self.assertEqual(self.term.exit_code(), 0)
 
     def test_one_that_answers_is_written_and_listed_new_and_then_refused(self):
@@ -98,13 +98,18 @@ class AMachineIsAdded(unittest.TestCase):
         screen = self.add(address, f"{address} did not answer: {address}: Permission denied "
                                    "(publickey).")
         lines = screen.splitlines()
-        row = next(number for number, line in enumerate(lines) if ADD in line)
+        row = next(number for number, line in enumerate(lines) if "type its address" in line)
         said = next(number for number, line in enumerate(lines) if "Permission denied" in line)
         self.assertLess(row, said)
         self.assertNotIn("Permanently added", screen)
         self.assertEqual(self.config.read_bytes(), before)
         self.assertFalse((self.home.path / ".agentkit/state/machines.json").exists())
         self.assertEqual(self.ssh_asked(), [address])
+        self.term.keys("Enter", "BSpace")       # there to be put right
+        self.term.wait(lambda screen: f"{address[:-1]}\n" in screen and "⏎ save" in screen)
+        self.term.keys("Escape", "Escape", "+", "Enter")    # closed and reopened: fresh field
+        self.term.wait(lambda screen: "type its address" in screen and "⏎ save" in screen)
+        self.term.keys("Escape")
         self.leave()
 
     def test_one_toml_cannot_hold_bare_is_written_quoted_and_reads_back_the_same(self):

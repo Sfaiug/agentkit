@@ -87,9 +87,9 @@ class AMachineJustAddedComesUp(unittest.TestCase):
         self.at(self.now + PAST)
         self.when(lambda rows: len(rows) > row and all(
             cell != was for cell, was in zip(rows[row], mid[row])))
-        past = settled(self.term, LIT)
+        past = settled(self.term, f"› {NEW}")
         # the rows that were there stood at rest; the new row alone came up
-        for text in ("this one", LIT):
+        for text in ("this one", added.ADD):
             self.assertEqual(first[row_of(past, text)], past[row_of(past, text)], text)
         # its resting characters throughout, half way in an ink between rest's and the background's
         self.assertEqual({plain(first[row]), plain(mid[row])}, {plain(past[row])})
@@ -100,23 +100,24 @@ class AMachineJustAddedComesUp(unittest.TestCase):
         self.term.wait("esc leave")
         self.term.keys("c", "Tab")
         self.term.wait(added.ADD)
-        self.term.keys("Down", "Down")  # past this one and the new machine, where the add left it
-        self.term.wait(LIT)
+        self.term.keys("Down")          # past this one onto the new machine, where the add left it
+        self.term.wait(f"› {NEW}")
         self.at(self.now + PAST)
-        self.assertEqual(kept(settled(self.term, LIT)), kept(past))
+        self.assertEqual(kept(settled(self.term, f"› {NEW}")), kept(past))
         self.leave()
 
     def test_left_with_esc_or_refused_the_page_stands_as_it_was(self):
         home, end = row_of(self.before, "this one"), row_of(self.before, LIT)
         # at rest, not in the background's ink: a page coming up cannot match it
         self.assertTrue(all(ink != back for ink, back in map(inked, self.before[home])))
-        self.term.keys("Enter")
-        self.term.wait("its ssh address")
-        self.term.keys("Escape")      # the field's page has no highlight: LIT is the page back
+        self.term.keys("Enter", "Enter")
+        self.term.wait("⏎ save")
+        self.term.keys("Escape", "Escape")      # the field, then the line it is typed in
+        self.term.wait(LIT)
+        self.at(self.now + PAST)                # the highlight's move back onto it over
         self.assertEqual(kept(settled(self.term, LIT)), kept(self.before))
         self.add(REFUSED, SAID)
-        self.assertEqual(settled(self.term, "Permission denied")[1:end + 1],
-                         self.before[1:end + 1])
+        self.assertEqual(settled(self.term, "Permission denied")[1:end], self.before[1:end])
         self.leave()
 
 

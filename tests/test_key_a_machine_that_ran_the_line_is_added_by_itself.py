@@ -1,10 +1,11 @@
-"""Enter on `+ add a machine`'s empty field finds the machine that ran the line, on Tailscale.
+"""`+ add a machine` finds the machine that ran the line, on Tailscale, as it opens.
 
 Owner, 29 Oct 2026: "The config screen's Machines page shows one line to paste on the new
-machine.  It installs ak, joins your Tailscale network and reports in."  Enter with nothing typed
+machine.  It installs ak, joins your Tailscale network and reports in."  Opening its line
 asks, once, each of the home's Tailscale peers that could be the new machine, by ak's key alone,
-and one that answers as `ak@<its Tailscale name>` is listed and written to config.toml as a typed
-address is.  Black-box: AK_BIN under a terminal in a temporary HOME; tailscale a fake printing
+and one that answers as `ak@<its Tailscale name>` is listed and written to config.toml, once
+picked, as a typed address is.  Black-box: AK_BIN under a terminal in a temporary HOME; tailscale
+a fake printing
 the test's status; ssh one writing down its words, asked what an address is (-G) reading the
 test's config as the real ssh does, else answering as the probe does for an address let in and
 refused for any other.
@@ -55,10 +56,8 @@ LINE = re.compile(
     re.M,
 )
 ADD = "+ add a machine"
-WORDS = ("Run this on a new Linux machine or Mac, then type above the address it prints, or for a "
-         "Linux machine on your Tailscale network just press Enter and ak finds it:")
-NONE = "no machine on your Tailscale network answered ak's key"
-NOTHING = "no Tailscale network here to look through"
+NONE = "No machine on your Tailscale network answered ak's key"
+NOTHING = "No Tailscale network here to look through"
 
 
 def address(peer):
@@ -106,20 +105,16 @@ class AMachineThatRanTheLineIsAddedByItself(unittest.TestCase):
         self.answering.write_text("".join(f"{address(peer)}\n" for peer in peers))
 
     def open(self, env=None):
-        """The screen once `+ add a machine`'s field is open, past three rows."""
+        """The screen once `+ add a machine`'s line is open, past three rows."""
         self.term = Terminal(self.home, size=(120, 40), env={"NO_COLOR": "1", **(env or {})})
         self.term.open("Machines")
         self.term.wait(lambda screen: "config · machines" in screen and ADD in screen)
         self.term.keys("Down", "Down")        # past this one and acme-known
         self.term.wait(f"› {ADD}")
+        self.assertEqual(self.calls(), [])      # nothing before it opens
         self.term.keys("Enter")
         self.term.wait(lambda screen: LINE.search(self.term.screen(copied=True)))
         return self.term.screen(copied=True)
-
-    def enter(self, shown):
-        """Enter on the field with nothing typed, until the page says `shown`."""
-        self.term.keys("Enter")
-        self.term.wait(lambda screen: shown in " ".join(screen.split()) and "curl" not in screen)
 
     def calls(self):
         """The words of each ssh, oldest first."""
@@ -131,14 +126,16 @@ class AMachineThatRanTheLineIsAddedByItself(unittest.TestCase):
         return [words for words in self.calls() if "-G" not in words]
 
     def leave(self):
-        self.term.keys("Escape", "Escape", "Escape")
+        self.term.keys("Escape", "Escape", "Escape", "Escape")
         self.assertEqual(self.term.exit_code(), 0)
 
     def test_a_peer_that_answers_ak_s_key_is_listed_and_written_by_its_tailscale_name(self):
         self.status.write_text(status(NEW))
         self.let_in(NEW)                        # the line run on it
         key = LINE.search(self.open())[1]
-        self.enter(f"{NEW[0]} {SIZE}")
+        self.term.wait(f"Found on your network   {NEW[0]}  [type its address]")
+        self.term.keys("Left", "Enter")
+        self.term.wait(lambda screen: f"› {NEW[0]} {SIZE}" in " ".join(screen.split()))
         self.assertEqual(akconfig.read(self.home)["machines"], {"acme-known": {}, address(NEW): {}})
         self.assertIn(f'[machines."{address(NEW)}"]\n', self.config.read_text())
         [words] = self.probes()
@@ -158,21 +155,20 @@ class AMachineThatRanTheLineIsAddedByItself(unittest.TestCase):
         self.let_in(*NEVER)
         before = self.config.read_bytes()
         self.open()
-        self.assertEqual(self.calls(), [])      # nothing before Enter
-        self.enter(NONE)
+        self.term.wait(NONE)
         self.assertEqual([words[words.index("--") + 1] for words in self.probes()],
                          [address(REFUSING)])
         self.assertEqual(self.config.read_bytes(), before)
         self.leave()
 
-    def test_with_no_tailscale_network_enter_runs_no_ssh_and_says_why(self):
+    def test_with_no_tailscale_network_it_runs_no_ssh_and_says_why(self):
         before = self.config.read_bytes()
         self.status.write_text(status(NEW, state="NeedsLogin"))     # one logged out
         self.let_in(NEW)
         for gone in (False, True):                  # then no tailscale at all
             env = {"PATH": without(self.home, "tailscale")} if gone else None
-            self.assertIn(WORDS, " ".join(self.open(env).split()))
-            self.enter(NOTHING)
+            self.open(env)
+            self.term.wait(NOTHING)
             self.assertEqual(self.calls(), [])
             self.assertEqual(self.config.read_bytes(), before)
             self.leave()

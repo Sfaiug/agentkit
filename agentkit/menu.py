@@ -7863,44 +7863,25 @@ def _typical(seconds):
 
 def config_machines(cfg):
     """machines_page's table, each machine changed on its row, over `cfg` read again (_reread).
-    Last, `+ add a machine` takes an ssh address, or with none typed finds those that ran the
-    line making a new machine one it adds (machines.join_line, under its field; machines.found),
-    and writes each to config.toml once it answers (machines.add), else says why not."""
-    def add_field(draw):
-        join = machines.join_line()
-
-        def around(line):             # under the field, the line a new machine is added by
-            said = terminal.wrap("Run this on a new Linux machine or Mac, then type above the "
-                                 "address it prints, or for a Linux machine on your Tailscale "
-                                 "network just press Enter and ak finds it:",
-                                 terminal.layout_width() - 4)
-            return draw([line, "", *(terminal.styled(f"    {part}", "dim") for part in said),
-                         *terminal.unbroken(f"    {join}")])
-        name = terminal.field("    ", "its ssh address: a Host of ~/.ssh/config, a host name or "
-                              "user@host", around=around)
-        if name is None or terminal.is_esc(name):
-            return ""
-        name = name.strip()
+    Last, `+ add a machine` writes one machines.found had answer, or an ssh address typed once it
+    does (machines.add), to config.toml, else says why not."""
+    def add(name, typed):
         try:
-            if name:
-                names, why = [name], waited(lambda: machines.add(name), "config · machines",
-                                            doing=f"asking {name}")
-            else:
-                names, why = waited(machines.found, "config · machines",
-                                    doing="asking your Tailscale network")
+            if typed and (why := waited(lambda: machines.add(name), "config · machines",
+                                        doing=f"asking {name}")):
+                return why
         except Back:
-            return ""
-        if why:
-            return why
+            return None
+        read()          # the asking may have taken seconds
         before = copy.deepcopy(cfg)
-        cfg.setdefault("machines", {}).update({name: {} for name in names})
+        cfg.setdefault("machines", {}).setdefault(name, {})
         return _saved(cfg, cfg, before)
 
     def read():
         nonlocal cfg
         cfg = _reread(cfg)
         return cfg
-    machines_page.show(read, add_field)
+    machines_page.show(read, add)
 
 
 def show_config(dry_run=False, keyboard=None, session=None):
