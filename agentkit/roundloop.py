@@ -2094,7 +2094,6 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
     earlier = prompts.earlier_findings(lp.state)
-    findings_by = lp.state.pop("findings_by", None)
     # who could not finish this round's review, and whether another reviewer took it over
     # (`staffing.replace_reviewer`), kept across parks as `since` is: none is asked again in
     # this round, and a new round starts with nobody failed or handed
@@ -2340,7 +2339,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     # Only a new decision on a dispute gets this preference. Keep the ordinary pick's
     # lab and usage exclusions, even when they leave only the previous reviewer.
     # A harness default leaves the model that issued the verdict unknown.
-    if (record and not pending and not attempt and not pinned and handed_disputes
+    findings_by = lp.state.pop("findings_by", None)     # an earlier attempt's too (`prompts.inherited_findings`)
+    if (record and not pending and not attempt and not pinned and disputes.disputes
             and config.model_id(findings_by)
             and findings_by == staffing.model_identity(config.model(lp.cfg, lp.reviewer))):
         # Don't probe every harness if no other marked model could take the work.

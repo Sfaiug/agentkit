@@ -200,7 +200,7 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
              "evidence": {"run": f"grep -qx '{line}' api.py", "commit": "c0", "returncode": 1, "output": "old proof"}}
             for what, line in (("feature disabled", "enabled = True"), ("wrong answer", "answer = 2"))]
         (earlier / "run.json").write_text(json.dumps(
-            dict(run_id=earlier.name, change=earlier.name, verdict="FAIL", review_records=findings)))
+            dict(run_id=earlier.name, change=earlier.name, verdict="FAIL", reviewed_sha="c0", review_records=findings)))
         self.lp.state.update(rounds=1, change=earlier.name)
         proof = 'grep -q False api.py && echo "proof from ${PROOF_ORIGIN:-loop}"'
         plans = [

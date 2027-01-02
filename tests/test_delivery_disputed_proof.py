@@ -174,26 +174,57 @@ class DisputedProof(unittest.TestCase):
         self.assertIn("\n\n## What earlier reviews proved with a disputed finding's command" + "".join(shown), self.prompt())
 
     def attempts(self):
-        """Two earlier attempts at this change, whose names sort against the order they started in, and one that passed."""
+        """Three earlier attempts at this change, whose names sort against the order they started in: what
+        the first was sent back for, the second's review answered, and the third ended before any."""
         def found(what, line, command, code=1, why="Breaks callers", **proof):
             return {"kind": "finding", "path": "api.py", "line": line, "what": what, "why": why,
                     "requirement": "Fix the flag.", "cited": "present", "handed": "follow-up",
                     "evidence": {"run": command, "commit": "c0", "returncode": code, "output": "said then\n",
                                  "base": {"sha": "b0", "returncode": 0, "output": "base then\n", "tests": "c0"}, **proof}}
         change = "20270101-0900-write"
-        for start, name, verdict, rows in (
-                (1, change, "FAIL", [found("flag is wrong", 1, self.flag_fixed, 7), found("flag is wrong", 1, self.flag_fixed, 8),
-                                     found("mode is wrong", 1, "true")]),
-                (2, "20270101-0900-fix", "FAIL", [found("flag is wrong", 2, self.flag_fixed, 7),
-                                                  {**found("flag is wrong", 3, self.flag_fixed, 7, since="a0"), "replayed": "still failing"},
-                                                  found("mode is wrong", 1, "true", why="Breaks readers"),
-                                                  {**found("extra is unread", 3, ""), "evidence": {"quote": "extra"}},
-                                                  found("extra is wrong", 3, "exit 127", since="a0")]),
-                (3, "20270101-0900-docs", "PASS", [found("extra is missing", 3, "exit 1")])):
+        for start, name, reviewed, rows in (
+                (1, change, {"reviewed_sha": "c0", "findings_by": ["codex", "first"]}, [found("mode is gone", 1, "exit 1")]),
+                (2, "20270101-0900-fix", {"reviewed_sha": "c1", "findings_by": ["codex", "last"],
+                                          "turned_down": [["cat api.py"]]},
+                 [found("flag is wrong", 1, self.flag_fixed, 8), found("mode is wrong", 1, "true"),
+                  found("flag is wrong", 2, self.flag_fixed, 7),
+                  {**found("flag is wrong", 3, self.flag_fixed, 7, since="a0"), "replayed": "still failing"},
+                  found("mode is wrong", 1, "true", why="Breaks readers"),
+                  {**found("extra is unread", 3, ""), "evidence": {"quote": "extra"}},
+                  found("extra is wrong", 3, "exit 127", since="a0")]),
+                (3, "20270101-0900-docs", {}, [])):
             (config.RUNS / name).mkdir(parents=True)
             (config.RUNS / name / "run.json").write_text(json.dumps(
-                {"run_id": name, "change": change, "started_at": start, "verdict": verdict, "review_records": rows}))
+                {"run_id": name, "change": change, "started_at": start, "verdict": "FAIL", "review_records": rows, **reviewed}))
         self.lp.state["change"] = change
+
+    def test_a_retry_goes_on_from_the_last_review_of_the_code_it_goes_on_from(self):
+        def taken(**newest):
+            """(what it inherits, whose review that was, what that turned down), the newest attempt being so."""
+            kept = json.loads(saved)
+            (last / "run.json").write_text(json.dumps({**kept, **newest}))
+            self.lp.state = {"change": kept["change"], "run_id": "now"}
+            rows = prompts.inherited_findings(self.lp)
+            return {row["what"] for row in rows}, self.lp.state.get("findings_by"), self.lp.state.get("turned_down")
+        self.attempts()
+        last = config.RUNS / "20270101-0900-fix"
+        saved = (last / "run.json").read_text()
+        for task in last, self.directory:
+            (task / "task.md").write_text(f"# {task.name}\n\n## Goal\nFix the flag.\n\n## Decided\nAccepted: {task.name}")
+        wrong = {"flag is wrong", "mode is wrong", "extra is wrong"}
+        self.assertEqual(taken(), (wrong, ["codex", "last"], [["cat api.py"]]))
+        self.assertEqual(taken(verdict="PASS")[0], set())       # its review found everything mended
+        # this one goes on from the older attempt's branch, not from that one's
+        first = config.RUNS / "20270101-0900-write/run.json"
+        first.write_text(first.read_text().replace('"c0", "findings_by"', f'"{self.base}", "findings_by"'))
+        self.assertEqual(taken(), ({"mode is gone"}, ["codex", "first"], None))
+        self.assertEqual(taken(reviewed_sha=self.head)[0], wrong)
+        # a task that asks for something else by now hears the same evidence again
+        (self.directory / "task.md").write_text("# Write\n\n## Goal\nDrop the flag.\n")
+        self.assertEqual(taken(reviewed_sha=self.head)[1:], (["codex", "last"], None))
+        for task in last, self.directory:       # two tasks nobody can read are not the same one
+            (task / "task.md").unlink()
+        self.assertEqual(taken(reviewed_sha=self.head)[1:], (["codex", "last"], None))
 
     def test_what_earlier_attempts_were_sent_back_for_is_tried_again_and_answered(self):
         self.attempts()
@@ -218,9 +249,7 @@ class DisputedProof(unittest.TestCase):
                              "- api.py:3 - extra is wrong - Breaks callers\n  proof: exit 127 - could not run (exit 127)\n",
                              "## Earlier findings left to you\n- api.py:2 - flag is wrong - an earlier attempt"):
                     self.assertEqual(prompt.count(text), 1, text)
-                # the newer attempt has the other one of line 1, failing alike, at line 2
-                self.assertEqual(prompt.count("- api.py:1 - flag is wrong"), 1)
-                for gone in "extra is missing", "extra is unread":      # the attempt passed; no command proved it
+                for gone in "mode is gone", "extra is unread":      # a later review answered it; no command proved it
                     self.assertNotIn(gone, prompt)
         conceded = self.lp.state["disputes"][0]
         self.assertTrue(conceded.startswith("Conceded: api.py:2 - flag is wrong"), conceded)
@@ -264,7 +293,7 @@ class DisputedProof(unittest.TestCase):
         rows = [dict(kind="finding", path="api.py", line=2, what="wrong settings", why="breaks callers",
                      evidence=dict(run=command, returncode=7)) for command in (self.flag_fixed, self.mode_fixed)]
         (earlier / "run.json").write_text(json.dumps(
-            dict(run_id=earlier.name, review_pr=url + "/", verdict="FAIL", review_records=rows)))
+            dict(run_id=earlier.name, review_pr=url + "/", verdict="FAIL", reviewed_sha="c0", review_records=rows)))
         again = self.interrupt_review(["concede", "api.py:2@1", "Flag dropped"],
                                       ["uphold", "api.py:2@2", "Mode required"])
         prompt = self.prompt()

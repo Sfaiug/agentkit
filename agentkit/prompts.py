@@ -680,27 +680,30 @@ def earlier_findings(state):
             if isinstance(row, dict) and row.get("kind") == "finding"]
 
 
+def asked_by(run_dir):
+    """What the task saved there asks for (`taskfile.asked`), its title aside, as a retry's may say only that
+    it is one.  None where it cannot be read."""
+    try:
+        return [line for line in taskfile.asked(taskfile.parse_task(run_dir / "task.md")[1]) if line[:2] != "# "]
+    except (OSError, ValueError, config.Error):
+        return None
+
+
 def inherited_findings(lp):
-    """What the last reviews of the other attempts at this change proved and blocked on, as the newest of
-    them has it where two say the same with the same proof, failing alike, each marked by this run's own
-    task (`cite`): none from an attempt that passed, and none for a scratch run.  Read once and kept with
-    the run, as its task is: whoever goes on with its first turns gets the same."""
+    """What the last review of this change in another attempt proved and blocked on, each marked by this
+    run's own task (`cite`): none where it passed, and none for a scratch run.  What was left before it that
+    review had answered.  The last is that of a commit this run goes on from, where there is one: a task can
+    go on from an older attempt's branch.  Read once and kept with the run, as its task is: whoever goes on
+    with its first turns gets the same.  With it come who reviewed, what that review turned down, while this
+    task asks the same, and the attempts whose proofs a dispute shows (`earlier_proofs`)."""
     kept = [] if lp.scratch else lp.state.get("inherited")
     if kept is not None:
         return kept
-    found = {}
-    others = transitions.runs_on(pr=lp.state.get("review_pr") or lp.state.get("pr"),
-                                 change=transitions.change_of(lp.state),
-                                 exclude=lp.run_dir)
-    for state in sorted((each for each in others if each.get("verdict") != "PASS"),
-                        key=lambda state: state.get("started_at") or 0):
-        rows = {}
-        for row in earlier_findings(state):
-            proof = row["evidence"]
-            if "run" in proof:
-                rows.setdefault((row["path"], row["what"], row["why"], proof["run"], proof["returncode"]),
-                                []).append(row)
-        found.update(rows)
+    others = sorted(transitions.runs_on(pr=lp.state.get("review_pr") or lp.state.get("pr"),
+                                        change=transitions.change_of(lp.state), exclude=lp.run_dir),
+                    key=lambda state: state.get("started_at") or 0, reverse=True)
+    last = max((state for state in others if state.get("reviewed_sha")), default={}, key=lambda state: gitcall.git_out(
+        lp.wt, "merge-base", "--is-ancestor", state["reviewed_sha"], "HEAD")[0] == 0)
     # what was proved there is asked again here; how that attempt weighed it stays there, and so does an
     # earlier commit's pass (`since`) where ak ran the proof again: not on that one, and tests may have changed
     asked = "kind", "path", "line", "what", "why", "requirement"
@@ -708,7 +711,12 @@ def inherited_findings(lp):
         {**{key: row[key] for key in asked if key in row},
          "evidence": {key: value for key, value in row["evidence"].items()
                       if key != "since" or not row.get("replayed")}}
-        for rows in found.values() for row in rows])
+        for row in earlier_findings(last) if last.get("verdict") != "PASS" and "run" in row["evidence"]])
+    lp.state["attempts"] = [state["run_id"] for state in reversed(others)]
+    if "findings_by" in last:
+        lp.state["findings_by"] = last["findings_by"]
+    if last.get("turned_down") and (asks := asked_by(lp.run_dir)) and asks == asked_by(config.RUNS / last["run_id"]):
+        lp.state["turned_down"] = last["turned_down"]
     lp.save()
     return lp.state["inherited"]
 
@@ -1032,13 +1040,14 @@ def dispute_section(disputes, handed, by):
 
 
 def earlier_proofs(lp, disputes):
-    """What each earlier review of this run proved with the command of a finding now disputed: the finding
+    """What each earlier review of this change proved with the command of a finding now disputed: the finding
     keeps only the newest run (`weigh_review`).  Each stands with its own site and words, as one command
     can prove several findings.  Only a weighed proof names its `commit`: a reviewer that stopped without
     a verdict leaves what its own editable checkout printed, which proves nothing."""
     now = [row["finding"]["evidence"] for row in disputes.disputes]
     commands = {evidence["run"] for evidence in now if "run" in evidence}
-    rows = [row for file in sorted(lp.run_dir.glob(f"round-*/*/{hand_in.FINDINGS_FILE}"),
+    runs = [*(config.RUNS / name for name in lp.state.get("attempts", ())), lp.run_dir]
+    rows = [row for file in sorted((file for run in runs for file in run.glob(f"round-*/*/{hand_in.FINDINGS_FILE}")),
                                    key=lambda file: file.stat().st_mtime_ns)
             for row in json.loads(file.read_text())
             if row["evidence"].get("run") in commands and "commit" in row["evidence"]
