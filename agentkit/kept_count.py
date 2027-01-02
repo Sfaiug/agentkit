@@ -59,18 +59,20 @@ def _unpack(raw):
         return None
 
 
+def _counted(file):
+    with suppress(ValueError, RecursionError):
+        return _unpack(json.loads(Path(file).read_bytes()))
+
+
 def read(since=_UNSET, *, with_at=False):
-    """`((plans, own_teams, worked), stamp)` when readable and changed since `since`, else `(None, stamp)`."""
-    info = None
+    """`((plans, own_teams, worked), stamp)` when readable and changed since `since`, else
+    `(None, stamp)`; kept by stat (`parsed`), so whoever is given it changes nothing in it."""
     try:
-        if since is not _UNSET and (cur := _stat(os.stat(path()))) == since:
-            return None, cur
-        with open(path(), "rb") as file:
-            info = _stat(os.fstat(file.fileno()))
-            got = None if since is not _UNSET and info == since else _unpack(json.loads(file.read()))
-    except (OSError, ValueError, RecursionError):
-        return None, info
-    return (None if got is None else got if with_at else got[1]), info
+        stamp = _stat(os.stat(path()))
+        got = None if stamp == since else parsed.read(path(), _counted)
+    except OSError:
+        return None, None
+    return got and (got if with_at else got[1]), stamp
 
 
 def _before(file):
