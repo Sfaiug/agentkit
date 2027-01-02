@@ -47,6 +47,19 @@ def proof_text(proof):
     return f"[{status}]\n{proof['output']}"
 
 
+def proof_runs(evidence, replayed=False):
+    """What a proof's command printed on the commit it ran on, and on base."""
+    text = f"Commit {evidence['commit']}:\n" if "commit" in evidence else ""
+    text += proof_text(evidence)
+    if "base" in evidence:
+        base = evidence["base"]
+        restored = (" (cited path restored from the reviewed commit)"
+                    if base.get("cited_path_restored") else "")
+        restored += ", as an earlier review ran it" if replayed else ""
+        text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
+    return text
+
+
 def proof_failed(proof):
     # Output can report a missing application file even when the proof ran.
     return (proof["returncode"] > 0 and proof["returncode"] not in (126, 127)
@@ -123,7 +136,10 @@ def item_text(row, site=None):
     if row["kind"] in ANSWERS:
         return f"{row['path']}:{row['line']} - {row['why']}"
     if row["kind"] == "dispute":
-        text = item_text(row["finding"], row.get("answer_site")) + "\nDispute: " + row["why"]
+        text = item_text(row["finding"], row.get("answer_site"))
+        if first := row["finding"].get("first"):      # a later run took its place (`prompts.weigh_review`)
+            text += "\nAs this command first proved it:\n" + proof_runs(first)
+        text += "\nDispute: " + row["why"]
     else:
         site = site or f"{row['path']}:{row['line']}"
         text = f"{site} - {row['what']} - {row['why']}"
@@ -137,16 +153,7 @@ def item_text(row, site=None):
     if "quote" in evidence:
         text += "\nQuote:\n" + evidence["quote"]
     else:
-        text += f"\n$ {evidence['run']}\n"
-        if "commit" in evidence:
-            text += f"Commit {evidence['commit']}:\n"
-        text += proof_text(evidence)
-        if "base" in evidence:
-            base = evidence["base"]
-            restored = (" (cited path restored from the reviewed commit)"
-                        if base.get("cited_path_restored") else "")
-            restored += ", as an earlier review ran it" if row.get("replayed") else ""
-            text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
+        text += f"\n$ {evidence['run']}\n" + proof_runs(evidence, row.get("replayed"))
     if "since" in evidence:
         text += f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since"
     elif row["kind"] == "finding" and row.get("handed") == "follow-up" and "base" in evidence:

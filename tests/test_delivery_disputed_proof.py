@@ -13,7 +13,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import test_blocking_gate as gate
-from agentkit import config, hand_in, roundloop
+from agentkit import config, hand_in, history, roundloop
 
 
 CONCEDE = ["concede", "api.py:2", "The flag is correct."]
@@ -154,6 +154,21 @@ class DisputedProof(unittest.TestCase):
             chosen = cli(self.wt, channel, "dispute", site, "Intentional", "--run", "true")
             self.assertEqual(chosen.returncode, 0, chosen.stderr)
         self.lp.state.setdefault("dispute_files", []).append(channel)
+
+    def test_a_dispute_shows_what_first_proved_a_finding_ak_ran_again(self):
+        told = "python3 -S -c 'import api; print(api.mode, api.flag); raise SystemExit(7)'"
+        said = gate.finding("api.py:2", "flag is wrong", told)
+        self.assertEqual(self.review(said), "FAIL")
+        first = self.head
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
+        for again in (), (said,):      # ak's own run of it, then beside the next review's
+            self.assertEqual(self.review(*again), "FAIL")
+        [row] = [row for row in self.lp.state["review_records"] if row["kind"] == "finding"]
+        self.assertEqual(history.finding_id(row), history.finding_id({key: row[key] for key in row if key != "first"}))
+        self.dispute("api.py", 2, "flag is wrong", "true")
+        self.assertEqual(self.review(CONCEDE), "PASS")
+        self.assertIn(f"As this command first proved it:\n  Commit {first}:\n  [exit 7]\n  branch branch\n  \n"
+                      f"  Base {self.base}:\n  [exit 7]\n  base base\n  \n  Dispute: it is right", self.prompt())
 
     def attempts(self):
         """Two earlier attempts at this change, whose names sort against the order they started in, and one that passed."""
