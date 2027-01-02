@@ -2,7 +2,7 @@
 
 from contextlib import ExitStack, closing
 from fractions import Fraction
-import fcntl, json, os, sqlite3, subprocess, sys, threading, time, unittest
+import fcntl, itertools, json, os, sqlite3, subprocess, sys, threading, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -201,23 +201,25 @@ class KeptCountAndOpen(Sandbox):
         self.assertEqual({name for name, drawing in read if name in files}, files)
 
     def test_a_count_no_one_can_read_keeps_no_run_back_but_a_menu_left_meanwhile_does(self):
-        for leave in ("", "away", "close"):
-            live, asked, looked = menu.Live(self.cfg), threading.Event(), threading.Event()
+        steps = ["wait", "read", "same_work", "poll"]
+        for leave, step in itertools.product(("away", "close"), steps):
+            live, took = menu.Live(self.cfg), []
             self.addCleanup(live.close)
 
-            def read():
-                if leave:
+            def take(name):
+                if name in took:            # the next round: this one is over
+                    return live.close()
+                took.append(name)
+                if name == step:
                     getattr(live, leave)()
-                asked.set()
-                raise RuntimeError
-            watcher = threading.Thread(target=live._watch, daemon=True)
-            with patch.object(kept_count, "read", read), \
-                    patch.object(menu.Live, "poll", side_effect=looked.set):
-                watcher.start()
-                self.assertTrue((asked if leave else looked).wait(30), leave)
-                live.close()
-                watcher.join(30)
-            self.assertEqual((watcher.is_alive(), looked.is_set()), (False, not leave), leave)
+                if name in ("read", "same_work"):
+                    raise RuntimeError
+            with patch.object(live.watching, "wait", lambda: take("wait")), \
+                    patch.object(kept_count, "read", lambda: take("read")), \
+                    patch.object(kept_count, "same_work", lambda: take("same_work")), \
+                    patch.object(live, "poll", lambda: take("poll")):
+                live._watch()
+            self.assertEqual(took, steps[:steps.index(step) + 1], leave)
 
     def test_how_long_a_test_takes_each_machine_is_read_by_itself(self):
         with patch.object(matrix, "counted", return_value=(None, {}, {}, [], {}, [])), \

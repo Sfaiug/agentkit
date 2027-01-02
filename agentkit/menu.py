@@ -868,11 +868,13 @@ class Live:
             self.asked.wait(wait)
             wait = LOOK_EVERY
             self.watching.wait()
-            with suppress(Exception):
-                # What `c` and its pages open on, read here once an hour: parsed as the page is
-                # drawn, it took Settings up to 160 ms on a busy host.  Before the runs, as the
-                # first look at thousands of them takes seconds.
-                kept_count.read(), kept_count.same_work()
+            # What `c` and its pages open on, read here once an hour: parsed as the page is drawn,
+            # it took Settings up to 160 ms on a busy host.  Before the runs, as the first look at
+            # thousands of them takes seconds.
+            for count in kept_count.read, kept_count.same_work:
+                if self.watching.is_set() and not self.done.is_set():
+                    with suppress(Exception):
+                        count()
             if self.done.is_set():
                 return
             if not self.watching.is_set():
