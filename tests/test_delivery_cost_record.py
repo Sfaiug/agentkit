@@ -10,7 +10,7 @@ import os
 import sqlite3
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_delivery_landing_observations import LandingHistoryFixture, NAMING, ONCE, PIECES
 from test_delivery_local_objects import git
@@ -335,12 +335,12 @@ class Admission(Sandbox):
             mutated = dict(row)
             hook[0] = mutated.clear
             with attempt(mutated) as slot:
-                self.assertEqual(slot, (held, None))
+                self.assertEqual(slot, (held, None, None))
                 self.assertEqual(events, ["open"])
             self.assertEqual(events, ["open", "closed"])
             hook[0] = None
             with self.assertRaisesRegex(RuntimeError, "caller"), attempt() as slot:
-                self.assertEqual(slot, (held, None))
+                self.assertEqual(slot, (held, None, None))
                 raise RuntimeError("caller")
             self.assertEqual(events, ["open", "closed"] * 2)
             for withdraw, restore in (
@@ -413,7 +413,7 @@ class Admission(Sandbox):
                 clock.monotonic.side_effect = [10, 15, 10, 310]
                 self.assertIs(attempt(210.3, Fraction(2103, 20)), worker_check.return_value)
                 self.assertIsNone(attempt())
-            worker_check.assert_called_once_with(r, row["tip"], row["target"], {}, 2, "", 205.3)
+            worker_check.assert_called_once_with(r, row["tip"], row["target"], {}, 2, "", 205.3, observe=None)
 
     def test_compare_rechecks_under_one_spare_turn_and_passes_current_times(self):
         r, _ = self.project("acme")
@@ -453,6 +453,104 @@ class Admission(Sandbox):
                 enter = lambda: self.pin(r, OTHER) and env
                 self.assertIsNone(attempt())
                 worker_check.assert_not_called()
+
+    def test_a_new_green_whole_is_compared_with_its_split_on_the_rest_of_the_poll(self):
+        r, _ = self.project("acme")
+        git(r, "remote", "add", "origin", "git@example.com:acme/widget.git")
+        opened, ledger = [], config.STATE / "verification-ledger.json"
+        worker_check, whole = verification_worker.compare_partition, verification_worker.check
+        during, limits, used, now = [lambda: None], [], [1, 50], [0]
+
+        @contextmanager
+        def spare(repo, log, command=None):
+            with config.seat_file_lock(ledger.with_suffix(".lock"), wait=False) as free:
+                self.assertEqual(free, len(opened) % 2 == 1)    # the whole's turn holds it, the split's does not
+            opened.append(command)
+            yield {**gate.suite_env(), "AK_HEAVY_TURN": "1"}
+
+        def comparing(*args, observe):
+            limits.append(args[-1])
+            def seen(attempt):
+                observe(attempt)
+                if attempt["share"] == "1/2":
+                    during[0]()
+            return worker_check(*args, observe=seen)
+
+        def stop():
+            raise record.StopRequested
+
+        def visited(ending, price=(70, 35)):
+            suite = (f'case "${{AK_SHARD-unset}}" in unset) printf "one\\ntwo\\n";; 1/2) echo one;; '
+                     f'2/2) {ending};; *) exit 20;; esac > "${{AK_RAN:-/dev/null}}"')
+            self.tip = self.pin(r, suite)
+            self.path = gate.checked_green(r, {gate.Unsharded(suite): price})[suite]
+            verification.publish({r: {}})
+            self.before = gate.read_suite_cost(self.path)
+            opened.clear(), limits.clear()
+            return self.poll(r)
+
+        def split():
+            cost = gate.read_suite_cost(self.path)
+            kept = cost.pop("partition", None)
+            self.assertEqual(cost, self.before)
+            return kept
+
+        def checked(*args, **kw):
+            reply = whole(*args, **kw)
+            now[0] += used[1]
+            return {**reply, "box_cpu_seconds": used[0]}
+
+        def full(path, updates):
+            if "partition" in updates:
+                raise OSError("full")
+            save_cost(path, updates)
+
+        ran = lambda share, reported, outcome="pass", failures=0: dict(
+            share=share, outcome=outcome, reported=reported, failures=failures)
+        replace = lambda: self.path.with_suffix(".new").write_bytes(self.path.read_bytes()) and \
+            self.path.with_suffix(".new").replace(self.path)
+        save_cost, clock = gate.write_suite_cost, Mock(monotonic=lambda: now[0])
+        both = [ran(None, 2), ran("1/2", 1)]
+        red = 'echo two; echo two > "$AK_FAILED"; exit 1'
+        with (patch.dict(os.environ), patch.object(machines, "work", return_value=["tests"]),
+              patch.object(host, "cpu_count", return_value=3), patch.object(gate, "spare_turn", side_effect=spare),
+              patch.object(verification_worker, "check", side_effect=checked),
+              patch.object(verification_service, "time", clock), patch.object(verification_admission, "time", clock),
+              patch.object(verification_worker, "compare_partition", side_effect=comparing)):
+            os.environ.pop("AK_MAX_RUNS", None)
+            for ending, outcome, last in (
+                    ("echo two", "pass", ran("2/2", 1)), (red, "fail", ran("2/2", 1, "fail", 1)),
+                    ("echo one", "unknown", ran("2/2", 1)), ("echo two; exit 127", "unknown", ran("2/2", 1, "unknown"))):
+                with self.subTest(ending):
+                    report = visited(ending)
+                    self.assertEqual(report["outcome"], "pass")
+                    self.assertEqual(split(), dict(
+                        commit=self.tip, green_source=self.before["green_source"], pieces=2, outcome=outcome,
+                        attempts=[*both, last], **({"reported": 2} if outcome == "pass" else {})))
+                    self.assertEqual((limits, len(opened)), ([250], 2))
+            self.assertEqual((self.poll(r), len(opened)), (report, 2))    # reconciled, never again
+
+            during[0] = replace
+            self.assertEqual(visited("echo two; : replaced")["outcome"], "pass")
+            self.assertEqual((split(), len(opened)), (None, 2))
+            during[0] = stop
+            self.assertRaises(record.StopRequested, visited, "echo two; : stopped")
+            self.assertEqual((split()["outcome"], split()["attempts"]), ("unknown", both))
+            self.assertTrue(verification._ledger(ledger)["attempts"][str(r)]["completed"])
+            with patch.object(gate, "write_suite_cost", side_effect=full):
+                self.assertRaises(record.StopRequested, visited, "echo two; : full")
+
+            during[0] = lambda: self.fail("compared")
+            # Three wholes of 70 seconds and 35 CPU seconds leave the first 90 and 195 of 300.
+            for cpu, wall, price in ((None, 50, 70), (196, 50, 70), (1, 91, 70), (1, 50, 60)):
+                used[:] = cpu, wall
+                self.assertEqual(visited(f"echo two; : {cpu} {wall} {price}", (price, 35))["outcome"], "pass")
+                self.assertEqual((split(), len(opened)), (None, 1))
+            save, saves = verification._save, []
+            with patch.object(verification, "_save", side_effect=lambda *a: (
+                    saves.append(a), len(saves) < 3 and save(*a))[1]):
+                visited("echo two; : unsaved")
+            self.assertEqual((len(saves), split(), len(opened)), (3, None, 1))
 
     def test_a_split_round_can_replace_the_turn_price_without_replacing_the_green(self):
         r, _ = self.project("acme")

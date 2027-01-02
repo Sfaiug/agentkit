@@ -259,7 +259,8 @@ def _offer(state, eligible, rows):
 
 
 def consume(registered, eligible, turn, visit):
-    """Offer one current default. A reservation spends its wait even if the visit never returns."""
+    """Offer one current default. A reservation spends its wait even if the visit never returns.
+    Return the report this call completed and saved, once its turn and the ledger are released."""
     from . import verification_service
 
     path = config.STATE / "verification-ledger.json"
@@ -317,4 +318,5 @@ def consume(registered, eligible, turn, visit):
             raise failure
         if _report(result):
             entry.update(completed=True, report=result)
-            _save(path, state)
+            if _save(path, state):
+                return result
