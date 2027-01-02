@@ -9,16 +9,19 @@ tip; test 2 holds its turn until tests 3 and 4 have run, or until the test here 
 test takes a turn as another suite would: a non-blocking flock on one of the host's slot files.
 """
 
+from contextlib import closing
 import fcntl
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akline import Line, RUNNER, SUITE, rules
+from fixtures.akline import Line, RUNNER, SUITE, rules, started
 
 READINGS = json.dumps({"cpus": 64, "free_mb": 1100, "mem_total_mb": 1100})
 RAN = ('storage=$(git rev-parse --git-common-dir)\ntouch "$storage/ran-$(basename "$0")"\n'
@@ -342,6 +345,73 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.wavers("t/4", {"t/test_new": RAN})
         self.assertEqual(sorted(self.started()), ["1/4", "2/4", "3/4", "4/4"])
         self.assertTrue((self.line.rig.path / ".git" / "ran-test_new").exists())
+        self.nothing_passed_whole()
+
+    def nothing_passed_whole(self):
+        """Each change may land on its own checks alone, and no record says its tree passed."""
+        receipts = (self.line.members[0].parent / self.line.line).with_suffix(".green")
+        self.assertFalse(receipts.exists() and json.loads(receipts.read_text())["trees"])
+        self.assertFalse(receipts.with_suffix(".checked").exists())
+        for n in (1, 2):
+            verdict = self.line.verdict(n)
+            self.assertEqual((verdict["behind"], "tested" in verdict), (True, False))
+        with closing(sqlite3.connect(self.home.path / ".agentkit/history.db")) as db:
+            self.assertEqual(db.execute("SELECT outcome FROM landing_decisions WHERE decision='check' "
+                                        "AND run_id LIKE 'fix-%'").fetchall(), [("unanswered",)])
+
+    def pass_over(self):
+        """One pass of the lander on a host that checks these changes together."""
+        done = self.home.ak("run", "--lander", self.line.line, timeout=600, env={"AK_HOST_READINGS": READINGS})
+        self.assertEqual(done.code, 0, done.out + done.err)
+
+    def needs_company(self, files={}, culprit={}, once=False):
+        """A group that fails whole on the first member's tree, each of its tests passing run alone."""
+        broken = RAN + 'test -n "$AK_ONLY" || test ! -f breaks.txt\n'
+        with patch.dict(TESTS, {"suite.sh": self.stops_early, "t/4": broken, **files}):
+            self.setUp()
+        for marker in ("ran-2", "release"):
+            (self.line.rig.path / ".git" / marker).touch()
+        self.line.member({"breaks.txt": "x", **culprit})
+        self.line.member({"ok.txt": "good"})
+        if once:
+            task = self.line.members[1] / "task.md"
+            task.write_text(task.read_text().replace("\ntrue\n", "\ntrue # once\n"))
+        started(self.home, "fix-1", "fix-2")
+        self.pass_over()
+
+    def whole_group_decided(self):
+        self.assertEqual(self.line.verdict(1)["fix"]["piece"], "1/4")
+        self.assertNotIn("land", self.line.verdict(1))
+        self.assertNotIn("behind", self.line.verdict(2))
+        self.assertIn("land", self.line.verdict(2))
+
+    def test_a_group_that_passes_only_shortened_is_asked_whole_the_next_time(self):
+        self.needs_company()
+        self.nothing_passed_whole()
+        for member in self.line.members:    # neither could land on its own checks (`deliver.rejoin_line`)
+            state = json.loads((member / "run.json").read_text())
+            state["waiting_on"] = {key: state["waiting_on"][key] for key in ("line", "joined")}
+            (member / "run.json").write_text(json.dumps(state))
+        self.pass_over()
+        self.whole_group_decided()
+
+    def test_a_group_goes_whole_again_where_anyone_may_need_the_whole_suite(self):
+        real = {"AGENTS.md": TESTS["AGENTS.md"].replace("users: none", "users: real")}
+        none = {"AGENTS.md": TESTS["AGENTS.md"]}
+        for label, how in (("only the target has real users", {"files": real, "culprit": none}),
+                           ("a change brings them", {"culprit": real}),
+                           ("a change owes a command of its own", {"once": True})):
+            with self.subTest(label):
+                self.needs_company(**how)
+                self.whole_group_decided()
+
+    def test_nothing_is_checked_on_top_of_changes_no_whole_check_passed(self):
+        self.needs_company()
+        before = self.line.runs()
+        self.line.member({"third.txt": "x"})
+        self.pass_over()
+        self.assertEqual(self.line.runs(), before)
+        self.assertFalse({"land", "fix"} & self.line.verdict(3).keys())
 
     def test_a_test_on_no_record_that_wavers_sends_its_piece_whole_again(self):
         self.wavers("t/test_new", {})
@@ -354,9 +424,8 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.line.member({"suite.sh": self.stops_early, **files, test: RAN + (
             'test -e "$storage/wavered" || { touch "$storage/wavered"; exit 1; }\n')})
         self.line.member({"ok.txt": "good"})
-        done = self.home.ak("run", "--lander", self.line.line, timeout=600,
-                            env={"AK_HOST_READINGS": READINGS})
-        self.assertEqual(done.code, 0, done.out + done.err)
+        started(self.home, "fix-1", "fix-2")
+        self.pass_over()
         for n in (1, 2):
             self.assertIn("land", self.line.verdict(n))
 

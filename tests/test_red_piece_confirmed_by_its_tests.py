@@ -137,7 +137,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         owed = {**dict.fromkeys(rest, 3), culprit: 3, **gone, **seen}
         for label, change, stands in (
                 ("all of it passes", {}, True),
-                ("another piece is red for good", {"culprit": [f"{culprit}::test_x"]}, True),
+                ("another piece is red for good", {"culprit": [f"{culprit}::test_x"]}, False),
                 ("its runner saw one of it waver", {"wavers": [unseen]}, True),
                 ("one of it fails", {"fails": [unseen]}, False),
                 ("one of it is not named as run", {"ran_on_only": rest[:-1]}, False),
@@ -153,7 +153,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 ("nobody says what the tree owes", {"owed": None}, False)):
             with self.subTest(label):
                 how = {"culprit": [], "fails": [], "wavers": [], "ends": 0, "asks": rest, "flake": flake, "owed": owed, "ran_on_only": None, **change}
-                first, ends, flaky, confirmed = iter([1]), iter([how["ends"]]), [], {}
+                first, ends, flaky, confirmed, pieces = iter([1]), iter([how["ends"]]), [], {}, {}
 
                 def piece(shard, only, failed):
                     if shard == "2/4" and (ended := next(ends, 0)):
@@ -166,10 +166,12 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     return int(bool(wavers or failed))
 
                 code, text, killed, retries = self.suite(
-                    piece, count=4, silence=60, timed={}, flaky=flaky, confirmed=confirmed, finish_all=True,
+                    piece, count=4, silence=60, timed={}, flaky=flaky, confirmed=confirmed, finish_all=True, pieces=pieces,
                     passes={"1/4": NAMED[1:], "2/4": [] if how["culprit"] else [culprit], "3/4": [one], "4/4": [two]},
                     ran_on_only=how["ran_on_only"], wavers=how["wavers"], owed=how["owed"] and (lambda: how["owed"]))
-                self.assertEqual((code, killed), (int(bool(how["culprit"])), False), text)
+                # no whole go of the flake's piece passed: what stood in for one leaves it red
+                self.assertEqual((code, killed), (int(stands or bool(how["culprit"])), False), text)
+                self.assertEqual(pieces["1/4"], gate.SHORTENED if stands else 0)
                 self.assertEqual(("1/4", None) in retries, not stands, retries)
                 self.assertEqual(("1/1", how["asks"]) in retries,
                                  stands or bool(how["fails"] or how["ran_on_only"]), retries)
@@ -207,7 +209,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 SUITE, 30, cwd=self.root, activity=self.run_dir / "live.log", output=BytesIO(),
                 run_dir=self.run_dir, timed={}, confirmed={}, finish_all=True,
                 owed=lambda: {early: 1, late: 1, beside: 1, "tests/test_gone.py": 9})
-        self.assertEqual((code, goes), (0, [[early], [early, late], None, [late], tests]), text)
+        self.assertEqual((code, goes), (1, [[early], [early, late], None, [late], tests]), text)
 
     def test_narrowed_go_without_the_selected_test_in_ran_does_not_claim_it_passed_alone(self):
         parent = NAMED[0].split("::")[0]

@@ -1325,6 +1325,9 @@ def check_line(turn, log=lambda _: None):
                     for member, answer in sorted(fresh.items(), key=lambda item: "land" in item[1]):
                         with record.record(member) as current:
                             current["waiting_on"] = {**current["waiting_on"], **answer}
+                            if answer.get("behind") and "tested" not in answer:
+                                # Back in line, its own checks did not do: it needs the suite whole.
+                                current["landing_shortened"] = True
                         # Later answers still compare against this pass's own writes.
                         snapshots[member]["waiting_on"] = dict(current["waiting_on"])
                         # A landing's reds, once, as the verdict blaming them is written: a
@@ -1763,7 +1766,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
            attempt=None, clean_timings=None, checked_target=None, before_replay=None,
            marks=None, night=False, seen=None, missing=None, failed=None, identity=None,
            git_env=None, excused=None, retry_commands=True, split_attempts=None, lead=False,
-           finish_all=False):
+           finish_all=False, shorten=False):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests, a landing check's where those cost less together than the
@@ -1776,7 +1779,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     piece's attempt exits and `flaky` the tests that failed, then passed; a moved checkout
     clears the exits and `absent`.  `attempt` gets these as its evidence unless the red may be
     the host's or excuses some tests.  `over`, the target's own red tests, is `red_part`'s and
-    `run_suite`'s `known`; `before_replay` is `gate._run_suite`'s.  A `lead`'s failed tests are
+    `run_suite`'s `known`; `before_replay` is `gate._run_suite`'s.  With `shorten` a go of fewer
+    tests may stand in for a red piece's replay (`gate._run_suite`'s `owed`): the checks did not
+    pass, and what they found is `shortened`.  A `lead`'s failed tests are
     confirmed, and kept as the tip's anywhere, only where it `_repeats`: its runs' rows stay."""
     from . import gate, history, machine_setup
     # Every stack fails alike on a machine that still lacks what the project needs of it.
@@ -1857,7 +1862,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             flaky=flaky, checked=checked, exits=exits, timings=timings, took=lengths,
             absent=absent, known={suite: over} if over else {}, blamed=lead or kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
-            finish_all=finish_all, owed=owed if finish_all else None,
+            finish_all=finish_all, owed=owed if shorten else None,
             spare_replay=spare_replay if len(cmds) == 1 and not (shard or only or over or finish_all) and (
                 kind == "landing" or kind == "tip" and attempt) else None,
             helper_free=helper_free,
@@ -1911,6 +1916,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
                 {cmd: only if shard else None for cmd, mark in zip(cmds, marks)
                  if mark == 0 and (only or not shard)})
     red = red_part(cmds, marks, pieces, confirmed, suite, ok, parts, over)
+    if gate.SHORTENED in pieces.get(suite, {}).values() and not moved:     # every other piece passed
+        red["shortened"] = True
     # Parts run alone one after another, at what the record holds for their tests, where the
     # check runs its pieces at once: a change that broke every piece left 22 parts, close to two
     # hours, ahead of a whole check that took one (14 Nov 2026).
@@ -2208,9 +2215,10 @@ class _Obsolete(Exception):
 
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
                 target_tree=None, checked_target=None, covered=None, isolating=False, cold=None,
-                finish_all=False):
+                finish_all=False, shorten=False):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
-    (`red_part`), {} where it ran out of memory again, or None where an unmerged run in it was
+    (`red_part`), {} where it ran out of memory again, `land` with `behind` where a red piece's
+    replay was shortened (`_check`), or None where an unmerged run in it was
     stopped before its red pieces went whole again: they had hours to go for a tree nobody will
     land, so the check ends there, interrupted in history, its runs' rows kept."""
     from . import gate
@@ -2247,7 +2255,7 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
         ok, text, red = _check(directory, state, scratch, runs, log_path, log, suite=suite,
                                exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt,
                                clean_timings=clean_timings, checked_target=checked_target,
-                               before_replay=still_wanted, finish_all=finish_all)
+                               before_replay=still_wanted, finish_all=finish_all, shorten=shorten)
         if red.get("short"):
             if gate.names_shard(red["command"]):
                 why = (f"AK_SHARD={red['piece']} of {directory.name}'s tree "
@@ -2257,6 +2265,11 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
             log(f"{why}: nobody is blamed; the next pass checks it again")
             attempt.outcome = "short"
             return {}
+        if red.get("shortened"):
+            log(f"AK_SHARD={red['piece']} of {directory.name}'s tree never passed whole: each change in it "
+                "may land on its own checks, and the suite still owes its answer")
+            attempt.outcome = "unanswered"
+            return {"land": tree, "behind": True}
         if ok and clean_timings:
             attempt.maintenance = suite_maintenance.observation(
                 scratch, identity["tree_sha"], clean_timings)
@@ -2588,11 +2601,12 @@ def _unpack_carried(raw, suite, stacks, scratch):
 
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
                    tip_green=None, over=None, proved=None):
-    from . import deliver, gate, run
+    from . import deliver, gate, run, worker
     if prefix:
         wait = prefix[-1][1]["waiting_on"]
-        # A cut-short batch must finish delivering before its target can be probed.
-        if wait.get("tested", wait["land"]) != wait["land"]:
+        # A cut-short batch must finish delivering before its target can be probed, and no stack
+        # stands on changes no whole check passed.
+        if wait.get("behind") or wait.get("tested", wait["land"]) != wait["land"]:
             return {}
     directory, state = members[0]
     upstream = _upstream(state)
@@ -2869,6 +2883,11 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 tree, own, excused = stacks[index][3:]
                 if not answer:      # the host's red (`_check_tree`): this pass ends
                     short = True
+                elif answer.get("behind"):
+                    # Nothing passed whole, so nothing is kept: no later pass and no merge owed the
+                    # suite may read it.  Whoever has a better answer keeps it.
+                    for stack in covered_stacks(index):
+                        answers.setdefault(stack[3:], {"land": stack[3], "behind": True})
                 elif "land" in answer:
                     cover(index, checks, tree, failed=answer.get("over"))
                     # Two members can share a tree. Only publishing the checked member's
@@ -3249,11 +3268,19 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                         if ok or whole_over:
                                             tip_green.add("whole")
                                     excused = whole_over
+                                finish_all = ahead_of_suite and len(under) + len(snapshots) > 1
+                                # Only where each may still land on its own checks, and never in the
+                                # search for a culprit, which reads a pass as clearing those it holds.
+                                shorten = (finish_all and batched and red_index is None
+                                           and ahead_of_suite == "none" and checks == (suite,)
+                                           and not any(s.get("landing_shortened") for _, s in snapshots)
+                                           and all(worker.users_declared(s[2], s[3]) == "none"
+                                                   for s in covered_stacks(index)))
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
                                                   checks, log, suite, excused, group, target_tree,
                                                   (repo, upstream, tip), covered=snapshots,
                                                   isolating=red_index is not None, cold=cold,
-                                                  finish_all=ahead_of_suite and len(under) + len(snapshots) > 1)
+                                                  finish_all=finish_all, shorten=shorten)
                                 running[job] = index, checks, None, excused
                             active.add(stacks[index][3:])
                         if not running:
