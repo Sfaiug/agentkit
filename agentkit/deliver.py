@@ -1733,10 +1733,10 @@ def join_line(lp, upstream, deliver):
 
 
 def _join_line(lp, upstream, deliver):
-    tip, target, joined, again = None, None, None, 0
+    tip, target, again = None, None, 0
     while True:
         resuming = bool((lp.state.get("waiting_on") or {}).get("line"))
-        if not resuming and not _join(lp, upstream, tip, joined):
+        if not resuming and not _join(lp, upstream, tip):
             return False
         try:
             return land_from_line(lp, upstream, deliver, resuming=resuming)
@@ -1761,12 +1761,15 @@ def _join_line(lp, upstream, deliver):
                 if again:
                     _wait_out(lp, turns.transient_delay(again))
                 continue
-            joined = lp.state.pop("waiting_on").get("joined")     # kept as in `rejoin_line`
+            # Its place is kept as in `rejoin_line`, on the record as the checks ahead can be cut
+            # off; without the verdict, which a resume would act on again.
+            wait = lp.state.pop("waiting_on")
+            lp.state["line_joined"] = {key: wait.get(key) for key in ("line", "joined")}
             lp.state.update(merge_note=None, error=None)     # of the attempt that ends here
             lp.write()
 
 
-def _join(lp, upstream, tip, joined=None):
+def _join(lp, upstream, tip):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
@@ -1787,13 +1790,16 @@ def _join(lp, upstream, tip, joined=None):
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
     tip = lp.state.get("target_sha") or upstream
-    wait = {"line": line, "joined": joined or time.time()}
+    kept = lp.state.get("line_joined")
+    kept = kept.get("joined") if isinstance(kept, dict) and kept.get("line") == line else None
+    wait = {"line": line, "joined": kept if run_record.finite_number(kept) and kept > 0 else time.time()}
     ahead, reason = _merges_ahead(lp, tip, line, run=True)
     if ahead:
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
     else:
         lp.state.update(state="waiting", error=reason or "waiting for the lander", finished_at=None)
     lp.state["waiting_on"] = wait
+    lp.state.pop("line_joined", None)
     lp.state.pop("recovery_pending", None)
     lp.write()
     return landing.green_delivery(wait)
@@ -2623,6 +2629,7 @@ def fail_pr_landing(lp, failure, landing=True):
     lp.state["review"] = {**lp.state["review"], "verdict": "FAIL", "overridden": failure["line"]}
     # the round's delivery is settled in this same write: a resume after it reviews the next head
     lp.state.pop("waiting_on", None)
+    lp.state.pop("line_joined", None)
     lp.state.pop("own_pr_round_pending", None)
     lp.state.pop("landing_fix", None)
     if landing:

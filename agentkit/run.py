@@ -4079,7 +4079,8 @@ def settle_pr_round(lp, url, info):
             log(f"WARN {state['merge_note']}")
     # An obsolete verdict still supplies the next round's findings. The push wait
     # observes the moved head or closure immediately, including after a post retry.
-    state.pop("waiting_on", None)        # whatever this round settled to, it is out of the line
+    for key in ("waiting_on", "line_joined"):     # whatever this round settled to, it is out of the line
+        state.pop(key, None)
     why = rescope(state)
     if why:
         # a post-retry resume carrying `--rounds` never reopens a budget this round already cut
