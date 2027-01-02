@@ -2213,14 +2213,59 @@ class _Obsolete(Exception):
     """A run in the stack under check was stopped: no answer for that stack is worth a retry."""
 
 
+def _tree_blob(where, tree_oid, path):
+    """(mode, blob OID) of regular file `path` in `tree_oid`, or None if absent, non-regular or unreadable."""
+    if not landing_history._oid(tree_oid):
+        return None
+    env = {**gitcall.base_env(where), **gitcall.EXACT_PATHS, **gitcall.LOCAL_OBJECTS, "GIT_NO_REPLACE_OBJECTS": "1"}
+    try:
+        raw = gitcall.git(where, "ls-tree", "-z", "--full-tree", tree_oid, "--", path, env=env, decode=bytes)
+    except gitcall.Stopped:
+        raise
+    except (config.Error, OSError):
+        return None
+    if not raw.endswith(b"\0") or len(entries := raw[:-1].split(b"\0")) != 1:
+        return None
+    meta, sep, name = entries[0].partition(b"\t")
+    if sep != b"\t" or name != path.encode() or not meta.isascii():
+        return None
+    mode, kind, oid = (meta.decode("ascii").split() + ["", "", ""])[:3]
+    return (mode, oid) if mode in ("100644", "100755") and kind == "blob" and landing_history._oid(oid) else None
+
+
+def _upstream_changed_test(state, scratch, tree, target_tree, checked_target, tests):
+    """`(path, new_tip)` when upstream edited an inherited regular test file in `tests`, else None."""
+    from . import gate
+    if not (tests and checked_target and all(map(landing_history._oid, (checked_target[2], target_tree, tree)))):
+        return None
+    repo, upstream, tip = checked_target
+    files = dict.fromkeys(p for t in tests if isinstance(t, str) and suite_times.runner_path(t) and (p := gate._test_file(t)))
+    inherited = {p: base for p in files if (base := _tree_blob(repo, target_tree, p)) and _tree_blob(scratch, tree, p) == base}
+    if not inherited:
+        return None
+    try:
+        new_repo, new_upstream, new_tip, new_tree = _fetch_target(state)
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except (config.Error, OSError, ValueError):
+        return None
+    if new_upstream != upstream or new_tip == tip or new_tree == target_tree or not all(map(landing_history._oid, (new_tip, new_tree))):
+        return None
+    for path, base in inherited.items():
+        if (fresh := _tree_blob(new_repo, new_tree, path)) and fresh != base:
+            return path, new_tip
+    return None
+
+
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
                 target_tree=None, checked_target=None, covered=None, isolating=False, cold=None,
                 finish_all=False, shorten=False):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
-    (`red_part`), {} where it ran out of memory again, `land` with `behind` where a red piece's
-    replay was shortened (`_check`), or None where an unmerged run in it was
-    stopped before its red pieces went whole again: they had hours to go for a tree nobody will
-    land, so the check ends there, interrupted in history, its runs' rows kept."""
+    (`red_part`), {} where it ran out of memory again or an inherited repeated test file changed
+    upstream, `land` with `behind` where a red piece's replay was shortened (`_check`), or None
+    where an unmerged run in it was stopped before its red pieces went whole again: they had hours
+    to go for a tree nobody will land, so the check ends there, interrupted in history, its runs'
+    rows kept."""
     from . import gate
     log_path = directory / f"lander-{tree}.log"
     parts, exits, flaky = [], [], []
@@ -2230,8 +2275,9 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
     names = batch[0] if batch else [directory.name]
     # those after its own member only share the answer: the tree holds none of them
     included = names[:names.index(directory.name) + 1]
+    moved_test = None
 
-    def still_wanted():
+    def check_stopped():
         for name in included:
             try:
                 record.stop_check(directory.parent / name)
@@ -2244,12 +2290,30 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
                 log(f"{exc} during its check: the stack's red pieces do not run whole again")
                 raise _Obsolete from exc
 
+    def still_wanted(repeated=()):
+        nonlocal moved_test
+        check_stopped()
+        if not (repeated and finish_all and not isolating and not over
+                and batch and batch[1] > 1 and suite and list(checks) == [suite]
+                and suite not in cold and gate.names_shard(suite)
+                and identity["tree_sha"] == tree):
+            return False
+        changed = _upstream_changed_test(state, scratch, tree, target_tree, checked_target, repeated)
+        if not changed:
+            return False
+        check_stopped()
+        moved_test = changed
+        path, new_tip = changed
+        log(f"{checked_target[1]} changed {path} at {new_tip[:12]} while {directory.name}'s tree "
+            f"still fails it: ending this pass for a fresh whole check on {new_tip[:12]}")
+        return True
+
     members = covered or [(directory, state)]
     with suppress(_Obsolete), check_activity.prepare(members, isolating=isolating), landing_history.check(
             directory, state, identity, "check", batch, collect=clean_timings is not None,
             shadow=shadow, scratch=scratch) as attempt:
+        checks = list(checks)
         if cold is None:
-            checks = list(checks)
             cold = {cmd for cmd in checks if _needs_whole(directory, state, cmd)}
         runs = [gate.Unsharded(cmd) if cmd in cold else cmd for cmd in checks]
         ok, text, red = _check(directory, state, scratch, runs, log_path, log, suite=suite,
@@ -2276,8 +2340,10 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
         if ok or "over" in red:
             attempt.outcome = "pass" if ok else "over"
             return {"land": tree, **red, **({"rerun": attempt.rerun} if hasattr(attempt, "rerun") else {})}
-        fix = {"line": prompts.first_failure(text, red.get("command")), "log": str(log_path), **red}
         attempt.outcome = "fail"
+        if moved_test:
+            return {}
+        fix = {"line": prompts.first_failure(text, red.get("command")), "log": str(log_path), **red}
         hint = _flaky_hint(checks, suite, attempt.marks, red, parts, exits, flaky, over)
         return {"fix": fix, "parts": parts, **({"hint": hint} if hint else {}),
                 **({"rerun": attempt.rerun} if hasattr(attempt, "rerun") else {})}

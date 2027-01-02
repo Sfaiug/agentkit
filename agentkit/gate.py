@@ -4786,7 +4786,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     pieces end, none waiting starts and the output names those never started, which leave no
     exit, row or pace.
     `before_replay` is called before each wave of whole pieces going again (`go_again`), including
-    a single replay beside the last originals. What it raises ends the suite there.
+    a single replay beside the last originals, with the repeated tests that passed alone when one
+    piece still wants another whole go in a completed multi-piece landing check (`()` otherwise).
+    What it raises ends the suite there; returning truthy with repeated tests keeps that red whole
+    result without more whole retries.
     `spare_replay` is asked before the first such wave where confirmed failures leave it
     nothing to decide (`settled_by`), with all their tests: a function
     it answers is called as the wave is omitted, each of its pieces staying red as it first ended.
@@ -5018,6 +5021,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         silenced = set()    # the pieces whose first go silence stopped, each to go again
         starved = set()     # those whose last go here the kernel killed for memory
         aborted = set()     # stopped by a sibling, with no answer of its own
+        interrupted = set() # pieces with any killed or non-runner-ended attempt
         full_landing = _whole_check(checked, "landing", blamed, chosen, shard, only, known)
         whole_tip = _whole_check(checked, "tip", blamed, chosen, shard, only, known)
         asked_at = {}       # by piece, when its last go ended: its next one is owed from then
@@ -5269,6 +5273,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             cancel.set()
                     if not there or raw_code not in (*helper.GONE, helper.FULL):
                         observed(shard, raw_code, killed)
+                        if killed or code != SUITE_BUSY and not ran_to_end(code):
+                            with writing:
+                                interrupted.add(shard)
                     bad_failed, unclear = _attempt_unclear(code, killed, tests, only, ran)
                     if split_attempts is not None and there and (killed or code != helper.FULL):
                         if killed or code in helper.GONE or over():
@@ -5450,7 +5457,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     try:
                         if tests is None:
                             if before_replay is not None:
-                                before_replay()
+                                before_replay(())
                             if not _piece_fits(cpu, mem, hold.landing_since):
                                 return None
                         if late and (unavailable() or pieces_left.stopped or not pieces_left.out):
@@ -5768,6 +5775,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 hold.alone()
             chunks, red, flakes, alones = [], [], [], {}
             repeated = {}    # by index, the last red of a piece that already went whole again
+            stop_whole = False    # a red whole repeat stopped before more goes (before_replay)
             omitted = {}    # by share, why it left out its whole go (`settled_by`, `unpassed`)
             shortened = set()    # those of them a shorter go stood in for
             paused = {}    # confirmed pieces, until another piece passes their tests alone
@@ -5850,7 +5858,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     elif not code:
                         break
                     elif failed is None or (passed and left and retryable(tests)
-                                            and ran_to_end(code) and not sure()):
+                                            and ran_to_end(code) and not sure() and not stop_whole):
                         if passed:
                             repeated[index] = code, piece, killed, tests, ran
                         failed = piece.read_bytes()
@@ -5886,7 +5894,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 taken as their first ones were (`_GateHold.suite`, `attempts`): a turn kept for
                 each from its first go would sit idle while most are settled by their named
                 tests."""
-                nonlocal replay, doubtful
+                nonlocal replay, doubtful, stop_whole
                 going, asked = {index: goes(index) for index in which}, {}
                 if can_account and spare_replay:
                     # A confirmation replaces the original result, even if its runner stopped
@@ -6024,6 +6032,24 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     finally:
                         blocked(False)
 
+                def repeated_candidates(whole):
+                    if not (full_landing and finish_all and replay is None
+                            and len(whole) == 1 and whole == sorted(going)
+                            and not (unrun or pending or paused or confirmed or sure()
+                                     or silenced or starved or interrupted
+                                     or omitted or shortened or over() or measure.short())):
+                        return ()
+                    index = whole[0]
+                    if (index not in repeated
+                            or any(i != index and (result is None or result[0] != 0 or result[2])
+                                   for i, result in enumerate(results))):
+                        return ()
+                    code, _, killed, tests, _ = repeated[index]
+                    if not (code and not killed and ran_to_end(code) and tests):
+                        return ()
+                    return tuple(dict.fromkeys(
+                        test for test in tests if _in_tests(test, passed_alone)))
+
                 for index in which:
                     answer(index)
                 while True:
@@ -6049,6 +6075,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     whole = sorted(going)
                     if replay is not None:
                         whole.remove(pieces_left.early)
+                    candidates = repeated_candidates(whole)
+                    if whole and before_replay is not None:
+                        if before_replay(candidates) and candidates:
+                            stop_whole = True
+                            answer(whole[0], repeated[whole[0]])
+                            whole = []
                     if whole and (rest := unpassed(whole)) and not over():
                         # A whole replay could show one thing more, a failure that needs other files
                         # before it, so this proves no whole pass.  Of 106 pieces gone whole again 99 passed
@@ -6066,8 +6098,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             whole = []
                     spare = (whole and spare_replay and (tests := settled_by())
                              and spare_replay(tests))
-                    if whole and before_replay is not None:
-                        before_replay()
                     # Asked last: reading the records above can outlast the limit.
                     if spare and not over() and not measure.short():
                         spare()
