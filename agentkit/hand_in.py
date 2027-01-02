@@ -643,13 +643,16 @@ def failed_proofs(turn, proofs):
     only where no copy starts. A proof that ends its copy before the answer blocks no more than any
     signalled one (`proof_failed`)."""
     from . import record, worker
-    until = time.monotonic() + turn.get("checks", {}).get("limit", record.CEILING_HOURS * 3600)
+    checks = turn.get("checks", {})
+    until = time.monotonic() + checks.get("limit", record.CEILING_HOURS * 3600)
+    # only what `failed_checks` reads: a proof shares its one argument, 131,072 bytes at most, with this
+    only = {"workspace": turn["workspace"], "checks": {"silence": checks["silence"]} if "silence" in checks else {}}
     ask = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import hand_in; "
            "print(flush=True); "    # says the copy started: from here on its proof never runs in the checkout
            "print(json.dumps(hand_in.failed_checks(*json.loads(sys.argv[2]))))")
     failed = []
     for proof in proofs:
-        left, only = until - time.monotonic(), {key: turn[key] for key in ("workspace", "checks") if key in turn}
+        left = until - time.monotonic()
         # Never TMPDIR, which may lie in the checkout: the box writes beside this file, and a copy holds
         # no place that outlives it. Every box needs /var/tmp (`box.TRANSIENT`).
         with tempfile.NamedTemporaryFile(dir="/var/tmp") as said:
