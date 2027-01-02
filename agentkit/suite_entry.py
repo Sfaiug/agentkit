@@ -133,6 +133,136 @@ sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
 PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTEST
           + " -c /dev/null --rootdir=. --confcutdir=.")
 
+# A different Python or a conftest may be needed just to import a pytest module. Ask that
+# pytest about only the files unittest could not load, without changing make or running tests twice.
+_COLLECT = """import ast, json, os, sys, unittest
+
+fd, script, pending = sys.argv[1:4]
+pending = set(json.loads(pending))
+sys.argv[:4] = [script or "pytest"]
+if sys.path[0] == "":
+    sys.path[0] = os.path.dirname(os.path.realpath(script)) if script else os.getcwd()
+import pytest
+
+def pytest_only(path, module):
+    if module is not None:
+        if os.path.abspath(module.__file__) != path or getattr(module, "load_tests", None) is not None:
+            return False
+        for name in dir(module):
+            value = getattr(module, name)
+            if isinstance(value, type) and issubclass(value, unittest.TestCase):
+                return False
+    # Imports in another branch can expose cases only on the missing interpreter.
+    # Local imports inside a test or helper do not bind module attributes.
+    with open(path, "rb") as source:
+        tree = ast.parse(source.read())
+    for statement in tree.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if statement.name == "load_tests":
+                return False
+            continue
+        for node in ast.walk(statement):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                origin = getattr(node, "module", None) or ""
+                if node is not statement or origin.split(".")[0] == "unittest":
+                    return False
+                if any(alias.name.split(".")[0] in ("*", "unittest") for alias in node.names):
+                    return False
+    return True
+
+class Observation:
+    stopped = finished = False
+    modules = {}
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_make_collect_report(self, collector):
+        report = (yield).get_result()
+        if isinstance(collector, pytest.Module) and report.skipped:
+            self.modules[str(collector.path)] = None
+
+    def pytest_keyboard_interrupt(self, excinfo):
+        self.stopped = True
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_sessionfinish(self, session, exitstatus):
+        # pytest.exit can request status zero during collection or teardown.
+        outcome = yield
+        self.finished = not (exitstatus or self.stopped or outcome.excinfo or session.testsfailed)
+        for item in session.items:
+            module = item.getparent(pytest.Module)
+            if module is not None and str(module.path) in pending:
+                self.modules[str(module.path)] = module.obj
+
+seen = Observation()
+if pytest.main(plugins=[seen]) or not seen.finished:
+    sys.exit("pytest collection failed")
+with os.fdopen(int(fd), "w") as out:
+    json.dump({path: "skipped" if module is None else "collected"
+               for path, module in seen.modules.items()
+               if path in pending and pytest_only(path, module)}, out)
+"""
+
+_MIXED_LOADER = """import json, shutil, subprocess, tempfile
+
+def collect(command, pending):
+    script = ""
+    if command[0] == "pytest":
+        script = shutil.which("pytest")
+        with open(script, "rb") as entry:
+            line = entry.readline()
+        python, args = os.fsdecode(line[2:]).split(), command[1:]
+        if not line.startswith(b"#!/") or not os.path.basename(python[0]).startswith("python"):
+            raise RuntimeError("pytest needs an absolute Python shebang for collection")
+    else:
+        index = command.index("-m")
+        python, args = command[:index], command[index + 2:]
+    with tempfile.TemporaryFile() as out:
+        fd = out.fileno()
+        status = subprocess.run([*python, "-c", observer, str(fd), script, json.dumps(list(pending)),
+                                 "--collect-only", *args], pass_fds=(fd,)).returncode
+        if status or not out.tell():
+            raise RuntimeError("pytest collection did not finish successfully: " + " ".join(command))
+        out.seek(0)
+        return json.load(out)
+
+class MixedLoader(unittest.TestLoader):
+    def _get_module_from_name(self, name):
+        try:
+            return super()._get_module_from_name(name)
+        except (ImportError, SyntaxError):
+            self.failed_import = name
+            raise
+        except BaseException as exc:
+            pytest = sys.modules.get("pytest")
+            if pytest and isinstance(exc, pytest.skip.Exception) and exc.allow_module_level:
+                raise unittest.SkipTest(str(exc)) from exc
+            raise
+
+    def _find_test_path(self, full_path, pattern):
+        self.failed_import = None
+        cases, recurse = super()._find_test_path(full_path, pattern)
+        if self.failed_import and full_path == os.path.join(tests, *self.failed_import.split(".")) + ".py":
+            # Keep the loader failure intact until pytest accounts for this exact file.
+            self.pending[full_path] = cases
+            return None, False
+        return cases, recurse
+
+    def suite(self, *args, **kwargs):
+        self.pending = {}
+        suite = self.discover(*args, **kwargs)
+        for command in pytests:
+            if not self.pending:
+                break
+            for path, outcome in collect(command, self.pending).items():
+                print("pytest", outcome, path, "(unavailable to unittest)", flush=True)
+                del self.pending[path]
+        for failure in self.pending.values():
+            suite.addTests(failure)
+        return suite
+
+"""
+
+
 # A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
 # Only a test function defined in the discovered test root counts as its pass, not one imported or inherited
 # from elsewhere (for root discovery, a root test_*.py module, not an imported root helper like prices.py).
@@ -143,7 +273,7 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
 # so check that path as well as every file opened under the discovered root.
 # An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
 # __init__.py the checkout has gained.
-def _unittest(start):
+def _unittest(start, pytests=()):
     root = start == "."
     target = "os.getcwd()" if root else f'os.path.join(os.getcwd(), "{start}")'
     passed = (
@@ -155,7 +285,12 @@ def _unittest(start):
     )
     skip_git = '\n    if path == tests and ".git" in dirs:\n        dirs.remove(".git")' if root else ""
     top = "None" if root else '"." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None'
-    return "python3 -B -E -c 'exec(" + json.dumps(f"""import sys
+    mixed = f"pytests = {json.dumps(pytests)}\nobserver = {json.dumps(_COLLECT)}\n{_MIXED_LOADER}" if pytests else ""
+    discover = "MixedLoader().suite" if pytests else "unittest.defaultTestLoader.discover"
+    require_pass = "" if pytests else '''if not result.passed:
+    sys.exit("unittest reported no passing test calls")
+'''
+    script = f"""import sys
 del sys.path[0]
 import functools, inspect, os, unittest
 from importlib.machinery import SourceFileLoader
@@ -240,24 +375,23 @@ for path, dirs, files in os.walk(tests):{skip_git}
             sys.exit("{start}/ contains a link: " + os.path.join(path, name))
 sys.addaudithook(check_open)
 SourceFileLoader.path_stats = checked_stats
-sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
+{mixed}sys.path[:0] = [os.getcwd(), *map(os.path.abspath, os.getenv("PYTHONPATH", "").split(os.pathsep))]
 top = {top}
 del sys.argv[1:]
 try:
-    suite = unittest.defaultTestLoader.discover("{start}", top_level_dir=top)
+    suite = {discover}("{start}", top_level_dir=top)
     result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
 except SystemExit:
     sys.exit(1)
-if not result.passed:
-    sys.exit("unittest reported no passing test calls")
-if result.stopped or result.shouldStop:
+{require_pass}if result.stopped or result.shouldStop:
     sys.exit("unittest stopped before it finished")
 if unrun or not result.wasSuccessful():
     sys.exit(1)
 os.write(w, token)
 os.close(w)
 sys.exit(0)
-""") + ")'"
+"""
+    return shlex.join(["python3", "-B", "-E", "-c", "exec(" + json.dumps(script) + ")"])
 
 
 UNITTEST = _unittest("tests")
@@ -401,18 +535,20 @@ def _make_test(read, mode):
     # Plain make prefers the first two over Makefile; the others hold test commands of their own.
     if not _MAKEFILE.fullmatch(text + "\n") or any(map(mode, ("GNUmakefile", "makefile", "tox.ini", "noxfile.py"))):
         return None
-    starts = []
-    for python, runner, args in _MAKE_PYTHON_TEST.findall(text):
+    starts, pytests = [], []
+    for match in _MAKE_PYTHON_TEST.finditer(text):
+        python, runner, args = match.groups()
         if runner == "unittest":
             starts.append((python, _discovery_start(args.split())))
         elif not _pytest_root_files(args.split()):
-            return MAKE_TEST
+            pytests.append(match[0].lstrip("\t@").split())
     owed = dict.fromkeys(python for python, start in starts if start == "." and (python, "tests") not in starts)
     # Discovery from the root walks past a tests/ that is not a package. Whether it enters a link depends
     # on what is behind it, so a linked tests or __init__.py is owed too, and UNITTEST refuses it.
     if not owed or mode("tests")[:3] in ("", "100") or mode("tests/__init__.py").startswith("100"):
         return MAKE_TEST
-    return " && ".join([MAKE_TEST, *(UNITTEST.replace("python3", python, 1) + " no-package" for python in owed)])
+    command = _unittest("tests", pytests) if pytests else UNITTEST
+    return " && ".join([MAKE_TEST, *(command.replace("python3", python, 1) + " no-package" for python in owed)])
 
 
 def _pytest_root_files(args):
