@@ -900,6 +900,83 @@ class Join(JoinBench):
             self.assertFalse(moved("other", "t/ok.sh"))
         gate.run_done_when.assert_not_called()
 
+    def test_a_changed_file_counts_where_the_suite_names_its_path(self):
+        for command, path in (("export AK_SHARD; python3 -B suite.py", "suite.py"), ("sh ././release.py", "release.py"),
+                              ("sh kit/.//run.sh|tee log", "kit/run.sh"), ("bash -c 'sh \"./kit/run all.sh\"'", "kit/run all.sh"),
+                              (r"sh kit/run\ all.sh", "kit/run all.sh"), ("sh 'kit'/\"run.sh\";", "kit/run.sh"), ("sh it\\'s.sh", "it's.sh"),
+                              ("(. ./env.sh&&sh<run.sh)", "env.sh"), ("(. ./env.sh&&sh<run.sh)", "run.sh"),
+                              ("sh ${KIT:-./run.sh}", "run.sh"), ("sh ${KIT:-run.sh}", "run.sh"), ("sh kit/run.sh", "kit")):
+            self.assertTrue(deliver._names_any(command, ["other", path]), (command, path))
+        for command, path in (("sh release.py", "release.p"), ("sh release.py", "elease.py"), ("sh release.py", "releaseXpy"),
+                              ("sh pre-release.py", "release.py"), ("sh release.py.old", "release.py"), ("sh .release.py", "release.py"),
+                              ("sh kit/release.py", "release.py"), ("sh ./kit/release.py", "release.py"), ("sh release.py", "kit/release.py"),
+                              ("sh /release.py", "release.py"), ("sh release.py-old", "release.py"), ("sh release.py", "Release.py")):
+            self.assertFalse(deliver._names_any(command, [path]), (command, path))
+
+    def test_a_script_the_suite_names_needs_a_whole_check_once_it_changes(self):
+        suite = "export AK_SHARD; sh release.py && sh './kit/run all.sh' && { [ ! -f more.sh ] || sh more.sh; }"
+        lp = self.passed(suite=suite, warm=suite, once="", chosen=None)
+        for path in ("kit/run all.sh", "t/ok.sh"):
+            (self.owner / path).parent.mkdir()
+            (self.owner / path).write_text("true\n")
+        self.integrate_target(lp)
+        reviewed = run.git(lp.wt, "rev-parse", "HEAD")
+        for path, edit, ahead in (
+                ("release.py", lambda p: p.write_text("exit 6\n"), False), ("release.py", Path.unlink, False),
+                ("kit/run all.sh", lambda p: p.rename(p.with_name("run.sh")), False), ("more.sh", lambda p: p.write_text("exit 6\n"), False),
+                ("kit/run all.sh", lambda p: (p.unlink(), p.symlink_to("../base.txt")), False), ("release.py", lambda p: p.chmod(0o755), False),
+                ("release.p", lambda p: p.write_text("more\n"), True), ("kit/release.py", lambda p: p.write_text("more\n"), True)):
+            with self.subTest(path=path, ahead=ahead):
+                edit(lp.wt / path)
+                self.commit(lp)
+                self.assertEqual(self.ahead(lp, "t/ok.sh", command=suite), ahead)
+                run.git(lp.wt, "reset", "--hard", reviewed)
+                self.assertTrue(self.ahead(lp, "t/ok.sh", command=suite))
+                edit(self.owner / path)
+                self.integrate_target(lp)
+                self.assertEqual(self.decided(lp), ahead)
+                run.git(self.owner, "revert", "--no-commit", "HEAD")
+                self.integrate_target(lp)
+                self.assertTrue(self.decided(lp))       # as its review ran it again
+                reviewed = run.git(lp.wt, "rev-parse", "HEAD")
+
+    def test_a_line_pass_covers_the_suites_script_only_until_it_changes(self):
+        lp = self.passed(suite=HANDED, warm=HANDED, kit=RUNNER, once="", chosen=None,
+                         **{"release.py": "true\n" + RUNNER, "t/ok.sh": "true\n"})
+        self.assertFalse(self.ahead(lp, "t/ok.sh", command=HANDED))
+
+        def moved(path, text):
+            self.assertEqual(self.line_passes(lp), (HANDED,))
+            (self.owner / path).write_text(text)
+            self.advance()
+
+        self.parked(lp)
+        moved("release.py", RUNNER + "true\n")
+        self.parked(lp)
+        # The group passed with the script of a member that has left the line since.
+        tree = lp.state["review"]["tree_sha"]
+        (lp.wt / "release.py").write_text("true\n")
+        run.git(lp.wt, "add", "release.py")
+        tested = run.git(lp.wt, "write-tree")
+        run.git(lp.wt, "reset", "--hard", "HEAD")
+        lp.state["waiting_on"].update(land=tree, tested=tested, after={}, behind=True)
+        land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=[HANDED], tested=tested)
+        self.parked(lp)
+        self.line_passes(lp)
+        saved, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))   # the line's pass of both edits lands it
+        self.assertEqual(lp.state["final_check"]["where"], "landing")
+        # Its edit of the script passed whole: that stands on a newer target, after a failed selection too.
+        for go, ran in (({}, 0), ({"exit": 1, "selected": None}, 1)):
+            lp.state = json.loads(saved)
+            run.git(lp.wt, "reset", "--hard", head)
+            self.ahead(lp, "t/ok.sh", command=HANDED, **go)
+            moved("other", f"{go}\n")
+            with self.subTest(go), self.goes(lp) as again:
+                self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+                self.assertEqual(lp.state["final_check"], {"where": "behind"})
+                self.assertEqual(again.call_count, ran)
+
     def test_a_line_pass_covers_a_moved_test_only_as_the_suite_ran_it(self):
         lines = [f"echo {n}\n" for n in range(20)]
         lp = self.passed(kit="".join(lines), chosen=None, once="")
