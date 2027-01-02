@@ -3,7 +3,6 @@
 from collections import Counter
 from contextlib import suppress
 from dataclasses import dataclass, field
-import difflib
 import fcntl
 import json
 import os
@@ -437,9 +436,17 @@ def dispute_finding(site, findings, verb="dispute"):
 
 
 def objection(finding, evidence):
-    """A dispute's evidence and the proof it stands against.  That proof alone names the finding: it stays
-    when a fix moves the line, to another file too, and when a review hands it in again in other words."""
-    return [each.get(key) for each in (finding["evidence"], evidence) for key in ("run", "quote")]
+    """A dispute's evidence, the proof it stands against, and which finding that proved."""
+    return [[each.get(key) for each in (finding["evidence"], evidence) for key in ("run", "quote")],
+            finding["what"], [finding["path"], finding["line"]]]
+
+
+def objected(finding, evidence, before):
+    """Whether one of `before` (`objection`) is this: the same commands about a finding in the same words,
+    wherever a fix moved its line, or at the same line, however a later review puts it.  One proof can show
+    two faults, and what answers one of them says nothing of the other."""
+    commands, what, place = objection(finding, evidence)
+    return any(each[0] == commands and (each[1] == what or each[2] == place) for each in before)
 
 
 def may_dispute(role, findings):
@@ -558,7 +565,7 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error(f"`{guard}` makes the command pass whatever the code does, so its replay "
                            "could call a defect fixed, or win a dispute, without testing anything; "
                            "write a command whose exit is the check's")
-    if kind == "dispute" and objection(finding, {"run": command, "quote": flags.get("--quote")}) in turned_down:
+    if kind == "dispute" and objected(finding, {"run": command, "quote": flags.get("--quote")}, turned_down):
         raise config.Error("a review turned that very evidence down against this finding's proof: mend "
                            "it, or dispute it with other evidence")
     if on_line or (kind == "finding" and "--quote" in flags
@@ -590,11 +597,12 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
                     "output": text}
         if kind == "finding":
             # a fault proven once more, "(clean proof)" behind its words, keeps its first ones, an earlier
-            # review's too, and so counts once (`Review.faults`): of 1,042 pairs on one line from 8 Dec 2026
-            # to 2 Jan 2027, 9 were alike from 0.87 up, each one fault twice, and the rest to 0.69
+            # review's too, and so counts once (`Review.faults`).  One whose words hold another's whole is
+            # that one: so were 6 of 1,059 pairs on one line from 8 Dec 2026 to 2 Jan 2027, each one fault.
+            # Words alike are not enough: "loses its tax" and "loses its discount" are two to mend.
             what = next((row["what"] for row in (*findings, *disputes, *records)
                          if "what" in row and (row["path"], row["line"]) == (name, line)
-                         and difflib.SequenceMatcher(None, row["what"], what, False).ratio() > 0.8), what)
+                         and (row["what"] in what or what in row["what"])), what)
     row = {"kind": kind, "path": name, "line": line,
            "what": what, "why": why, "evidence": evidence}
     if kind == "follow-up" and "--before" in flags:

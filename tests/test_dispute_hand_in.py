@@ -170,20 +170,22 @@ with pathlib.Path({str(self.calls)!r}).open("a") as fh:
         def each(*answer):
             return [([answer[0], f"api.py:{line}", *answer[1:]], 0) for line in (1, 2, 3)]
         disputes, upheld = each("dispute", WHY, "--run", "true"), each("uphold", "Required")
-        # ak runs the first two again; the review hands the second in at the file the fix wrote too, in other
-        # words, and proves the third anew
+        # ak runs the first two again; the review puts the first in other words, hands the second in where a fix
+        # may have moved it too, shows another fault by the same proof, and proves the third anew
+        other, moved = "the setting has no name", finding(2, site="flags.py:2")
         commands = [[], [(finding(line), 0) for line in (1, 2, 3)], disputes,
-                    [*upheld[:2], (finding(2, "the feature is off", site="flags.py:1"), 0),
-                     (["concede", "api.py:3", WHY], 0), (finding(3, proof="grep -qw False"), 0)],
+                    [*upheld[:2], (finding(1, "the feature is off"), 0), (finding(2, other, site="flags.py:1"), 0),
+                     (moved, 0), (["concede", "api.py:3", WHY], 0), (finding(3, proof="grep -qw False"), 0)],
                     [(args, code) for (args, _), code in zip(disputes, (2, 2, 0))]
-                    + [(["dispute", "flags.py:1", WHY, "--run", "true"], 2),
+                    + [(["dispute", "flags.py:2", WHY, "--run", "true"], 2),
+                       (["dispute", "flags.py:1", WHY, "--run", "true"], 0),
                        (["dispute", "api.py:1", WHY, "--quote", "one = True"], 0),
                        (["dispute", "api.py:2", WHY, "--run", "test -s api.py"], 0),
-                       (["dispute", "flags.py:1", WHY, "--run", "test -s api.py"], 0)],
-                    [*upheld, (["uphold", "flags.py:1", "Required"], 0)]]
+                       (["dispute", "flags.py:2", WHY, "--run", "test -s api.py"], 0)],
+                    [*upheld, *((["uphold", f"flags.py:{line}", "Required"], 0) for line in (1, 2))]]
         plans = [{"commands": turn} for turn in commands]
         plans[0]["edits"] = {"api.py": "one = True\ntwo = True\nthree = True\n"}
-        plans[2]["edits"] = {"flags.py": "two = True\n"}
+        plans[2]["edits"] = {"flags.py": "two = True\ntoo = True\n"}
         self.plan.write_text(json.dumps(plans))
         run.rounds(self.lp)
         calls = [json.loads(line)["results"] for line in self.calls.read_text().splitlines()]
