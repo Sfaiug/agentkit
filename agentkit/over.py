@@ -22,18 +22,17 @@ class Over:
         by the screen's size alone, as on ak's own screen, the meters where they leave a page
         KEEPS lines, else what is left in words where that does, else none."""
         from . import menu
-        size = terminal.width(), terminal.height()
-        if self.read is None or self.read[0] != (*size, self.at):
-            cfg, moves, most = self.cfg(), [], size[1] - 7 - KEEPS     # 5 a frame's, 2 its keys
-            lines, spots = menu.config_meters(
-                cfg, None if terminal.away(page=False) else self.at, moves)
-            if len(lines) > most:
+        key = terminal.width(), terminal.height(), self.at, terminal.away(page=False)
+        if self.read is None or self.read[0] != key:
+            cfg, moves, most = self.cfg(), [], key[1] - 7 - KEEPS     # 5 a frame's, 2 its keys
+            lines, spots = menu.config_meters(cfg, None if key[3] else self.at, moves)
+            if not lines or len(lines) > most:
                 lines, spots, moves = menu.usage_summary(cfg, terminal.layout_width()), {}, []
-                lines = [*lines, ""] if len(lines) < most else []
+                lines = [*lines, ""] if lines and len(lines) < most else []
             spots = {line - len(lines): place for line, place in spots.items()}
             if all(cell[3] != self.at for _, cells in spots.values() for cell in cells):
                 self.at = None          # its login is gone, or its line
-            self.read = (*size, self.at), (lines, spots, moves)
+            self.read = (*key[:2], self.at, key[3]), (lines, spots, moves)
         return self.read[1]
 
     def lit(self):

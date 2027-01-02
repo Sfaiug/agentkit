@@ -89,8 +89,8 @@ class ModelRowsFold(unittest.TestCase):
                                                               "    reviews        ■ high"])
 
     def test_an_arrow_goes_where_it_points_line_by_line(self):
-        for keys, lit in ((("Up", "Down", "Right", "Right", "Left"),       # stays on its line, as
-                           "    orchestrates  [●]medium"),          # back from a meter
+        for keys, lit in ((("Up", "Up", "Down", "Down", "Right", "Right", "Left"),  # stays on its line,
+                           "    orchestrates  [●]medium"),          # as back from two rows of meters
                           (("Down",), "    builds        [■]medium"),
                           (("Down",), "    reviews       [■]medium"),
                           (("Down",), "    orchestrates  [○]"),        # the next model's first

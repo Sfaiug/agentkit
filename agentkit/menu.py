@@ -5836,14 +5836,14 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
                 act = "space" if column < marks else "click"
     if clock is not None and act is not None:
         clock.settle()                # a key ends what moves on its last frame
-    if act in ("esc", "eof"):       # the end of a box's keys closes it and asks nothing
+    if act in ("esc", "eof", "back"):       # the end of a box's keys closes it and asks nothing
         head.at = None            # the light is the page's again, or the row's it goes back to
         return "eof" if terminal.BOX and act == "eof" else "back", here, column, top
     at, rows, drawn = head.at or here, [*meters, *rows], [*heads.values(), *places.values()]
     if act == "enter" and head.at:
         raise over.Pressed(at[1])
     step = terminal.step(key)
-    if step and rows:
+    if step and rows and (at is not None or step < 0):
         mine = [line for line, (row, _) in places.items() if row == at]
         # a short page's top line is not its own once turned past the row's first (page_shown)
         turn = room - (1 < room < page_least(body, places))
@@ -5856,9 +5856,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         at = terminal.moved(at, rows, drawn, along=1 if act == "right" else -1)
     if head.at and at not in meters:        # ↓ gives the page its light back, where it was
         act, at = None, here
-    head.at = at if at in meters else None
+    was_over, head.at = bool(head.at), at if at in meters else None
     if head.at:                   # the page's own row stays, and no key of a row is its
-        return None if act in ("left", "right", "space") else act, here, None, top
+        return None if was_over and step or act in ("left", "right", "space") else act, here, None, top
     return act, at, column, top
 
 
@@ -6119,7 +6119,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                             across=across)
         except over.Pressed as pressed:
             clock.forget()
-            note, refused = config_subscriptions(cfg, keyboard, pressed.args[0]), {}
+            note = config_subscriptions(cfg, keyboard, pressed.args[0])
             continue
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
         here, column, top = _role_lined(places, shows, was, here, column, act, top, first, on_page)
