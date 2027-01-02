@@ -37,10 +37,10 @@ Words are plain and explain themselves.
 - **Subscriptions:** named by provider, a roman numeral among
   several (`Claude II`), never by key or account (`config.account_label`).
 - **Ages:** `<1m`, `5m`, `2h` or `3d`, never seconds (`terminal.format_age`).
-- **Tasks, runs and estimates:** no screen names a task or run, nor says when work
-  will finish.
-- **Progress:** every bar is a seat's progress line (`terminal.share_line`, `terminal.plan_bar`),
-  on main all to one edge: `3 of 8   2 tasks   ━━━━╸────` (owner, 25 Dec 2026).
+- **Tasks, runs:** no screen names one, nor says when work ends.
+- **Progress:** every bar is a seat's (`terminal.share_line`), on main to one edge:
+  `3 of 8   2 tasks   ━━━━╸────` (owner, 25 Dec 2026), on its own bar over its tasks' numbers
+  (`statusbar.counts`, 2 Jan 2027).
 - **Over time:** oldest first in eighths (`▁`–`█`), gaps blank, empty `no readings yet`; a lit
   column says its value and time.
 
@@ -88,7 +88,7 @@ Example: `↑↓←→ move   ␣ main   w ▒ continue with   esc back`.
 
 Screens ask for roles, never RGB, each its colour alone: `working` accent,
 `needs you` warning, `done` success, `FAIL` and `out of usage` error, `idle`, `paused`, `waiting` dim; a
-seat's bar transparent, its chip on-accent on its state's. Names and numbers `text`, what tells of
+seat's bar transparent, chip and tasks on-accent. Names and numbers `text`, what tells of
 its neighbour `muted`, what the eye skips `dim`, lines `border`, ak's own word `info`; selection
 keeps them. A fade nears the background; lit, the text; moving, the rainbow (`themes.RAINBOW`).
 

@@ -173,7 +173,7 @@ del sys.argv[0]""")
         done = self.home.run("python3", "-c", FAILED_READ, str(ROOT), NAME, call, path)
         self.assertEqual(done.code, 0, done.err)
         self.assertIn("working", self.title())
-        self.assertIn("■■", self.home.tmux("show-options", "-qv", "-t", f"={NAME}:", "@ak_why").out)
+        self.assertIn(" 1 ", self.home.tmux("show-options", "-qv", "-t", f"={NAME}:", "@ak_why").out)
 
     def test_a_listing_of_the_runs_that_fails_the_looker_loses_no_run(self):
         self.shown_past_a_failed("scandir", "")

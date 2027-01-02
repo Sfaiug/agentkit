@@ -123,8 +123,6 @@ class SeatBar(Sandbox):
             with self.subTest(changes=changes):
                 self.assertTask(dict(held, **changes), (1, "waiting"), "waiting for a slot", NOW - 200)
         self.assertEqual(status._activity(config.RUNS / "acme", held), ("waiting", note))
-        bar = statusbar.whys({"tasks": menu.own_tasks([("acme", held)])})[0]
-        self.assertTrue(re.sub(r"#\[[^\]]*\]", "", bar).endswith("waiting for memory"))
         state.update(state="running", slot_waiting=False, slot_started_at=NOW - 80)
         with patch.object(host, "frozen_cgroup", return_value=None):
             self.assertTask(state, (1, "moving"), "reviewing", NOW - 80)
@@ -154,8 +152,6 @@ class SeatBar(Sandbox):
                 task = dict(state, transient_wait=wait)
                 self.assertTask(task, (1, "moving"), "reviewing", NOW - 20, at)
                 self.assertEqual(status._activity("acme", task, now=at), ("working", "reviewing <1m"))
-            bar = statusbar.whys({"tasks": menu.own_tasks([("acme", dict(state, transient_wait=wait))], NOW)})[0]
-            self.assertTrue(re.sub(r"#\[[^\]]*\]", "", bar).endswith("reviewing <1m"))
             disk = dict(state, transient_wait=dict(wait, reason="review space", since=NOW - 30))
             for review in (disk, dict(disk, queued_at=NOW - 200, slot_started_at=NOW - 80)):
                 self.assertTask(review, (1, "waiting"), "waiting for disk", now=NOW - 21)
@@ -499,8 +495,6 @@ class SeatBar(Sandbox):
                 self.assertTask(dict(state, slot_wait_reason=note), (1, "waiting"), "waiting for a slot")
             missing = {key: value for key, value in state.items() if key != "slot_wait_reason"}
             self.assertTask(missing, (1, "waiting"), "waiting for a slot")
-            bar = statusbar.whys({"tasks": menu.own_tasks([("acme", state)], NOW)})[0]
-            self.assertTrue(re.sub(r"#\[[^\]]*\]", "", bar).endswith("waiting for a slot"))
             self.assertTask(dict(state, slot_started_at=NOW - 500), (1, "waiting"), "waiting for a slot")
             for unchanged in (dict(state, launched_session=None),
                               dict(state, launched_session="no-such-seat"),
@@ -782,13 +776,13 @@ class SeatBar(Sandbox):
         directory = self.going("work", "fix-api")
         with patch.object(record, "run_dirs", side_effect=OSError):
             watch.announce_state(seat, cfg=self.cfg, mine=[(directory, record.read_state(directory))])
-            self.assertIn("■", self.options[statusbar.WHYS[1]])
+            self.assertIn(" 1 ", self.options[statusbar.WHY])
         for failures in (1, 2):
             self.options.clear()
             with patch.object(record, "run_dirs", side_effect=[OSError] * failures + [[directory]]) as scans:
                 watch.announce_state(seat, cfg=self.cfg)
                 self.assertEqual(scans.call_count, failures + 1)
-                self.assertIn("■", self.options[statusbar.WHYS[1]])
+                self.assertIn(" 1 ", self.options[statusbar.WHY])
 
     def test_usage_wait_reuses_the_owned_reading_and_replacement_index(self):
         seat = self.seat("fix-api", was="api-fix")
