@@ -5959,7 +5959,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     return False
 
 
-def type_into(session, text, log, stale=lambda held: False, *, source="ak", asked=False, owed=False):
+def type_into(session, text, log, stale=lambda held: False, *, source="ak", asked=False, parked=None):
     """One line and Enter into a seat, the way the inbox is asked its question.
 
     `stale` is asked beside the owner's question, under the same lock and with the name the
@@ -5967,18 +5967,27 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
     `asked` types it past an open question too: the line goes on with a turn it never stopped.
     None goes in before a relaunch's own (`relaunch_first`).
     Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet;
-    with `owed` that line is owed the seat from then on (`tell_owed`), until a turn has it.
+    there the line of a run `parked` is owed the seat under its mark from before it goes (`tell_owed`).
     """
     refused = lambda held: (not asked and holds_typing(held)
                             or stale(held) or relaunch_first(held, text))
     plugin, thread = _main_route(session["name"], None)
     if thread is not False:
-        mark = {"line": terminal_mod.keyed(text)}
-        sent = _offer_main(session, mark, None, refused, None) or None
-        if sent and owed:       # else it stands unheard after its owner's Escape (1 Jan 2027)
-            with suppress(config.Error, OSError):
-                owe_line(session["name"], None, {"line": mark["line"], "typed": mark})
-        return sent
+        mark, owed = {"line": terminal_mod.keyed(text)}, None
+
+        def keep(sent):     # else it stands unheard after its owner's Escape (1 Jan 2027)
+            nonlocal owed
+            if sent is None:
+                owe_line(session["name"], owed)
+                owed = None
+                return True
+            line = {"id": sent["message_id"], "line": mark["line"], "typed": dict(sent), "parked": parked}
+            if not owe_line(session["name"], None, line, wait=False):
+                return False
+            owed = line
+            return True
+        sent = _offer_main(session, mark, keep if parked else None, refused, None)
+        return bool(owed) or sent or None
     return type_checked(session, refused_too(plugin, session["name"], text, None), log, None,
                         guard=lambda: notify.session_lock(session["name"]),
                         veto=refused, source=source)
@@ -7373,8 +7382,8 @@ def revive(name, line, log, cfg=None, *, prepare, typed=None):
 def owe_line(name, was, *owed, wait=True, **fields):
     """The line owed to that seat as read, `was`, becomes the lines `owed`, in one write: added
     where `was` is None, a move's (`switch`) ahead of all but those in its composer or of an earlier move,
-    and gone where none is given; nothing where `was` is owed no more.  Each added takes an id,
-    so a teller late to retire the line it told never retires a later one with the same text.
+    and gone where none is given; nothing where `was` is owed no more.  Each added takes an id
+    where it brings none, so a teller late to retire the line it told never retires a later one with the same text.
     `fields` go into the seat's record in that same write, so both land or neither does.
     True where it wrote, False where `was` was owed no more or, without `wait`, its record is busy.
     Under the seat's send lock, which a rename takes too: written where the seat's record is."""
@@ -7385,7 +7394,7 @@ def owe_line(name, was, *owed, wait=True, **fields):
         lines = list(data.get("owed_lines") or [])
         if was is None:
             for line in owed:
-                line = {**line, "id": os.urandom(8).hex()}
+                line = {"id": os.urandom(8).hex(), **line}
                 lines.insert(next((at for at, old in enumerate(lines)
                                    if not (old.get("switch") or old.get("typed")
                                            and "message_id" not in old["typed"])), len(lines))
@@ -7397,6 +7406,23 @@ def owe_line(name, was, *owed, wait=True, **fields):
             return False
         _seat_put(held, data, {**fields, "owed_lines": lines or None})
         return True
+
+
+def _parking(run_id, state):
+    """The parking that run's record tells of, as its owed line names it."""
+    return {"run": run_id, "stall": (state.get("stalls") or [{}])[-1].get("time")}
+
+
+def still_parked(parked):
+    """Whether that run is parked on that stall yet: None while its record cannot be read, or does
+    not say its seat was told, as `tell_parked` finds by this line that it was."""
+    try:
+        state = run_record.read_state(config.RUNS / parked["run"], strict=True) or {}
+    except OSError:
+        return None
+    if state.get("state") != "stalled" or _parking(parked["run"], state) != parked:
+        return False
+    return True if state.get("stalled_notified") else None
 
 
 def tell_owed(name, log, cfg=None):
@@ -7411,13 +7437,19 @@ def tell_owed(name, log, cfg=None):
     its harness asks before it takes it is answered once for each mark (`answered`).  The line
     keeps when it went in (`typed_at`), and for its mark the Enter a pass gave it (`entered`)
     and that yes: with neither, its composer read empty tells nothing (`unseen`).  A mark kept
-    before ak kept that time is judged as one given its Enter."""
+    before ak kept that time is judged as one given its Enter.  A parked run's line goes only
+    while that run is parked (`still_parked`), and is owed no more once it is not."""
     owed = (seat_read(name).get("owed_lines") or [None])[0]
     seat = orch.find(name) if owed else None
     if not seat:
         return
     seat = dict(seat, pane=owed.get("pane"))
     line, read, typed = owed["line"], [owed], owed.get("typed")
+    parked = owed.get("parked")
+    if parked and not (still := still_parked(parked)):
+        if still is False and owe_line(name, owed):
+            tell_owed(name, log, cfg)
+        return
 
     def kept(mark):
         # a typing starts the line again, an earlier one's Enter and yes gone with it: a mark
@@ -7431,7 +7463,8 @@ def tell_owed(name, log, cfg=None):
         owe_line(name, was, read[0])
 
     def overtaken(held):
-        return (seat_read(held).get("owed_lines") or [None])[0] != read[0]
+        return ((seat_read(held).get("owed_lines") or [None])[0] != read[0]
+                or bool(parked) and not still_parked(parked))
 
     asks = owed.get("switch") and owed.get("answered") != typed
     seen = typed in (owed.get("entered"), owed.get("answered"))
@@ -9771,7 +9804,12 @@ def tell_parked(run_id, step, seat, log):
     A refused card stays pending in `stalled_notified` and is retried on a later tick.
     """
     line = f"run {run_id} stalled three times at {step}; parked: ak run resume {run_id}"
+    run_dir = config.RUNS / run_id
+    state = run_record.read_state(run_dir) or {}
+    parked = _parking(run_id, state)
     if seat:
+        if any(owed.get("parked") == parked for owed in seat_read(seat).get("owed_lines") or ()):
+            return True     # queued by a pass whose write of `stalled_notified` failed
         if config.paused(seat):
             return False    # the seat's to hear once it plays, and nobody's meanwhile
         try:
@@ -9781,12 +9819,11 @@ def tell_parked(run_id, step, seat, log):
         if alive:
             found = _harness_session(orch.find(seat) or {"name": seat})
             try:
-                run_dir = config.RUNS / run_id
                 line = handback.seat_notice(
-                    line, run_record.read_state(run_dir) or {}, run_dir,
+                    line, state, run_dir,
                     f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
-                told = type_into(found, line, log, owed=True)
+                told = type_into(found, line, log, parked=parked)
                 if (told or marked_line(found["name"]) or told is None and (
                         _main_route(found["name"], None)[1]
                         or _beside(orch.seat_plugin(config.session_record(found["name"]) or {}).name,
@@ -10253,6 +10290,7 @@ def recover_runs(cfg=None, dry_run=False, log=print, now=None):
                         fh.write(f"[{time.strftime('%H:%M:%S')}] {line}; parked as stalled\n")
                     entry["time"] = run_last_write(run_dir) or entry["time"]
                     state["stalls"] = [*(state.get("stalls") or [])[:-1], entry]
+                    state.flush()       # `tell_parked` names this stall by that time
                     try:
                         seat = transitions.launched_session(state)
                     except config.Error:

@@ -115,8 +115,8 @@ class SideChat(MainResult):
         lines = lambda: watch.seat_read("acme").get("owed_lines")
         return lambda: watch.tell_owed("acme", QUIET), lambda: lines()[0].get("typed"), lambda: not lines()
 
-    def parked(self):
-        directory = self.ended("20260101-0900-ui", "acme", state="running", finished_at=None, stalls=[{"step": "review"}] * 2)
+    def parked(self, run="20260101-0900-ui"):
+        directory = self.ended(run, "acme", state="running", finished_at=None, stalls=[{"step": "review"}] * 2)
         self.enterContext(patch.object(watch, "stall_clock", return_value=1))    # its first pass parks it
         lines = lambda: watch.seat_read(config.resolve_session("acme")).get("owed_lines")
         return (lambda: (watch.recover_runs(self.cfg, log=QUIET), [watch.tell_owed(name, QUIET) for name in config.session_records()]),
@@ -248,11 +248,37 @@ class SideChat(MainResult):
     def test_a_parked_run_s_line_begins_after_its_owner_s_escape_too(self):
         card, self.escaped = self.enterContext(patch.object(notify, "shaped", return_value=0)), True
         send, _mark, told = self.parked()
-        for self.status, sent, done in ("active", 0, False), ("idle", 1, False), ("idle", 1, True):     # seen a pass on
+        for self.status, sent, done in ("active", 0, False), ("idle", 1, True), ("idle", 1, True):
             send()
             self.assertEqual((len(self.queued), len(self.turns), self.standing, told()), (sent, sent, [], done))
         said = "run 20260101-0900-ui stalled three times at loop gone; parked: ak run resume 20260101-0900-ui"
         self.assertEqual((self.turns[0]["items"][0]["content"][0]["text"], card.call_count), (said, 0))
+
+    def test_a_parked_run_s_line_is_told_once_past_a_failed_write_and_never_once_the_run_moved_on(self):
+        self.escaped, flush = True, record.Record.flush
+
+        def unwritten(state):
+            if state.get("stalled_notified"):
+                raise OSError("no space")
+            return flush(state)
+        seat = patch.object(watch, "_seat_put", side_effect=OSError("no space"))
+        for run, fault, sent in (("20260101-0901-ui", seat, 0),
+                                 ("20260101-0902-ui", patch.object(record.Record, "flush", unwritten), 1)):
+            (send, _mark, told), self.queued = self.parked(run), []
+            with fault:
+                send()
+            self.assertEqual((len(self.queued), told()), (sent, False))
+            send(), send()
+            self.assertEqual((len(self.queued), self.standing, told()), (1, [], True))
+        self.standing, self.turns = [theirs := {"id": "theirs", "clientUserMessageId": "theirs", "input": []}], []
+        send, _mark, told = self.parked()
+        send()
+        self.assertEqual((len(self.standing), told()), (2, False))
+        with record.record(config.RUNS / "20260101-0900-ui") as state:
+            state["state"] = "stopped"
+        self.standing.remove(theirs)
+        send()
+        self.assertEqual((self.turns, told()), ([], True))
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True
