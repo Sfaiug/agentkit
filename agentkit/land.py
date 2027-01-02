@@ -175,8 +175,6 @@ def _pass(turn):
         counted = {"fruitless": held.fruitless} if held.fruitless else {}
         started = time.time()
         held.start = {"took": took, **counted, "started": started, **record.process_owner()}
-        if kept.get("yielded"):
-            held.start["yielded"] = kept["yielded"]
         # Keep the last decision visible while we look again. Only a fresh refusal
         # carries it past the end of this pass.
         if kept.get("suite_hold"):
@@ -191,7 +189,6 @@ def _pass(turn):
             idle = held.idle if held.waited else held.next_idle
             _keep_passes(turn, {"took": (took + [spent])[-20:] if checked else took,
                                 **({"fruitless": fruitless} if fruitless else {}),
-                                **({"yielded": held.start["yielded"]} if "yielded" in held.start else {}),
                                 **({"suite_hold": held.suite_hold} if held.suite_hold else {}),
                                 **({"held_stack": held.held_stack} if held.held_stack else {}),
                                 **({"idle": idle._asdict()} if idle else {})})
@@ -200,9 +197,8 @@ def _pass(turn):
 def passes(turn):
     """The line's passes (`_pass`): `took`, the seconds of its last passes that checked
     something, `fruitless` while the last of those moved nobody, `idle` where a suite still waits,
-    `held_stack` where the last held a suite off, `suite_hold` for display only, `yielded` for the
-    members that let an overdue tip go first and still wait, and while one runs its `started`,
-    process and, once it wrote a verdict, `moved`."""
+    `held_stack` where the last held a suite off, `suite_hold` for display only, and while one runs
+    its `started`, process and, once it wrote a verdict, `moved`."""
     try:
         data = json.loads(turn.with_suffix(".passes").read_text())
     except (OSError, ValueError, RecursionError):
@@ -261,9 +257,6 @@ def _continues(state, wait):
             and (record.process_active(state) or transitions.tick_resumes(state)))
 
 
-_ORDINARY = 3
-
-
 def _class(state):
     """A shortened pass must reach a held install's fix or a confirmed target failure
     before flaky repairs.  Then come first seats unless the line failed them twice
@@ -274,7 +267,7 @@ def _class(state):
         return 0
     if flaky:
         return 1
-    return 2 if _first(state) else _ORDINARY
+    return 2 if _first(state) else 3
 
 
 def _first(state):
@@ -1118,21 +1111,6 @@ def _flaked(turn, directory, state, scratch, tree, log_path, log, flaky, failed,
         fresh.replace(path)
 
 
-def _waiting_work(state):
-    # A run can rejoin with a different reviewed head or a new place in line.
-    return [state["waiting_on"]["joined"], (state.get("review") or {}).get("head_sha")]
-
-
-def _took_turn(turn, held, members, tests=None, over=()):
-    """One real check holding a displaced member, or its conflict verdict, gives the turn back."""
-    yielded = held.start.get("yielded")
-    if not yielded or tests is not None and not set(tests).difference(over):
-        return
-    if any(member.name in yielded for member in members):
-        del held.start["yielded"]
-        _keep_passes(turn, held.start)
-
-
 @gitcall.run_env()
 @gitcall.preserve_caller_controls()
 def check_line(turn, log=lambda _: None):
@@ -1153,7 +1131,7 @@ def check_line(turn, log=lambda _: None):
         _clear_left()
         # Checks may return after their first group; no saved red waits for that walk to reach it.
         wake = waking.enter_context(_waking(turn, log))
-        target, prefix, tip_green = None, [], set()    # the pieces the tip passed on this pass
+        target, owed, prefix, tip_green = None, (), [], set()    # the pieces the tip passed on this pass
         # In the line's order, and no member lands ahead of the suite: whatever files a change
         # names, only the whole suite's verdict on its stack lands it, as a path's suffix does not
         # say what a product does with a file (a stylesheet can hide a login control, prose can
@@ -1167,13 +1145,6 @@ def check_line(turn, log=lambda _: None):
         # Read once, as each stack is built on those ahead of it: a name marked first, or a
         # change that joins, during the pass orders the next one.
         members = copy.deepcopy(line(turn))     # its own: it writes its answers into them
-        if yielded := held.start.get("yielded"):
-            waiting = {m.name: yielded[m.name] for m, s in members
-                       if unchecked(s["waiting_on"]) and yielded.get(m.name) == _waiting_work(s)}
-            if waiting:
-                held.start["yielded"] = waiting
-            else:
-                del held.start["yielded"]
         for index, (directory, state) in enumerate(members):
             with record.recovery_lock(directory):
                 if record.read_state(directory) != state or record.process_active(state):
@@ -1186,7 +1157,10 @@ def check_line(turn, log=lambda _: None):
                 prefix.append((directory, state))
                 continue
             if target is None:
+                owed = behind.owed(turn)
                 target = _fetch_target(state)
+                if owed:
+                    owed = _unproven(turn, owed, target[0], target[2], log)
             repo, upstream, tip, target_tree = target
             root, red = _red(turn, target_tree)
             name = over = None
@@ -1206,9 +1180,7 @@ def check_line(turn, log=lambda _: None):
                                       log, tip_green):
                         return
                 red = None
-            if red and (passed(turn, target_tree) or {}).get("tested") == target_tree:
-                red = None
-            if red:
+            if red and (passed(turn, target_tree) or {}).get("tested") != target_tree:
                 name = red.get("run")
                 repair = record.read_state(config.RUNS / name) if name else None
                 holds = repair and handback.repair_open(repair, red["probe"]["sha"])
@@ -1229,8 +1201,6 @@ def check_line(turn, log=lambda _: None):
                     over, name = {"tree": root, "tests": red["tests"], "run": name}, None
                 elif not holds or state.get("review_pr"):
                     name = None     # it mended the target, or a PR's own tree may mend it
-                    if repair and transitions.delivered(repair):
-                        red = None
                 if name and directory.name != name:
                     continue
             verdict = {key: state["waiting_on"][key] for key in ("land", "fix")
@@ -1260,11 +1230,6 @@ def check_line(turn, log=lambda _: None):
                         f"checked this line and moved nobody: this one checks the first {take} of "
                         f"the {len(candidates)} members waiting, as fewer change under a shorter pass")
                     candidates = candidates[:take]
-                tip_first = (not red and not tip_green and "yielded" not in held.start
-                             and (owed := _unproven(turn, behind.owed(turn), repo, tip, log))
-                             and time.time() - owed[0]["at"] >= BATCH
-                             and not any(s.get("first") or _class(s) < _ORDINARY for _, s in members
-                                         if unchecked(s["waiting_on"])))
             else:
                 candidates = [(directory, state)]
             sent, snapshots, offered, cut = set(), dict(candidates), {}, len(candidates)
@@ -1357,8 +1322,6 @@ def check_line(turn, log=lambda _: None):
                         # A landing's reds, once, as the verdict blaming them is written: a
                         # check's red the pass then found the target's own blames nobody.
                         fix = answer.get("fix") or {}
-                        if fix.get("conflict"):
-                            _took_turn(turn, held, [member])
                         history.test_reds((member, None, "landing", fix.get("commit")),
                                           {fix.get("piece"): fix.get("tests") or
                                            fix.get("failed", ())}, ())
@@ -1376,15 +1339,14 @@ def check_line(turn, log=lambda _: None):
                     "repairs: this pass lands a stack red in nothing else over them, unproven")
             verdicts = (_check_members(turn, candidates, repo, tip, target_tree, log, prefix=prefix,
                                       ready=publish, held=held, tip_green=tip_green, over=over,
-                                      tip_first=tip_first)
+                                      owed=owed)
                         if checked else {directory: verdict})
-            if verdicts and publish(verdicts) and checked and not getattr(held, "keep_red", False):
+            if not verdicts:
+                return
+            if publish(verdicts) and checked and not getattr(held, "keep_red", False):
                 # A reparked member must retry red suffixes discarded during rebuilding.
                 note(turn, [], directory.name, red_stacks={})
             if checked:
-                if tip_first and "yielded" in held.start:
-                    log(f"{upstream} is overdue its whole suite, which goes ahead of the line once")
-                    break
                 return
             if green_delivery(state["waiting_on"]):    # as its record took it: a fresh one
                 prefix.append((directory, state))     # it refused stacks nothing
@@ -2262,10 +2224,10 @@ def _waits_for_company(turn, held, stacks, checks, suite, log, since=None):
     `tests:` line one of `stacks` declares (`_landing_checks`), while the host has no room
     for all its pieces at once (`gate.fits_whole`), the line holds no member launched
     `--first`, no repair and no held install's fix (`update.first_place`, admitted as `--first`
-    is), and its longest-ready member without a verdict, one `check_line` checks, has been in
-    line under COMPANY times the longest any of those suites took in its last green whole check,
-    and under BATCH, both from `since` where the check is no member's (`_prove_tip`): a suite
-    never measured green waits none, as its first check measures it.
+    is), and its longest-ready member without a verdict (or the oldest unproven merge owed, if
+    older) has waited under COMPANY times the longest any of those suites took in its last green
+    whole check, and under BATCH, both from `since` where the check is no member's (`_prove_tip`):
+    a suite never measured green waits none, as its first check measures it.
     Nor do they wait where every suite without that room has a kept use (`gate.green_cpus`)
     above 0 and no higher than the processors the host had idle on average since the line's
     kept reading (`_idle_mean`): two lines held 64 hours from 17 to 20 Nov 2026 while their
@@ -2289,10 +2251,13 @@ def _waits_for_company(turn, held, stacks, checks, suite, log, since=None):
     if os.environ.get("AK_MAX_RUNS") == "0":
         return False
     members = [state for _, state in line(turn)]
-    since = since or min((state["waiting_on"]["joined"] for state in members
-                 if state.get("state") == "waiting" and not record.process_active(state)
-                 and (state.get("review") or {}).get("verdict") == "PASS"
-                 and unchecked(state["waiting_on"])), default=0)
+    if since is None:
+        starts = [state["waiting_on"]["joined"] for state in members
+                  if state.get("state") == "waiting" and not record.process_active(state)
+                  and (state.get("review") or {}).get("verdict") == "PASS"
+                  and unchecked(state["waiting_on"])]
+        starts += [merge["at"] for merge in behind.owed(turn) if not merge.get("proven")]
+        since = min(starts, default=0)
     if any(state.get("first") or state.get("repair") or update.first_place(state)
            for state in members):
         return False
@@ -2460,7 +2425,7 @@ def _recheck_hold(turn, members, repo, tip, target_tree, log, ready, held, input
 
 
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
-                   tip_green=None, over=None, tip_first=False):
+                   tip_green=None, over=None, owed=()):
     from . import gate, run
     if prefix:
         wait = prefix[-1][1]["waiting_on"]
@@ -2470,11 +2435,12 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
     directory, state = members[0]
     upstream = _upstream(state)
     inputs = None
-    if not (prefix or over or tip_first or tip_green or held.fruitless or os.environ.get("AK_MAX_RUNS") == "0"):
+    if not (prefix or over or tip_green or held.fruitless or os.environ.get("AK_MAX_RUNS") == "0"):
         inputs = _hold_inputs(turn, repo, members)
         if inputs and _recheck_hold(turn, members, repo, tip, target_tree, log, ready, held, inputs):
             return {}
     pending, verdicts = list(members), {}
+    unproven = [merge["run"] for merge in owed if not merge.get("proven")]
     heads = {}      # each PR's head on GitHub, read once a pass
     tip_green = set(tip_green or ())   # the pieces the target's tip passed on this pass, the
                                        # pass's own re-probe of a paused piece included
@@ -2683,6 +2649,13 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     short = True
                 elif "land" in answer:
                     cover(index, checks, tree, failed=answer.get("over"))
+                    if (unproven and not answer.get("over") and not excused
+                            and (target_suite := gitcall.declared_at(repo, tip, "tests"))
+                            and target_suite in checks):
+                        behind.prove(turn, unproven)
+                        log(f"{stacks[index][0].name}'s check passed {upstream} at {tip[:12]} "
+                            f"and proves the {len(unproven)} merges it held")
+                        unproven.clear()
                 else:
                     if failed is None:
                         carried[:] = answer.pop("parts")
@@ -2753,7 +2726,6 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     if after and fix.get("tests") and not stopped():
                         _, text = _stack_member(repo, saved, tip, upstream, opened, scratch)
                         if not text:
-                            _took_turn(turn, held, [member], fix["tests"], known)
                             there = _check_tests(member, saved, scratch,
                                                  run.git(scratch, "rev-parse", "HEAD^{tree}"),
                                                  fix["command"], fix["piece"], fix["tests"], log,
@@ -2873,7 +2845,6 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                 or stopped()):
                             break
                         known = spared(part["command"], stacks[top][5])
-                        _took_turn(turn, held, (s[0] for s in stacks), part["tests"], known)
                         answer_tree(top, None, pool.submit(
                             _check_tests, *stacks[top][:4], part["command"], part["piece"],
                             part["tests"], log, known, *batch(top)),
@@ -2886,15 +2857,6 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     while not rebuild and not target_red and not short and not stopped():
                         unchecked = [index for index, stack in enumerate(stacks)
                                      if stack[3:] not in answers]
-                        if tip_first and unchecked:
-                            # Saved answers have gone out. Keep who gave way even if the tip's
-                            # check dies, without counting its time against the members.
-                            held.start["yielded"] = {stacks[i][0].name: _waiting_work(stacks[i][1])
-                                                     for i in unchecked}
-                            _keep_passes(turn, held.start)
-                            if not held.moved:
-                                held.moved = None
-                            return verdicts
                         narrowing, command, owner = None, None, 0
                         red_index, green_end = None, unchecked[0] if unchecked else 0
                         if batched and unchecked:
@@ -2953,8 +2915,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                                     for index, ok in probed.items() if ok)
                                 probed_red.update((index, narrowing)
                                                   for index, ok in probed.items() if ok is False)
-                                if ran := [index for index, ok in probed.items() if ok is not None]:
-                                    _took_turn(turn, held, (s[0] for s in stacks[:max(ran) + 1]))
+                                if any(ok is not None for ok in probed.values()):
                                     continue
                             # A probe's red right after a pass runs here: it decides the blame,
                             # with the flaky handling a probe has none of, and passing here it
@@ -3037,8 +2998,6 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                                   (repo, upstream, tip), covered=snapshots,
                                                   isolating=red_index is not None, cold=cold)
                                 running[job] = index, checks, None
-                            _took_turn(turn, held, (s[0] for s in stacks[:index + 1]),
-                                       tests if runs else None, excused)
                             active.add(stacks[index][3:])
                         if not running:
                             break
