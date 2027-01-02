@@ -78,7 +78,7 @@ class OnATerminal(unittest.TestCase):
         term.wait("esc leave")
         term.press("acme-fix", "models")
         term.wait("Fable 5.1")
-        term.resize(24, 17)
+        term.resize(24, 18)
         narrow = term.wait(lambda screen: len(screen.splitlines()[1]) == 24
                            and all(word in screen for word in ("Opus 5.5", "↓", "orche"))).splitlines()
         opus = next(n for n, row in enumerate(narrow, 1) if "Opus 5.5" in row)

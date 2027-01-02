@@ -347,6 +347,41 @@ class ThreeTabs(unittest.TestCase):
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class ASmallWindow(unittest.TestCase):
+    """Where the key line takes more lines at one place of the light than at another, and the rows
+    do not all fit."""
+    setUpClass, setUp = classmethod(ConfigScreen.setUpClass.__func__), UsageOverEveryPage.setUp
+    wait, on, models = UsageOverEveryPage.wait, ThreeTabs.on, ThreeTabs.models
+
+    def test_no_row_moves_as_the_light_does(self):
+        rows = lambda shown: [line.replace("›", " ")[:10].rstrip() for line in shown[
+            :next(n for n, line in enumerate(shown) if line.startswith("  ↑↓←→ move"))]]
+        self.models()
+        for size, hidden, *steps in (
+                ((50, 20), "  ↓ 3 more", ("Up", "Claude Code ›"), ("Up", "›[Models]")),
+                ((80, 14), "  ↓ 2 more", ("Down", "› Fable 5.1"), ("Down", "Codex ›"),
+                 ("Down", "› 6 Astra"))):
+            with self.subTest(size=size):
+                self.term.resize(*size)
+                page = rows(self.wait(lambda shown: len(shown[1]) == size[0] and hidden in shown))
+                for key, row in steps:
+                    self.term.keys(key)
+                    shown = self.wait(lambda shown: any(row in line for line in shown))
+                    self.assertEqual(rows(shown), page)
+
+    def test_an_open_list_is_in_view_to_its_last_edge_and_tab_named_where_a_line_has_room(self):
+        self.models()
+        self.term.resize(80, 21)
+        self.term.keys("Down", "Down")
+        self.wait(lambda shown: lit(shown) == "6 Astra" and shown[-2:] == [
+            "  ↑↓←→ move   tab next tab   ␣ main   w ▒ continue with",
+            "  a apply to current sessions   esc back"])
+        self.term.keys("Right", "Enter")
+        shown = self.wait(lambda shown: any("┌" in line for line in shown))
+        self.assertTrue(any("└" in line for line in shown), shown)
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class NotificationsUnderSettings(unittest.TestCase):
     """`Notifications` and ak's version stand under whichever setting's table is there."""
     setUpClass, setUp = classmethod(ConfigScreen.setUpClass.__func__), UsageOverEveryPage.setUp

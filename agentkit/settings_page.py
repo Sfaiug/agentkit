@@ -310,7 +310,8 @@ def show(cfg):
         # on the same lines under every table, as far as a page no longer than its screen goes
         tall = max(sum(map(len, each)) for each in drawn.values()) - sum(map(len, drawn[key])) + 1
         spare = menu.page_room((), terminal.keys(
-            "esc back", space="choose", enter=None, tab=True)) - len(body) - len(line) - len(foot)
+            "esc back", space="choose", enter=None, tab=True, lit=False)) - sum(
+                map(len, (body, line, foot)))
         body += [""] * max(1, min(tall, spare))
         places.update((len(body) + at, spot) for at, spot in spots.items())
         body += under

@@ -172,6 +172,27 @@ def _sizes(rows, sign, width):
     return sizes, sizes[0] - 3 - effort_w, bar, ends
 
 
+_value = None, None, None, ""   # `value`'s: the count's stamp, the count, the config, what it said
+
+
+def value(cfg):
+    """`Your runs`' values on `c`: what the page's first line says of the team new sessions get,
+    but its tasks where they are enough to say more; "" before the first count, and where that
+    cannot be read the last figures stay."""
+    global _value
+    stamp, count, held, said = _value
+    newer, stamp = kept_count.read(since=stamp)
+    if newer or count and held != cfg:
+        plans, teams, _ = count = newer or count
+        team = own.summed(own.teamed(teams, menu.team_over(cfg, cfg["defaults"])[1], cfg))
+        clauses = own.said(team, own.UsageAmounts(money.month(cfg, plans)))
+        held, said = copy.deepcopy(cfg), [[(" ".join(
+            f"{number} {word}" for number, word in clause), "muted")]
+            for clause in clauses[1:] or clauses]
+    _value = stamp, count, held, said
+    return said
+
+
 @terminal.clicks_its_own
 def show(cfg):
     """`config · your runs` until Esc, off the hourly count (`kept_count`), counted here only

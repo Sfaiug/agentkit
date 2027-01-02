@@ -33,7 +33,10 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from tests.fixtures import meters
+from tests.fixtures.akscreen import ENV
+from tests.fixtures.akterm import SERVER, Terminal
 from tests.fixtures.draws import draws
+from tests.test_key_models_own_tables import home_of
 from agentkit import menu, over, terminal
 
 # The child: the real screen, key reader and saver; fakes for the catalog, versions and steps.
@@ -580,19 +583,19 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.proc.wait(15), 0)
 
     def test_a_row_whose_keys_wrap_stays_under_the_pointer_for_the_click(self):
-        screen = Screen(self, cols=74, rows=20, session=None)
+        screen = Screen(self, cols=74, rows=19, session=None)
         screen.frame()
         lines = screen.through(UP)
-        number = next(n for n, line in enumerate(lines, 1) if line.startswith("  Grok 4.7"))
+        number = next(n for n, line in enumerate(lines, 1) if line.startswith("  Spark 1.3 Contributor"))
         self.assertRegex(lines[number], "^  ↓ [0-9]+ more$")
         column = lines[number - 1].index("□", 30) + 1       # its builder mark
         below = lines[number].strip()
         lines = screen.press(f"\x1b[<35;{column};{number}M".encode(),
-                             lambda lines: lines[number - 1].startswith("› Grok 4.7"))
-        self.assertEqual(lines[1], f"── {below} ".ljust(74, "─"))      # its line the row's now
+                             lambda lines: lines[number - 1].startswith("› Spark 1.3 Contributor"))
+        self.assertEqual(lines[number].strip(), below)      # room for them kept, the count stays
         screen.click(column, number, lambda lines: lines[number - 1][column - 1] == "■")
         screen.leave()
-        self.assertIn("grok", screen.saved()["defaults"]["workers"])
+        self.assertIn("spark", screen.saved()["defaults"]["workers"])
 
     def test_a_click_on_a_folded_role_acts_on_that_role(self):
         screen = Screen(self, rows=100, cols=32)      # every row
@@ -609,8 +612,14 @@ class Matrix(unittest.TestCase):
         screen.leave()
         self.assertEqual(screen.record()["workers"], ["astra"])
 
+    def test_what_is_wider_than_its_line_wraps_at_its_words(self):
+        said = [[(text, "muted")] for text in ("76% merged", "0.9 h of work and €0.24 a merged task")]
+        lines, _ = menu.page_body([("row", "Your runs", said)], room=40)
+        self.assertEqual([terminal.plain(line, spaced=True) for line in lines], [
+            "  Your runs", "    76% merged", "    0.9 h of work and €0.24 a merged", "    task"])
+
     def test_a_models_name_at_a_pages_foot_its_marks_under_the_page_takes_no_click(self):
-        screen = Screen(self, rows=15, cols=20, metered=False)
+        screen = Screen(self, rows=16, cols=20, metered=False)
         before = screen.frame()
         number = before.index("  Opus 5.5") + 1
         self.assertRegex(before[number], "^  ↓ [0-9]+ more$", "Opus 5.5's marks are on the page")
@@ -620,7 +629,7 @@ class Matrix(unittest.TestCase):
         screen.leave()
 
     def test_a_resize_putting_a_models_name_under_the_still_pointer_puts_its_light_out(self):
-        screen = Screen(self, rows=13, cols=20, metered=False)
+        screen = Screen(self, rows=14, cols=20, metered=False)
         screen.frame()
         lines = screen.through(DOWN * 30)
         self.assertTrue(lines[4].startswith("    b…"), lines)       # the last model's
@@ -632,7 +641,7 @@ class Matrix(unittest.TestCase):
                                           lambda lines: lines.lit is not None).lit)
         screen.through(b"")     # that drawn, the page waits again
         mark = len(screen.text())
-        fcntl.ioctl(screen.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 14, 20, 0, 0))
+        fcntl.ioctl(screen.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 15, 20, 0, 0))
         screen.proc.send_signal(signal.SIGWINCH)
         # its name comes under the pointer, which is as on blank space: nothing lit, no `›`
         screen.frame(lambda lines: lines[4] == "  MiMo V2.6 Pro" and lines.lit is None
@@ -885,6 +894,32 @@ with closing("""
     def test_a_builder_made_main_taking_off_leaves_no_pair_so_refused(self):
         self.assertIn("6 Astra cannot build: not logged in",
                       self.pressed(1, {"workers": ["fable", "astra"], "reviewers": ["opus"]}))
+
+
+class RowsSayWhatTheirPagesHold(unittest.TestCase):
+    def test_your_runs_says_its_pages_first_line_once_it_was_counted(self):
+        for tasks, live, said in ((44, 23, "52% merged  2.9 h of work a merged task"), (12, 6, "12 tasks")):
+            home = home_of([("now", tasks, live, {})])
+            self.addCleanup(home.close)
+            term = Terminal(home, size=(100, 40), env=ENV)
+            self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
+                            server=SERVER)
+            of = lambda text: re.compile(rf"(?m)^[ ›] Your runs{text}$").search
+            term.wait("esc leave")
+            term.keys("c")
+            term.wait(of(" *"))         # nothing is counted for the row
+            term.keys("Escape")
+            term.open("Your runs")
+            term.wait(f"Your team   {tasks} tasks")
+            term.keys("Escape")
+            term.wait(of(f" +{said} *"))
+        # the count then half written, or another ak's, and a builder unmarked: the figures stay
+        count = home.path / ".agentkit/state/your-runs.json"
+        count.write_text(count.read_text()[:500])
+        row, col = next((n, line.index("■ max") + 1) for n, line in enumerate(
+            term.screen().split("\n"), 1) if "■ max" in line)
+        term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
+        term.wait(lambda s: re.search(r"Bolt 3 +□ +\[?□", s) and of(f" +{said} *")(s))
 
 
 if __name__ == "__main__":

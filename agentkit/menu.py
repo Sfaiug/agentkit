@@ -149,7 +149,7 @@ from . import settings_page
 
 KEYS = "n new   c config   esc leave"
 STOP_ASK = "Stop {} and everything it runs?"   # what stopping a seat that is not done asks first
-BOX, CLOSE = (112, 12), "esc close"   # a seat's models box (`box`): its most columns, least lines
+BOX, CLOSE = (112, 14), "esc close"   # a seat's models box (`box`): its most columns, least lines
 _CANCELLED = object()    # what _adapter_verbs says of a login a bare Esc stopped
 PAGE_KEYS = "j more   k previous"   # added to the key line when the list runs to more pages
 BORN = " new"            # the name of the row `n` makes: none of a seat's, which holds no space
@@ -5168,7 +5168,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                              if at == row else part.rstrip())
     if not rows:
         return lines, places
-    values = "", subscriptions_value(cfg, usage_rows(cfg))
+    values = your_runs_page.value(cfg), subscriptions_value(cfg, usage_rows(cfg))
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
     start, marked = len(lines) + 1, []
@@ -5596,11 +5596,18 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
     row = places.get(drawn[0], (None,))[0]        # the one `here` is, or is a cell of
     whole = [line for line in places if places[line][0] == row not in (None, here)]
     drawn = whole if 0 < len(whole) <= room else drawn
+    listed = drop_list.hung(body) and [
+        line for line in places if any(row[0] in LISTS for row in rows_on(places, line))]
     if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
                  and 0 <= (at := ptr.row - terminal.top()) < room and top + at in drawn)):
         return top, room
+    if listed and (full := [        # a list open is in view to its last edge where there is room
+            at for at in range(max(0, max(listed) + 2 - room), min(*listed, len(body) - room) + 1)
+            if page_said(body, places, at, room).keys().isdisjoint(
+                range(min(listed) - at, max(listed) + 2 - at))]):
+        return min(full, key=lambda at: abs(at - top)), room
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
         want = keyed if isinstance(keyed, (tuple, list)) else (keyed,)
@@ -6082,6 +6089,11 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 "efforts" if enters and shown else apply)
 
         keys, drawn_room = make_keys(True), terminal.layout_width()
+        # the room is its longest key line's whatever is lit, so no move shifts a row
+        sized = keys if sheet else terminal.keys(
+            *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (not born),
+            *([APPLY_KEY] if under else []), "esc back", tab=True, space="main", enter="efforts",
+            lit=False)
         in_use = {}
         boxes = {}
         body, places = config_body(cfg, None if terminal.away() else here, column,
@@ -6107,16 +6119,16 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     return
 
         why = under and _stale(cfg) and unloaded()
-        said = note or why or (standing if page_room(note_lines(standing), keys) > 1 else "")
+        said = note or why or (standing if page_room(note_lines(standing), sized) > 1 else "")
         shown_note = (note.fit(terminal.layout_width() - 2,
-                               max(1, page_room([""], keys) - 2))
+                               max(1, page_room([""], sized) - 2))
                       if isinstance(note, orch.RoleRefusal) else said)
         told = "\n".join(dict.fromkeys(filter(None, (shown_note, why))))
         if sheet:
             if (laid := sheet.lay((body, places, moves), here, top, make_keys, note)) is None:
                 return cfg
             body, places, moves, below, keys, here, top, apply = laid
-            rows, told = rows if listed else [*rows, *sheet.targets], ""
+            rows, told, sized = rows if listed else [*rows, *sheet.targets], "", keys
         else:
             below, apply = (), None
         if listed:      # over the rows under its cell, which stay where they are
@@ -6127,15 +6139,15 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             body, places = drop_list.laid(body, places, cell, listed, None if terminal.away() else here)
             # what moves on a line it covers would be drawn over it
             moves = [move for move in moves if body[move[0]] == before[move[0]]]
-        keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
+        keyed, on_page = _model_keyed(places, here, column), True
         first = top
         if on_model:
-            first, room = matrix_page(body, places, here, top, [*below, *note_lines(told)], keys,
+            first, room = matrix_page(body, places, here, top, [*below, *note_lines(told)], sized,
                                       keyed=keyed)
             _, visible = page_shown(body, places, here, first, room)
             if not (on_page := any(row == here and part == (keyed[0] if isinstance(keyed, tuple) else keyed)
                                    for row, _, part in visible.values())):
-                keys, room_keys = make_keys(False, apply), keys
+                keys = make_keys(False, apply)
         terminal.rows_are({None: here})     # what the key line's keys act on
         column, across = _stands([*terminal.OVER.drawn()[1].values(), *places.values()], boxes,
                                  shows, here if terminal.OVER.tab else terminal.OVER.lit() or here, column)
@@ -6146,7 +6158,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                             and asked.is_alive() else None,
                                             clock=clock, moves=moves,
                                             keyed=keyed,
-                                            room_keys=room_keys,
+                                            room_keys=sized,
                                             decorate=keep_in_use if in_use else None,
                                             wake=hub.fd, beside=listed and drop_list.BESIDE,
                                             across=across)
@@ -7264,6 +7276,9 @@ def page_body(rows, at=None, moves=None, room=None):
             lead = lead[:-1] + terminal.toggle(mark[0], 3, mark[1])
             left, parts = left - hang, parts[1:]
         indent, gap = terminal.cells(lead), 0
+        parts = [each for part in parts for each in (       # a unit wider than the line, at its words
+            part if isinstance(part, list) and terminal.cells("".join(
+                text for text, _ in part)) > left else [part])]
         for part in parts:
             if isinstance(part, list):
                 piece = "".join(terminal.styled(text, kind) if kind else text

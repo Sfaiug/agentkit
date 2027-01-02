@@ -70,9 +70,9 @@ class ModelsOpenOverIt(unittest.TestCase):
     def step(self, term, name="night-charts"):
         """Opus's efforts to orchestrate and to build picked in their lists, which its page holds
         till it closes: both on its row, no list open."""
-        term.keys("Right", "Enter", "Down")
+        term.keys("Right", "Space", "Down")
         term.wait("○ max")
-        term.keys("Space", "Escape", "Right", "Right", "Enter", "Down", "Space", "Escape")
+        term.keys("Space", "Enter", "Right", "Right", "Enter", "Down", "Space", "Escape")
         term.wait(lambda screen: re.search("› Opus 5.5 .*● max .*▒ max", screen)
                   and screen.count("┌") < 2)
         self.assertEqual(self.efforts(name, 0), {})
@@ -91,7 +91,7 @@ class ModelsOpenOverIt(unittest.TestCase):
     def test_it_stands_over_the_session_above_the_bar_and_esc_keeps_what_it_held(self):
         term = self.boxed()
         lines = term.wait("6 Astra").splitlines()
-        self.assertEqual([lines[at][3:115] for at in (10, 11, 12, 21)], ROWS)
+        self.assertEqual([lines[at][3:115] for at in (8, 9, 10, 21)], ROWS)
         ink = look(looks(term.screen(colours=True)), "esc", on="esc close")
         self.assertTrue([part for part in ink if part.startswith("38;2;")], ink)
         self.click(term, "stop", 24)        # the bar rests while it is open
@@ -140,8 +140,8 @@ class ModelsOpenOverIt(unittest.TestCase):
             # one whose session ended has no orchestrator left to run at it
             self.assertEqual(self.efforts(name), BUILDS if name == "south-maps" else HELD)
 
-    def test_it_takes_no_line_for_a_border_that_leaves_under_ten_and_shows_what_a_key_acts_on(self):
-        self.assertIn("esc close", self.boxed(rows=12).screen().splitlines()[0])
+    def test_it_takes_no_line_for_a_border_that_leaves_under_twelve_and_shows_what_a_key_acts_on(self):
+        self.assertIn("esc close", self.boxed(rows=14).screen().splitlines()[0])
         term = self.boxed(80, 3)
         self.assertRegex(term.screen().splitlines()[0], "^› Opus 5.5 .* ▒ xhigh")
         self.step(term)     # its new value on that row
@@ -152,8 +152,7 @@ class ModelsOpenOverIt(unittest.TestCase):
         term = Terminal(self.home, "-L", SOCKET, "attach-session", "-t", "=night-charts:",
                         size=(120, 24), program=REAL_TMUX)
         at = term.wait("models").splitlines()[-1].index("models") + 1
-        term.type(f"\033[<0;{at};24M\033[<0;{at};24m")
-        term.keys("C-b", "Down")
+        term.type(f"\033[<0;{at};24M\033[<0;{at};24m\x02\033[B")      # left before the box is up
         term.wait("working         south-maps")
         time.sleep(3)
         self.assertNotIn("esc close", term.screen())
@@ -172,7 +171,9 @@ class ModelsOpenOverIt(unittest.TestCase):
         self.home.tmux("set-environment", "-g", "AGENTKIT_ADAPTER_DIR", self.home.env["AGENTKIT_ADAPTER_DIR"])
         term = self.boxed()
         self.step(term)
-        term.keys("Down", "Down", "Down", "Enter", "Down", "Space", "Escape")
+        term.keys("Down", "Down", "Down", "Enter", "Down", "Space")
+        term.wait("│ ■ max")
+        term.keys("Escape")
         term.wait("■ xhigh, max")       # Astra builds at each effort ticked
         term.keys("C-d")
         term.wait(lambda screen: "esc close" not in screen and "┌" not in screen)
