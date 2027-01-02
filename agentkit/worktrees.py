@@ -1061,12 +1061,14 @@ def _snapshot_files(root, *, skip_top=(), skip_leaf=(), recent_after=None):
         rel = stack.pop()
         with os.scandir(root / rel if rel else root) as found:
             for entry in found:
-                if (not rel and entry.name in skip_top) or entry.name in skip_leaf:
+                if not rel and entry.name in skip_top:
                     continue
                 path = f"{rel}/{entry.name}" if rel else entry.name
                 info = entry.stat(follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode):
                     stack.append(path)
+                    continue
+                if entry.name in skip_leaf and not ({"refs", "logs", "objects"} & set(rel.split("/"))):
                     continue
                 extra = (os.readlink(entry.path) if stat.S_ISLNK(info.st_mode) else
                          _file_digest(entry.path) if (stat.S_ISREG(info.st_mode)

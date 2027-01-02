@@ -613,16 +613,16 @@ class GcSweep(Sandbox):
             (self.repo / rel).parent.mkdir(exist_ok=True)
             (self.repo / rel).write_text(body)
         self.git(self.repo, "add", ".gitignore", "src", "dist")
-        self.git(self.repo, *sub, "add", "-q", str(self.other), "lib")
+        self.git(self.repo, *sub, "add", "-q", str(self.other), "config")
         self.git(self.repo, "commit", "-qm", "fixtures")
-        sub_commit = ('cd lib && git checkout -q -b saved && printf saved > export.txt && git add export.txt '
+        sub_commit = ('cd config && git checkout -q -b saved && printf saved > export.txt && git add export.txt '
                       '&& git -c user.name=a -c user.email=a@localhost commit -qm saved && git checkout -q --detach HEAD~1')
         for name, state, merged, cmd, leaf, expected, extra in (
                 ("modified", "pass", True, "printf changed > tracked", "tracked", "changed", {}),
                 ("ignored", "not_needed", False, "mkdir -p out; printf dump > out/export.sql", "out/export.sql", "dump", {}),
                 ("artifact", "pass", True, "printf recovered > report.txt", "report.txt", "recovered", {"artifacts": ["report.txt"]}),
-                ("sub-ignored", "pass", True, "printf sub > lib/export.log", "lib/export.log", "sub", {}),
-                ("sub-commit", "pass", True, sub_commit, "lib/tracked", None, {}),
+                ("sub-ignored", "pass", True, "printf sub > config/export.log", "config/export.log", "sub", {}),
+                ("sub-commit", "pass", True, sub_commit, "config/tracked", None, {}),
                 ("nested-repo", "not_needed", False, "cd src && git init -q -b main", "src/.git/HEAD", None, {}),
                 ("committed", "pass", True, 'printf saved > export.txt && git add export.txt && git commit -qm saved',
                  "export.txt", "saved", {})):
@@ -637,7 +637,7 @@ class GcSweep(Sandbox):
                 if expected is not None:
                     self.assertEqual((wt / leaf).read_text(), expected)
                 elif name == "sub-commit":
-                    self.assertEqual(self.git(wt / "lib", "show", "saved:export.txt"), "saved")
+                    self.assertEqual(self.git(wt / "config", "show", "saved:export.txt"), "saved")
                 else:
                     self.assertTrue((wt / leaf).is_file())
                 if name == "committed":
