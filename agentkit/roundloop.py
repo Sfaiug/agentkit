@@ -1898,6 +1898,9 @@ def execute(lp, role, text, name):
             code, summary, lp.exec_sid, dead = turns.call_retrying(lp.cfg, lp.executor, body, lp.wt,
                                                              out, lp.role(role), lp.exec_sid,
                                                              lp.log, lp.turn_limit,
+                                                             # as its review reads it once `tip` is the target
+                                                             base=tip or lp.state.get("target_sha")
+                                                             or getattr(lp, "upstream", None),
                                                              checks={"commands": own_checks(lp),
                                                                      "base": base,
                                                                      "at_ceiling": at_ceiling(lp),

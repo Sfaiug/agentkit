@@ -73,7 +73,8 @@ GATE = ("[worker judgement] Hand in a **blocking** finding only for what a comma
         "[checked by ak: tests/test_hand_in.py] ak derives the verdict at `ak hand-in done`: FAIL "
         "from any finding that stays blocking, otherwise PASS, however long the follow-ups list is.")
 # A repository whose AGENTS.md says `users: real` ships a new feature hidden until the owner
-# turns it on for everyone, so its reviewer holds one more finding blocking.
+# turns it on for everyone, so its reviewer holds one more finding blocking, as its builder and
+# fixer hear (`turns.call_retrying`).
 REAL_USERS = ("[worker judgement] This repository has real users: new user-visible behaviour (something a user can "
               "do that they could not before; an improvement to an existing feature is not) that "
               "is not behind the project's feature switch, or is on for anyone but the owner by "
