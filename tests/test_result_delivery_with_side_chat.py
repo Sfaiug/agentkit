@@ -241,6 +241,56 @@ class SideChat(MainResult):
                 self.assertEqual((heard + card.call_count + typed.call_count, told()), (1, True))
                 card.reset_mock(), typed.reset_mock()
 
+    def test_a_parked_run_s_seat_renamed_as_it_is_found_hears_it_once(self):
+        card, watching = self.enterContext(patch.object(notify, "shaped", return_value=0)), orch.watching
+        (send, _mark, told), self.escaped = self.parked(), True
+
+        def renamed(name):
+            alive = watching(name)
+            config.rename_session("acme", "beta")
+            self.seats[0]["name"] = "beta"
+            return alive
+        with patch.object(orch, "watching", renamed):
+            send()
+        send(), send()
+        self.assertEqual((card.call_count, len(self.turns), told()), (0, 1, True))
+
+    def test_a_parked_run_waits_while_its_record_or_its_seat_s_cannot_be_read(self):
+        card = self.enterContext(patch.object(notify, "shaped", return_value=0))
+        page = self.enterContext(patch.object(notify, "page", return_value=0))
+        load, tell, seats = config._load_json, watch.tell_parked, self.seats
+        broken = OSError(5, "I/O error")
+
+        def no_seat(path, *args, **kw):
+            if path == config.session_path("acme"):
+                raise broken
+            return load(path, *args, **kw)
+
+        def no_run(*args):
+            with patch.object(record, "_state", side_effect=broken):
+                return tell(*args)
+        for run, owner, name, fake in ("seat", config, "_load_json", no_seat), ("run", watch, "tell_parked", no_run):
+            with self.subTest(run=run):
+                (send, _mark, told), self.status = self.parked(run), "active"
+                send()
+                self.seats = [] if run == "run" else seats
+                with patch.object(owner, name, fake):
+                    send()
+                self.assertEqual((told(), card.call_count, page.call_count), (False, 0, 0))
+                self.seats = seats
+                self.assertEqual(orch.prompt_news("acme", "main", "go on").count("parked: ak run resume"), 1)
+                send()
+                self.assertEqual((told(), card.call_count, page.call_count), (True, 0, 0))
+
+    def test_a_parked_run_is_handed_back_in_the_world_that_holds_its_seat(self):
+        (send, _mark, told), seen = self.parked(), []
+        away, hand = (lambda: orch.SOCKET_ENV in os.environ), handback.hand_back
+        with patch.dict(os.environ, {orch.SOCKET_ENV: "suite"}), \
+                patch.object(orch, "sessions", lambda: [] if away() else self.seats), \
+                patch.object(handback, "hand_back", lambda *args: seen.append(away()) or hand(*args)):
+            send()
+        self.assertEqual((seen, told()), ([False], True))
+
     def test_a_parked_run_s_line_queued_as_its_seat_closes_makes_no_card(self):
         card, self.escaped, self.whole = self.enterContext(patch.object(notify, "shaped", return_value=0)), True, 5.1
         self.after_list = lambda: setattr(self, "now", self.now + 1.6)      # it stands for now

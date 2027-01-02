@@ -9747,6 +9747,34 @@ def launch_resume(run_id, log=lambda _: None, verb="resume"):
     return pid
 
 
+def _tell_parked_seat(state, run_dir, seat, line, log):
+    """Whether its launching seat has that parked run's notice, False while it waits for it there,
+    and None where only a card can say it.  All of it in the world that holds the seat
+    (`handback.launcher_world`), which can be renamed or moved to another harness meanwhile."""
+    handed = lambda held: orch.seat_plugin(config.resolved_record(held) or {})._hook("result_thread")
+    with handback.launcher_world(seat) as alive:
+        typed = state.get("handback_typed")
+        if not alive and _direct_mark(typed) and not seat_gone(seat):
+            alive = offer_arrived(seat, typed) is not False     # queued there, it can still be heard
+        if not alive:
+            return None
+        # queued there it stood unheard after its owner's Escape (1 Jan 2027); one waiting so goes on so after a move
+        if state.get("handback_pending") or typed or handed(seat):
+            return handback.hand_back(state, run_dir, log)
+        found = _harness_session(orch.find(seat) or {"name": seat})
+        line = handback.seat_notice(line, state, run_dir,
+                                    f"run {run_dir.name} stalled three times; parked.",
+                                    f"Resume: ak run resume {run_dir.name}.")
+        told = type_into(found, line, log, stale=handed)
+        if not told and handed(found["name"]):      # it moved there since
+            return handback.hand_back(state, run_dir, log)
+        harness = orch.seat_plugin(config.resolved_record(found["name"]) or {}).name
+        if (told or marked_line(found["name"])
+                or told is None and _beside(harness, pane_text(found)) and seat_editor(found)):
+            return bool(told)   # not yet: the seat takes it on a later tick
+    return None
+
+
 def tell_parked(run_id, step, seat, log):
     """Tell the launching seat once, or send the one Discord card the rules allow; a run
     launched from no seat is one nothing else can move, so its owner is paged, the card's
@@ -9757,40 +9785,23 @@ def tell_parked(run_id, step, seat, log):
     A refused card stays pending in `stalled_notified` and is retried on a later tick.
     """
     run_dir = config.RUNS / run_id
-    state = run_record.read_state(run_dir) or {}
+    state = run_record.read_state(run_dir)
+    if state is None and not run_record.state_absent(run_dir):
+        return False        # nothing says yet whether a prompt carried it, or still will
+    state = state or {}
     if handback.already_handed_back(state):
         return True         # a prompt carried it (`handback.riding`)
     line = f"run {run_id} stalled three times at {step}; parked: ak run resume {run_id}"
-    handed = lambda held: orch.seat_plugin(config.session_record(held) or {})._hook("result_thread")
     if seat:
         if config.paused(seat):
             return False    # the seat's to hear once it plays, and nobody's meanwhile
         try:
-            alive = handback.launcher_watched(seat)
+            told = _tell_parked_seat(state, run_dir, seat, line, log)
         except (config.Error, OSError):
-            alive = False
-        typed = state.get("handback_typed")
-        if not alive and _direct_mark(typed) and not seat_gone(seat):
-            alive = offer_arrived(seat, typed) is not False     # queued there, it can still be heard
-        # queued there it stood unheard after its owner's Escape (1 Jan 2027); one waiting so goes on so after a move
-        if alive and (state.get("handback_pending") or typed or handed(seat)):
-            return handback.hand_back(state, run_dir, log)
-        if alive:
-            found = _harness_session(orch.find(seat) or {"name": seat})
-            try:
-                line = handback.seat_notice(
-                    line, state, run_dir,
-                    f"run {run_id} stalled three times; parked.",
-                    f"Resume: ak run resume {run_id}.")
-                told = type_into(found, line, log, stale=handed)
-                if not told and handed(found["name"]):      # it moved there since
-                    return handback.hand_back(state, run_dir, log)
-                harness = orch.seat_plugin(config.session_record(found["name"]) or {}).name
-                if (told or marked_line(found["name"])
-                        or told is None and _beside(harness, pane_text(found)) and seat_editor(found)):
-                    return bool(told)   # not yet: the seat takes it on a later tick
-            except (config.Error, OSError):
-                pass
+            # it may be queued there already; one that never got that far goes as a card
+            told = False if state.get("handback_pending") or state.get("handback_typed") else None
+        if told is not None:
+            return told
         if config.paused(seat):
             return False
         # taken back before the card goes, or the seat's next prompt would carry it too
@@ -9798,6 +9809,8 @@ def tell_parked(run_id, step, seat, log):
                 run_dir, state, only_if=lambda now: now and not handback.already_handed_back(now),
                 handback_pending=None, handback_typed=None, handback_wait_reason=None):
             return False
+    elif state.get("handback_pending"):
+        return False        # its seat cannot be read now, and has it waiting
     event_id = f"stalled:{run_id}:{step}"[:200]
     if (notify.shaped("needs", line, session=seat, event_id=event_id) if seat
             else notify.page(event_id, f"ak run resume {run_id}", line)) == 0:

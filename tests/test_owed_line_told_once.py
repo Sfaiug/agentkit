@@ -59,7 +59,7 @@ class OwedLineToldOnce(Seats):
         def merge_question():
             return lambda: watch.ask_inbox(self.cfg, "Merge? yes/no", "acme/pull/9", "abc", lambda _: None)
 
-        self.enterContext(patch.object(handback, "launcher_watched", return_value=True))
+        self.enterContext(patch.object(orch, "watching", return_value=True))
         self.enterContext(patch.object(config, "inbox", return_value=SEAT))
         self.enterContext(patch.object(orch, "ensure", return_value=False))
         cards = self.enterContext(patch.object(notify, "shaped", return_value=0))

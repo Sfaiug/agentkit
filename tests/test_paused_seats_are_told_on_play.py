@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, handback, notify, orch, watch
+from agentkit import config, notify, orch, watch
 
 
 class PausedSeatsAreToldOnPlay(Sandbox):
@@ -31,7 +31,7 @@ class PausedSeatsAreToldOnPlay(Sandbox):
             config.set_seat_paused(name, True)
             return True
 
-        with patch.object(handback, "launcher_watched", side_effect=pause_during_lookup), \
+        with patch.object(orch, "watching", side_effect=pause_during_lookup), \
                 patch.object(orch, "find", return_value={"name": "acme"}), \
                 patch.object(watch, "type_into", return_value=None), \
                 patch.object(notify, "shaped", return_value=0) as card:
