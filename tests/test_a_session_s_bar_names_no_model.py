@@ -1,5 +1,5 @@
 """A session's bar names no model: line one is its state, name and progress, who else needs you;
-line two its tasks' squares and its buttons."""
+line two its tasks' numbers and its buttons."""
 
 import re
 import sys
@@ -17,7 +17,7 @@ TOP = re.compile(r"^ +● working +fix-api   [━╸─]+ 1 of 2 +! 1 other need
 
 
 class ItsLines(Attached):
-    def test_they_are_its_state_name_progress_and_squares(self):
+    def test_they_are_its_state_name_progress_and_tasks(self):
         self.home.write(".agentkit/state/plan-fix-api.md", "- [x] done\n- [ ] next\n")
         Seat(self.home, "beta", screen="claude-question-pane.txt")
         self.seat.resize(140, 30)

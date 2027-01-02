@@ -1995,8 +1995,8 @@ def seat_tasks(name, records=None, now=None):
 
 @look.one_look()
 def own_tasks(mine, now=None):
-    """Each task in flight among a seat's own runs, as (stage, state), furthest behind first: its
-    stage 0, 1 or 2 (`STEPS`), and `moving` while a model or ak works on it, `spent` while every
+    """Each task in flight among a seat's own runs, as (stage, state): its stage 0, 1 or 2
+    (`STEPS`), and `moving` while a model or ak works on it, `spent` while every
     model it may go on with is out of usage, `waiting` while it waits -- for a slot, behind an
     older change, for a login, for its turn in the line, for its tests or the live check.
     That check alone keeps a merged task in flight: a live one is gone (the owner, 2 Jan 2027)."""
@@ -2009,13 +2009,7 @@ def own_tasks(mine, now=None):
         projected = task_projection(state, now=now, run_dir=run_dir)
         if projected is not None:
             found.append(projected)
-    return ordered_tasks(found)
-
-
-def ordered_tasks(tasks):
-    tasks = sorted(tasks, key=lambda task: (task[0], task[1] == "waiting"))
-    check_activity.distinguish(tasks)
-    return tasks
+    return found
 
 
 def _paint(text, kind, tmux=False):
