@@ -10,6 +10,7 @@ ladder and the card pass, its hooks' facts and its screens its own fixtures; a s
 fixed clock, tmux and Discord faked.
 """
 
+import itertools
 import os
 from types import SimpleNamespace
 import unittest
@@ -226,6 +227,25 @@ class QuestionsDuringWork(Sandbox):
         back("Which schema")
         self.assertEqual(watch.questions.pending(SEAT), [SECOND])
         self.assertNotIn("answered", [kind for _, kind, _ in history.owner(0, 1e12)])       # by nobody
+
+    def test_a_dialog_after_an_answered_one_has_its_own_minute(self):
+        for (harness, _manifest), case in itertools.product(config.manifests(), ("seen", "unseen", "chat", "card")):
+            self.setUp()
+            self.harness = harness
+            if not self.fact("asking"):
+                continue
+            with self.subTest(harness=harness, case=case):
+                if older := case in ("chat", "card"):       # asked before both, and open still
+                    self.asks(FIRST) if case == "chat" else watch.keep(SEAT, FIRST, question_id="call_1")
+                for after, alerts in (0, 0), (45, int(older)):
+                    self.now += after
+                    if after and case == "seen":            # the first was answered, and a look saw the turn go on
+                        self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                    self.assertEqual(self.looked("dialog", self.fact("asking"))[0], "needs you")
+                    with self.clock(5):
+                        notify.transition(SEAT)
+                    self.assertEqual(len(self.posts), alerts)
+                self.assertEqual(self.carded(), [CARD])
 
     def test_a_dialog_s_alert_stands_for_its_question_and_no_other(self):
         for beside, alerts in ((False, [1, 1, 1]), (True, [1, 1, 2])):

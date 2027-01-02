@@ -4767,7 +4767,11 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                   else _current_question(name, harness, found, asked)
                   if card and found.get("authority") == "hook" else {})
         if source is not None and not closes:
+            # With no older question open beside it, a dialog's alert counts from its own beginning (`notify.transition`).
+            alone = card and source.get("question_rule") != notify.QUEUED_RULE and not owner_question(last) and not any(
+                q["id"] for q in questions_kept(record.get("unasked")))
             return {"word": "needs you", "since": found.get("began"), "question": True,
+                    **({"form_since": began} if alone else {}),
                     **source, "reason": source.get("reason", asked) or "waiting for you"}
         # Every form the look saw has closed since: the turn that asked them runs on, as
         # `classify` reads an answered question.

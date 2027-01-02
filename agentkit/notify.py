@@ -997,6 +997,8 @@ def settled(words=""):
                 raise config.Error(f"cannot read the alert for {name}: {exc}") from exc
         if one:
             answered(name, time.time(), replies=one, withdrawn=True)
+            if (card := _card_read(name)).get("word") == "needs you" and not card.get("sent"):
+                _card_write(name, {**card, "answered_at": time.time()})     # what is left has a minute from then
         elif clear(name) != unasked:      # one not drawn yet has joined them
             unasked = None
         with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
@@ -2047,7 +2049,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                 card = {"word": word, "since": since, "episode": secrets.token_hex(16),
                         "sent": False, **_carry_card(name, card)}
             if answer.get("form_since") and not card.get("sent"):
-                # its list was unread meanwhile, whether or not a look saw it: its minute starts again
+                # another came before it, or its list was unread meanwhile, seen by a look or not: its minute starts anew
                 card["since"] = max([card["since"], *(t for t in (answer.get("since") or 0, answer["form_since"]) if t <= at)])
             # An unsent card holding `began` was opened by a version that did not judge it.
             if opened or "began" in card and not card.get("sent"):

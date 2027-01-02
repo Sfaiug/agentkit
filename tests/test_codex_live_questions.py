@@ -7,6 +7,7 @@ sandbox HOME, a fixed clock, tmux and Discord faked; the keys that put one away 
 """
 
 import fcntl
+import itertools
 import json
 import os
 import re
@@ -181,6 +182,25 @@ class CodexLiveQuestions(Sandbox):
                                           look=True, auth_out={}, gh_out={}, token_out={})
             notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": attached}, **how)
         return answer["word"], answer["reason"]
+
+    def test_what_a_take_back_leaves_has_a_minute_from_then(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        for kinds in itertools.product(("chat", "card"), repeat=2):
+            with self.subTest(kinds=kinds):
+                self.posts.clear(), notify.clear(SEAT), self.looked("worked-on")
+                drawn, panes = 0, ("worked-on", "counting", "queued")
+                for words, kind in zip(("Which size?", "Which shape?"), kinds):
+                    drawn += kind == "card"
+                    with notify.session_lock(SEAT):
+                        (notify._said(SEAT, "needs", words) if kind == "chat" else
+                         watch.keep(SEAT, words, question_id=codex.question_id("-".join((*kinds, words)), 0)))
+                    self.assertEqual(self.looked(panes[drawn], advance=1)[0], "needs you")
+                    self.now += 29
+                notify.main(["settled", "Which size?"])
+                drawn -= kinds[0] == "card"
+                self.assertEqual([(self.looked(panes[drawn], advance=after)[0], len(self.posts)) for after in (2, 60)],
+                                 [("needs you", 0), ("needs you", 1)])
 
     def test_only_the_controls_codex_draws_ask(self):
         for name, rows in NOT_ASKING.items():
