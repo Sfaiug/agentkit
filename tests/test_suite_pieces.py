@@ -380,8 +380,11 @@ class SuitePieces(unittest.TestCase):
     def late_red(self, answer, during=None, *, kind="landing"):
         # A competitor can lock the failed piece's turn for the entire poll. The last
         # sibling stays out until the newly admitted turn is returned, even on a red.
-        excluded = during in ("known", "blamed", "chosen", "short", "helper")
-        last, release, finished = (threading.Event() for _ in range(3))
+        excluded = during in ("known", "blamed", "chosen", "short", "helper", "away", "lost")
+        last, release, finished, lost = (threading.Event() for _ in range(4))
+        # "away" came with the suite and starts nothing; "lost" joins it and loses its one piece.
+        vm = helper.Away("vm", "k", "acme", "img", int(during == "lost"), 1, 256, 0, "", "", "")
+        offers = iter([vm] if during == "lost" else [])
         files = ExitStack()
         turns = [files.enter_context((self.root / str(i)).open("a")) for i in range(2)]
         for turn in turns:
@@ -453,8 +456,10 @@ class SuitePieces(unittest.TestCase):
                 with patch.object(queue.cond, "wait_for", poll):
                     return super().retry(*args)
 
-            def done(queue, index, *args):
-                super().done(index, *args)
+            def done(queue, index, back, *args):
+                super().done(index, back, *args)
+                if back:
+                    lost.set()
                 if index == 3:
                     finished.set()
 
@@ -476,6 +481,8 @@ class SuitePieces(unittest.TestCase):
                 output.write(b"quiet failure\n")
             else:
                 calls.append(shard)
+                if during == "lost" and shard in ("1/4", "2/4"):
+                    self.assertTrue(lost.wait(10))
                 if shard == "4/4":
                     last.set()
                     self.assertTrue(release.wait(10))
@@ -492,11 +499,17 @@ class SuitePieces(unittest.TestCase):
         hold = gate._GateHold(ExitStack(), turns.copy(), more=more, give_back=give_back,
                               cost=gate.suite_cost(SUITE, self.root, None)[1:])
         with files, patch.object(gate._GATE_HELD, "hold", hold, create=True), \
+                patch.object(gate._GATE_HELD, "away", vm if during == "away" else None, create=True), \
+                patch.object(gate, "GATE_POLL", 0.02 if during == "lost" else gate.GATE_POLL), \
                 patch.object(gate, "_Pieces", Queue), patch.object(gate, "ThreadPoolExecutor", Pool), \
                 patch.object(worker, "boxed", boxed), \
                 patch.object(gate, "_piece_fits", lambda *a, **kw: not (polls and during == "pressure")), \
                 patch.object(gate._SuiteMeasure, "short", lambda *a: during == "short"), \
-                patch.object(helper, "_takers", lambda *a: ["vm"] if during == "helper" else []), \
+                patch.object(helper, "_takers", lambda *a: (
+                    ["vm"] if kind == "tip" or during == "helper" else [])), \
+                patch.object(helper, "start", lambda *a, **kw: (next(offers, None), "no recipe")), \
+                patch.object(helper, "piece", return_value=[]), patch.object(helper, "finish"), \
+                patch.object(worker, "limited", return_value=(helper.LOST, "", False)), \
                 patch.object(gate, "busy_turn", return_value=0) as busy:
             code, text, killed = gate.run_suite(
                 SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log", output=BytesIO(),
@@ -505,9 +518,11 @@ class SuitePieces(unittest.TestCase):
                 known=["other"] if during == "known" else (),
                 chosen=["a"] if during == "chosen" else None,
                 checked=(self.run_dir, None, kind, "tree"))
+        self.assertEqual(lost.is_set(), during == "lost")
         self.assertEqual(polls, [] if excluded else [gate.GATE_POLL])
         self.assertEqual(len(returned), 1 if excluded or during == "competing" else 2)
-        self.assertEqual((len(hold.slots), hold.idle), (1, hold.slots))
+        if during != "away":    # that suite gives back its last turn too
+            self.assertEqual((len(hold.slots), hold.idle), (1, hold.slots))
         self.assertEqual(busy.call_count, int(answer == gate.SUITE_BUSY))
         self.assertCountEqual(calls[:4], [f"{i}/4" for i in range(1, 5)])
         self.assertEqual((code, killed), (int(answer == 1), False))
@@ -539,9 +554,11 @@ class SuitePieces(unittest.TestCase):
                                      (["end", "alone", "3/4"], [1, 0, 0]))
 
     def test_a_tip_fresh_turn_keeps_exclusions_and_observations(self):
-        for during in ("known", "blamed", "chosen", "short", "helper"):
-            with self.subTest(during=during):
-                self.assertEqual(self.late_red(0, during, kind="tip"),
+        # Each tip has a helper configured, which alone holds back only a landing.
+        for during, kind in (*((during, "tip") for during in (
+                "known", "blamed", "chosen", "short", "away", "lost")), ("helper", "landing")):
+            with self.subTest(during=during, kind=kind):
+                self.assertEqual(self.late_red(0, during, kind=kind),
                                  (["end", "alone", "3/4"], [1, 0, 0]))
         history.start_run("fixture", repo=self.root)
         self.assertEqual(self.late_red(1, kind="tip"), (["alone", "end", "alone"], [1, 1, 1]))
@@ -682,6 +699,8 @@ class SuitePieces(unittest.TestCase):
                 patch.object(gate, "_piece_fits", fits), patch.object(gate, "GATE_POLL", 0.02), \
                 patch.object(host, "cpu_room", side_effect=itertools.count()) as room, \
                 patch.object(gate._SuiteMeasure, "oom", lambda *args: int(oom.is_set())), \
+                patch.object(helper, "_takers", return_value=["vm"] if kind == "tip" else []), \
+                patch.object(helper, "start", return_value=(None, "no recipe")), \
                 patch.object(gate, "busy_turn", return_value=0) as busy:
             try:
                 code, text, killed = gate.run_suite(

@@ -5366,11 +5366,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     return run
 
                 def unavailable():
-                    return over() or measure.short() or helper._takers("tests")
+                    # Behind the merge only a helper that took part counts, not one configured.
+                    return (over() or measure.short() or away or helper_starts or pieces_left.there
+                            or full_landing and helper._takers("tests"))
 
                 def fresh(index=None):
                     nonlocal early, replay, retries
-                    if (not (full_landing or whole_tip) or not hold or away or helper_starts
+                    if (not (full_landing or whole_tip) or not hold
                             or len(first_shards) != count or unavailable()
                             or not (turn := pieces_left.retry(index, over))):
                         return
