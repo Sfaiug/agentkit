@@ -1584,13 +1584,13 @@ def _prove_tip(turn, held, log):
 
 
 def _needs_whole(directory, state, command, repo=None):
-    """A split needs a pass on this line before the run began, even after a sibling passes."""
-    from . import gate, history, verification_result
+    """Keep a suite whole until a pass before this run shows it split or over the median target."""
+    from . import delivery_latency, gate, history, verification_result
     wait = state["waiting_on"]
     return command in state.get("landing_whole", ()) or (
         gate.names_shard(command) and not verification_result.suite_passed(
             wait["line"], history.suite_repository(repo or state["repo"]), command,
-            before=(directory.name, wait["joined"])))
+            before=(directory.name, wait["joined"]), split_above=min(delivery_latency.TARGETS)))
 
 
 def _as_run(command, red):
