@@ -1296,6 +1296,7 @@ class Join(JoinBench):
         log.write_text("CONFLICT (add/add): Merge conflict in shared\n")
         for case, conflict, reds, tested, lands in (("settled and tested", True, 0, True, True),
                                                     ("its tests have no run", True, 0, False, False),
+                                                    ("its fixers gave up", True, 0, None, False),
                                                     ("a check was red", False, 0, True, False),
                                                     ("a check was red before", True, 1, True, False)):
             place = {"line": deliver.turn_path(lp, lp.upstream).name, "joined": 10}
@@ -1304,6 +1305,8 @@ class Join(JoinBench):
             run.git(lp.wt, "reset", "--hard", head)
 
             def settle(*args):
+                if tested is None:
+                    return "## Summary\nStuck."
                 summary = step.resolve(lp.wt)
                 if tested:
                     self.chosen(lp)

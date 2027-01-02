@@ -2157,7 +2157,9 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
         how = "conflicted with the target" if count == "landing_conflicts" else "failed"
         return roundloop.note(lp, f"landing {how} four times: {failure['line']}; see {failure['log']}",
                     failed=True)
-    if not roundloop.integrate(lp, upstream):
+    base = lp.base_sha
+    settled = roundloop.integrate(lp, upstream)
+    if not settled:
         if lp.state.get("merge_failed"):
             raise config.Error(lp.state["merge_note"])
         lp.state["state"] = "running"
@@ -2170,13 +2172,16 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 and not roundloop.fix_after_failed_review(lp, upstream, how)):
             lp.state.pop("waiting_on", None)
             return roundloop.note(lp, f"done-when or review after the {how} of {upstream} did not pass")
+        # A review can pass the work as it was before a conflict its fixers gave up on: then the
+        # base stands still. It moves where the branch took the target in, be it in a later round.
+        settled = lp.base_sha != base
     if not lp.state["waiting_on"].get("fixed"):
         text = Path(failure["log"]).read_text(errors="replace")
         if not roundloop.fix_final_check(lp, upstream, text):
             lp.state.pop("waiting_on", None)
             lp.write()
             return False
-    if not lp.state.get("landing_reds"):
+    if settled and not lp.state.get("landing_reds"):
         # Only conflicts, settled and reviewed: an approval like any other, which no check found red.
         # Sent back to the line, 45 such changes waited 249 hours (27 Dec 2026 to 2 Jan 2027).
         raise _Reintegrate("its conflict is settled and passed review")
