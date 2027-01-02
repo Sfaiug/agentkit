@@ -388,14 +388,15 @@ def default_branch(repo):
     suite's throwaway, so a test keeping its fixtures in its own checkout read differently
     there than in a run.  A check gets the project's env file
     (`config.repo_env`), as a run's checks do: what git does not hold, such as the project's
-    interpreter, it names there (ATLAS's `ATLAS_PYTHON`)."""
+    interpreter, it names there (ATLAS's `ATLAS_PYTHON`). `checkout.blob_sizes()` reads the
+    pinned commit's file sizes without creating a checkout."""
     env = {**git_env(), **config.repo_env(repo)}
 
-    def git(*args, cwd=repo):
+    def git(*args, cwd=repo, data=None):
         try:
             result = subprocess.run(["git", "-C", str(cwd), "-c", "core.hooksPath=/dev/null", *args],
-                                    env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                                    text=True, errors="replace", timeout=60)
+                                    env=env, input=data, stdin=subprocess.DEVNULL if data is None else None,
+                                    capture_output=True, text=True, errors="replace", timeout=60)
         except subprocess.TimeoutExpired:
             raise config.Error(f"cannot check {repo.name}'s default branch: git did not finish") from None
         if result.returncode:
@@ -426,6 +427,21 @@ def default_branch(repo):
                         # one a check put a submodule in: git will not remove it, so it goes
                         shutil.rmtree(tree, ignore_errors=True)
                         git("worktree", "prune")
+
+    def blob_sizes():
+        # In a partial clone ls-tree would fetch each missing blob on a separate connection.
+        if git("config", "--bool", "--default=false", "remote.origin.promisor") == "true":
+            objects = git("rev-list", "--objects", "--no-object-names", "--missing=print", "--no-walk", sha)
+            missing = "".join(oid[1:] + "\n" for oid in objects.splitlines() if oid.startswith("?"))
+            if missing:
+                # A missing tree needs its contents too, whatever the clone's usual filter.
+                git("fetch", "--stdin", "--no-filter", "--no-tags", "--no-prune",
+                    "--no-recurse-submodules", "--no-write-fetch-head", "origin", data=missing)
+        # No filenames in the output. Gitlinks have no blob to check out.
+        sizes = git("ls-tree", "-r", "--format=%(objectsize)", sha)
+        return [int(size) for size in sizes.splitlines() if size != "-"]
+
+    checkout.blob_sizes = blob_sizes
 
     def stop(signum, _frame):
         # Tool timeouts send SIGTERM; repeated requests must let cleanup finish.

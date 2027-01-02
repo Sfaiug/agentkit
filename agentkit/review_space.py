@@ -1,5 +1,4 @@
-"""Hide the working-file and private Git metadata estimate, destination space readings,
-reservation and wait for a private review copy.
+"""Estimate, reserve and wait for room for a review's private copy or pinned checkouts.
 
 Each copy under way holds a claim: an empty file in `config.STATE / "review-space"` named for its
 device and bytes, locked until the copy ends. The kernel drops that lock however the copy ended, so
@@ -12,7 +11,7 @@ import re
 import stat
 import tempfile
 import time
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 
 from . import config, host, record
 
@@ -153,14 +152,14 @@ def _available(parent, beside, total):
         return max(0, min(rooms))
 
 
-def _shortfall(held, source, parent, inputs, git=None):
+def _shortfall(held, parent, price):
     """Claim the copy's bytes until `held` ends, or return them and the room that is too small."""
     unit = 1
     with suppress(*UNAVAILABLE):
         fragment = os.statvfs(parent).f_frsize
         if isinstance(fragment, int) and fragment > 0:
             unit = fragment
-    needed = _needed(source, inputs, unit, git)
+    needed = price(unit)
     folder = config.STATE / "review-space"
     try:
         with config.seat_file_lock(folder.with_suffix(".lock")):
@@ -183,21 +182,35 @@ def _shortfall(held, source, parent, inputs, git=None):
         raise config.Error(f"could not reserve disk space for the review copy: {exc}") from exc
 
 
-@contextmanager
 def for_copy(source, parent, inputs, log, *, git=None):
+    run_dir = parent.parent
+    return _reserve(parent, lambda unit: _needed(source, inputs, unit, git), log,
+                    lambda: record.stop_check(run_dir), run_dir)
+
+
+def for_trees(sizes, log, check_stop):
+    """Reserve all pinned trees together. Each path gets its own blocks even for identical blobs."""
+    def price(unit):
+        return sum(_round(size, unit) * count for size, count in sizes.items())
+
+    return _reserve(config.WT, price, log, check_stop)
+
+
+@contextmanager
+def _reserve(parent, price, log, check_stop, run_dir=None):
     with ExitStack() as held:
-        if short := _shortfall(held, source, parent, inputs, git):
+        if short := _shortfall(held, parent, price):
             from . import turns     # turns imports gitcall
             needed, free = short
             with suppress(OSError):
                 log(f"waiting for disk space for the review copy: need {needed} bytes, "
                     f"{free} bytes free beside other copies")
-            run_dir = parent.parent
-            with turns.waiting(run_dir, "review space") as mark:
+            with turns.waiting(run_dir, "review space") if run_dir else nullcontext() as mark:
                 while short:
-                    record.stop_check(run_dir)
-                    mark(POLL)
+                    check_stop()
+                    if mark:
+                        mark(POLL)
                     time.sleep(POLL)
-                    short = _shortfall(held, source, parent, inputs, git)
-            record.stop_check(run_dir)
+                    short = _shortfall(held, parent, price)
+            check_stop()
         yield

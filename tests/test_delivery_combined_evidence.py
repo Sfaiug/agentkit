@@ -1,17 +1,23 @@
 """The done checker sees where separately delivered tasks may undo one another."""
 
-from contextlib import closing
+from concurrent.futures import Future
+from contextlib import ExitStack, closing
+import io
 import json
+import os
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
 import test_owner_words as fixture
-from agentkit import behind, config, deliver, done_check, gitcall, hand_in, history, parsed, record, worker
-from fixtures.akbin import Home
+from agentkit import (behind, config, deliver, done_check, gitcall, hand_in, history, parsed, record,
+                      review_space, turns, worker)
+from fixtures.akbin import Home, LOG
 from fixtures.gitrig import Rig
 
 
@@ -21,6 +27,8 @@ class CombinedEvidence(unittest.TestCase):
 
     def setUp(self):
         fixture.OwnerWords.setUp(self)
+        # Reaping Git with a timeout can poll too. Keep those sleeps off the review clock.
+        self.enterContext(patch.object(subprocess, "time", create=True))
         self.stack.enter_context(patch.object(done_check.staffing, "collect_usage", return_value={}))
         self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
         self.enterContext(patch.object(done_check.asks, "listed", return_value=[]))
@@ -46,6 +54,134 @@ class CombinedEvidence(unittest.TestCase):
         Path(given["holds"]).write_text(f"{n} | {words}\n")
         hand_in.write(out / hand_in.FILE, [{"kind": "turn"}, {"kind": "done"}])
         return n
+
+    def test_pinned_trees_wait_and_reserve_together_only_while_checking_out(self):
+        home = self.enterContext(Home())
+        files = {"odd\npath": "x", "nested/twin": "x"}
+        rigs = [Rig(home, name, files=files) for name in ("acme", "library")]
+        projects = [{"project": str(rig.path)} for rig in rigs]
+        held = self.root / "active"
+        held.mkdir()
+        (held / "copy").write_text("x")
+        unit = 65536
+        # Each tree has AGENTS.md and two tiny files with the same blob.
+        self.enterContext(patch.object(os, "statvfs")).return_value.f_frsize = unit
+
+        def room(blocks):
+            os.environ["AK_HOST_READINGS"] = json.dumps(dict(
+                disk_used_mb=100, disk_free_mb=100, virtiofs_free_mb=[blocks * unit / 1024**2]))
+
+        def claimed():
+            folder = config.STATE / "review-space"
+            with config.seat_file_lock(folder.with_suffix(".lock"), wait=False) as free:
+                self.assertTrue(free)
+                return review_space._claimed(folder, config.WT.stat().st_dev)[1]
+
+        def pause(delay):
+            self.assertEqual(delay, review_space.POLL)
+            self.assertEqual(claimed(), unit)
+            self.assertFalse(list(config.WT.glob("plan-*")))
+            self.assertLessEqual(sleep.call_count, 2)
+            if sleep.call_count == 2:
+                room(7)
+
+        additions, listings = [], []
+        run = subprocess.run
+
+        def git(args, **kw):
+            if "ls-tree" in args:
+                listings.append(args)
+            if "worktree" in args and "add" in args:
+                additions.append(claimed())
+            return run(args, **kw)
+
+        room(6)
+        with (ExitStack() as stack, patch.object(subprocess, "run", git),
+              patch.object(turns, "waiting", side_effect=AssertionError("marked a run")),
+              patch("sys.stderr", new_callable=io.StringIO) as log,
+              patch.object(time, "sleep", side_effect=pause) as sleep):
+            _, for_turn = done_check.finished_code(projects, stack)
+            for rig in rigs:
+                rig.commit({path: None for path in files})
+                (rig.path / "untracked").write_bytes(b"x" * (10 * unit))
+            with review_space.for_copy(held, config.WT, os.scandir, self.fail):
+                for _ in range(2):
+                    with for_turn() as (message, trees):
+                        self.assertEqual(claimed(), unit)
+                        self.assertEqual(len(trees), 2, message)
+                        for tree in trees.values():
+                            self.assertEqual((tree / "odd\npath").read_text(), "x")
+                    self.assertFalse(list(config.WT.glob("plan-*")))
+            self.assertEqual(sleep.call_count, 2)
+            self.assertEqual(log.getvalue().count("waiting for disk space"), 1)
+        self.assertEqual(len(listings), 2)
+        self.assertEqual(additions, [7 * unit] * 4)
+
+    def test_a_partial_clone_fetches_missing_blobs_for_the_pinned_tree_in_one_batch(self):
+        home = self.enterContext(Home())
+        rig = Rig(home)
+        rig.origin("config", "uploadpack.allowFilter", "true")
+        repo = home.path / "code/partial"
+        rig.git("clone", "-q", "--filter=blob:none", rig.bare.as_uri(), str(repo))
+        old = rig.commit({"gone": "earlier"})
+        files = {f"dir/{n}": f"body {n}" for n in range(10)}
+        rig.commit({"gone": None, **files})
+        upload = home.refuse("upload-pack", LOG + 'exec git-upload-pack "$@"\n')
+        rig.git("-C", str(repo), "config", "remote.origin.uploadpack", shlex.quote(str(upload)))
+
+        with ExitStack() as stack:
+            _, for_turn = done_check.finished_code([{"project": str(repo)}], stack)
+            with for_turn() as (message, trees):
+                self.assertIn(str(repo), trees, message)
+                tree = trees[str(repo)]
+                self.assertEqual({name: (tree / name).read_text() for name in files}, files)
+        # Fetch the branch, find the default, fetch the missing blobs.
+        self.assertEqual(len(home.calls("upload-pack")), 3)
+        listing = rig.git("-C", str(repo), "rev-list", "--objects", "--missing=print", "--no-walk", old)
+        self.assertIn("?" + rig.git("rev-parse", f"{old}:gone"), listing)
+
+    def test_a_tree_without_a_size_is_reported_and_never_checked_out(self):
+        rig = Rig(self.enterContext(Home()))
+        projects = [{"project": str(path)} for path in (rig.path, self.root / "gone")]
+        run = subprocess.run
+
+        def git(args, **kw):
+            if "ls-tree" in args:
+                return subprocess.CompletedProcess(args, 1, stderr="private detail")
+            return run(args, **kw)
+
+        with ExitStack() as stack, patch.object(subprocess, "run", git):
+            _, for_turn = done_check.finished_code(projects, stack)
+            with for_turn() as (message, trees):
+                self.assertEqual(trees, {})
+                self.assertIn(f"{rig.path}: could not estimate checkout size", message)
+                self.assertIn("gone: default branch unavailable", message)
+                self.assertNotIn("private detail", message)
+
+    def test_shutdown_stops_a_wait_before_any_model_has_started(self):
+        self.reports([["astra", "opus"]])
+        os.environ["AK_HOST_READINGS"] = json.dumps(dict(virtiofs_free_mb=[0]))
+        waiting, stopped = threading.Event(), threading.Event()
+        polls = []
+
+        def pause(delay):
+            if delay == review_space.POLL:
+                polls.append(delay)
+                waiting.set()
+                self.assertTrue(stopped.wait(10))
+                self.assertEqual(len(polls), 1)
+
+        def interrupt():
+            self.assertTrue(waiting.wait(10))
+            raise SystemExit
+
+        with (patch.object(time, "sleep", pause), patch.object(Future, "exception", side_effect=interrupt),
+              patch.object(worker, "kill_marked", side_effect=lambda marker: stopped.set()),
+              patch.object(worker, "turn") as turn, self.assertRaises(SystemExit)):
+            done_check.gaps(self.cfg, "lagoon", self.record())
+        self.assertEqual(polls, [review_space.POLL])
+        turn.assert_not_called()
+        self.assertFalse(list(config.WT.glob("plan-*")))
 
     def test_only_the_two_active_reviews_have_checkouts_of_the_same_commit(self):
         rig = self.reports([["astra"], ["opus"]], lines=2)
