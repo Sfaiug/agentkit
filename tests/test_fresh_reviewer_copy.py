@@ -408,6 +408,21 @@ class FreshReviewerCopy(unittest.TestCase):
             self.assertEqual(len(self.logs), 2)
             self.assertGreater(self.reserved(), 10 * mib)
 
+    def test_a_run_record_that_grows_while_the_decision_waits_its_turn_is_counted(self):
+        mib, lock = 1024**2, config.seat_file_lock
+        receipt = self.save_record(1024)
+
+        def queued(path, wait=True):
+            if wait and path.name == "review-space.lock" and receipt.stat().st_size < mib:
+                self.save_record(2 * mib)
+            return lock(path, wait)
+
+        self.room(7)
+        with patch.object(config, "seat_file_lock", queued), \
+                self.copy(6, lambda _delay: self.room(9)):
+            self.assertEqual(len(self.logs), 1)
+            self.assertLessEqual(6 * mib + receipt.stat().st_size, self.reserved())
+
     def test_only_a_regular_run_record_on_the_copys_device_takes_room(self):
         receipt, other, stat_path = self.save_record(2 * 1024**2), self.root / "other", os.stat
 
