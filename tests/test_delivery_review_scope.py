@@ -112,6 +112,12 @@ class FixerReport(unittest.TestCase):
                                        self.base, self.head, cited="tests/removed.py")
         self.assertEqual((removed["returncode"], removed["cited_path_restored"]), (0, True))
 
+    def test_promoted_follow_up_names_the_test_restored_on_base(self):
+        follow_up = ["follow-up", "tests/proof [1].py:5", "mode changed", "breaks callers", "--run", self.regression]
+        self.assertEqual(self.review(follow_up), "FAIL")
+        self.assertIn(f"Base {self.base} (cited path restored from the reviewed commit):\n  [exit 0]", self.lp.findings)
+        self.assertIn("its proof passes on base", self.lp.findings)
+
     def test_base_keeps_its_product_beside_a_new_test_differing_only_in_case(self):
         product = self.wt / "Test_report.py"
         product.write_text("ready = True\n")
