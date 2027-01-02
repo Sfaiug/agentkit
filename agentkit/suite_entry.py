@@ -12,6 +12,7 @@ import posixpath
 import re
 import shlex
 import tomllib
+import warnings
 from urllib.parse import quote
 
 # Node reports even an empty file as a passing test (sometimes with a relative name).
@@ -145,6 +146,9 @@ if sys.path[0] == "":
     sys.path[0] = os.path.dirname(os.path.realpath(script)) if script else os.getcwd()
 import pytest
 
+def binding(alias):
+    return alias.asname or alias.name.split(".")[0]
+
 def may_hide_cases(node, observed):
     # A skip leaves no module to inspect. Even a loaded module tells us nothing
     # about bindings in a branch taken only by the other interpreter.
@@ -155,8 +159,7 @@ def may_hide_cases(node, observed):
         if not observed and isinstance(node, ast.ImportFrom):
             if node.level or origin not in ("pytest", "__future__"):
                 return True
-        return any(alias.name.split(".")[0] in ("*", "unittest")
-                   or (alias.asname or alias.name.split(".")[0]) == "load_tests"
+        return any(alias.name.split(".")[0] in ("*", "unittest") or binding(alias) == "load_tests"
                    for alias in node.names)
     # Local bindings inside a function or class are not module attributes.
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -186,6 +189,174 @@ def type_checking_imports(previous, statement):
     return all(isinstance(item, (ast.Import, ast.ImportFrom)) and not may_hide_cases(item, True)
                for item in statement.body)
 
+def optional_module(statement):
+    if not (isinstance(statement, ast.Try) and len(statement.body) == len(statement.handlers) == 1
+            and not statement.orelse and not statement.finalbody):
+        return None
+    entry, handler = statement.body[0], statement.handlers[0]
+    if not (isinstance(entry, ast.Import) and len(entry.names) == 1 and not may_hide_cases(entry, True)
+            and isinstance(handler.type, ast.Name) and handler.type.id in ("ImportError", "ModuleNotFoundError")
+            and not handler.name and len(handler.body) == 1):
+        return None
+    alias = entry.names[0]
+    fallback = handler.body[0]
+    if isinstance(fallback, ast.Pass) or (
+            isinstance(fallback, ast.Assign) and len(fallback.targets) == 1
+            and isinstance(fallback.targets[0], ast.Name) and fallback.targets[0].id == binding(alias)
+            and isinstance(fallback.value, ast.Constant) and fallback.value.value is None):
+        return alias
+
+def optional_cases(tree, optional):
+    # A dotted import also publishes its module on the parent package.
+    sources = {binding(item) for item in optional}
+    system, required, reads = set(), set(), set()
+    imports, lookups = {}, {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Global):
+            imports.update(dict.fromkeys(node.names))
+        if (isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
+                and node.attr != "modules" and not node.attr.startswith("__")):
+            reads.add(node.value)
+        if isinstance(node, ast.Subscript):
+            lookups[node.value] = node, node.slice
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "get" and node.args:
+                lookups[node.func.value] = node, node.args[0]
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        prefix = "" if isinstance(node, ast.Import) else "." * node.level + (node.module or "") + "."
+        for item in node.names:
+            name = binding(item)
+            origin = prefix + (item.name if item.asname else name)
+            if origin == "sys":
+                system.add(name)
+            if origin in ("sys.modules", "sys.__dict__") or any(
+                    alias.name == origin or alias.name.startswith(origin + ".") for alias in optional):
+                sources.add(name)
+            elif node in tree.body and not getattr(node, "level", 0):
+                required.add(node.module if isinstance(node, ast.ImportFrom) else item.name)
+            if node in tree.body:
+                imports[name] = origin if imports.get(name, origin) == origin else None
+
+    # Only a plain pytest import identifies a mark on both interpreters. An
+    # arbitrary factory may return a different decorator on the unittest Python.
+    def imported(expr):
+        if isinstance(expr, ast.Name):
+            return imports.get(expr.id) or ""
+        if isinstance(expr, ast.Attribute):
+            return imported(expr.value) + "." + expr.attr
+        return ""
+
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    helpers = {}
+    eager = []
+    decorators = set()
+    aliases = {}
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if all(isinstance(target, ast.Name) for target in targets):
+                aliases.update(dict.fromkeys(targets, node.value))
+    pending = [(tree, True)]
+    while pending:
+        node, top = pending.pop()
+        eager.append(node)
+        if top and not isinstance(node, ast.alias):
+            # A match capture binds a name without an ast.Name store.
+            for name in (getattr(node, "name", None), getattr(node, "rest", None)):
+                if name:
+                    imports[name] = None
+        if isinstance(node, functions + (ast.ClassDef,)):
+            helpers.setdefault(node.name, []).append(node)
+            decorators.update(node.decorator_list)
+            top = False
+        if top and isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            if node.id in imports or node not in aliases:
+                imports[node.id] = None
+        # Class bodies run now. Only the defaults, annotations and decorators
+        # of a function run before it is called.
+        pending.extend((child, top) for child in ast.iter_child_nodes(node)
+                       if not (isinstance(node, functions) and isinstance(child, ast.stmt)))
+    namespaces = ("pytest", "pytest.mark")
+    for target, value in aliases.items():
+        imports[target.id] = imported(value) if target.id not in imports else None
+        if imports[target.id] in namespaces:
+            reads.add(value)
+
+    # Only module bindings can be followed by name. Class attributes can
+    # instead be consumed by a decorator or metaclass through its namespace.
+    containers = (ast.List, ast.Tuple, ast.Dict, ast.Set)
+    factories = ("pytest.mark.parametrize", "pytest.fixture", "pytest.mark.skipif")
+
+    def literal_data(node):
+        return isinstance(node, containers) or (
+            isinstance(node, ast.Compare) and all(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops))
+
+    # Even a known cache entry can lead back to sys.modules or pytest.
+    # Treat a plain binding like other data and follow any subsequent use.
+    cache = {value: owner.value for owner, (value, key) in lookups.items()
+             if isinstance(owner, ast.Attribute) and imported(owner) == "sys.modules"
+             and isinstance(key, ast.Constant) and key.value in required}
+    marks, data = set(), set()
+    for target, value in aliases.items():
+        func = imported(value.func) if isinstance(value, ast.Call) else ""
+        if literal_data(value) or value in cache or func in factories or func == "pytest.param":
+            data.add(cache.get(value, value))
+            helpers.setdefault(target.id, []).append(value)
+            if func in factories:
+                marks.add(target.id)
+
+    # Follow only literal data. Other operators can invoke user code even
+    # inside a parameter list or skip condition.
+    for node in eager:
+        if node in decorators and isinstance(node, ast.Name) and node.id in marks and len(helpers[node.id]) == 1:
+            data.add(node)
+        if isinstance(node, ast.Call):
+            func = imported(node.func)
+            if ((node in decorators or node in data) and func in factories
+                    or node in data and func == "pytest.param"):
+                data.update(node.args)
+                data.update(node.keywords)
+        elif node in data and (literal_data(node) or isinstance(node, ast.keyword)):
+            data.update(ast.iter_child_nodes(node))
+
+    # Passing the pytest namespace to arbitrary code can replace a factory,
+    # regardless of the spelling of the mutator. Recheck the exempt arguments.
+    arguments = {node.id for node in data if isinstance(node, ast.Name)}
+
+    def names(nodes):
+        for node in nodes:
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.args
+                    and node.func.id in ("globals", "locals", "vars")):
+                _, key = lookups.get(node, (None, None))
+                if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+                    yield from sources
+                    continue
+                name = key.value
+                origin = imports.get(name)
+            elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+                name = node.id if isinstance(node, ast.Name) else None
+                origin = imported(node)
+            else:
+                continue
+            if node not in reads:
+                if origin in namespaces:
+                    yield from arguments
+                if name in system:
+                    yield from sources
+            if name:
+                yield name
+
+    needed = {"__getattr__", "__dir__"}
+    needed.update(names(node for node in eager if node not in data))
+    while needed:
+        name = needed.pop()
+        if name in sources:
+            return True
+        for helper in helpers.pop(name, ()):
+            needed.update(names(ast.walk(helper)))
+    return False
+
 def pytest_only(path, module):
     if module is not None:
         if os.path.abspath(module.__file__) != path or getattr(module, "load_tests", None) is not None:
@@ -201,6 +372,7 @@ def pytest_only(path, module):
     bases = [base for node in ast.walk(tree) if isinstance(node, ast.ClassDef) for base in node.bases]
     if any(isinstance(part, (ast.IfExp, ast.BoolOp)) for base in bases for part in ast.walk(base)):
         return False
+    optional = set()
     # typing.TYPE_CHECKING is False at runtime unless shadowed or mutated, so an adjacent
     # import-only guard runs in neither interpreter.
     shadowed = None
@@ -221,9 +393,12 @@ def pytest_only(path, module):
             if shadowed:
                 return False
         elif may_hide_cases(statement, module is not None):
-            return False
+            alias = optional_module(statement) if module is not None else None
+            if not alias:
+                return False
+            optional.add(alias)
         previous = statement
-    return True
+    return not optional or not optional_cases(tree, optional)
 
 class Observation:
     stopped = finished = False
@@ -320,7 +495,7 @@ class MixedLoader(unittest.TestLoader):
 
 # A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
 # Only a test function defined in the discovered test root counts as its pass, not one imported or inherited
-# from elsewhere (for root discovery, a root test_*.py module, not an imported root helper like prices.py).
+# from elsewhere (for root discovery, a test_*.py module in each required directory, not an imported helper).
 # A coroutine or generator that a test returns never ran, which unittest itself counts as a success. It fails
 # the run by itself too, because @expectedFailure would swallow the error.
 # Require a completion token from the child so os._exit(0) or exec cannot certify an unfinished run.
@@ -328,23 +503,36 @@ class MixedLoader(unittest.TestLoader):
 # so check that path as well as every file opened under the discovered root.
 # An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
 # __init__.py the checkout has gained.
-def _unittest(start, pytests=()):
+def _unittest(start, pytests=(), also=()):
     root = start == "."
     target = "os.getcwd()" if root else f'os.path.join(os.getcwd(), "{start}")'
-    passed = (
-        'file = os.path.normpath(getattr(module, "__file__", None) or "")\n'
-        '        self.passed |= (os.path.dirname(file) == tests\n'
-        '                        and os.path.basename(file).startswith("test_") and file.endswith(".py"))'
-        if root else
-        'self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)'
-    )
+    if also:
+        groups = ", ".join(["tests", *(f"os.path.join(tests, {json.dumps(path)})" for path in also)])
+        passed_attr = "passed = frozenset()"
+        passed = (
+            'file = os.path.normpath(getattr(module, "__file__", None) or "")\n'
+            '        if os.path.basename(file).startswith("test_") and file.endswith(".py"):\n'
+            '            self.passed |= {os.path.dirname(file)}'
+        )
+        require_pass = "" if pytests else f'''if not {{{groups}}} <= result.passed:
+    sys.exit("unittest reported no passing test calls")
+'''
+    else:
+        passed_attr = "passed = False"
+        passed = (
+            'file = os.path.normpath(getattr(module, "__file__", None) or "")\n'
+            '        self.passed |= (os.path.dirname(file) == tests\n'
+            '                        and os.path.basename(file).startswith("test_") and file.endswith(".py"))'
+            if root else
+            'self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)'
+        )
+        require_pass = "" if pytests else '''if not result.passed:
+    sys.exit("unittest reported no passing test calls")
+'''
     skip_git = '\n    if path == tests and ".git" in dirs:\n        dirs.remove(".git")' if root else ""
     top = "None" if root else '"." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None'
     mixed = f"pytests = {json.dumps(pytests)}\nobserver = {json.dumps(_COLLECT)}\n{_MIXED_LOADER}" if pytests else ""
     discover = "MixedLoader().suite" if pytests else "unittest.defaultTestLoader.discover"
-    require_pass = "" if pytests else '''if not result.passed:
-    sys.exit("unittest reported no passing test calls")
-'''
     script = f"""import sys
 del sys.path[0]
 import functools, inspect, os, unittest, warnings
@@ -393,7 +581,7 @@ unittest.TestCase._callTestMethod = lambda self, method: check_return(method, me
 unittest.FunctionTestCase.runTest = lambda self: reject_unrun(self._testFunc())
 
 class Results(unittest.TextTestResult):
-    passed = False
+    {passed_attr}
 
     stopped = False
 
@@ -460,6 +648,7 @@ sys.exit(0)
 
 UNITTEST = _unittest("tests")
 ROOT_UNITTEST = _unittest(".")
+ROOT_TESTS_UNITTEST = _unittest(".", also=("tests",))
 
 # Go can exit 0 without running tests or when TestMain drops a failure. Require a passing
 # leaf in a passing package. Internal and external tests can run under the same name at once.
@@ -586,9 +775,9 @@ def discover(read, fallback=None, *, mode=None):
         match = re.fullmatch(r"#!\s*(?:/(?:usr/)?bin/|/usr/bin/env\s+)(bash|sh)\s*", first)
         if match and "\0" not in body and not all(map(_SHELL_PLACEHOLDER.fullmatch, body.split("\n"))):
             commands.append(f"{match[1]} {path}")
-    # The native Node runner cannot collect pytest tests. Other scripts may already run both.
-    if commands == [NODE_TEST] and _python_suite(files) == CONFIGURED_PYTEST:
-        return f"{NODE_TEST} && {CONFIGURED_PYTEST}"
+    # The native Node runner cannot collect Python tests. Other scripts may already run both.
+    if commands == [NODE_TEST] and (python := _python_suite(files, fallback and (lambda: fallback(native=True)))):
+        return f"{NODE_TEST} && {python}"
     if commands:
         return commands[0] if len(commands) == 1 else None
     return _python_suite(files, lambda: _make_test(read, mode) or (fallback and fallback()))
@@ -692,6 +881,7 @@ _GO_PLATFORM = re.compile(
 # A build tag line or go.mod's ignore leaves tests out, and whether they belong is a guess.
 _GO_BUILD_TAG = re.compile(rb"^(?:\xef\xbb\xbf)?[^\S\n]*//(?:go:build|[^\S\n]*\+build)\b", re.M)
 _GO_TEST_FUNCTION = re.compile(rb"^func[ \t]+Test(?!Main\b|[a-z])\w*[ \t]*\(", re.M)
+_PYTHON_TEST = re.compile(r"(?:tests/)?(?:test_\w+|\w+_test)\.py", re.ASCII)
 _JS_SUFFIXES = (".js", ".cjs", ".mjs")
 _JS_NAME = r"[^\W_][\w-]*"
 # Node collects every module in test/, but only these names in the root and tests/.
@@ -699,6 +889,15 @@ _JS_TEST = re.compile(rf"(?:(?:tests?/)?(?:test|test-{_JS_NAME}|{_JS_NAME}[._-]t
                       re.ASCII)
 _JS_RUNNER = r"(?:jest|vitest|mocha|ava|jasmine|cypress|playwright|bun|deno|tape)\b"
 _JS_OTHER_IMPORT = re.compile(rf"""\b(?:from|require|import)(?:\s*\()?\s*['"]@?{_JS_RUNNER}""")
+
+
+def is_python_test(path):
+    return bool(_PYTHON_TEST.fullmatch(path))
+
+
+def is_native_node(path):
+    """Whether a project's plain `node --test` script already accounts for this file."""
+    return path in ("package.json", "package-lock.json") or path.endswith(_JS_SUFFIXES)
 
 
 def unittest_paths(paths):
@@ -711,7 +910,7 @@ def unittest_paths(paths):
     for path in paths:
         if path.rpartition("/")[2] in (*_KEPT, "py.typed"):
             continue
-        if re.fullmatch(r"(?:tests/)?(?:test_\w+|\w+_test)\.py", path, re.ASCII):
+        if is_python_test(path):
             modules.append(path)
             continue
         if path.startswith("tests/"):
@@ -807,6 +1006,18 @@ def _inert(node):
         isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
 
 
+def compiles(sources):
+    """Whether Python accepts each module. Parsing alone misses a stray await or a repeated argument."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for path, source in sources.items():
+                compile(source, path, "exec", dont_inherit=True)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return True
+
+
 def flat_suite(sources):
     if "go.mod" in sources:
         if re.search(rb"^[ \t]*ignore\b", sources["go.mod"], re.M) or any(map(_GO_BUILD_TAG.search, sources.values())):
@@ -836,7 +1047,10 @@ def flat_suite(sources):
                 return None
     except (SyntaxError, ValueError, RecursionError):
         return None
-    if commands == {ROOT_UNITTEST, UNITTEST} and "tests/__init__.py" not in sources:
+    if commands == {ROOT_UNITTEST, UNITTEST}:
+        if "tests/__init__.py" in sources:
+            # Root discovery enters a tests/ package directly, so verify both groups in one pass.
+            return ROOT_TESTS_UNITTEST
         # Root discovery walks past a non-package tests/, so verify both roots separately.
         return f"{ROOT_UNITTEST} && {UNITTEST}"
     return commands.pop() if len(commands) == 1 else None
