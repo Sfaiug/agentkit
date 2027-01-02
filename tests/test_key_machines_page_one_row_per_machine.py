@@ -404,6 +404,12 @@ class EachMoment(unittest.TestCase):
         self.assertEqual(ink(shown[top - 2][109][1]), ink(look(shown, "124%")))
         self.term.keys("Up")
         self.said("124%", "48%", "111 GB")
+        self.term.keys("Down")          # narrowed past the picked column: ← moves from the last
+        self.term.wait(" away\n")
+        self.term.resize(80, 40)
+        self.term.wait(lambda s: all(len(line) <= 80 for line in s.splitlines()) and " away\n" in s)
+        self.term.keys("Left")
+        self.term.wait(" 300%\n")
         self.leave()
 
     def test_the_pointer_picks_a_column_and_off_them_the_table_s_words_are_back(self):

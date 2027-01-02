@@ -274,9 +274,9 @@ def show(read, add):
         menu.came_in_view(clock)
         spot, was, said = ids.index(moved) if moved in ids else spot, seen, "" if act else said
         if moved == MOMENTS:    # the pointer's, else by ←→ the next, from the last on entering
+            columns = max(len(cells) for row, cells in places.values() if row == MOMENTS)
             moment = clicked if clicked is not None else terminal.moved(
-                moment if here == MOMENTS else None, range(max(
-                    len(cells) for row, cells in places.values() if row == MOMENTS)), (),
+                min(moment, columns - 1) if here == MOMENTS else None, range(columns), (),
                 (act == "right") - (act == "left"))
         if moved != here:       # ↑ and ↓ stay in the column of marks they are in
             stays = (on in MARKS and moved[0] == "machine"
