@@ -240,7 +240,8 @@ def show(read, add):
         note = menu.note_lines(under)       # a word said keeps its line
         at_top = (min(line for line, (row, _) in places.items() if row == here)
                   if here == table.OPEN else top)
-        first, room = menu.matrix_page(lines, places, here, at_top, note, widest, keyed=keyed(places))
+        first, room = menu.matrix_page(lines, places, here, at_top, note,
+                                       usual if here == table.OPEN else widest, keyed=keyed(places))
         note += [""] * (len(terminal.key_line(usual)) - len(terminal.key_line(keys)))  # as high
         terminal.frame(TITLE, [*lines[first:first + room], *note], keys)
         return terminal.top() + at_row - first
@@ -314,7 +315,8 @@ def show(read, add):
         act, moved, clicked, top = menu.matrix_key(
             TITLE, lines, places, picks or ids, on if picks else here, top, under, usual,
             timeout=wait if passes else menu.STIR, ticks=True, marks=0, clock=clock,
-            placed=placed, flash=flash, keyed=keyed(places), room_keys=widest,
+            placed=placed, flash=flash, keyed=keyed(places),
+            room_keys=usual if here == table.OPEN else widest,
             going=looked.is_alive if looking else None, moves=[
                 (line, ("came", row), None, motion.fading(lines[line]))
                 for line, (row, _) in places.items()])
