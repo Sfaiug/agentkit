@@ -1736,10 +1736,10 @@ def join_line(lp, upstream, deliver):
 
 
 def _join_line(lp, upstream, deliver):
-    tip, target, again = None, None, 0
+    tip, target, joined, again = None, None, None, 0
     while True:
         resuming = bool((lp.state.get("waiting_on") or {}).get("line"))
-        if not resuming and not _join(lp, upstream, tip):
+        if not resuming and not _join(lp, upstream, tip, joined):
             return False
         try:
             return land_from_line(lp, upstream, deliver, resuming=resuming)
@@ -1764,11 +1764,12 @@ def _join_line(lp, upstream, deliver):
                 if again:
                     _wait_out(lp, turns.transient_delay(again))
                 continue
-            lp.state.pop("waiting_on")
+            joined = lp.state.pop("waiting_on").get("joined")     # kept as in `rejoin_line`
+            lp.state.update(merge_note=None, error=None)     # of the attempt that ends here
             lp.write()
 
 
-def _join(lp, upstream, tip):
+def _join(lp, upstream, tip, joined=None):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
@@ -1789,7 +1790,7 @@ def _join(lp, upstream, tip):
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
     tip = lp.state.get("target_sha") or upstream
-    wait = {"line": line, "joined": time.time()}
+    wait = {"line": line, "joined": joined or time.time()}
     ahead, reason = _merges_ahead(lp, tip, line, run=True)
     if ahead:
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
@@ -2157,7 +2158,9 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
         how = "conflicted with the target" if count == "landing_conflicts" else "failed"
         return roundloop.note(lp, f"landing {how} four times: {failure['line']}; see {failure['log']}",
                     failed=True)
-    if not roundloop.integrate(lp, upstream):
+    base = lp.state.get("base_sha")
+    settled = roundloop.integrate(lp, upstream)
+    if not settled:
         if lp.state.get("merge_failed"):
             raise config.Error(lp.state["merge_note"])
         lp.state["state"] = "running"
@@ -2170,12 +2173,19 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 and not roundloop.fix_after_failed_review(lp, upstream, how)):
             lp.state.pop("waiting_on", None)
             return roundloop.note(lp, f"done-when or review after the {how} of {upstream} did not pass")
+        # A review can pass the work as it was before a conflict its fixers gave up on: then the
+        # base stands still. It moves where the branch took the target in, be it in a later round.
+        settled = lp.state.get("base_sha") != base
     if not lp.state["waiting_on"].get("fixed"):
         text = Path(failure["log"]).read_text(errors="replace")
         if not roundloop.fix_final_check(lp, upstream, text):
             lp.state.pop("waiting_on", None)
             lp.write()
             return False
+    if settled and not lp.state.get("landing_reds"):
+        # Only conflicts, settled and reviewed: an approval like any other, which no check found red.
+        # Sent back to the line, 45 such changes waited 249 hours (27 Dec 2026 to 2 Jan 2027).
+        raise _Reintegrate("its conflict is settled and passed review")
     return rejoin_line(lp, upstream, "landing fixes passed review")
 
 

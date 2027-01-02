@@ -1024,6 +1024,105 @@ class SelectionEvidence(Selection):
             self.assertEqual(matches(*names), ([], ["last.py"]))
         self.assertEqual(matches(*same, "web/local.py"), (["web/local.py"], []))
 
+    def test_affected_finds_all_readers_without_rarity_or_output_cutoffs(self):
+        v = verification_patterns
+        readers = {f"tests/test_read_{i}.py": "assert get_total(floor) > 0\n"
+                   if i < 100 else f"assert get_total(floor) == {i}\n" for i in range(129)}
+        self._commit({**readers, "tests/test_ok.py": "pass\n", "floor": "42"}, "many readers")
+        tree = self.git(self.wt, "write-tree")
+        other = self.git(self.wt, "rev-parse", "HEAD~1^{tree}")
+        self.git(self.wt, "replace", tree, other)
+        (self.wt / "tests/test_read_0.py").write_text("pass\n")
+        names = set(readers) | {"tests/test_ok.py"}
+        self.assertEqual(v.matches(self.wt, tree, dict.fromkeys(names, 1), ["floor"])["references"], [])
+        with patch.object(v, "_read_blobs", wraps=v._read_blobs) as read:
+            self.assertEqual(v.affected(self.wt, tree, names, {"floor"}), set(readers))
+        oids = [oid for call in read.call_args_list for oid in call.args[1]]
+        self.assertEqual(len(oids), len(set(oids)))
+        self.assertEqual(len(oids), 31)
+        self.assertEqual(v.affected(self.wt, tree, names, {"tests/test_ok.py"}), {"tests/test_ok.py"})
+        self.assertEqual(v.affected(self.wt, tree, names, {"src/floor.py", "lib/floor.py"}), set(readers))
+        self.assertEqual(v.affected(self.wt, tree, names, set()), set())
+        empty = v._empty_tree(tree).hexdigest()
+        self.assertEqual(v.affected(self.wt, tree, set(), {"floor"}), set())
+        self.assertEqual(v.affected(self.wt, empty, set(), {"floor"}), set())
+        self.assertIsNone(v.affected(self.wt, empty, {"tests/test_ok.py"}, {"floor"}))
+
+    def test_affected_matches_tokens_identifiers_globs_binary_and_saturated_files(self):
+        v = verification_patterns
+        non_utf8 = os.fsdecode(b"t/legacy_\xe9.sh")
+        paths = {
+            "t/1.sh": "cat src/tax-rules.tsv", "t/2.sh": 'echo "src/*.tsv"',
+            "t/3.sh": "cat note", "t/4.sh": "cat TAX_RULES", "t/5.sh": 'echo "*.tsv"',
+            "t/6.sh": "self.tax_rules; obj.io()", "t/7.sh": "import a.b\n",
+            "t/8.sh": 'echo ".*"; echo "*.c"; echo "../src/*.tsv"',
+            "t/9.sh": "my_floor floor2 1floor a self.gitignore gitignore\n",
+            "t/dot1.sh": "cat .gitignore", "t/dot2.sh": "cat src/.eslintrc.json",
+            "t/dot3.sh": "cat .ESLINTRC", "t/dot4.js": 'page.locator(".card-header")',
+            "t/dot5.sh": "grep -F ...tax-rules.tsv out",
+            "t/bin.sh": "plain\0bytes",
+            "t/sat.sh": " ".join(f'"p{i}_*.txt"' for i in range(4)),
+            "t/fit.sh": '"p0_*.txt" "p0_*.txt" "p1_*.txt" "p2_*.txt"',
+            non_utf8: 'echo "*.old"',
+        }
+        self._commit(paths, "affected shapes")
+        tree = self.git(self.wt, "write-tree")
+        names = set(paths)
+        with patch.object(v, "MAX_PATTERNS_PER_BLOB", 3):
+            self.assertEqual(v.affected(self.wt, tree, names, {"src/tax-rules.tsv", "lib/tax_rules.py"}),
+                             {"t/1.sh", "t/2.sh", "t/4.sh", "t/5.sh", "t/6.sh", "t/dot5.sh", "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {"web/card-header.css"}),
+                             {"t/dot4.js", "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {"readme.md"}), {"t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {"note"}), {"t/3.sh", "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {"src/a.b.py", "src/io.py"}),
+                             {"t/6.sh", "t/7.sh", "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {"sub/.env", "sub/unit.c"}),
+                             {"t/8.sh", "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {".gitignore"}),
+                             {"t/8.sh", "t/dot1.sh", "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {"src/.eslintrc.json"}),
+                             {"t/8.sh", "t/dot2.sh", "t/dot3.sh", "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {"floor"}), {"t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, {os.fsdecode(b"src/old_\xe9.old")}),
+                             {non_utf8, "t/bin.sh", "t/sat.sh"})
+            self.assertEqual(v.affected(self.wt, tree, names, set()), set())
+
+    def test_affected_refuses_invalid_missing_linked_over_budget_and_propagates_stops(self):
+        v = verification_patterns
+        (self.wt / "t").mkdir()
+        (self.wt / "t/link").symlink_to("a")
+        self._commit({"t/a": 'echo "*.tsv"\n', "t/b": "yes\n"}, "edge cases")
+        tree = self.git(self.wt, "write-tree")
+        commit = self.head()
+        blob = self.git(self.wt, "rev-parse", "HEAD:t/a")
+        for names, changed in (
+            ({"t/d"}, {"other"}), ({"t/d"}, {"t/d"}), ({"t/d"}, set()),
+            ({"t/link"}, {"other"}), ({"t/link"}, {"t/link"}), ({"t"}, {"other"}),
+            ({"t/a", ".."}, {"floor"}), ({"./t/a"}, {"floor"}), ({"t//a"}, {"floor"}),
+            ({"t/b"}, {"/bad"}), ({"t/a"}, {"./floor"}), ({"t/a"}, {"a\0b"}),
+            ({"t/a"}, {None}), ({"t/a"}, {"a" * 4097}), ({"t/a"}, {"\u00e9" * 2049}),
+            ({"t/a"}, {"\ud800"}), ({"t/a"}, "bad"), ("t/a", {"floor"}),
+            (["t/b"] * (v.MAX_TESTS + 1), {"floor"}),
+            ({"t/b"}, ["floor"] * (v.MAX_CHANGED + 1)),
+        ):
+            self.assertIsNone(v.affected(self.wt, tree, names, changed), (names, changed))
+        for bad_tree in ("HEAD", tree[:12], tree.upper(), "0" * 40, "1" * 40, "1" * 64, commit, blob, None):
+            self.assertIsNone(v.affected(self.wt, bad_tree, {"t/a"}, {"x"}), bad_tree)
+            self.assertIsNone(v.affected(self.wt, bad_tree, set(), set()), bad_tree)
+        self.assertIsNone(v.affected(self.root / "missing", tree, {"t/a"}, {"x"}))
+        with patch.object(v, "MAX_BYTES", 1), patch.object(v, "_read_blobs", side_effect=AssertionError):
+            self.assertIsNone(v.affected(self.wt, tree, {"t/a"}, {"floor"}))
+        with patch.object(v, "MAX_COMBINATIONS", 1):
+            self.assertIsNone(v.affected(self.wt, tree, {"t/a"}, {"a.txt", "b.txt"}))
+        for method in ("_blob_sizes", "_read_blobs"):
+            with patch.object(v, method, return_value=None):
+                self.assertIsNone(v.affected(self.wt, tree, {"t/a"}, {"floor"}))
+        for target, attr in ((local_objects, "reader"), (v, "_blob_sizes"), (v, "_read_blobs")):
+            for stop in (gitcall.Stopped("stop"), record.StopRequested("stop")):
+                with patch.object(target, attr, side_effect=stop):
+                    self.assertRaises(type(stop), v.affected, self.wt, tree, {"t/a"}, {"floor"})
+
     def test_coedit_matches_rank_first_parent_history_by_age_size_and_cost(self):
         root = self.git(self.wt, "rev-list", "--max-parents=0", "HEAD")
         self._commit({"src": "1", "older.t": "1", "\nodd": "1"}, "size 3, age 4")

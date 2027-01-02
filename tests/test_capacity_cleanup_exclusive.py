@@ -129,6 +129,16 @@ class CleanupExclusive(unittest.TestCase):
 
         return patch.object(gitcall, "run_capped", side_effect=failed)
 
+    def before_reads(self, act):
+        """`act(path)` ahead of each record read, by a claim or by a plain look: each has its reader."""
+        def ahead(read):
+            def reading(path, **kw):
+                act(path)
+                return read(path, **kw)
+            return reading
+
+        return patch.multiple(record, _state=ahead(record._state), _read_regular=ahead(record._read_regular))
+
     def test_a_failed_branch_read_cannot_pass_as_detached(self):
         with self.fail_reads(1, 2, code=1):
             self.assertIsNone(self.drop(SWITCH))
@@ -626,7 +636,6 @@ class CleanupExclusive(unittest.TestCase):
     def test_transient_record_read_fault_preserves_project_cleanup_once(self):
         config.ENV.mkdir(parents=True, exist_ok=True)
         (config.ENV / "acme.env").write_text("RESOURCE=acme-job\n")
-        read = record._state
         for pr in (False, True):
             for when in ("before-claim", "after-claim"):
                 with self.subTest(pr=pr, when=when):
@@ -650,10 +659,9 @@ class CleanupExclusive(unittest.TestCase):
                         if path == run_dir / "run.json" and want and not failures:
                             failures.append(path.name)
                             raise OSError(5, "Input/output error")
-                        return read(path)
 
                     told = []
-                    with (patch.object(record, "_state", transient),
+                    with (self.before_reads(transient),
                           patch.object(worktrees.worker, "kill_marked"),
                           patch.object(gc, "unremovable", return_value=True)):
                         self.assertIsNone(gc.drop_tree(state, wt, told.append))
@@ -666,7 +674,6 @@ class CleanupExclusive(unittest.TestCase):
                     self.assertEqual(releases.read_text().splitlines(), ["acme-job"])
 
     def test_a_checkout_changed_during_the_pre_claim_record_read_stays(self):
-        read = record._state
         for change in ("switch", "replace"):
             with self.subTest(change=change):
                 name = f"20261219-0900-read-{change}"
@@ -686,9 +693,8 @@ class CleanupExclusive(unittest.TestCase):
                             shutil.copytree(wt.rename(self.root / f"old-{name}"), wt)
                         draft.write_text("unsaved changes")
                         moved.append(True)
-                    return read(path)
 
-                with patch.object(record, "_state", during_read), patch.object(worktrees.worker, "kill_marked"):
+                with self.before_reads(during_read), patch.object(worktrees.worker, "kill_marked"):
                     self.assertIsNone(worktrees.drop_checkout(state, told.append))
                 self.assertTrue(moved)
                 self.assertEqual(draft.read_text(), "unsaved changes")
@@ -696,7 +702,7 @@ class CleanupExclusive(unittest.TestCase):
 
     def test_losing_the_cleanup_claim_during_record_read_refuses_removal(self):
         draft = self.wt / "draft"
-        read, paths, moved, opened = record._state, retention.process_paths, [], []
+        paths, moved, opened = retention.process_paths, [], []
 
         def editor(**kw):
             if kw.get("own_locks") and not opened:
@@ -713,9 +719,8 @@ class CleanupExclusive(unittest.TestCase):
                 with (patch.object(retention, "process_dirs", return_value=[Path("/proc") / str(os.getpid())]),
                       patch.object(retention, "process_paths", editor)):
                     self.assertEqual(gc.sweep(self.told.append), [])
-            return read(path)
 
-        with patch.object(record, "_state", overlap), patch.object(worktrees.worker, "kill_marked"):
+        with self.before_reads(overlap), patch.object(worktrees.worker, "kill_marked"):
             self.assertIsNone(self.drop("true"))
         self.assertTrue(moved and opened)
         self.assertGreater(os.fstat(opened[0].fileno()).st_nlink, 0)
@@ -1040,16 +1045,15 @@ class CleanupExclusive(unittest.TestCase):
         self.write()
         (self.wt / "draft").write_text("unsaved")
         (Path(self.git("rev-parse", "--absolute-git-dir", at=self.wt)) / "index.lock").touch()
-        read, reads = record._state, []
+        reads = []
 
         def transient(path):
             if path == self.run_dir / "run.json":
                 reads.append(path)
                 if len(reads) == 2:
                     raise OSError(5, "Input/output error")
-            return read(path)
 
-        with (patch.object(record, "_state", transient),
+        with (self.before_reads(transient),
               worktrees.removal_pass() as refused,
               patch.object(worktrees.worker, "kill_marked")):
             result = worktrees.drop_checkout(
@@ -1057,6 +1061,9 @@ class CleanupExclusive(unittest.TestCase):
             self.assertIsNone(result)
             self.assertIn(self.wt, refused)
             self.assertIn(self.run_dir, refused)
+        self.assertEqual(len(reads), 2)
+        # The claim's own read failing would say that run.json cannot be read.
+        self.assertIn("its run changed or cannot be verified", self.told[-1])
         self.assertEqual((self.wt / "draft").read_text(), "unsaved")
 
     def test_fresh_cleanup_does_not_rescan_marked_processes_after_verification(self):
