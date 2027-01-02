@@ -1790,15 +1790,16 @@ def _join(lp, upstream, tip):
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
     tip = lp.state.get("target_sha") or upstream
-    ahead, reason = _merges_ahead(lp, tip, line, run=True)
-    kept = lp.state.pop("line_joined", None)
+    kept = lp.state.get("line_joined")
     kept = kept.get("joined") if isinstance(kept, dict) and kept.get("line") == line else None
     wait = {"line": line, "joined": kept if run_record.finite_number(kept) and kept > 0 else time.time()}
+    ahead, reason = _merges_ahead(lp, tip, line, run=True)
     if ahead:
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
     else:
         lp.state.update(state="waiting", error=reason or "waiting for the lander", finished_at=None)
     lp.state["waiting_on"] = wait
+    lp.state.pop("line_joined", None)
     lp.state.pop("recovery_pending", None)
     lp.write()
     return landing.green_delivery(wait)
