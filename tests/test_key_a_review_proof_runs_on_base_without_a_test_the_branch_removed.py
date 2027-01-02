@@ -58,7 +58,7 @@ class ReviewProofWithoutARemovedTest(unittest.TestCase):
                           for row in self.state["round_summaries"]], [("FAIL", 1), ("PASS", 0)])
 
     def test_the_proof_ran_on_base_without_the_removed_test_and_with_the_changed_one(self):
-        for name, commit in (("base1", self.rig.head()), ("since", None)):
+        for name, commit in (("base2", self.rig.head()), ("since", None)):
             with self.subTest(name=name):
                 lines = (self.run_dir / f"round-2/proof-1-{name}.log").read_text().splitlines()
                 if commit:

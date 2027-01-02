@@ -72,7 +72,7 @@ class ProofWeighed(unittest.TestCase):
         (self.wt / "same.py").write_text('value = "head"\n')
         (self.wt / "tests/proof [1].py").write_text(
             'from pathlib import Path\nimport api\nprint("proof on", api.mode)\n'
-            'assert Path("tests/removed.py").exists() == (api.mode == "base")\nassert api.mode == "base"\n')
+            'print("removed test there:", Path("tests/removed.py").exists())\nassert api.mode == "base"\n')
         self.commit("Introduce a defect and its check")
         self.head = run.git(self.wt, "rev-parse", "HEAD")
         self.directory = self.root / "run"
@@ -141,7 +141,7 @@ out = pathlib.Path(sys.argv[6])
         self.assertIn(self.head, self.lp.findings)
         self.assertIn(self.base, self.lp.findings)
         self.assertIn("proof on branch", self.lp.findings)
-        self.assertIn("proof on base", self.lp.findings)
+        self.assertIn("proof on base\n  removed test there: True", self.lp.findings)
         self.assertIn("[exit 0]", self.lp.findings)
 
     def test_replays_do_not_share_bytecode_across_commits_or_findings(self):
