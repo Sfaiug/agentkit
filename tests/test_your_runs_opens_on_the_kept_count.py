@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
-from agentkit import config, history, kept_count, ledger, live_sync, matrix, menu, money, own, terminal, warm  # noqa: E402
+from agentkit import config, history, kept_count, ledger, live_sync, matrix, menu, money, own, rates, terminal, warm  # noqa: E402
 
 
 def sample_count(cfg, tasks=20, points=Fraction(100, 3)):
@@ -31,6 +31,14 @@ class KeptCountAndOpen(Sandbox):
             frame = stack.enter_context(patch.object(terminal, "frame", return_value={}))
             menu.your_runs_page.show(self.cfg)
             return frame.call_args.args[1]
+
+    def test_the_page_opens_on_a_dozen_sums_of_each_task(self):
+        """The sums are most of what it waits for to open: made anew for every partner of every row,
+        they took it past 150 ms on a month of runs."""
+        kept_count.write(*sample_count(self.cfg)[1:])
+        with patch.object(rates.Usage, "add", autospec=True, side_effect=rates.Usage.add) as added:
+            self.assertIn(" with each ", "\n".join(self.open_page()))
+        self.assertLessEqual(added.call_count, 13)
 
     def test_a_page_too_narrow_for_the_money_has_no_note_on_it(self):
         _, _, (team,), worked = sample_count(self.cfg, points=10 ** 9)

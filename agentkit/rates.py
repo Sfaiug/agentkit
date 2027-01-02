@@ -36,7 +36,7 @@ class Usage:
         if share:
             for kind, counts in vars(self).items():
                 for key, value in getattr(used, kind).items():
-                    counts[key] += value * share
+                    counts[key] += value if share == 1 else value * share
 
     def by_model(self):
         """What each model took of these points and tokens, empty for one that took none."""
