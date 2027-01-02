@@ -283,7 +283,8 @@ class BlockingGate(unittest.TestCase):
     def test_an_old_fault_a_restored_test_shows_again_is_no_fix_of_the_change(self):
         test, unit = self.wt / "test_api.py", "python3 -S -m unittest test_api || exit 7"
         run.git(self.wt, "checkout", "-qb", "tested", self.base)
-        test.write_text("import api, unittest\nclass Extra(unittest.TestCase):\n"
+        # a clock that stands still: a time only base's run prints would be another failure
+        test.write_text("import api, time, unittest\ntime.perf_counter = lambda: 0\nclass Extra(unittest.TestCase):\n"
                         "    def test_even(self): self.assertEqual(api.extra % 2, 0)\n")
         self.commit("Base fails its own test")
         self.lp.state["base_sha"] = run.git(self.wt, "rev-parse", "HEAD")
