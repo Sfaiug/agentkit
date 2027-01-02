@@ -205,7 +205,8 @@ def record_findings(lp, review_dir, submitted, verdict=None):
     findings = submitted.findings
     sites = dict.fromkeys(
         f"{row['path']}:{row['line']}" for row in findings
-        if "commit" in (proof := row["evidence"]) and "base" in proof and "since" not in proof
+        if "commit" in (proof := row["evidence"]) and "base" in proof
+        and ("since" not in proof or row.get("replayed"))
         and hand_in.proof_failed(proof) and hand_in.proof_failed(proof["base"]))
     if sites:
         text += ("\n## For the fixer\n"
@@ -969,25 +970,11 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
                    and each["path"] == row["path"] and each["line"] in sites for each in handed):
                 continue
-            # the next fixer weighs it against base as the first one did, wherever main stands by now,
-            # and an earlier commit's pass (`since`) stands only while this commit's tests and
-            # done-when checks (other than the cited file) still pass there
+            # the next fixer weighs it against base as the first one did, wherever main stands by now
             base = {} if lp.scratch else {"base": {"sha": lp.base_sha, **proof_before(
                 lp, now["run"], lp.round_dir / f"replay-{index}-base.log", lp.base_sha, head,
                 cited=row["path"], proof=now)}}
-            prev = None if lp.scratch else row["evidence"].get("since")
-            on_since = None
-            if prev and prev != head and gitcall.git_out(
-                    lp.wt, "rev-parse", "--verify", "--end-of-options", f"{prev}^{{commit}}")[0] == 0:
-                tests = tests_between(lp, prev, head, named=False)
-                named = [p for p in tests_between(lp, prev, head) if p in tests or p != row["path"]]
-                own = [f"{p}/" for p in {*changed_paths(lp, head, "--diff-filter=a", since=prev)} - {*named}]
-                laid = tuple(p for p in named
-                             if not any(f"{p}/".startswith(had) or had.startswith(f"{p}/") for had in own))
-                on_since = proof_on(lp, now["run"], lp.round_dir / f"replay-{index}-since.log",
-                                    prev, head, laid=laid)
-            kept_since = {"since": prev} if on_since and on_since["returncode"] == 0 and not on_since["killed"] else {}
-            extra.append({**row, "kind": "finding", "evidence": {**now, **base, **kept_since}, "replayed": (
+            extra.append({**row, "kind": "finding", "evidence": {**row["evidence"], **now, **base}, "replayed": (
                 "still failing; it blocks until its proof passes"
                 + ("; the fix changed its line" if touched else ""))})
             lp.log(f"Earlier finding {row['path']}:{row['line']} still fails on this commit")
