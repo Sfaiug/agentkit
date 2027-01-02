@@ -614,6 +614,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
             progress.write(f"\n[{'did not finish' if killed or code < 0 else f'exit {code}'}]\n".encode())
         turns.memory_cap_note(lp.run_dir, lp.log)
         return {"returncode": code, "output": output, "killed": killed,
+                **({"tests": tests_from} if tests_from else {}),
                 **({} if cited is None else {"cited_path_restored": cited in laid})}
     finally:
         worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log, exact=True)

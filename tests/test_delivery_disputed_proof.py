@@ -179,7 +179,7 @@ class DisputedProof(unittest.TestCase):
             return {"kind": "finding", "path": "api.py", "line": line, "what": what, "why": why,
                     "requirement": "Fix the flag.", "cited": "present", "handed": "follow-up",
                     "evidence": {"run": command, "commit": "c0", "returncode": code, "output": "said then\n",
-                                 "base": {"sha": "b0", "returncode": 0, "output": "base then\n"}}}
+                                 "base": {"sha": "b0", "returncode": 0, "output": "base then\n", "tests": "c0"}}}
         change = "20270101-0900-write"
         for start, name, verdict, rows in (
                 (1, change, "FAIL", [found("flag is wrong", 1, self.flag_fixed, 7), found("flag is wrong", 1, self.flag_fixed, 8),
@@ -236,9 +236,14 @@ class DisputedProof(unittest.TestCase):
         built = prompts.inherited_section(prompts.inherited_findings(self.lp))
         self.assertIn(f"challenge it): Fix the flag.\n  $ {self.flag_fixed}\n  Commit c0:\n  [exit 7]\n  said then\n  \n"
                       "  Base b0:\n  [exit 0]\n  base then\n", built)
-        self.assertIn("  $ true\n  [exit 1]\n", prompts.inherited_section([    # saved by the ak before, without what was read
-            {**row, "evidence": {key: row["evidence"][key] for key in ("run", "returncode")}}
-            for row in self.lp.state["inherited"]]))
+        # saved by an ak before this one: whose tests base ran is not known, nor in a run of its own what was read
+        row = {**json.loads(json.dumps(self.lp.state["inherited"][0])), "handed": "follow-up"}
+        self.assertIn("so this change caused it", hand_in.item_text(row))
+        del row["evidence"]["base"]["tests"]
+        self.assertIn("\nBase b0, as an earlier review ran it, maybe with older tests:\n[exit 0]\n", hand_in.item_text(row))
+        self.assertNotIn("so this change caused it", hand_in.item_text(row))
+        row["evidence"] = {"run": "true", "returncode": 1}
+        self.assertIn("  $ true\n  [exit 1]\n", prompts.inherited_section([row]))
         self.assertEqual(self.review(["uphold", "api.py:2", "The task says so."], ["concede", "api.py:3", "It never read it."]), "FAIL")
         self.assertIn(f"\n  Commit {self.head}:\n  [exit 7]\n  \n  Base {self.base}:\n  [exit 7]\n", self.lp.findings)
 
