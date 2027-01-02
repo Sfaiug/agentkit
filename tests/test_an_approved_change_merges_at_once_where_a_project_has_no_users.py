@@ -703,6 +703,109 @@ class Join(JoinBench):
         land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=[HANDED])
         return lp, json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
 
+    def stacked(self, lp, **wait):
+        """`lp` green in a batch on top of a change that did not land, its limit read through a helper."""
+        (lp.wt / "earlier").write_text("only that change\n")
+        run.git(lp.wt, "add", "earlier")
+        tree = run.git(lp.wt, "write-tree")
+        run.git(lp.wt, "reset", "--hard")
+        turn = deliver.turn_path(lp, lp.upstream)
+        lp.state["waiting_on"] = {"line": turn.name, "joined": 7, "land": tree, "after": {"earlier": "a" * 40}, **wait}
+        lp.write()
+        land.note(turn, [tree], lp.run_dir.name, checks=[HANDED])
+        return json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
+
+    def chose_floor(self, price="101", **extra):
+        def helper(_least):
+            (self.owner / "t/limit.sh").write_text('test "$(cat price)" -ge "$(cat floor)"\n')
+            (self.owner / "floor").write_text("98")
+        with patch.object(self, "limit", helper):
+            return self.chose_limit(price, **extra)
+
+    def floor(self, least):
+        (self.owner / "floor").write_text(least)
+        self.advance()
+
+    def test_a_batch_member_whose_predecessor_did_not_land_goes_on_its_own_checks(self):
+        lp = self.chose_floor()
+        saved, head = self.stacked(lp)
+        old = {"line_pass": "c" * 40, "line_head": "d" * 40, "line_checks": [HANDED], "line_tree": "9" * 40}
+        lp.state.update(old)
+        with self.goes(lp) as go:       # on the very tree its selection passed nothing runs again
+            self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+            go.assert_not_called()
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        self.assertTrue({*old, "recheck_chosen"}.isdisjoint(lp.state))
+        for least, lands in (("99", True), ("102", False)):
+            lp.state = json.loads(saved)
+            run.git(lp.wt, "reset", "--hard", head)
+            self.floor(least)
+            with self.subTest(least), self.goes(lp) as go:
+                self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
+                self.assertEqual([call.kwargs["only"] for call in go.call_args_list], [["./t/limit.sh", "t/limit.sh", "t/ok.sh"]])
+                self.assertNotIn("recheck_chosen", lp.state)
+        self.assertEqual(lp.state["waiting_on"]["joined"], 7)
+
+    def test_a_member_going_on_its_own_checks_owes_them_all_through_a_stop_and_a_moving_target(self):
+        lp = self.chose_floor()
+        self.stacked(lp)
+        with patch.object(roundloop, "integrate", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        lp.state = record.read_state(lp.run_dir)
+        self.assertEqual((lp.state["line_joined"]["joined"], lp.state["recheck_chosen"]), (7, True))
+        lock, floors = deliver.merge_lock, ["102"]
+
+        def moves(*args):       # only after the first decision, which needed no go
+            if floors:
+                self.floor(floors.pop())
+            return lock(*args)
+        with self.goes(lp) as go, patch.object(deliver, "merge_lock", moves):
+            self.parked(lp)
+        go.assert_called_once()
+        self.assertEqual(go.call_args.kwargs["only"], ["./t/limit.sh", "t/limit.sh", "t/ok.sh"])
+        self.assertEqual(lp.state["waiting_on"]["joined"], 7)
+
+    def test_a_member_without_its_own_proof_waits_for_the_whole_check_again(self):
+        lp = self.chose_floor()
+        saved, head = self.stacked(lp)
+        turn, tree = deliver.turn_path(lp, lp.upstream), lp.state["waiting_on"]["land"]
+        now = deliver._approval(lp.state)
+        for change in ({"landing_reds": 1}, {"line_pass": "c" * 40}, {"line_head": "d" * 40},
+                       {"line_pass": "c" * 40, "line_head": None}, {"line_pass": now, "line_head": "d" * 40},
+                       {"line_pass": "c" * 40, "line_head": head}, {"over": ["old"]}, {"checks": ["other"]}):
+            lp.state = json.loads(saved)
+            if "over" in change:
+                lp.state["waiting_on"].update(change)
+            elif "checks" in change:
+                land.note(turn, [tree], lp.run_dir.name, **change)
+            else:
+                lp.state.update(change)
+            with self.subTest(change), patch.object(roundloop, "integrate", side_effect=self.fail):
+                self.parked(lp)
+                self.assertEqual(lp.state["waiting_on"]["joined"], 7)
+
+        land.note(turn, [tree], lp.run_dir.name, checks=[HANDED])
+        aside = self.receipt.with_suffix(".aside")
+        for name, act, undo in (
+                ("receipt", lambda: self.receipt.rename(aside), lambda: aside.rename(self.receipt)),
+                ("rerun", lambda: self.drop_checks("chosen", "UPDATE checks SET rerun=1"),
+                 lambda: self.drop_checks("chosen", "UPDATE checks SET rerun=0")),
+                ("times", lambda: self.drop_checks("chosen", "UPDATE checks SET selected_times=NULL"), lambda: None),
+                ("go", lambda: self.drop_checks("chosen"), lambda: None)):
+            lp.state = json.loads(saved)
+            act()
+            with self.subTest(name), patch.object(roundloop, "integrate", side_effect=self.fail):
+                self.parked(lp)
+            undo()
+
+    def test_a_risky_member_waits_for_the_whole_check_again(self):
+        lp = self.chose_floor(users="real", billing="99")
+        for kind, lands in (("none", True), ("access", False)):
+            lp.state["review"]["risk"] = {"kind": kind, "why": "accounts"}
+            self.stacked(lp)
+            with self.subTest(kind):
+                self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
+
     def test_a_long_moved_selection_runs_groups_side_by_side_and_proves_every_group(self):
         lp, saved, head = self._failed_selection_batch()
         prices = {"t/limit.sh": 1, "./t/limit.sh": 0.0, "t/ok.sh": 1}

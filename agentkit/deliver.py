@@ -1376,7 +1376,7 @@ def count_landing(lp, failure):
 
 
 def forget_landing_counts(state):
-    for key in LANDING_COUNTS:
+    for key in (*LANDING_COUNTS, "recheck_chosen"):     # nor does its own tests' burden outlive a landing
         state.pop(key, None)
 
 
@@ -1590,16 +1590,18 @@ def _added_tests(lp, tip, tested, *, chosen=False):
     return required
 
 
-def _moved_tests(lp, tip, reviewed, suite, since=..., *, retry=False):
+def _moved_tests(lp, tip, reviewed, suite, since=..., *, retry=False, every=False):
     """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven.
-    With `retry`, all still there of a selection that failed on `reviewed`, once anything changed."""
+    With `every`, all still there once anything changed, as a test can read a changed file through a
+    helper, and unproven without the selection's whole record even where nothing did; with `retry`,
+    those of a selection that failed on `reviewed`."""
     from . import verification_history, verification_selection
     required = _added_tests(lp, tip, reviewed, chosen=True) if retry or since is ... else set()
     if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):
         return None
     tree, env = _exact_tree(lp)
     changed = _changes(lp, since, tree, env)
-    if required or changed:
+    if required or changed or every:
         chosen = (verification_selection.retry_files if retry else verification_selection.whole_files)(
             lp.run_dir, reviewed, suite)
         if not chosen or not required <= set(chosen.values()):
@@ -1620,7 +1622,7 @@ def _moved_tests(lp, tip, reviewed, suite, since=..., *, retry=False):
     if ({*was.values(), *before.values(), *now.values()} - {*verification_history._REGULAR} or known - was.keys()
             or gone & before.keys() or above and above & _changes(lp, reviewed, tree, env).keys()):
         return None
-    return sorted(name for name, path in chosen.items() if path in now and (retry or path in changed))
+    return sorted(name for name, path in chosen.items() if path in now and (retry or every or path in changed))
 
 
 def _moved_tests_pass(lp, tip, suite, tests, *, run):
@@ -1687,9 +1689,10 @@ def ahead_users(lp, tip):
         return None
 
 
-def _merges_ahead(lp, tip, line, *, checked=False, run=False):
+def _merges_ahead(lp, tip, line, *, checked=False, run=False, alone=False):
     """Whether the review's checks let it merge ahead of the suite on `tip`. With `run`, the chosen
-    tests it asks for again run first (`_moved_tests_pass`).
+    tests it asks for again run first (`_moved_tests_pass`). With `alone`, whether they could once it is
+    integrated (`_stands_alone`).
 
     The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
     real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
@@ -1721,14 +1724,36 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
             if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
                               and verification_result.suite_passed(
                                   line, history.suite_repository(lp.state.get("repo")), suite)
-                              and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None
+                              and (moved := _moved_tests(lp, lp.base_sha if alone else tip, reviewed, suite,
+                                                     every=alone or lp.state.get("recheck_chosen"))) is not None
                               and _same_script(lp, suite, tip, reviewed)):
                 return False, ""
         # Only the line runs task # once checks.
         return (all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))
-                and (checked or _moved_tests_pass(lp, tip, suite, moved or [], run=run))), ""
+                and (checked or alone or _moved_tests_pass(lp, tip, suite, moved or [], run=run))), ""
     except (config.Error, OSError, ValueError):
         return False, ""
+
+
+def _stands_alone(lp, turn, wait, tip):
+    """Whether a batch's ordinary green member, whose predecessor did not land, may try on its own checks
+    instead of waiting for another whole one: three such waits took 59 to 79 minutes (2 Jan 2027). That
+    batch proves nothing of this tree without the predecessor, so it earns a try and no credit."""
+    state = lp.state
+    if wait.get("behind") or state.get("landing_reds") or _predecessors_landed(wait):
+        return False
+    code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
+    if code not in (0, 1) or tree.strip() == wait["land"] or not roundloop.current_review(lp):
+        return False
+    # A pass of the line that still speaks for this approval keeps its own path, as does half a record.
+    saved = [state[key] for key in ("line_pass", "line_head") if key in state]
+    if saved and not (len(saved) == 2 and all(map(prompts.commit_sha, saved))
+                      and saved[0] != _approval(state) and saved[1] != state["review"]["head_sha"]):
+        return False
+    kept = _line_checks(lp, turn, wait, tip)
+    return bool(kept and prompts.commit_sha(kept.get("line_tree"))
+                and gitcall.declared_suite(lp.wt, ref=tip) in kept["line_checks"]
+                and _merges_ahead(lp, tip, turn.name, alone=True)[0])
 
 
 class _Reintegrate(Exception):
@@ -1819,6 +1844,7 @@ def _join(lp, upstream, tip):
     if ahead:
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
     else:
+        lp.state.pop("recheck_chosen", None)     # the whole check decides
         lp.state.update(state="waiting", error=reason or "waiting for the lander", finished_at=None)
     lp.state["waiting_on"] = wait
     lp.state.pop("line_joined", None)
@@ -1894,6 +1920,7 @@ def rejoin_line(lp, upstream, reason, *, checked_turn=None):
     lp.state.update(state="waiting", error=reason, merge_failed=False, merge_note=reason,
                     waiting_on={"line": turn.name,
                                 "joined": time.time() if back else wait["joined"]})
+    lp.state.pop("recheck_chosen", None)
     lp.state.pop("recovery_pending", None)
     lp.write()
     return False
@@ -2082,6 +2109,11 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                         lp.state.update(line_pass=approval, line_head=lp.state["review"]["head_sha"])
                         lp.write()     # step is already "merge": those checked on top wait (`land.landing_anew`)
                         raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
+                elif _stands_alone(lp, turn, wait, tip):
+                    for key in ("line_pass", "line_head", "line_checks", "line_tree"):
+                        lp.state.pop(key, None)
+                    lp.state["recheck_chosen"] = True     # until it lands or waits for a whole check
+                    raise _Reintegrate("a change stacked ahead of it did not land; its own checks decide", tip)
                 how = roundloop.how_to_integrate(lp)
                 # Only integration may carry the review forward. HEAD could have moved while we waited.
                 if not roundloop.review_matches_head(lp):
