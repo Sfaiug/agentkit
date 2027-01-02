@@ -772,20 +772,31 @@ class Join(JoinBench):
         now = deliver._approval(lp.state)
         for change in ({"landing_reds": 1}, {"line_pass": "c" * 40}, {"line_head": "d" * 40},
                        {"line_pass": "c" * 40, "line_head": None}, {"line_pass": now, "line_head": "d" * 40},
-                       {"line_pass": "c" * 40, "line_head": head}, {"over": ["old"]}, {"checks": ["other"]}, {"chosen": None}):
+                       {"line_pass": "c" * 40, "line_head": head}, {"over": ["old"]}, {"checks": ["other"]}):
             lp.state = json.loads(saved)
             if "over" in change:
                 lp.state["waiting_on"].update(change)
             elif "checks" in change:
                 land.note(turn, [tree], lp.run_dir.name, **change)
-            elif "chosen" in change:
-                land.note(turn, [tree], lp.run_dir.name, checks=[HANDED])
-                self.drop_checks("chosen")
             else:
                 lp.state.update(change)
             with self.subTest(change), patch.object(roundloop, "integrate", side_effect=self.fail):
                 self.parked(lp)
                 self.assertEqual(lp.state["waiting_on"]["joined"], 7)
+
+        land.note(turn, [tree], lp.run_dir.name, checks=[HANDED])
+        aside = self.receipt.with_suffix(".aside")
+        for name, act, undo in (
+                ("receipt", lambda: self.receipt.rename(aside), lambda: aside.rename(self.receipt)),
+                ("rerun", lambda: self.drop_checks("chosen", "UPDATE checks SET rerun=1"),
+                 lambda: self.drop_checks("chosen", "UPDATE checks SET rerun=0")),
+                ("times", lambda: self.drop_checks("chosen", "UPDATE checks SET selected_times=NULL"), lambda: None),
+                ("go", lambda: self.drop_checks("chosen"), lambda: None)):
+            lp.state = json.loads(saved)
+            act()
+            with self.subTest(name), patch.object(roundloop, "integrate", side_effect=self.fail):
+                self.parked(lp)
+            undo()
 
     def test_a_risky_member_waits_for_the_whole_check_again(self):
         lp = self.chose_floor(users="real", billing="99")

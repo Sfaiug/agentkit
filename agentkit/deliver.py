@@ -1593,14 +1593,15 @@ def _added_tests(lp, tip, tested, *, chosen=False):
 def _moved_tests(lp, tip, reviewed, suite, since=..., *, retry=False, every=False):
     """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven.
     With `every`, all still there once anything changed, as a test can read a changed file through a
-    helper; with `retry`, those of a selection that failed on `reviewed`."""
+    helper, and unproven without the selection's whole record even where nothing did; with `retry`,
+    those of a selection that failed on `reviewed`."""
     from . import verification_history, verification_selection
     required = _added_tests(lp, tip, reviewed, chosen=True) if retry or since is ... else set()
     if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):
         return None
     tree, env = _exact_tree(lp)
     changed = _changes(lp, since, tree, env)
-    if required or changed:
+    if required or changed or every:
         chosen = (verification_selection.retry_files if retry else verification_selection.whole_files)(
             lp.run_dir, reviewed, suite)
         if not chosen or not required <= set(chosen.values()):
@@ -1724,7 +1725,7 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False, alone=False):
                               and verification_result.suite_passed(
                                   line, history.suite_repository(lp.state.get("repo")), suite)
                               and (moved := _moved_tests(lp, lp.base_sha if alone else tip, reviewed, suite,
-                                                     every=lp.state.get("recheck_chosen"))) is not None
+                                                     every=alone or lp.state.get("recheck_chosen"))) is not None
                               and _same_script(lp, suite, tip, reviewed)):
                 return False, ""
         # Only the line runs task # once checks.
