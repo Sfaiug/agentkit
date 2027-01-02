@@ -1581,12 +1581,15 @@ def _moved_tests(lp, tip, reviewed, suite, since=...):
 def _moved_tests_pass(lp, tip, suite, tests, *, run):
     """Whether `tests` passed on `tip`, in its one pre-lock go (`run`). Recorded before starting so a
     failure or cut-off leaves the candidate to the whole suite; keyed by `tip` and `tree` (amended delivery
-    changes HEAD, while a new tip changes history even with identical files)."""
+    changes HEAD, while a new tip changes history even with identical files, so it gets its own go)."""
     head, tree = (lp.state["review"][key] for key in ("head_sha", "tree_sha"))
     goes, here, wait = lp.state.get("moved_tests", {}), f"{tip} {tree}", lp.state.get("waiting_on") or {}
     # A change let in by a go stays bound to it, even where a newer tip took the test's edit back.
     if not tests and goes.keys().isdisjoint((here, f"{wait.get('tip')} {wait.get('land')}")):
         return True
+    if tests and not run and here not in goes and wait.get("behind"):
+        # The target moved on from the go that let it in: the next one runs outside the lock as well.
+        raise _Reintegrate(f"the chosen tests the target changed have not run on {tip[:12]}", tip)
     if run and tests and here not in goes:
         from . import gate, suite_times
         goes = lp.state["moved_tests"] = {**goes, here: []}
