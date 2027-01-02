@@ -70,7 +70,9 @@ export default async function* (source) {
     }
 }
 """
-NODE_TEST = shlex.join(["npm", "test", "--", "--test-reporter=data:text/javascript," + quote(_NODE_REPORTER)])
+_NODE_REPORTER_ARG = "--test-reporter=data:text/javascript," + quote(_NODE_REPORTER)
+NODE_TEST = shlex.join(["npm", "test", "--", _NODE_REPORTER_ARG])
+_DIRECT_NODE_TEST = shlex.join(["node", "--test", _NODE_REPORTER_ARG])
 
 # Load the installed runner before exposing the checkout and PYTHONPATH to test imports.
 # A project can rewrite what pytest.main returns, so the plugin keeps what pytest itself saw:
@@ -486,12 +488,21 @@ _GO_PLATFORM = re.compile(
 # A build tag line or go.mod's ignore leaves tests out, and whether they belong is a guess.
 _GO_BUILD_TAG = re.compile(rb"^(?:\xef\xbb\xbf)?[^\S\n]*//(?:go:build|[^\S\n]*\+build)\b", re.M)
 _GO_TEST_FUNCTION = re.compile(rb"^func[ \t]+Test(?!Main\b|[a-z])\w*[ \t]*\(", re.M)
+_JS_SUFFIXES = (".js", ".cjs", ".mjs")
+_JS_NAME = r"[^\W_][\w-]*"
+# Node collects every module in test/, but only these names in the root and tests/.
+_JS_TEST = re.compile(rf"(?:(?:tests?/)?(?:test|test-{_JS_NAME}|{_JS_NAME}[._-]test)|test/{_JS_NAME})\.[cm]?js",
+                      re.ASCII)
+_JS_RUNNER = r"(?:jest|vitest|mocha|ava|jasmine|cypress|playwright|bun|deno|tape)\b"
+_JS_OTHER_IMPORT = re.compile(rf"""\b(?:from|require|import)(?:\s*\()?\s*['"]@?{_JS_RUNNER}""")
 
 
 def unittest_paths(paths):
     """The files `flat_suite` reads to name the suite, none where another could hide."""
     if "go.mod" in paths:
         return _go_paths(paths)
+    if any(path.endswith(_JS_SUFFIXES) for path in paths):
+        return _js_paths(paths)
     modules = []
     for path in paths:
         if path.rpartition("/")[2] in (*_KEPT, "py.typed"):
@@ -531,6 +542,62 @@ def _go_paths(paths):
     return sources if any(path.endswith("_test.go") for path in sources) else []
 
 
+def _js_paths(paths):
+    tests, sources = [], []
+    for path in paths:
+        if posixpath.basename(path) in _KEPT or path == "LICENSE":
+            continue
+        if _JS_TEST.fullmatch(path):
+            tests.append(path)
+            continue
+        if _OTHER_SUITE.search(path) or re.search(rf"\b{_JS_RUNNER}", path, re.I):
+            return None
+        if path.endswith((".md", ".rst")):
+            continue
+        if not re.fullmatch(rf"(?:(?:src|lib)/)?{_JS_NAME}\.[cm]?js", path, re.ASCII):
+            return None
+        sources.append(path)
+    # History checks folders separately. A source-only folder must not veto the whole tree.
+    return tests + sources if tests else []
+
+
+# Stay in a prefix of plain declarations. Searching later lines also finds imports
+# inside comments, template strings and functions that need never run.
+_JS_SPACE = re.compile(r"""(?:\s+|//[^\r\n\u2028\u2029]*|/\*.*?\*/|'use strict';|"use strict";)*""", re.S)
+_JS_BINDING = r"(?:\w+|\{\s*\w+(?:\s*,\s*\w+)*(?:\s*,)?\s*\})"
+_JS_MODULE = r"""('[./\w:-]+'|"[./\w:-]+")"""
+_JS_DECL = re.compile(rf"(?:import\s+({_JS_BINDING})\s+from\s*{_JS_MODULE}"
+                      rf"|const\s+({_JS_BINDING})\s*=\s*require\s*\(\s*{_JS_MODULE}\s*\))"
+                      r"[ \t]*(?:;|$|[\r\n])", re.ASCII)
+
+
+def _uses_node_test(path, text):
+    start = 0
+    while match := _JS_DECL.match(text, _JS_SPACE.match(text, start).end()):
+        imported, esm, required, cjs = match.groups()
+        if esm and path.endswith(".cjs") or cjs and path.endswith(".mjs"):
+            return False
+        if (esm or cjs)[1:-1] == "node:test":
+            return re.search(r"\b(?:test|it|describe)\b", imported or required)
+        start = match.end()
+
+
+def _js_suite(sources):
+    tests = {path for path in sources if _JS_TEST.fullmatch(path)}
+    if not tests or len(tests) == len(sources):
+        return None
+    for path, raw in sources.items():
+        text = raw.decode("utf-8-sig")
+        if "\0" in text or not text.strip() or _JS_OTHER_IMPORT.search(text):
+            return None
+        if path in tests:
+            if not _uses_node_test(path, text):
+                return None
+        elif "node:test" in text or re.search(r"(?<![\w.])(?:describe|it|test)\s*\(", text):
+            return None  # The runner would miss this file.
+    return _DIRECT_NODE_TEST
+
+
 def _inert(node):
     return isinstance(node, ast.Pass) or (
         isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
@@ -545,6 +612,8 @@ def flat_suite(sources):
         return None
     commands = set()
     try:
+        if any(path.endswith(_JS_SUFFIXES) for path in sources):
+            return _js_suite(sources)
         for path, source in sources.items():
             body = ast.parse(source).body
             if path == "tests/__init__.py":
