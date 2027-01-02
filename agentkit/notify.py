@@ -1702,7 +1702,7 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     if event and (chat or answer.get("question") and answer.get("question_rule") != QUEUED_RULE):
         notice, went = notice or last(session) or {}, event["created_at"]
         named, asked = f"{ALSO}{question_key(event['text'])}{ALSO}".casefold(), notice.get("asked_at") or {}
-        told = event.get("asked", ()) if event["status"] == "delivered" and not _queue_settled(card) else ()
+        told = [] if _queue_settled(card) else _told(card, event)
         return not _queue_card_open(session, card, notice=notice) and not any(
             key in told or f"{ALSO}{key}{ALSO}".casefold() in named
             or (asked.get(key, went) <= went) != (said(notice, key) <= went)
@@ -1736,20 +1736,25 @@ def _typed(session, at, asked):
         event = _read_event(_card_key(card["episode"])) if card.get("word") == "needs you" and card.get("sent") else None
         if event and event["status"] == "delivered":
             told = {q: when for q, when in (card.get("told") or {}).items() if at - when <= CARD_WAIT}
-            told.update((q, at) for q in map(question_key, asked) if q in event.get("asked", ()))
+            told.update((q, at) for q in map(question_key, asked) if q in _told(card, event))
             _card_write(session, {**card, "told": told})
 
 
 def _news(session, over):
     """Those questions are `over` by an answer of their own or their seat's word: one asked again is news, though
-    the alert that told of it may stand for others."""
-    with suppress(OSError, ValueError, RecursionError), outbox_lock():
-        over, card = set(map(question_key, over)), _card_read(session)
-        if told := card.get("told"):
-            _card_write(session, {**card, "told": {q: at for q, at in told.items() if q not in over}})
-        event = _read_event(_card_key(card["episode"])) if card.get("word") == "needs you" else None
-        if event and not over.isdisjoint(event.get("asked", ())):
-            _write_event({**event, "asked": [q for q in event["asked"] if q not in over]})
+    the alert that told of it may stand for others.  The card says so, as a delivered alert stays as it went."""
+    with suppress(OSError, ValueError, RecursionError):
+        over, card = list(map(question_key, over)), _card_read(session)
+        fields = {"told": {q: at for q, at in card["told"].items() if q not in over}} if card.get("told") else {}
+        if card.get("word") == "needs you" and card.get("sent"):
+            fields["over"] = list(dict.fromkeys([*card.get("over", ()), *over]))
+        if fields:
+            _card_write(session, {**card, **fields})
+
+
+def _told(card, event):
+    """The words of each question that `event`, its `card`'s alert, told their owner of and that is not over since."""
+    return [q for q in event.get("asked", ()) if q not in card.get("over", ())] if event["status"] == "delivered" else []
 
 
 def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False, known=None):
