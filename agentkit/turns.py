@@ -1277,10 +1277,11 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
             with (gitcall.reviewer_checkout(workspace, target, log, prepare, log_allocation=True)
                   if role in ("reviewer", "reviewer-pr") else nullcontext(workspace)) as cwd:
                 text = text.replace(str(Path(workspace).resolve()), str(cwd))
-                if masked:
+                if Path(cwd).resolve() != Path(workspace).resolve():     # a copy of the reviewer's own
                     commit = gitcall.git(cwd, "rev-parse", "HEAD", env=gitcall._worktree_env(cwd))
                     named = {**named, hand_in.CHECKS_ENV: json.dumps(
-                        {**(checks or {}), "masked": masked, "commit": commit})}
+                        {**(checks or {}), "masked": masked or (), "commit": commit})}
+                if masked:
                     text = (f"This copy has {', '.join(masked)} as the base commit has them, links "
                             f"left out; `git show {commit}:<path>` holds the branch's own, and a "
                             f"finding there cites the branch's lines.\n\n{text}")

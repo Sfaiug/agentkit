@@ -335,10 +335,19 @@ def start(out_dir, workspace, previous=None, role="reviewer", findings=None, che
             # read here, not by the turn: its box shows the temporary folders empty
             checks = {**checks, "asks": json.loads(Path(checks["asks"]).read_text(encoding="utf-8"))}
         rows[0]["checks"] = checks
+        if checks.get("commit"):        # a reviewer's own copy (`turns.call_retrying`), as it starts
+            rows[0]["held"] = own_changes(workspace, checks["commit"])
     if review:
         rows += [row for row in review.records if row["kind"] not in CLOSING]
     write(path, rows)
     return str(path)
+
+
+def own_changes(workspace, commit, held=()):
+    """The paths, `held` aside, at which a checkout differs from `commit`, ignored files left out."""
+    from . import gitcall
+    env = gitcall._worktree_env(workspace)
+    return [path for path in gitcall.dirty_paths(workspace, env=env, rev=commit) if path not in held]
 
 
 def checked_site(site, workspace, quote=None, masked=(), commit=None):
@@ -414,7 +423,7 @@ def owner_check(role, shared_quote_dir):
 
 
 def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=(), *,
-            shared_quote_dir=None, lines=(), words=None, masked=(), commit=None):
+            shared_quote_dir=None, lines=(), words=None, masked=(), commit=None, held=None):
     # bytes a shell passed that are not UTF-8 reach Python as lone surrogates, which the
     # channel keeps but no report can write
     if not all(word.encode(errors="replace").decode() == word for word in argv):
@@ -525,6 +534,13 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     if "--quote" in flags:
         evidence = {"quote": flags["--quote"]}
     else:
+        # ak replays it on the commit alone, where a test only this copy holds fails for want of
+        # itself, with the exit it had here. 20 of 15,683 reviews left anything there (Dec 2026)
+        if held is not None and (own := own_changes(root, commit, held)):
+            from .gitcall import shown
+            raise config.Error(shown(
+                f"this copy differs from the commit in {', '.join(own[:3])}, and ak tries your command on the "
+                "commit alone: write what it needs into the command, put the copy back and hand it in again"))
         env = dict(os.environ)
         env.pop(ENV, None)
         env.pop(CONTINUE, None)
@@ -714,7 +730,8 @@ def main(argv):
                           rows[0].get("findings", []), rows[0].get("disputes", []), rows[1:],
                           shared_quote_dir=checks.get("shared_quote_dir"),
                           lines=asked.get("lines", ()), words=asked.get("words"),
-                          masked=checks.get("masked", ()), commit=checks.get("commit"))
+                          masked=checks.get("masked", ()), commit=checks.get("commit"),
+                          held=rows[0].get("held"))
             if row["kind"] == "done" and asked:
                 from . import asks
                 if why := (asks.refusal(rows[0]["workspace"], asked["said"], asked["keep"]) if "said" in asked
