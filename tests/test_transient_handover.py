@@ -154,7 +154,24 @@ class TransientHandover(unittest.TestCase):
                 self.assertEqual(run.review(lp, "Work done.", True, "$ true\n[exit 0]"), "PASS")
                 self.assertEqual([(args[1], args[6]) for args in calls], [
                     ("alpha", None), ("alpha", "sess-r"),
-                    (who, "sess-r" if who == "alpha" else None)])
+                    (who, "sess-r" if who == "alpha" and busy in kinds else None)])
+
+    def test_a_conversation_refused_twice_goes_on_with_its_model_in_a_new_one(self):
+        self.cfg["models"]["alpha"]["harness"] = "codex"
+        lp = self.loop(executor="charlie", reviewer="alpha", reviewers=["alpha", "bravo"])
+        calls, fake = self.worker([(1, "", "one"), (1, "", "one"), (1, "", "two"), (1, "", "two"),
+                                   (0, "VERDICT: PASS\n\n## Findings\n- none\n", "three")])
+        left = lambda *a, **kw: (fake(*a, **kw), Path(a[4], "error_kind").write_text(
+            "cyber_policy" if len(calls) < 5 else ""))[0]
+        sleeps = []
+        with patch.object(run.time, "sleep", side_effect=sleeps.append), \
+                patch.object(run.worker, "call", side_effect=submitting(left)), \
+                patch.object(staffing, "collect_usage", return_value=self.providers):
+            self.assertEqual(run.review(lp, "Work done.", True, "$ true\n[exit 0]"), "PASS")
+        self.assertEqual([(args[1], args[6]) for args in calls], [
+            ("alpha", None), ("alpha", "one"), ("alpha", None), ("alpha", "two"), ("alpha", None)])
+        self.assertEqual(calls[4][2], calls[0][2])      # the whole review asked anew
+        self.assertLessEqual(max(sleeps), 300)
 
     def test_no_other_worker_retries_the_same_session_with_the_growing_waits(self):
         lp = self.loop(executor="alpha", reviewer="bravo", reviewers=["bravo"])
