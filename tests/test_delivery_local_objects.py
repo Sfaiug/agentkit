@@ -1,5 +1,6 @@
 """Costly-file evidence can borrow objects, never fetch them."""
 
+from contextlib import contextmanager
 import hashlib, itertools, json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import (config, delivery_latency, gate, gitcall, landing_history, record, suite_entry,
-                      verification_checkout as vc, verification_delta, verification_history as vh,
+                      verification_checkout as vc, verification_coverage, verification_delta, verification_history as vh,
                       verification_patterns, verification_result, verification_service as vs, verification_worker as vw,
                       worker)
 from agentkit.suite_maintenance import expensive
@@ -806,6 +807,37 @@ class LocalObjects(Sandbox):
                   patch.object(worker, "boxed", slow_box)):
                 result, _, runs = compare(good, limit=limit)
             self.assertEqual(([run.args[1] for run in runs.call_args_list], result is not None), (want, limit == 91))
+
+        subject, command, partition = vh.subject, worker.box.command, verification_coverage.partition
+
+        def late(call):
+            def slow(*args, **kw):
+                now[0] += 50
+                return call(*args, **kw)
+            return slow
+
+        # Each spends the budget where no run is under way to be stopped: (checkouts, launches).
+        for where, name, call, want in (
+                (vh, "subject", late(subject), (0, 0)), (worker.box, "command", late(command), (1, 0)),
+                (verification_coverage, "partition", late(partition), (3, 3))):
+            now[0] = 0
+            with (self.subTest(name), patch.object(vw, "time", clock), patch.object(where, name, call),
+                  patch.object(vc, "opened", wraps=opened) as opens,
+                  patch.object(worker, "limited", wraps=worker.limited) as launches):
+                self.assertIsNone(compare(good, limit=50)[0])
+                self.assertEqual((opens.call_count, launches.call_count), want)
+
+        # The box itself adds a variable from the second run on, as it does Go's cache once there is one.
+        added = iter(({}, {"GOCACHE": "/warm"}))
+
+        @contextmanager
+        def warming(*args, **kw):
+            with command(*args, **kw) as (cmd, inside, spawn):
+                yield cmd, {**inside, **next(added)}, spawn
+
+        with patch.object(worker.box, "command", warming), patch.object(worker, "limited", wraps=worker.limited) as launches:
+            self.assertEqual(compare(good)[:2], (None, [None, "1/2"]))
+        self.assertEqual(launches.call_count, 1)
 
         bad = [dict(total=total) for total in (True, 1, 2.0, verification_result.PIECES + 1)]
         bad += [dict(text=text) for text in (None, b"{}", "\ud800")]

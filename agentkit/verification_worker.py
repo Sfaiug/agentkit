@@ -203,21 +203,32 @@ def compare_partition(repo, commit, target, env, total, times, limit):
     the same command, passing with AK_SHARD unset, names; None for anything else.
 
     The unsplit run goes first, then each share once, all on `times` as `piece` reads it and one
-    copy of `env`, which is `check`'s.  `limit` seconds, at most the slowest delivery target as for
+    copy of `env`, which is `check`'s; a box giving its command another environment than the
+    first did, `DROPPED` aside, launches nothing.  `limit` seconds, at most the slowest delivery target as for
     any background sample, cover everything, checkouts included, and the first answer no later
     share could mend ends it.  It compares one split on these inputs: never a whole check, nor a
     receipt to deliver on."""
+    began = time.monotonic()
     digest = _times_sha256(total, times, limit)
     if digest is None or limit > max(delivery_latency.TARGETS):
         return None
-    deadline = time.monotonic() + limit
-    env = dict(env)
-    same = {"environment_sha256": hashlib.sha256(json.dumps(sorted(env.items())).encode()).hexdigest()}
+    deadline = began + limit
+    env, same = dict(env), {}
+
+    def ready(inside):
+        # Only the box knows it: it names Go's build cache once the host has one, say.
+        held = sorted((key, value) for key, value in inside.items() if key not in DROPPED)
+        seen = hashlib.sha256(json.dumps(held).encode()).hexdigest()
+        left = deadline - time.monotonic()
+        if same.setdefault("environment_sha256", seen) != seen or left <= 0:
+            raise config.Error("the comparison's environment changed or its time is spent")
+        return left
+
     reference, pieces, left = None, [], set()
     for index in range(total + 1):
         share = f"{index}/{total}" if index else None
         result = _run(repo, commit, target, env, partial(_piece, share, digest), share,
-                      deadline=deadline, frozen_times=times)
+                      deadline=deadline, frozen_times=times, ready=ready)
         if result is None or result["outcome"] != "pass" or time.monotonic() >= deadline:
             return None
         if index:
@@ -229,7 +240,8 @@ def compare_partition(repo, commit, target, env, total, times, limit):
             reference, left = {**result, **same, "total": total}, set(result["ran"])
         if len(left) < total - index:    # each share still to run has to name a test
             return None
-    return verification_coverage.partition(reference, pieces)
+    summary = verification_coverage.partition(reference, pieces)
+    return summary if time.monotonic() < deadline else None
 
 
 def _times_sha256(total, times, limit):
@@ -252,7 +264,8 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, deadlin
     `judge` turns its raw reports, exit code and whether that is no clean ending into its result,
     or None to decline; without one the run is a whole check."""
     pinned = verification_history.subject(repo, commit)
-    if pinned is None or judge and not gate.names_shard(pinned[2]):
+    if (pinned is None or judge and not gate.names_shard(pinned[2])
+            or deadline is not None and time.monotonic() >= deadline):
         return None
     tree, rules, suite = pinned
     env = {key: value for key, value in env.items()
