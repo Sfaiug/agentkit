@@ -40,7 +40,7 @@ class AJobsTaskWithNoReviewer(unittest.TestCase):
         fakes = fakeadapter.install(home, codex=FAILING, claude=[
             {**fakeadapter.WORK, "write": {"a.txt": "a\n", "retry.txt": "draft\n"}}, "fail"])
         checks = ("test -f a.txt", "grep -qx hello retry.txt")
-        Seat(home, "acme", model="opus", cwd=rig.path, alive=False, planned=checks,
+        Seat(home, "acme", model="opus", cwd=rig.path, asleep=True, planned=checks,
              record={"workers": ["opus"], "reviewers": []})
         tasks = [str(taskfile.write(home, rig.path, f"Add {name}", name=name, done_when=(check,)))
                  for name, check in zip("ab", checks)]

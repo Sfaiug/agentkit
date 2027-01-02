@@ -1212,6 +1212,72 @@ class Pending(unittest.TestCase):
         shutil.rmtree(tests)
         self.assertNotEqual(subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True).returncode, 0)
 
+    def test_standalone_node_needs_one_clear_collection(self):
+        test = b"const test = require('node:test'); test('price', () => {});"
+        esm = b'import { test } from "node:test"; test("fee", () => {});'
+        project = {"price.cjs": b"module.exports = n => n;", "price.test.js": test}
+
+        def discover(files):
+            paths = suite_entry.unittest_paths(files)
+            if paths:
+                return suite_entry.flat_suite({path: files[path] for path in paths})
+
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("ran during discovery")):
+            command = discover(project)
+            self.assertEqual(shlex.split(command), ["node", "--test", shlex.split(suite_entry.NODE_TEST)[-1]])
+            for name in ("test.js", "test-fee.cjs", "fee_test.mjs", "tests/fee-test.js", "tests/fee.test.mjs",
+                         "test/charge.js"):
+                body = esm if name.endswith(".mjs") else test
+                self.assertEqual(discover({"lib/price.js": b"exports.price = 1", name: body}), command, name)
+            self.assertEqual(suite_entry.unittest_paths(["src/price.cjs"]), [])
+            self.assertIsNone(discover({"test.js": test}))
+            named = b"'use strict';\n// Prices\n" + test.replace(b"const test", b"const { test }")
+            self.assertEqual(discover({**project, "test/fee.cjs": named}), command)
+            self.assertIsNone(discover({**project, "src/other.js": b"describe('fee', () => {});"}))
+            self.assertIsNone(discover({**project, "fee.test.mjs": test}))
+            self.assertIsNone(discover({**project, "fee.test.cjs": esm}))
+            for name in ("test_fee.js", "tests/test_fee.js", "price.spec.js", "tests/charge.js", "extra.js",
+                         "src/fee.test.js", "tests/unit/fee.test.js", "__tests__/fee.js", "node_modules/fee.js",
+                         "package.json", "web/package.json", "package-lock.json", "jest.config.js", "deno.json",
+                         "test_env.sh", "tests/test_fee.py", "Makefile", "Cargo.toml", "go.mod"):
+                self.assertIsNone(discover({**project, name: test}), name)
+            for body in (b"", b"describe('fee', () => {});", b"// " + test, b"/*\n" + test + b"\n*/",
+                         b"const message = `\n" + test + b"\n`;", b"function unused() {\n" + test + b"\n}",
+                         b"if (false) { " + test + b" }", test.replace(b"node:test", b"vitest"),
+                         test + b"require('mocha');"):
+                self.assertIsNone(discover({**project, "fee.test.js": body}), body)
+
+    def test_standalone_node_verifies_committed_prices_without_npm(self):
+        if not shutil.which("node"):
+            if os.environ.get("AGENTKIT_ACCEPTANCE_REQUIRED") == "1":
+                self.fail("node is required")
+            self.skipTest("node is unavailable")
+        price, fee = self.repo / "src/price.cjs", self.repo / "tests/fee.test.mjs"
+        price.parent.mkdir()
+        fee.parent.mkdir()
+        imports = ("import assert from 'node:assert/strict';\nimport test from 'node:test';\n"
+                   "import price from '../src/price.cjs';\n")
+        fee.write_text(imports + "test('fee', () => assert.equal(price(100), 100));")
+        heads = []
+        for amount in (100, 99):
+            price.write_text(f"module.exports = n => {amount};")
+            self.git("add", ".")
+            self.git("commit", "-qm", "price")
+            heads.append(self.git("rev-parse", "HEAD"))
+        fee.write_text("stale")
+        (self.repo / "package.json").write_text("{}")
+        for head, outcome in zip(heads, ("pass", "fail")):
+            command = gitcall.declared_suite(self.repo, ref=head)
+            self.assertEqual(verification_history.subject(self.repo, head)[2], command)
+            answer = verification_worker.check(self.repo, head, "origin/main",
+                                               {**check_gate.suite_env(), "AK_HEAVY_TURN": "1"})
+            self.assertEqual((answer["outcome"], answer["command_sha256"]),
+                             (outcome, verification_service._digest(command)))
+        for body in ("", "test.skip('fee', () => {});", "test.todo('fee');"):
+            fee.write_text(imports + body if body else "")
+            result = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, timeout=60)
+            self.assertNotEqual(result.returncode, 0, body)
+
     def test_only_plain_node_test_gets_the_reporter(self):
         def discover(test, **package):
             raw = json.dumps(dict(package, scripts={"pretest": "touch ran", "test": test, "posttest": "true"}))

@@ -35,7 +35,7 @@ def idle(machine):
 def cells(machine, took, work):
     """`machine`'s cells past its name: why it takes no work, else the load per core and the memory
     in use of its last answer; the storage free then, its host's where that is less, warning under
-    a tenth, dim unanswered; its test piece `took`; `work`.  An answer its history cannot take
+    a tenth, dim unanswered; what a test `took`; `work`.  An answer its history cannot take
     (readings) gives none."""
     from . import menu
     def meter(share, over, column):     # its percentage past `over` in the warning colour

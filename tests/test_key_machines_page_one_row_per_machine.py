@@ -34,7 +34,7 @@ AT = 1789000000 - 60                       # the tick that last read each machin
 ASCII = {"LANG": "C", "LC_ALL": "C", "NO_COLOR": "1"}
 TABLE = """\
             processor         memory           storage free  a test takes
-this one    ━━━━━━━━━━  124%  ━━━━━─────  48%        111 GB        11 min  ■ builds  ■ tests
+this one    ━━━━━━━━━━  124%  ━━━━━─────  48%        111 GB         0.9 s  ■ builds  ■ tests
 acme-linux  ━─────────   12%  ━━━━━━━━━╸  94%          9 GB         6 min  ■ builds  □ tests
 acme-mac    not answering since 10 Sep 00:25          50 GB             –  □ builds  ■ tests
 acme-idle   never answered                                              –  □ builds  □ tests
@@ -68,7 +68,7 @@ class OneTable(unittest.TestCase):
             "10.0.0.5": reading("Linux", 8, 16, 1, 0.96, 9, name="acme-l1"),
             "acme-mac": reading("macOS", 4, 8, 6, 1.0, 50, False, lid_closed=1)})
         home.write(".agentkit/state/your-runs.json", {
-            "tests": {socket.gethostname(): 660, "acme-linux": 360.4}})
+            "tests": {socket.gethostname(): 0.94, "acme-linux": 360.4}})
         home.env["AK_NOW"] = TOLD
         began = home.ak("standby", "--began")
         self.assertEqual(began.code, 0, began.out + began.err)
