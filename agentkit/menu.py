@@ -1578,7 +1578,8 @@ def _worker_birth(state, now):
     return born if record.finite_number(born) and 0 < born <= now else 0
 
 
-_WAIT_REASONS = ("retry", "GitHub retry", "remote retry", "required checks", "GitHub mergeability")
+_WAIT_REASONS = ("retry", "GitHub retry", "remote retry", "required checks", "GitHub mergeability",
+                 "review space")
 
 
 def _wait_mark(state):
@@ -1597,6 +1598,8 @@ def _retry_wait(wait):
     from . import turns
     reason, since = wait.get("reason"), wait.get("since")
     # These marks date one poll, not the wait for the answer.
+    if reason == "review space":
+        return "waiting for disk", None
     if reason == "required checks":
         return "waiting for checks", None
     if reason == "GitHub mergeability":
@@ -1715,7 +1718,7 @@ def _slot_wait(state, now):
     return slot, queued, position
 
 
-def _worker_wait(state, now):
+def _worker_wait(state, born, now):
     """What holds this worker and since when, or None only for a moving worker."""
     from . import gate, host, watch   # here, not at the top: watch imports this module
     unknown = "waiting", None
@@ -1733,7 +1736,11 @@ def _worker_wait(state, now):
         if until == math.inf and state.get("delivery_wait"):
             return "waiting to merge", None
         if until > now:
-            return _retry_wait(state["transient_wait"])
+            wait = state["transient_wait"]
+            # Check ownership before _retry_wait hides the age of a single poll.
+            if record.finite_number(wait.get("since")) and wait["since"] < born:
+                return unknown
+            return _retry_wait(wait)
         if handback.pending_handoff(state):
             return "waiting to start", state.get("launch_started_at")
         if state.get("slot_waiting"):
@@ -1765,21 +1772,18 @@ def _working_step(state, born, now=None):
     slot = transitions.slot_started(state)
     if record.finite_number(at) and 0 < at < born:
         return "preparing", slot
-    if slot and not (record.finite_number(at) and at >= slot):
-        # Admission keeps the previous loop's step. Only a retry by this same loop
-        # picks it up again, after sleeping and then queuing for a new slot.
-        wait, queued = _retry_mark(state), state.get("queued_at")
-        if not (wait and all(map(record.finite_number, (at, wait.get("since"), wait.get("until"), queued)))
-                and 0 < at <= wait["since"] < wait["until"] <= queued <= slot):
-            return "preparing", slot
-        at = slot
-    else:
+    wait = _wait_mark(state)
+    if (wait and all(map(record.finite_number, (at, wait.get("since"), wait.get("until"))))
+            and 0 < at <= wait["since"] < wait["until"]):
+        # A sleep in the new slot replaces the retry mark that got us back in.
         now = time.time() if now is None else now
-        wait = _wait_mark(state)
-        if (wait and all(map(record.finite_number, (at, wait.get("since"), wait.get("until"), now)))
-                and 0 < at <= wait["since"] < wait["until"] <= now):
-            # A completed same-step sleep keeps step_at, so renewed work dates from its end.
+        queued = state.get("queued_at")
+        if slot <= wait["since"] and record.finite_number(now) and wait["until"] <= now:
             at = wait["until"]
+        elif wait["reason"] == "retry" and record.finite_number(queued) and wait["until"] <= queued <= slot:
+            at = slot
+    if slot and not (record.finite_number(at) and at >= slot):
+        return "preparing", slot
     if step == "executor" and state.get("own_pr") and state.get("own_pr_wait"):
         return "fixing", at
     if step in STEPS:
@@ -1908,7 +1912,7 @@ def task_projection(state, now=None, run_dir=None):
         joining = isinstance(check, check_activity.Joining)
         if check is not None and check is not check_activity.SUSPENDED and not joining:
             return check_task(check, stage, born)
-        wait = _worker_wait(state, now)
+        wait = _worker_wait(state, born, now)
         if not wait and joining:
             wait = "waiting for tests", check.since
         if not wait and check is check_activity.SUSPENDED:
