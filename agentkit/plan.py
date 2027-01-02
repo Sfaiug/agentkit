@@ -388,7 +388,8 @@ def default_branch(repo):
     suite's throwaway, so a test keeping its fixtures in its own checkout read differently
     there than in a run.  A check gets the project's env file
     (`config.repo_env`), as a run's checks do: what git does not hold, such as the project's
-    interpreter, it names there (ATLAS's `ATLAS_PYTHON`)."""
+    interpreter, it names there (ATLAS's `ATLAS_PYTHON`). `checkout.blob_sizes()` reads the
+    pinned commit's file sizes without creating a checkout."""
     env = {**git_env(), **config.repo_env(repo)}
 
     def git(*args, cwd=repo):
@@ -426,6 +427,13 @@ def default_branch(repo):
                         # one a check put a submodule in: git will not remove it, so it goes
                         shutil.rmtree(tree, ignore_errors=True)
                         git("worktree", "prune")
+
+    def blob_sizes():
+        # No filenames in the output. Gitlinks have no blob to check out.
+        sizes = git("ls-tree", "-r", "--format=%(objectsize)", sha)
+        return [int(size) for size in sizes.splitlines() if size != "-"]
+
+    checkout.blob_sizes = blob_sizes
 
     def stop(signum, _frame):
         # Tool timeouts send SIGTERM; repeated requests must let cleanup finish.
