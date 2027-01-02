@@ -558,7 +558,8 @@ class LanderWakes(Sandbox):
                 patch.object(roundloop, "how_to_integrate",
                              wraps=roundloop.how_to_integrate) as how:
             self.assertEqual(run.cmd_resume([self.directory.name]), 0)
-        self.assertEqual(how.call_count, 1 if stuck == "checks" else 2)
+        # a settled conflict is integrated once more as it is asked whether it goes ahead
+        self.assertEqual(how.call_count, 1 if stuck == "checks" else 3)
         state = record.read_state(self.directory)
         self.assertEqual((state["state"], state["verdict"]), ("waiting", "PASS"))
         self.assertEqual(state["waiting_on"]["joined"], wait["joined"])

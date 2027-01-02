@@ -1294,12 +1294,13 @@ class Join(JoinBench):
         self.advance()
         saved, head, log = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD"), lp.run_dir / "line.log"
         log.write_text("CONFLICT (add/add): Merge conflict in shared\n")
-        for case, fix, tested, lands in (("settled and tested", {"conflict": True}, True, True),
-                                         ("its tests have no run", {"conflict": True}, False, False),
-                                         ("a check was red", {}, True, False)):
+        for case, conflict, reds, tested, lands in (("settled and tested", True, 0, True, True),
+                                                    ("its tests have no run", True, 0, False, False),
+                                                    ("a check was red", False, 0, True, False),
+                                                    ("a check was red before", True, 1, True, False)):
             place = {"line": deliver.turn_path(lp, lp.upstream).name, "joined": 10}
-            lp.state = {**json.loads(saved), "waiting_on": {
-                **place, "fix": {"line": "it stopped", "log": str(log), **fix}}}
+            lp.state = {**json.loads(saved), "landing_reds": reds, "waiting_on": {
+                **place, "fix": {"line": "it stopped", "log": str(log), "conflict": conflict}}}
             run.git(lp.wt, "reset", "--hard", head)
 
             def settle(*args):

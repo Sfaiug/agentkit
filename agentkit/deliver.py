@@ -2176,9 +2176,9 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
             lp.state.pop("waiting_on", None)
             lp.write()
             return False
-    if count == "landing_conflicts":
-        # Settled and reviewed, it is an approval like any other, and no suite found it red. Sent
-        # back to the line, 45 such changes waited 249 hours for one (27 Dec 2026 to 2 Jan 2027).
+    if not lp.state.get("landing_reds"):
+        # Only conflicts, settled and reviewed: an approval like any other, which no check found red.
+        # Sent back to the line, 45 such changes waited 249 hours (27 Dec 2026 to 2 Jan 2027).
         raise _Reintegrate("its conflict is settled and passed review")
     return rejoin_line(lp, upstream, "landing fixes passed review")
 
