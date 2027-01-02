@@ -1583,12 +1583,20 @@ def _moved_tests(lp, tip, reviewed, suite, since=..., *, retry=False):
     if not changed:
         return []
     # Behind a case, a link or an old path, any change could be the test's: no reading of its name tells.
-    # That holds on either side: a file in a link's place is not the test the review ran.
-    paths, sides = set(chosen.values()), (since, tree, *([reviewed] if retry else ()))
-    if None in paths or any(not all(entries.get(path) in verification_history._REGULAR for path in paths)
-                            for side in sides for entries in (_tree_entries(lp, side, env, paths),)):
+    # That holds on either side: a file in a link's place is not the test the review ran. One the whole check
+    # at `since` no longer had is not asked for: it had passed 37, and one such held back 36 (2 Jan 2027).
+    paths = set(chosen.values())
+    if None in paths:
         return None
-    return sorted(name for name, path in chosen.items() if retry or path in changed)
+    before, now = (_tree_entries(lp, side, env, paths) for side in (since, tree))
+    gone = paths - (before.keys() & now.keys())
+    known = paths if retry else gone
+    was = _tree_entries(lp, reviewed, env, known) if known else {}
+    above = {str(up) for path in gone for up in Path(path).parents}     # a link in a folder's place leads on to it
+    if ({*was.values(), *before.values(), *now.values()} - {*verification_history._REGULAR} or known - was.keys()
+            or gone & before.keys() or above and above & _changes(lp, reviewed, tree, env).keys()):
+        return None
+    return sorted(name for name, path in chosen.items() if path in now and (retry or path in changed))
 
 
 def _moved_tests_pass(lp, tip, suite, tests, *, run):
