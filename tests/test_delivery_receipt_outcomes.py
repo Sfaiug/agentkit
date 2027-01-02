@@ -109,7 +109,7 @@ class DeliveryReceipts(Sandbox):
             db.execute("INSERT INTO dones VALUES ('seat:a', 10, 1)")
             db.commit()
             old = {"conversation": "seat:a", "began": 1, "at": 10, "runs": {}, "live_at": None,
-                   "usage": {**{role: {"reported_tokens": None} for role in ("orchestrator", "checker")},
+                   "usage": {"orchestrator": {"reported_tokens": None}, "checker": {"reported_tokens": None, "turn_tokens": None},
                              **{role: {"reported_tokens": None, "reporting_runs": 0, "linked_runs": 0}
                                 for role in ("executor", "reviewer")}}}
             self.assertEqual(history.delivery_receipts(0, 20), [old])
