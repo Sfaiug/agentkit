@@ -1198,11 +1198,11 @@ class RegressionFailsBefore(unittest.TestCase):
         cfg, content = venv / "pyvenv.cfg", (venv / "pyvenv.cfg").read_text()
         ver_line = next(l for l in content.splitlines() if l.startswith("version ="))
         for raw in (b"home = /bin\n", content.replace("false", "true").encode(),
-                    (content + "include-system-site-packages = true\n").encode(),
-                    (content + "HOME = /usr/bin\n").encode(), b"include-system-site-packages = false\n",
-                    (content + "not-a-setting\n").encode(), (content + "= value\n").encode(),
-                    b"\xef\xbb\xbf" + content.encode(), content.encode() + b"\x00",
-                    content.encode() + b"\xff\n", content.encode() + b"x = " + b"a" * replay_python._CFG_MAX,
+                    (content + "include-system-site-packages = true\n").encode(), (content + "HOME = /usr/bin\n").encode(),
+                    b"include-system-site-packages = false\n", (content + "not-a-setting\n").encode(),
+                    (content + "= value\n").encode(), b"\xef\xbb\xbf" + content.encode(),
+                    content.encode() + b"\x00", content.encode() + b"\xff\n",
+                    content.encode() + b"x = " + b"a" * replay_python._CFG_MAX,
                     *(content.replace(ver_line, f"version = {v}").encode() for v in (
                         "3.10.14", "unknown", "", "3.99.0", f"{'9' * 5000}.13.5", f"3.{'9' * 5000}.5", f"3.13.{'9' * 5000}"))):
             cfg.write_bytes(raw)
@@ -1230,22 +1230,21 @@ class RegressionFailsBefore(unittest.TestCase):
         with patch.object(subprocess, "Popen", side_effect=AssertionError("executed")):
             self.assertTrue(replay_python.stamp(sv))
         for bad_bytes, mode in (
-                (b"", 0o755), (b"#!/bin/sh\nexec python3 \"$@\"\n", 0o755), (host_bytes[:6], 0o755),
-                (host_bytes[:64], 0o755), (host_bytes, 0o644),
-                (struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 2, 20, 1600, 0, 0).ljust(64, b"\0"), 0o755),
-                (struct.pack(">7I", 0xcafebabe, 1, 0x0100000c, 0, 16384, 32768, 14).ljust(64, b"\0"), 0o755)):
+                (b"", 0o755), (b"#!/bin/sh\nexec python3 \"$@\"\n", 0o755), (host_bytes[:6], 0o755), (host_bytes[:64], 0o755),
+                ((thin := struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 2, 20, 1600, 0, 0)).ljust(64, b"\0"), 0o755),
+                (struct.pack(">7I", 0xcafebabe, 1, 0x0100000c, 0, 16384, 32768, 14).ljust(64, b"\0"), 0o755),
+                (struct.pack(">12I", 0xcafebabe, 2, 0x01000007, 3, 16384, 16384, 14, 0x0100000c, 0, 32768, 32768, 14).ljust(16384, b"\0") + thin.ljust(16384, b"\0"), 0o755),
+                (host_bytes, 0o644)):
             host_py.write_bytes(bad_bytes)
             host_py.chmod(mode)
             self.assertIsNone(replay_python.stamp(sv))
-        host_py.write_bytes(host_bytes)
         host_py.chmod(0o755)
         (host_bin / f"{base.name}._pth").write_text(".\n")
         self.assertIsNone(replay_python.stamp(sv))
         (host_bin / f"{base.name}._pth").unlink()
         scfg, valid = sv / "pyvenv.cfg", (sv / "pyvenv.cfg").read_text()
-        for old, new in ((str(host_bin), str(host_py)), (str(host_bin), str(self.root)),
-                         (str(host_bin), "host/bin"), (str(host_bin), str(sv / "bin")),
-                         (str(host_py), str(self.root / "other"))):
+        for old, new in ((str(host_bin), str(host_py)), (str(host_bin), str(self.root)), (str(host_bin), "host/bin"),
+                         (str(host_bin), str(sv / "bin")), (str(host_py), str(self.root / "other"))):
             scfg.write_text(valid.replace(old, new, 1))
             self.assertIsNone(replay_python.stamp(sv), new)
         scfg.write_text(valid)

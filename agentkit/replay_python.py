@@ -89,8 +89,11 @@ def _is_binary(head, size):
         ftype, ncmds, cmds = struct.unpack(_MACHO[magic][0] + "3I", head[12:24])
         return ftype == 2 and ncmds > 0 and cmds > 0 and hdr + cmds <= size
     if magic in (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca") and len(head) >= 28:
-        nfat, off, fsize = struct.unpack((">" if magic == b"\xca\xfe\xba\xbe" else "<") + "I8xII", head[4:24])
-        return nfat > 0 and 8 + 20 * nfat <= off and fsize >= 28 and off + fsize <= size
+        end = ">" if magic == b"\xca\xfe\xba\xbe" else "<"
+        end_at = 8 + 20 * (nfat := struct.unpack(end + "I", head[4:8])[0])
+        return nfat > 0 and end_at <= len(head) and all(
+            off >= end_at and fsize >= 28 and off + fsize <= size
+            for off, fsize in (struct.unpack(end + "II", head[i + 8:i + 16]) for i in range(8, end_at, 20)))
     return False
 
 
@@ -120,9 +123,8 @@ def _check_setup(root):
     for line in raw.decode("utf-8").replace("\r", "\n").split("\n"):
         if line.strip():
             key, sep, value = line.partition("=")
-            key, value = key.strip().lower(), value.strip()
-            _need(sep and key and key not in settings)
-            settings[key] = value
+            _need(sep and (key := key.strip().lower()) and key not in settings)
+            settings[key] = value.strip()
     _need(settings.get("include-system-site-packages", "").lower() == "false")
     ver = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})", settings.get("version", ""))
     _need(ver and (int(ver[1]), int(ver[2])) >= (3, 11))
@@ -132,7 +134,7 @@ def _check_setup(root):
     nv = re.fullmatch(r"python(?:(\d{1,3})(?:\.(\d{1,3}))?[a-z]*)?", os.path.basename(real).lower())
     _need(nv and (nv[1] is None or int(nv[1]) == int(ver[1])) and (nv[2] is None or int(nv[2]) == int(ver[2])))
     _need(stat.S_ISREG(real_info.st_mode) and os.access(real, os.X_OK))
-    _need(_is_binary(_read(real, real_fields := _fields(real_info), 64, whole=False), real_info.st_size))
+    _need(_is_binary(_read(real, real_fields := _fields(real_info), 128, whole=False), real_info.st_size))
     for step in external:
         _absent(step + "._pth")
 
