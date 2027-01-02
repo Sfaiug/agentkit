@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import patch
 
 from test_a_long_models_list_says_what_it_hides import hidden
-from test_config_matrix import DOWN, ENTER, ESC, Screen, highlighted
+from test_config_matrix import DOWN, ENTER, ESC, RIGHT, Screen, highlighted
 from test_provider_screen import (ADD, GIVE, ONE, PAGE, SHIPPED, TAKE, back, open_providers, pick,
                                   providers, subscriptions, title)
 from agentkit import config, menu, terminal, usage
@@ -86,9 +86,8 @@ def through(screen, where=lambda lines: "  model" in lines and listed(lines)):
     """`+ add`, then `another provider`, OpenCode's, its last row: the screen `where` accepts
     under it, by default once its models and providers are listed."""
     open_providers(screen)
-    pick(screen, ENTER, ADD)
-    screen.press(DOWN * 20, lambda lines: "› another provider" in lines)
-    return screen.press(ENTER, lambda lines: title(lines) == THROUGH and where(lines))
+    pick(screen)
+    return screen.press(RIGHT * 20 + ENTER, lambda lines: title(lines) == THROUGH and where(lines))
 
 
 def verbs(screen):
@@ -170,12 +169,10 @@ class AddOpenCodeProvider(unittest.TestCase):
         # of a provider on OpenCode and signs it in under its own account
         lines = open_providers(screen)
         self.assertEqual(sorted(subscriptions(lines)), ["Claude", "MiMo"])
-        _, offered = pick(screen, ENTER, ADD)
-        self.assertEqual(offered, ["› Claude II", "  OpenCode II", "  MiMo II", "  ChatGPT",
-                                   "  Muse", "  Grok", "  Gemini", "  another provider"])
+        self.assertEqual(pick(screen), ["Claude", "OpenCode", "MiMo", "ChatGPT", "Muse", "Grok",
+                                          "Gemini", "another provider"])
         before_verbs, mark = len(verbs(screen)), len(screen.text())
-        lines = screen.press(DOWN * 2 + ENTER,
-                             lambda lines: title(lines) == PAGE and "MiMo II" in subscriptions(lines))
+        lines = screen.press(RIGHT * 2 + ENTER, lambda lines: "MiMo II" in subscriptions(lines))
         accounts = screen.saved()["providers"]["mimo"]["accounts"]
         self.assertEqual((len(accounts), accounts[0]), (2, "default"))
         second = accounts[1]
@@ -239,8 +236,8 @@ class AddOpenCodeProvider(unittest.TestCase):
         screen.click(lines[-1].index("/ find") + 1, len(lines),
                      lambda lines: "  model  /" in lines)
         screen.press(ESC, lambda lines: "  model" in lines and "/ find" in lines[-1])
-        screen.press(ESC, lambda lines: title(lines) == ADD)     # back one list
-        screen.press(ESC, lambda lines: title(lines) == PAGE)
+        screen.press(ESC, lambda lines: any(line.startswith("› Add") for line in lines))
+        screen.press(ESC, lambda lines: "› + add a subscription" in lines)
         self.assertEqual(screen.path.read_bytes(), before)
         back(screen)
         screen.leave()
@@ -288,7 +285,7 @@ class AddOpenCodeProvider(unittest.TestCase):
         screen = Screen(self, child=held, text=ONE)
         through(screen, lambda lines: any("reading the models opencode offers" in line
                                           for line in lines))
-        screen.press(ESC, lambda lines: title(lines) == ADD)
+        screen.press(ESC, lambda lines: any(line.startswith("› Add") for line in lines))
 
     def test_clicking_enter_key_logs_in_opens_and_adds_and_restores_hidden_highlight(self):
         screen = Screen(self, child=CHILD, text=ONE)
@@ -317,7 +314,7 @@ class AddOpenCodeProvider(unittest.TestCase):
         screen.press(ENTER, lambda lines: "+ add a subscription" in str(lines))
         screen.press(DOWN, lambda lines: "> + add a subscription" in lines)
         screen.press(ENTER, lambda lines: "another provider" in str(lines))
-        screen.press(DOWN * 20, lambda lines: "> another provider" in lines)
+        screen.press(RIGHT * 20)
         lines = screen.press(ENTER, lambda lines: "  model" in lines and "enter open" in lines[-1])
         lines = screen.click(lines[-1].index("enter open") + 1, len(lines),
                              lambda lines: "  effort" in lines and "enter add" in lines[-1])

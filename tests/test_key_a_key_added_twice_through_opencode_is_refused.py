@@ -6,7 +6,7 @@ import unittest
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from test_key_a_named_opencode_login_is_kept_in_its_own_database import FAKE_OPENCODE
-from test_key_adding_a_subscription_takes_the_newest_release import add_rows, open_add
+from test_key_adding_a_subscription_takes_the_newest_release import open_add
 from test_key_new_subscription_signs_in_afresh import PAGE, row_at, title
 
 
@@ -19,7 +19,7 @@ class DuplicateOpenCodeKey(unittest.TestCase):
         home.fake("opencode", FAKE_OPENCODE.replace('f"cred_{t}"', prompt))
         data = home.path / ".local/share/opencode"
         config = akconfig.write(home, ["fable"])
-        term, screen = open_add(self, home)
+        term = open_add(self, home)
 
         def databases():
             return {p.name: json.loads(p.read_text()) for p in data.iterdir()}
@@ -29,12 +29,10 @@ class DuplicateOpenCodeKey(unittest.TestCase):
             term.keys(key, "Enter")
 
         def add_second(key):
-            term.keys("Enter")
-            term.wait("  MiMo II")
-            term.keys("Down", "Enter")
+            term.add("MiMo")
             enter_key(key)
 
-        term.keys(*["Down"] * add_rows(screen).index("another provider"), "Enter")
+        term.add("another provider")
         term.wait("API key")
         term.keys("/mimo", "Enter")
         enter_key("key_mine")
@@ -47,13 +45,12 @@ class DuplicateOpenCodeKey(unittest.TestCase):
         original = {"opencode.db": {"mimo": ["mine"]}}
         self.assertEqual(databases(), original)
 
-        term.keys("Down")
         for key in ("key_mine", "key_mine "):
             add_second(key)
             shown = term.wait(lambda s: title(s) == PAGE or "already added" in s and "esc back" in s)
             self.assertIn("key …mine is already added as MiMo", shown.splitlines())
             term.keys("Enter")
-            shown = term.wait(lambda s: title(s) == PAGE and "› + add a subscription" in s)
+            shown = term.wait(lambda s: title(s) == PAGE and "[MiMo]" in s)
             self.assertIsNotNone(row_at(shown, "MiMo"))
             self.assertIsNone(row_at(shown, "MiMo II"))
             self.assertEqual(config.read_bytes(), before)

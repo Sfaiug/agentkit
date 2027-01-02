@@ -27,7 +27,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-PAGE, ADD = "agentkit · config · subscriptions", "agentkit · config · add a subscription"
+PAGE = "agentkit · config · subscriptions"
 PROBE = 70          # the menu probes once a minute; a bound past its next one
 METER = re.compile(r"ChatGPT II .*━.* 70%")
 
@@ -106,16 +106,7 @@ class UsageFollowsConfigOnDisk(unittest.TestCase):
         owner.wait("› Subscriptions")
         owner.keys("Enter")
         owner.wait(lambda screen: title(screen) == PAGE)
-        for _ in range(4):                            # past Claude and ChatGPT
-            if "› + add a subscription" in owner.screen():
-                break
-            owner.keys("Down")
-            time.sleep(0.3)
-        owner.wait("› + add a subscription")
-        owner.keys("Enter")
-        offered = owner.wait(lambda screen: title(screen) == ADD and "ChatGPT II" in screen)
-        rows = [line[2:] for line in lines(offered)[2:] if line[:2] in ("  ", "› ")]
-        owner.keys(*["Down"] * rows.index("ChatGPT II"), "Enter")
+        owner.add("ChatGPT")
         owner.wait(lambda screen: title(screen) == PAGE and "› ChatGPT II" in screen)
         self.read_as_on_disk()
         owner.wait(lambda screen: METER.search(screen))

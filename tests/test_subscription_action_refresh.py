@@ -24,7 +24,7 @@ class SubscriptionActionRefresh(Sandbox):
             config_remove_provider=lambda cfg, picked: self.effects.append(("remove", *picked[:2])),
             config_spend_reset=lambda cfg, picked, kind, spent: self.effects.append(
                 ("spend", *picked[:2], kind)),
-            config_add_provider=lambda *_: self.effects.append(("add",))))
+            addable=lambda _cfg: self.effects.append(("add",)) or {}))      # its line drawn open
         self.stack.enter_context(patch.object(terminal, "width", return_value=120))
         self.stack.enter_context(patch.object(terminal, "utf8", return_value=True))
         self.stack.enter_context(patch.object(terminal, "CLICK", 0))   # held as long as it waits
@@ -74,6 +74,7 @@ class SubscriptionActionRefresh(Sandbox):
             yield send(fresh + b"M" + fresh + b"m")
             self.effects.remove(("back",))
             yield send(b"\x1b")
+            yield send(b"\x1b")               # read where that one closed the open line
 
         with patch.object(terminal, "read_key", side_effect=keys()):
             menu.config_subscriptions(self.cfg, None,
