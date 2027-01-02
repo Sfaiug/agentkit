@@ -6092,8 +6092,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         # the room is its longest key line's whatever is lit, so no move shifts a row
         sized = keys if sheet else terminal.keys(
             *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (not born),
-            *([APPLY_KEY] if under else []), "esc back", tab=True, space="main", enter="efforts",
-            lit=False)
+            *([APPLY_KEY] if under else []), "esc back", tab=True,
+            space="efforts" if born else "main", enter="start" if born else "efforts", lit=False)
         in_use = {}
         boxes = {}
         body, places = config_body(cfg, None if terminal.away() else here, column,
