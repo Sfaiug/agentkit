@@ -113,7 +113,8 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
         self.findings = [self.finding(
             f"LC_ALL=C ls -A | xargs | grep -qx '.git .gitignore api.py local.env new.py' && {self.command} || "
             f"exit 1; echo junk | tee api.py > junk.py; rm local.env; {commit} probe", line) for line in (1, 2)]
-        self.start()
+        # however much evidence reviews turned down: one argument holds 131,072 bytes
+        self.start(checks={"turned_down": [["true " * 30_000, None, "true", None]]})
         for answer, code in ((0, 2), (1, 0)):
             (self.workspace / "api.py").write_text(f"answer = {answer}\n")
             before = shell(state)

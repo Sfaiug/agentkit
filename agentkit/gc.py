@@ -924,7 +924,9 @@ def holds_work(wt, dirs, *, automatic):
     (`land.SCRATCH_MARK`) -- is a killed lander's: its output is nobody's.  A seat builds on
     a branch in a worktree, whose branches and commits stay in its repository when the
     checkout goes: it holds no work while `git status` lists nothing, staged or not,
-    untracked files included; what git ignores is output.  Anything else holds work, or may:
+    untracked files included. Without a run record, automatic collection cannot tell
+    ignored build output from a private draft. Only manual collection treats it as output.
+    Anything else holds work, or may:
     a clone, a repository inside it (`inner_repository`), a checkout locked, one detached,
     and one git cannot read.  What else `git status` does not show, gc does not see.
     """
@@ -951,7 +953,8 @@ def holds_work(wt, dirs, *, automatic):
     # The checkout itself, read without taking git's index lock or running its file monitor
     code, out = orch.git_in(wt, f"--work-tree={wt}", "--no-optional-locks", "-c",
                             "core.fsmonitor=false", "status", "--porcelain",
-                            "--untracked-files=all", "--ignore-submodules=none")
+                            "--untracked-files=all", "--ignore-submodules=none",
+                            "--ignored=matching" if automatic else "--ignored=no")
     return code != 0 or out != b""
 
 
