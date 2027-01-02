@@ -30,6 +30,9 @@ Keep words, glyphs, sentences whole; arrows lead on (`menu.page_more`). Use `ter
 Words are plain and explain themselves.
 
 - **Glyphs:** each is followed by its word (`● working`).
+- **A bar's tasks:** how many are in build, in review and landing, as numbers on a line under its
+  progress line, no words: grey waits, red can't run, blue is worked on, what is live is gone
+  (`statusbar.counts`; owner, 2 Jan 2027).
 - **Marks:** `●`/`○` pick one, `■`/`□` any, `−` some have it, `▒` continue with; on accent, off dim
   (`terminal.toggle`).
 - **Models:** named in full, version included: `Opus 5.5`, `gpt-6.1-sol`
@@ -88,7 +91,7 @@ Example: `↑↓←→ move   ␣ main   w ▒ continue with   esc back`.
 
 Screens ask for roles, never RGB, each its colour alone: `working` accent,
 `needs you` warning, `done` success, `FAIL` and `out of usage` error, `idle`, `paused`, `waiting` dim; a
-seat's bar transparent, its chip on-accent on its state's. Names and numbers `text`, what tells of
+seat's bar transparent, its chip and tasks on-accent. Names and numbers `text`, what tells of
 its neighbour `muted`, what the eye skips `dim`, lines `border`, ak's own word `info`; selection
 keeps them. A fade nears the background; lit, the text; moving, the rainbow (`themes.RAINBOW`).
 

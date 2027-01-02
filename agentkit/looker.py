@@ -248,9 +248,7 @@ class _Bars:
         except OSError:
             self.sample = None
             return
-        sample = stamp, {name: [(*task, getattr(task, "reason", None), getattr(task, "age", None))
-                                for task in own]
-                         for name, own in tasks.items() if own}
+        sample = stamp, {name: statusbar.counts(own) for name, own in tasks.items() if own}
         if sample == self.sample:
             return
         checking, reply = socket.socketpair()

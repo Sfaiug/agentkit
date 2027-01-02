@@ -35,7 +35,7 @@ any name a rename led from, else from its unfinished jobs) while it is not at re
 waiting to land too, whatever its word how many tasks it has in flight (`own_tasks`), `2 tasks`,
 `¶ unsent` where the owner left text unsent, and the line of that progress.
 What the owner left unsent appears below the list (`detail`), and who builds and reviews in two
-fixed lines under the usage (`crew_lines`), never what a seat said nor a task's squares.  Never
+fixed lines under the usage (`crew_lines`), never what a seat said nor where a task stands.  Never
 two state words on a row, never `N running`, and never a time estimate.
 
 `ak orch list` carries, after the word, a tally of the runs that seat launched, read from
@@ -1535,14 +1535,14 @@ def seat_progress(name):
     return (job[0], job[1]) if job else (0, 0)
 
 
-# The three squares of a task in flight: build (its executor, its checks, a fix after review),
+# The three stages of a task in flight: build (its executor, its checks, a fix after review),
 # review, land (the line, the merge, the deploy until it proves itself live).
 STEPS = {"executor": (0, "building"), "fixer": (0, "fixing"), "done-when": (0, "checking changes"),
          "reviewer": (1, "reviewing"), "merge": (2, "merging")}
 
 
 def task_stage(state):
-    """The stage square (0 build, 1 review, 2 land) of an in-flight run.
+    """The stage (0 build, 1 review, 2 land) of an in-flight run.
 
     A real fixer stays at build (`step` executor/fixer, or an own PR waiting on its fixer);
     a `review_pr` with no step yet, a run parked before review, or one waiting on a reviewer
@@ -1931,7 +1931,11 @@ def task_projection(state, now=None, run_dir=None, full_tests=False):
             return task
         if transitions.exhausted_wait(state) == "window":
             return Task(stage, "spent", run, "usage exhausted", ended, now)
-        return Task(stage, "waiting", run, *_parked_wait(state, now), now)
+        task = Task(stage, "waiting", run, *_parked_wait(state, now), now)
+        # With no login, or no reviewer, it can't run until one is back, as with no usage.
+        task.stuck = (word == "exhausted" or
+                      word == "waiting_login" and not state.get("login_back_at"))
+        return task
     if run_dir is not None and word != "stopped" and watch.awaiting_live(state, now=now):
         try:
             probe = watch.verifying(run_dir, state)
@@ -1963,6 +1967,8 @@ def task_projection(state, now=None, run_dir=None, full_tests=False):
 
 class Task(tuple):
     """Still (stage, activity) for comparisons and unpacking, with the run and its current interval."""
+
+    stuck = False       # it waits because nothing can run it, as a `spent` one (`statusbar.counts`)
 
     def __new__(cls, stage, state, run, reason=None, since=None, now=None):
         task = super().__new__(cls, (stage, state))
@@ -2056,25 +2062,6 @@ def tips(line):
         return []
     tip = max(line.rfind(terminal.styled(char, "working")) for char in ("━", "╸"))
     return [len(terminal.ANSI.sub("", line[:tip]))] if tip >= 0 else []
-
-
-def squares(tasks, room=float("inf"), tmux=False, most=None):
-    """`tasks` (`seat_tasks`) drawn in `room` cells, `most` of them at the most: three squares
-    each, two cells apart, the stages it has reached filled -- in working's colour while it
-    moves, out of usage's while it waits for usage, dim while it waits on anything else -- and
-    the rest dim and empty; those not drawn
-    counted, `+3`.  No colour: the shapes alone; no UTF-8: `#--`.  `tmux` draws it as tmux
-    text."""
-    full, empty = "■□" if terminal.utf8() else "#-"
-    kinds = {"moving": "working", "spent": "out of usage", "waiting": "dim"}
-    # a group takes five cells with its gutter, the count of the rest as many as its digits
-    fit = len(tasks[:most])
-    while fit and 5 * fit - 2 + (len(f"  +{len(tasks) - fit}") if fit < len(tasks) else 0) > room:
-        fit -= 1
-    drawn = [_paint(full * (stage + 1), kinds[state], tmux)
-             + _paint(empty * (2 - stage), "dim", tmux) for stage, state in tasks[:fit]]
-    rest = len(tasks) - fit
-    return "  ".join(drawn + ([_paint(f"+{rest}", "dim", tmux)] if rest else []))
 
 
 def stand_in_main(selection, cfg=None):
@@ -2724,10 +2711,13 @@ def progress(word, done, total, back=None):
 
 def last_column(word, done, total, room=8, narrow=False, tmux=False, unsent="", back=None):
     """A seat's own bar puts its line before its count, then `¶ unsent` for a draft.
-    In a narrow bar the line gives way first, then the count."""
+    In a narrow bar the line gives way first, then the count; with no `room` to keep to, its
+    line is `statusbar.LINE` cells whatever stands after it."""
+    from . import statusbar   # here, not at the top: statusbar imports this module
     said, share = progress(word, done, total, back)
     mark = unsent_mark() if unsent else ""
-    left = room - (terminal.cells(mark) + 2 if mark else 0)
+    left = (statusbar.LINE + 1 + terminal.cells(said) if room is None else
+            room - (terminal.cells(mark) + 2 if mark else 0))
     if narrow and mark and terminal.cells(said) > left:
         said, share = "", None
     bar = (_paint(said, word, tmux) if share is None else
