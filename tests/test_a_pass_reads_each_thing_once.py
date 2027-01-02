@@ -4,6 +4,7 @@ in-process, counting what it asks the disk for, which no black-box check tells a
 import builtins
 from collections import Counter
 from contextlib import contextmanager
+import gc
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import time
 import unittest
 from unittest.mock import patch
+import weakref
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
@@ -166,6 +168,34 @@ class APassReadsEachThingOnce(Sandbox):
         notify.answered(LIVE[0], time.time_ns() / 1e9)
         notify.opened(LIVE[1], lambda: "pane")
         self.assertEqual((shared, other), before)
+
+    def test_a_missing_session_keeps_nothing_of_who_asked_for_it(self):
+        """Its error held all that its callers had read, until a search for garbage found it."""
+        def ask():
+            read = {"much"}
+            self.assertIsNone(config.resolved_record("acme-nobody"))
+            return weakref.ref(read)
+
+        gc.disable()
+        self.addCleanup(gc.enable)
+        for fault in ({}, {"side_effect": OSError(13, "no")}):
+            with look.one_look(), patch.object(config, "_load_json", wraps=config._load_json,
+                                               **fault):
+                self.assertIsNone(ask()())
+
+    def test_the_census_is_read_with_no_search_for_garbage_in_it_then_or_later(self):
+        searched = []
+        saw = lambda phase, _info: searched.append(phase)
+        gc.callbacks.append(saw)
+        for undo, *args in ((gc.callbacks.remove, saw), (gc.unfreeze,),
+                            (gc.set_threshold, *gc.get_threshold())):
+            self.addCleanup(undo, *args)
+        gc.set_threshold(10)
+        census = menu._RunRecords.current(None)
+        self.addCleanup(census.close)
+        self.assertEqual((len(census.saved), gc.isenabled()), (301, True))
+        self.assertLess(len(searched), 30)      # one each few records
+        self.assertGreater(gc.get_freeze_count(), 301)
 
     def test_a_raised_answer_is_not_kept(self):
         broken = config.session_path(PAST[9])

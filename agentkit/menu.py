@@ -3786,6 +3786,7 @@ class _RunRecords:
             held.close()
         return cls(root, cache=cache)
 
+    @parsed.unswept(stays=True)
     def __init__(self, root, *, cache=True):
         self.root, self.saved, self.db, self.reader = root, {}, None, open_runs.Reader()
         if not cache:

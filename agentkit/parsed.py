@@ -7,7 +7,9 @@ give two writes in one tick the same times.  A directory is a file too, its list
 What comes back is every caller's: read it, never change it in place.
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+import gc
 from itertools import compress
 import os
 from pathlib import Path
@@ -191,6 +193,18 @@ class _Refresh(tuple):
             # Give a hint replaced during a recheck (including _publish's) just one more look.
             retried = self.checked is not None
             self.recheck(path, now)
+
+
+@contextmanager
+def unswept(stays=False):
+    """Read much without Python's collector, which would stop every thread again and again to
+    search it for garbage, and plain data holds none.  What `stays` is left out of all it does."""
+    gc.disable()
+    try:
+        yield
+        stays and gc.freeze()
+    finally:
+        gc.enable()
 
 
 def read(path, parse, *, from_text=None, select=None, from_open=None, prefer=None):

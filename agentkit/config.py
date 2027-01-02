@@ -2304,13 +2304,14 @@ def _session_json(path):
 
 
 def _session_read(path):
-    """The JSON at `path`, or the OSError where the file is not there to read."""
+    """The JSON at `path`, or the OSError where the file is not there to read, without its
+    traceback: a pass keeps it, and with that every frame above and all that its callers hold."""
     try:
         return _load_json(path, shared=True)
     except FileNotFoundError as gone:
-        return gone
+        return gone.with_traceback(None)
     except OSError as exc:
-        failed = exc
+        failed = exc.with_traceback(None)
     # A later stat can prove damage, never undo it. open_regular refuses a non-regular
     # file with an errno-less OSError.
     try:
