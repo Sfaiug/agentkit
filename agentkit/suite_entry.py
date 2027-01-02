@@ -640,6 +640,9 @@ def flat_suite(sources):
                 return None
     except (SyntaxError, ValueError, RecursionError):
         return None
+    if commands == {ROOT_UNITTEST, UNITTEST} and "tests/__init__.py" not in sources:
+        # Root discovery walks past a non-package tests/, so verify both roots separately.
+        return f"{ROOT_UNITTEST} && {UNITTEST}"
     return commands.pop() if len(commands) == 1 else None
 
 
