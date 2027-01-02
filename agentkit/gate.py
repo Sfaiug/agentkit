@@ -4726,7 +4726,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     passed what its tree holds (`passes_what_it_holds`), and none otherwise; `lacked`, a list,
     those of `only` it named as not there and not as run, however it ended; `seen`, `missing` and
     `failures`, lists, all tests it named as run (`AK_RAN`), those it named as not there and not
-    as run, and those it named as failed (`AK_FAILED`), whatever its exit. `replayed`, a list on
+    as run, and those it named as failed (`AK_FAILED`), whatever its exit: of a split, those each
+    red piece's last go named, and its first where it passed in none since. `replayed`, a list on
     the goes after an interrupted first go (`run_done_when`), what those before named as run or
     showed ran failing (`_shown_run`), and empty on each go of a `night`: a test it names as not
     there that it or they named so, or a part of one so named, was there, and a failure it does not
@@ -5994,11 +5995,18 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             # Stopped for silence or killed for memory beside its siblings, a piece goes again
             # alone, after them: its first go may have lacked what they used.
             last = [index for index in ours if f"{index + 1}/{count}" in silenced | starved]
+            first = [named.get(index, result) for index, result in enumerate(results)]
             go_again([index for index in ours if index not in last])
             for index in last:
                 go_again([index])
             started = {f"{index}/{count}": result
                        for index, result in enumerate(results, 1) if result}
+            if failures is not None:
+                # A retry can stop before it reaches what the first go named.
+                failures[:] = dict.fromkeys(
+                    test for before, result in zip(first, results) if result and (result[0] or result[2])
+                    for test in [*(test for test in steady(before[3] if before else ())
+                                   if test not in result[4]), *result[3]])
             # An omitted replay keeps its red exit, but only its flaky record shows output.
             shown = started.keys() - omitted.keys()
             reds = sum(1 for shard in shown if started[shard][0])
@@ -6204,7 +6212,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
                   stop_after=None, seen=None, missing=None, failed=None, git_env=None,
-                  split_attempts=None, retry_commands=True, snapshot=...):
+                  split_attempts=None, retry_commands=True, last_failed=None, snapshot=...):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -6250,7 +6258,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     `run_suite` confirms. A whole command retried here confirms names only when both
     attempts ran to completion and named the same failures. `split_attempts`
     gets each split attempt's original share, whether it ran selected tests and its set of
-    failed names, or None for an unclear attempt. Empty refusals leave no entry. `flaky`, a
+    failed names, or None for an unclear attempt. Empty refusals leave no entry. `last_failed`, a
+    list, gets what each red command's last go named as failed (`run_suite`'s `failures`), for
+    display: `confirmed` leaves out what it cannot prove. `flaky`, a
     list, the tests it found failing, then passing, those a command run whole named failed
     before its re-run passed among them.  `checked`, a check's `(run directory, round, kind,
     tree)`, has each run of a command, or of a piece of one, leave its row in history
@@ -6594,6 +6604,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 took[cmd] = go, cpu[cmd]
             if marks is not None:
                 marks.append(None if killed else code)
+            if last_failed is not None and (code or killed):
+                last_failed.extend(failures)
             if split(cmd):
                 out = piece_text
             else:

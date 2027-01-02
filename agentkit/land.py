@@ -1534,11 +1534,11 @@ def _prove_tip(turn, held, log):
             with check_activity.prepare_behind(runs, left), landing_history.check(
                     directory, state, identity, "behind", batch,
                     shadow=(tree, tree, (suite,))) as attempt:
-                split_attempts, confirmed = [] if ordinary else None, {}
+                split_attempts, last_failed = [] if ordinary else None, []
                 started = time.time()
                 ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
                                        log, suite=suite, kind="tip", exits=[], parts=[], attempt=attempt,
-                                       split_attempts=split_attempts, confirmed=confirmed)
+                                       split_attempts=split_attempts, last_failed=last_failed)
                 finished = time.time()
                 attempt.outcome = "pass" if ok else "short" if red.get("short") else "fail"
             if not ok:
@@ -1552,9 +1552,8 @@ def _prove_tip(turn, held, log):
                                       attempt=attempt, repair_merge=merge,
                                       batch_start=left[0].get("commit"))
                 with check_activity._optional():
-                    # All of them: `again` is only the piece its repair starts from.
-                    behind.failed(turn, left, sorted({test for tests in confirmed.get(suite, {}).values()
-                                                      for test in tests}))
+                    # All of them: `again` is only what its repair starts from.
+                    behind.failed(turn, left, sorted(set(last_failed)))
                 return result
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
     more = behind.settle(turn, [merge["run"] for merge in owed])
@@ -1721,7 +1720,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
            attempt=None, clean_timings=None, checked_target=None, before_replay=None,
            marks=None, night=False, seen=None, missing=None, failed=None, identity=None,
            git_env=None, excused=None, retry_commands=True, split_attempts=None, lead=False,
-           confirmed=None):
+           last_failed=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests, a landing check's where those cost less together than the
@@ -1731,10 +1730,10 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     Each command, or piece of one, leaves its `kind` row in history under the member's run, on
     the commit checked: `landing`, its reds kept by the verdict that blames them on a change
     (`check_line`), or `tip` for a probe of the target's. `exits` keeps each
-    piece's attempt exits and `flaky` the tests that failed, then passed; `confirmed` is
-    `gate.run_done_when`'s; a moved checkout clears it, the exits and `absent`.  `attempt` gets
-    these as its evidence unless the red may be the host's or excuses some tests.  `over`, the target's own red tests, is `red_part`'s and
-    `run_suite`'s `known`; `before_replay` is `gate._run_suite`'s.  A `lead`'s failed tests are
+    piece's attempt exits and `flaky` the tests that failed, then passed; `last_failed`
+    is `gate.run_done_when`'s; a moved checkout clears it, the exits and `absent`.  `attempt` gets
+    these as its evidence unless the red may be the host's or excuses some tests.  `over`, the
+    target's own red tests, is `red_part`'s and `run_suite`'s `known`; `before_replay` is `gate._run_suite`'s.  A `lead`'s failed tests are
     confirmed, and kept as the tip's anywhere, only where it `_repeats`: its runs' rows stay."""
     from . import gate, history, machine_setup
     # Every stack fails alike on a machine that still lacks what the project needs of it.
@@ -1761,7 +1760,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     context = {"repo": state["repo"], "run_id": directory.name, "landing": True,
                "since": wait["joined"], "line": wait["line"]}
     marks = attempt.marks if attempt else ([] if marks is None else marks)
-    pieces, confirmed = {}, {} if confirmed is None else confirmed
+    pieces, confirmed = {}, {}
     timings, lengths, excluded = {}, {}, []
     prices = None
 
@@ -1816,6 +1815,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             **({"seen": seen} if seen is not None else {}),
             **({"missing": missing} if missing is not None else {}),
             **({"failed": failed} if failed is not None else {}),
+            **({"last_failed": last_failed} if last_failed is not None else {}),
             **({"git_env": git_env} if git_env is not None else {}))
         took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
@@ -1828,7 +1828,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
              or not _clean_checkout(scratch, env, excused))
     if moved:
         ok = False
-        for items in (exits, seen, missing, failed):
+        for items in (exits, seen, missing, failed, last_failed):
             if items is not None:
                 items.clear()
         confirmed.clear()   # a test that failed on whatever it moved to says nothing of the pin

@@ -500,7 +500,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         suite = NAMING.replace("code=1;", 'code=1; if [ -n "$AK_ONLY" ]; then break; fi;')
         # Both tests fail together. Each retry stops after tax, leaving the other unresolved.
         suite = suite.replace("$(ls test_*.sh)", '"test_tax.sh test_other.sh"')
-        self.assert_repair_without_probe(suite=suite, other="exit 1\n")
+        self.assert_repair_without_probe(suite=suite, other="exit 1\n", named=("test_other.sh", "test_tax.sh"))
 
     def test_a_retry_that_names_the_failure_without_running_it_keeps_the_repair(self):
         suite = ('if [ -n "$AK_ONLY" ] && [ -f test_other.sh ] && [ ! -f tried ]; then '
@@ -510,9 +510,21 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
     def test_a_second_confirmed_piece_keeps_the_repair_without_a_probe(self):
         self.assert_repair_without_probe(other="exit 1\n", named=("test_other.sh", "test_tax.sh"))
 
-    def test_a_suite_that_runs_whole_leaves_the_tests_it_named_too(self):
-        suite = 'echo test_tax.sh >> "$AK_FAILED"; exit 1'
-        self.merge("fix-a", **{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+    def test_a_split_piece_that_goes_whole_again_leaves_only_what_fails_then(self):
+        # Alone each passes; the piece stays red by tax, which needs the whole piece to fail.
+        suite = SPLIT.replace("1/*) tests=test_tax.sh;; 2/*) tests=test_other.sh",
+                              '1/*) tests="test_other.sh test_tax.sh"')
+        self.assertNotEqual(suite, SPLIT)
+        self.merge("fix-a", **{"AGENTS.md": f"---\ntests: {suite}\n---\n", "test_tax.sh": 'test -n "$AK_ONLY"\n',
+                               "test_other.sh": "test -f once || { touch once; exit 1; }\n"})
+        with patch.object(gate, "derived_heavy_limit", return_value=2):
+            land.check_line(self.turn)
+        self.assertEqual([merge["tests"] for merge in behind.owed(self.turn)], [["test_tax.sh"]])
+
+    def test_a_suite_that_runs_whole_leaves_what_failed_again_though_another_recovered(self):
+        suite = ('for t in test_*.sh; do bash $t || { echo $t >> "$AK_FAILED"; code=1; }; done; exit $code')
+        self.merge("fix-a", **{"AGENTS.md": f"---\ntests: {suite}\n---\n", "test_tax.sh": "exit 1\n",
+                               "test_other.sh": "test -f once || { touch once; exit 1; }\n"})
         land.check_line(self.turn)
         self.assertEqual([merge["tests"] for merge in behind.owed(self.turn)], [["test_tax.sh"]])
 
