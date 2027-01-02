@@ -4984,11 +4984,14 @@ def _stands(drawn, boxes, shows, here, column):
     def span(number):       # as lit: a mark's three cells are one into its role's box
         _, first, width = boxes[name, number]
         return (first, first + width - 1) if number >= 3 else (first + 1, first + 3)
-    if own and not boxes[name, 0][0]:       # folded, the roles are over each other: _role_lined's
-        _, left, right = own
+    if own:
+        (_, left, right), numbers = own, shows[name]
+        if boxes[name, 0][0]:       # folded, the roles are over each other: the one reached first
+            role = numbers[-1 if at > model else 0] % 3
+            numbers, column = [one for one in numbers if one % 3 == role], role + column // 3 * 3
         off = lambda number: max(span(number)[0] - right, left - span(number)[1], 0)
-        if column not in shows[name] or off(column):
-            column = min(shows[name], key=lambda number: (
+        if column not in numbers or off(column):
+            column = min(numbers, key=lambda number: (
                 off(number), number >= 3, abs(sum(span(number)) - left - right)))
     return column, sum(span(column if (name, column) in boxes else column % 3)) / 2
 

@@ -129,6 +129,10 @@ class InlineSessionSelector(Sessions):
                                ("Up", "[■]medium"), ("Down", "› □ reviews")):
                 self.term.keys(key)
                 self.term.wait(shown)
+        self.term.resize(50, 35)        # each role on its own line: over `builds` is an effort
+        self.term.wait(lambda s: "› □ reviews" in s and "─" * 50 in s.splitlines())
+        self.term.keys("Left", "Up", "Space")
+        self.term.wait("│")             # its list
 
     def test_a_page_of_one_line_over_the_question_takes_every_press(self):
         self.up({f"acme-{n}-tools-of-a-long-name": SEATS["acme-docs"] for n in range(6)}, size=(80, 9))
