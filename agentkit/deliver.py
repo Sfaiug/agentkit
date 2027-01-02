@@ -1900,7 +1900,7 @@ def _line_target_ready(lp, upstream, *, fetch):
     if tip is None:
         return False
     # HEAD still holds a target rolled back to an ancestor, which can ask for other checks.
-    if tip != lp.base_sha:
+    if tip != lp.state.get("target_sha"):
         return rejoin_line(lp, upstream, "the PR's target moved", checked_turn=turn)
     require_health(lp, tip)
     return True
