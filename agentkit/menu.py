@@ -6799,8 +6799,13 @@ def what_goes(cfg, row, act):
     takes, the line under the table first.  Keep the models themselves: another window can add one
     without changing that line."""
     if act[0] == "spend":
-        kinds = {held["kind"]: held["left"] for held in row[2].get("reset_kinds") or []}
-        left = kinds.get(act[1]) or usage.resets_held(row[2], time.time()) or 0
+        held = int(usage.resets_held(row[2], time.time()) or 0)
+        kinds = row[2].get("reset_kinds") or []
+        left = (0 if held <= 0 or not usage.uses_resets(cfg, row[0]) else
+                next((k["left"] for k in kinds if k["kind"] == act[1] and k.get("usable")), 0)
+                if act[1] else 0 if kinds else held)
+        if left <= 0:
+            return "no reset to spend", ()
         kind = f"{act[1]} " if act[1] else ""
         return "", (f"spends 1 of its {left:g} {kind}resets" if left > 1
                     else f"spends its last {kind}reset",)
@@ -6978,7 +6983,6 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         if asks and (terminal.away() or what_goes(cfg, subs[here[1] - 1], asks)[1] != goes
                      or page_room((), removing) < 0):     # it would scroll from under a click
             asks, on = None, asks
-        terminal.keep_lit(asks)         # the pointer off every row leaves it asked
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
@@ -7068,6 +7072,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         elif here == tables.OPEN:
             acts = addable(cfg)
             on = on if on in acts else next(iter(acts), None)
+        terminal.keep_lit(asks)         # the pointer off every row leaves it asked
         choices, lights, coming = list(acts), {}, set()
         # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there
         def drawn(was=None, typed=None, empty=False):

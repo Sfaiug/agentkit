@@ -124,6 +124,53 @@ class SubscriptionActs(Sandbox):
             self.assertEqual(menu.config_subscriptions(self.cfg, None), menu.CHANGED)
         self.assertEqual(spent, [])
 
+    def test_a_new_reading_ends_the_spend_question_and_drops_a_gone_reset(self):
+        reading = {"resets": 4, "reset_kinds": [
+            {"kind": "weekly", "left": 2, "usable": True},
+            {"kind": "Fable", "left": 2, "usable": True}]}
+        shown, kept = [], []
+
+        def change(resets, *kinds):
+            reading.update(resets=resets, reset_kinds=[*kinds])
+            return None
+        steps = iter([
+            lambda: terminal.Key("right"),      # onto `reset weekly`
+            lambda: terminal.Key("right"),      # onto `reset Fable`
+            lambda: terminal.Key("enter"),      # asks: 1 of its 2 Fable resets
+            lambda: change(3, {"kind": "weekly", "left": 2, "usable": True},
+                           {"kind": "Fable", "left": 1, "usable": True}),
+            lambda: terminal.Key("enter"),      # asks again: its last Fable reset
+            lambda: change(2, {"kind": "weekly", "left": 2, "usable": True}),
+            lambda: terminal.Key("esc"),
+        ])
+
+        def frame(_title, body, *_a, **_kw):
+            shown.append("\n".join(terminal.plain(line, spaced=True) for line in body))
+            kept.append(terminal._KEEP)
+            return {}
+        with patch.object(menu, "usage_rows", side_effect=lambda _cfg, **_kw: [
+                ("anthropic", "Claude", dict(reading), None)]), \
+                patch.object(menu, "login_notes", return_value=[(None, None, None)]), \
+                patch.object(terminal, "colour_depth", return_value=0), \
+                patch.object(terminal, "width", return_value=120), \
+                patch.object(terminal, "frame", side_effect=frame), \
+                patch.object(terminal, "read_key", side_effect=lambda *_a, **_kw: next(steps)()):
+            menu.config_subscriptions(self.cfg, None)
+        self.assertIn("spends 1 of its 2 Fable resets", shown[3])
+        self.assertIn("reset weekly [reset Fable] remove", shown[4])
+        self.assertIn("spends its last Fable reset", shown[5])
+        self.assertIn("reset weekly  remove", shown[6])
+        self.assertNotIn("reset Fable", shown[6])
+        self.assertEqual(kept, [False, False, False, True, False, True, False])
+        stale = time.time() - usage.PROBE_TRUSTED_FOR - 1
+        for prov, act in (({"resets": 0}, ("spend", None)),
+                          ({"resets": 2, "resets_stale_since": stale, "reset_kinds": [
+                              {"kind": "Fable", "left": 2, "usable": True}]}, ("spend", "Fable")),
+                          ({"resets": 2, "reset_kinds": [
+                              {"kind": "Fable", "left": 2, "usable": False}]}, ("spend", "Fable"))):
+            self.assertEqual(menu.what_goes(self.cfg, ("anthropic", "Claude", prov, None), act)[1],
+                             ())
+
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""
         signed, removed, keys = [], [], iter(map(terminal.Key, [*keys, "esc"]))
