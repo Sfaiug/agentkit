@@ -377,10 +377,11 @@ def _recent(db, line, before=None):
         (line, None if indexed else "check", batch_replay.LIMIT))
 
 
-def suite_passed(line, repository, command, *, landed=False, before=None):
+def suite_passed(line, repository, command, *, landed=False, before=None, split_above=None):
     """Has one recent landing or tip check passed this project's whole suite on this line?  With
     `landed`, only the landing check of a run that has finished counts.  With `before`, a run's id
-    and when it joined the line, the pass must predate both the join and any valid start."""
+    and when it joined the line, the pass must predate both the join and any valid start.
+    With `split_above`, the latest such pass must be split or take more than that many seconds."""
     if not (type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
             and all(type(s) is str and len(s) <= TEXT and s.strip() and "\0" not in s
                     for s in (line, command))):
@@ -405,14 +406,18 @@ def suite_passed(line, repository, command, *, landed=False, before=None):
                 # An oversized decision or piece disqualifies only its own attempt.
                 with suppress(sqlite3.DataError):
                     row = db.execute(query, (rowid, line)).fetchone()
-                    if row and _passed(db, row, line, repository, command, digest, last, now, landed):
-                        return True
+                    if row and (pieces := _passed_pieces(
+                            db, row, line, repository, command, digest, last, now, landed)):
+                        if split_above is None or len(pieces) > 1:
+                            return True
+                        *_, started, finished = pieces[0]
+                        return finished - started > split_above
     except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeError, TypeError):
         pass
     return False
 
 
-def _passed(db, row, line, repository, command, digest, last, now, landed):
+def _passed_pieces(db, row, line, repository, command, digest, last, now, landed):
     decision, run, members, size, tree, head, seal, began, ended, after, through, raw = row
     if not (type(members) is str and (batch := batch_replay._batch(members, size))
             and run in batch and run.strip()
@@ -420,40 +425,46 @@ def _passed(db, row, line, repository, command, digest, last, now, landed):
             and digest in (None, plan)
             and _moment(began) and batch_replay._in_order(began, ended, now)
             and type(after) is int and type(through) is int and 0 <= after < through <= last):
-        return False
+        return None
     if landed and decision != "check":
-        return False
+        return None
     if decision == "behind" and (len(json.loads(members)) != size or json.loads(seal)["base"] != tree):
-        return False
+        return None
     kind = "tip" if decision == "behind" else "landing"
     rows = _pieces(db, run, after, through, kind, head, PIECES, ", round")
     if not rows or len(rows) > PIECES or any(row[-1] is not None for row in rows):
-        return False
+        return None
     if raw is not None:
         evidence = _alert(raw, "pass")
         if not evidence or evidence["flaky"] or evidence["attempts"] != [1] * len(rows):
-            return False
+            return None
     # Unsplit commands carry the project on their run. Split pieces also name it directly.
     owner = db.execute("SELECT suite_repository_id FROM runs WHERE run_id=? COLLATE BINARY"
                        + (" AND finished_at IS NOT NULL" if landed else ""), (run,)).fetchone()
     if not owner or owner[0] not in (None, repository):
-        return False
+        return None
     # Reconstruct the sealed plan in execution order, counting each split once.
-    commands = []
+    commands, matched = [], None
     for split, group in groupby(rows, lambda row: row[1]):
         pieces = [row[:-1] for row in group]
         if split is None:
             for piece in pieces:
                 if not _single(piece, owner[0], repository, began, ended):
-                    return False
+                    return None
                 commands.append(piece[2])
+                if piece[2] == command:
+                    matched = [piece]
         else:
             match = _PIECE.fullmatch(pieces[0][2]) if type(pieces[0][2]) is str else None
             if not match or complete(pieces, landing_history._command_digest([match[2]]), began, ended) != (
                     repository, split, len(pieces)):
-                return False
+                return None
             commands.append(match[2])
-    return commands.count(command) == 1 and landing_history._command_digest(commands) == plan
+            if match[2] == command:
+                matched = pieces
+    if commands.count(command) == 1 and landing_history._command_digest(commands) == plan:
+        return matched
+    return None
 
 
 def _single(row, project, repository, began, ended):
