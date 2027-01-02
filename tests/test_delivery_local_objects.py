@@ -799,8 +799,9 @@ class LocalObjects(Sandbox):
             return opened(*args)
 
         def slow_box(*args, **kw):
-            now[0] += 20
-            return boxed(*args, **kw)
+            answer = boxed(*args, **kw)
+            now[0] += 20    # only then, as the box's real watchdog gets what is left
+            return answer
 
         for limit, want in ((91, [81, 51, 21]), (90, [80, 50, 20]), (70, [60, 30]), (10, [])):
             now[0] = 0
@@ -839,19 +840,22 @@ class LocalObjects(Sandbox):
             with self.subTest(spend=spend):
                 self.assertEqual(stepped(), (None, every[:every.index(spend) + 1]))
 
+        # The box itself gives the second run a variable the first lacked, as it does once Go has a
+        # cache, or another value of it.
         command = worker.box.command
+        for first in ({}, {"GOCACHE": "/cold"}):
+            given = iter((first,))
 
-        # The box itself gives the second run another variable, as it does once Go has a cache.
-        added = iter(({"GOCACHE": "/cold"}, {"GOCACHE": "/warm"}))
+            @contextmanager
+            def warming(*args, **kw):
+                with command(*args, **kw) as (cmd, inside, spawn):
+                    inside = {key: value for key, value in inside.items() if key != "GOCACHE"}
+                    yield cmd, {**inside, **next(given, {"GOCACHE": "/warm"})}, spawn
 
-        @contextmanager
-        def warming(*args, **kw):
-            with command(*args, **kw) as (cmd, inside, spawn):
-                yield cmd, {**inside, **next(added)}, spawn
-
-        with patch.object(worker.box, "command", warming), patch.object(worker, "limited", wraps=worker.limited) as launches:
-            self.assertEqual(compare(good)[:2], (None, [None, "1/2"]))
-        self.assertEqual(launches.call_count, 1)
+            with (self.subTest(first=first), patch.object(worker.box, "command", warming),
+                  patch.object(worker, "limited", wraps=worker.limited) as launches):
+                self.assertEqual(compare(good)[:2], (None, [None, "1/2"]))
+                self.assertEqual(launches.call_count, 1)
 
         bad = [dict(total=total) for total in (True, 1, 2.0, verification_result.PIECES + 1)]
         bad += [dict(text=text) for text in (None, b"{}", "\ud800")]
