@@ -31,7 +31,8 @@ from pathlib import Path
 
 from . import (beside_review, change_rules, check_activity, config, delivery_latency, gitcall, hand_in,
                handback, harness, history, notify, piece_activity, prompts, record as run_record,
-               round_tests, staffing, suite_times, task as taskfile, transitions, turns, worker)
+               replay_python, round_tests, staffing, suite_times, task as taskfile, transitions, turns,
+               worker)
 
 
 BLOCKED_SAME = ("the same checks fail the same way after a fix round: "
@@ -432,6 +433,27 @@ def own_checks(lp):
     return [cmd for cmd in lp.every if not gate.names_shard(cmd)]
 
 
+_PROJECT_PYTHON = re.compile(
+    r'(?P<cd>\(cd \w[\w.-]*(?:/\w[\w.-]*)* && )?'
+    r'(?:PYTHONPATH=\.{1,2} )?'
+    r'"\$\(git rev-parse --path-format=absolute --git-common-dir\)/\.\./\.venv/bin/python"'
+    r'(?: [\w./:@%+=,-]+)*(?(cd)\))')
+
+
+def _replay_venv(wt, cmds, base, head):
+    """Only direct calls by every own check may use the main tree's untracked Python."""
+    if not all(map(_PROJECT_PYTHON.fullmatch, cmds)):
+        return None
+    common = gitcall.common_dir(wt)
+    if (common.name != ".git" or gitcall.git_dir(wt).parent != common / "worktrees"
+            or not gitcall.registered_checkout(common.parent)):
+        return None
+    if any(gitcall.git(wt, "ls-tree", "--full-tree", rev, "--", ".venv", env=gitcall.EXACT_PATHS)
+           for rev in (base, head)):
+        return None
+    return common.parent / ".venv"
+
+
 def fails_on_base(lp, head=None):
     """Why no check of the task's own was shown to fail on the old code, or "" once one was:
     a check that finishes failing on base with the branch's tests laid over, and passes on base
@@ -441,7 +463,7 @@ def fails_on_base(lp, head=None):
     it can and records why when it cannot, as no path tells every project's tests from its
     code -- Go's testdata, Django's tests.py, Rust's tests inside a code file.  Each replay
     runs alike -- one runner, the gate's environment, one order, the suite left out -- in a
-    checkout of its own made from git alone (`replay_checkout`), so only the branch's files
+    checkout of its own (`replay_checkout`), so only the branch's files
     between them can turn a check: whatever else sets a replay apart, from the round's own
     gate or from a real commit, sets both apart, and what one replay's checks write reaches
     neither the other nor the run's checkout.  What goes over base is the branch's
@@ -463,11 +485,14 @@ def fails_on_base(lp, head=None):
     tests = prompts.changed_test_paths(lp, head, named=False)
     if len(tests) == len(changed):
         return "the branch changes nothing but tests"
+    venv = _replay_venv(lp.wt, cmds, base, head)
+    stamp = venv and replay_python.stamp(venv)
+    moved = "the project's Python environment changed or could no longer be verified during the base proof"
 
     def replay(paths, log_name, selected=cmds, stop_after=None):
         """Each check's exit as the gate's runner saw it, in order."""
         log_path = lp.run_dir / log_name
-        with replay_checkout(lp, head, paths) as checkout:
+        with replay_checkout(lp, head, paths, venv if stamp else None) as checkout:
             marks = []
             _, text = gate.run_done_when(selected, checkout, log_path, set(), lp.done_when_limit,
                                          lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
@@ -479,6 +504,8 @@ def fails_on_base(lp, head=None):
 
     lp.log(f"--- base proof: the task's own checks on {base[:12]}")
     on_base = replay(tests, "base.log")
+    if stamp and replay_python.stamp(venv) != stamp:
+        return moved
     if all(code == 0 for code in on_base):
         return (f"every check passes on base {base[:12]} with the branch's tests laid over: none "
                 "shows the change, or its test lives where ak does not look for one")
@@ -499,9 +526,13 @@ def fails_on_base(lp, head=None):
     lp.log(f"--- base proof: {which} with {head[:12]}'s changes{until}")
     on_head = replay(changed, "head.log", control,
                      stop_after=(lambda i, code: proves(on_base[i], code)) if normal else None)
+    if stamp and replay_python.stamp(venv) != stamp:
+        return moved
     if any(map(proves, on_base, on_head)):
         return ""
     if any(after != 0 for after in on_head):
+        if stamp:
+            return "a check fails even with the branch's changes and the project's Python environment"
         return ("a check fails in a checkout made from git alone even with the branch's changes: "
                 "it needs what git does not hold, such as an installed dependency")
     unfinished = [command for command, code in zip(cmds, on_base) if code != 0]
@@ -509,17 +540,23 @@ def fails_on_base(lp, head=None):
 
 
 @contextmanager
-def replay_checkout(lp, head=None, paths=(), *, base=None):
-    """A checkout of its own for one replay of the base proof, made from git alone and removed
+def replay_checkout(lp, head=None, paths=(), venv=None, *, base=None):
+    """A checkout of its own for one replay of the base proof, made from git and removed
     after with whatever its checks started: a clone sharing the run's objects, at base with
     `paths` of `head` laid over, committed the same way for every replay (one author, base's
     date, one message, no hooks or signature, no git author of the host's needed).  It has
-    its own config and refs, nothing the run's checkout holds outside git reaches it, and
+    its own config and refs, only an explicitly requested Python beside it, and
     nothing its checks write there reaches another replay or the run's checkout.
     With `head=None`, yields `base` (default `lp.base_sha`) detached with no overlay."""
     with run_record.scratch(lp.run_dir) as tmp:
         checkout = Path(tmp) / "checkout"
-        gitcall.clone_borrowing(lp.wt, checkout, "--no-checkout")
+        how = ["--no-checkout"]
+        if venv:
+            # The check finds .venv beside the Git directory without adding it to the
+            # checkout's files or giving the box write access to the installation.
+            (Path(tmp) / ".venv").symlink_to(venv)
+            how.append(f"--separate-git-dir={tmp}/.git")
+        gitcall.clone_borrowing(lp.wt, checkout, *how)
         try:
             gitcall.git(checkout, "checkout", "--quiet", "--detach", lp.base_sha if base is None else base)
             if head is None:
