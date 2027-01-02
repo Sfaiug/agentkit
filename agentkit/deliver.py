@@ -1458,7 +1458,8 @@ def _saved_line_pass(lp, tip, suite, own, *, retry=False):
     """The chosen tests the target changed since the whole suite passed this approval on its line, None
     without a pass that stands. They run once more first (`_moved_tests_pass`): a busy target changes one
     within the hour, and while that ended the pass, three green checks landed 1 of 19 (2 Jan 2027).
-    With `retry`, all a failed selection chose: it has no clean go to compare the target's changes with."""
+    With `retry`, all still there that a failed selection chose: it has no clean go to compare the target's
+    changes with."""
     from . import verification_selection
     passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
     if not passed or passed != _approval(lp.state):
@@ -1568,7 +1569,7 @@ def _added_tests(lp, tip, tested, *, chosen=False):
 
 def _moved_tests(lp, tip, reviewed, suite, since=..., *, retry=False):
     """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven.
-    With `retry`, every name of a selection that failed on `reviewed`, once anything changed."""
+    With `retry`, all still there of a selection that failed on `reviewed`, once anything changed."""
     from . import verification_history, verification_selection
     required = _added_tests(lp, tip, reviewed, chosen=True) if retry or since is ... else set()
     if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):
@@ -1583,12 +1584,20 @@ def _moved_tests(lp, tip, reviewed, suite, since=..., *, retry=False):
     if not changed:
         return []
     # Behind a case, a link or an old path, any change could be the test's: no reading of its name tells.
-    # That holds on either side: a file in a link's place is not the test the review ran.
-    paths, sides = set(chosen.values()), (since, tree, *([reviewed] if retry else ()))
-    if None in paths or any(not all(entries.get(path) in verification_history._REGULAR for path in paths)
-                            for side in sides for entries in (_tree_entries(lp, side, env, paths),)):
+    # That holds on either side: a file in a link's place is not the test the review ran. One the whole check
+    # at `since` no longer had is not asked for: it had passed 37, and one such held back 36 (2 Jan 2027).
+    paths = set(chosen.values())
+    if None in paths:
         return None
-    return sorted(name for name, path in chosen.items() if retry or path in changed)
+    before, now = (_tree_entries(lp, side, env, paths) for side in (since, tree))
+    gone = paths - (before.keys() & now.keys())
+    known = paths if retry else gone
+    was = _tree_entries(lp, reviewed, env, known) if known else {}
+    above = {str(up) for path in gone for up in Path(path).parents}     # a link in a folder's place leads on to it
+    if ({*was.values(), *before.values(), *now.values()} - {*verification_history._REGULAR} or known - was.keys()
+            or gone & before.keys() or above and above & _changes(lp, reviewed, tree, env).keys()):
+        return None
+    return sorted(name for name, path in chosen.items() if path in now and (retry or path in changed))
 
 
 def _moved_tests_pass(lp, tip, suite, tests, *, run):
