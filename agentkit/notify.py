@@ -435,7 +435,7 @@ def _answered_kept(name, replies, at, renewed, renewed_at, left=(), *, after=Non
                                                    withdrawn=withdrawn)
         if not found:
             return []
-        watch._seat_put(name, data, watch.taking_back(name, data, found) if withdrawn
+        watch._seat_put(name, data, watch.taking_back(data, found) if withdrawn
                         else {"unasked": watch._kept([q for q in kept if q not in found])})
     removed = {qid for q in found if isinstance(qid := q.get("id"), str) and qid}
     if _prune_delivered(name, removed) and after is not None:
@@ -995,11 +995,12 @@ def settled(words=""):
                 raise config.Error(f"cannot read the alert for {name}: {exc}") from exc
         if one:
             answered(name, time.time(), replies=one, withdrawn=True)
-        else:       # one asked from here on stays on its record, and asks
+        else:       # with those its owner skipped; one asked from here on stays on its record, and asks
+            held = watch.questions_kept(unasked)
             with watch.seat_lock(name):
                 data = watch.seat_read(name)
-                watch._seat_put(name, data, watch.taking_back(
-                    name, data, [q for q in watch.questions_kept(data.get("unasked")) if q["text"] in taken]))
+                watch._seat_put(name, data, watch.taking_back(data, [
+                    q for q in watch.questions_kept(data.get("unasked")) if q in held or q["text"] in taken]))
             if data.get("unasked") != unasked:      # one not drawn yet has joined them: no keys
                 unasked = None
             if notice := _uncleared(name):
@@ -1615,7 +1616,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         return [], [], 0
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
-        return [], [], 0
+        return [], [], visible or 0
     ids = list(before)
     if visible < len(before):
         # A skip during capture could put the next question's receipt on the old draw.

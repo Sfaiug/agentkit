@@ -1093,8 +1093,7 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual((self.posts, watch._cut_line(self.cfg, SEAT)), ([], watch.MIDTURN_LINE))
             watch.keep(SEAT, "Which color?", question_id=codex.question_id("call_2", turn))     # asked since, beside it
             self.assertEqual(([self.looked("open")[0] for _ in "ab"], len(self.posts)), (["needs you"] * 2, 1))
-            notify.clear(SEAT)
-            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 5 + turn, "native_turn": native and ["acme", "t2"]})
+            notify.clear(SEAT), watch.turn_ended(SEAT)
             self.assertEqual(self.looked("counting")[0], "needs you")       # another turn's queue
 
     def test_one_taken_back_as_another_joins_it_leaves_only_what_is_on_record_asking(self):
@@ -1102,12 +1101,11 @@ class CodexLiveQuestions(Sandbox):
         self.status, pending = "delivered", watch.questions.pending
         joins = lambda: watch.keep(SEAT, "Which color?", question_id=codex.question_id("call_2", 0))
         before, after = (lambda *args: (joins(), pending(*args))[1]), (lambda *args: (pending(*args), joins())[0])
-        for turn, (kept, read, words, left) in enumerate((
+        for row, (kept, read, words, left) in enumerate((
                 (["size"], before, [], []), ([], before, [], []), ([], before, ["Which color?"], []),
-                (["size"], before, ["Which size?"], ["Which color?"]), (["size"], after, [], ["Which color?"])), 1):
-            with self.subTest(turn=turn):
-                notify.clear(SEAT), self.looked("worked-on"), self.posts.clear()
-                config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": turn, "native_turn": ["acme", f"t{turn}"]})
+                (["size"], before, ["Which size?"], ["Which color?"]), (["size"], after, [], ["Which color?"]))):
+            with self.subTest(row=row):
+                notify.clear(SEAT), watch.turn_ended(SEAT), self.looked("worked-on"), self.posts.clear()
                 for each in kept:
                     watch.keep(SEAT, f"Which {each}?", question_id=codex.question_id("call_1", 0))
                 with patch.object(watch.questions, "pending", read):
@@ -1116,33 +1114,57 @@ class CodexLiveQuestions(Sandbox):
                 self.assertEqual(([self.looked("open")[0] for _ in "ab"], len(self.posts)),
                                  (["needs you" if left else "working"] * 2, len(left)))
 
-    def test_one_taken_back_in_a_goals_own_turn_asks_no_more(self):     # which no prompt hook began
+    def test_one_taken_back_asks_no_more_whatever_turn_its_hooks_name(self):
+        """A goal's own turn, which no prompt hook began, and hooks that name no turn: a reply to one card then
+        reads as a new one, for those left too."""
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.status, self.fact["event"] = "delivered", "Stop"
         config.record_hook_fact(SEAT, self.fact)
-        ids = {each: codex.question_id(f"call_{each}", 0) for each in ("size", "color")}
-        for answered in False, True:
-            notify.clear(SEAT)
-            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 1, "native_turn": ["acme", "t1"]})
-            for each in list(ids)[:1 + answered]:
-                watch.keep_questions(SEAT, [(f"Which {each}?", ids[each])], (["acme", "t2"], False))
-            self.assertEqual(self.looked("open", attached=True)[0], "needs you")
-            notify.settled("Which size?")
-            if answered:        # the other one, whose reply names the turn they are both of
-                config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", "t2"]})
-                notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[ids["color"]])
-            self.assertEqual([self.looked("open-last")[0] for _ in "abc"], ["working"] * 3)
-            self.assertEqual((self.posts, watch._cut_line(self.cfg, SEAT)), ([], watch.MIDTURN_LINE))
+        ids = {each: codex.question_id(f"call_{each}", 0) for each in ("size", "color", "shape")}
+        for named, asked, left in ((True, 1, []), (True, 2, []), (False, 2, []), (False, 3, ["Which shape?"])):
+            with self.subTest(named=named, asked=asked):
+                latch = lambda turn, native: config.write_latch(config.stop_path(SEAT), {
+                    "session": SEAT, "turn": turn, "native_turn": ["acme", native] if named else None})
+                notify.clear(SEAT), watch.turn_ended(SEAT), self.looked("worked-on"), latch(self.now, "t1")
+                watch.keep_questions(SEAT, [(f"Which {each}?", ids[each]) for each in list(ids)[:asked]],
+                                     (["acme", "t2"], False) if named else None)
+                self.assertEqual(self.looked("open", attached=True)[0], "needs you")
+                notify.settled("Which size?")
+                if asked > 1:
+                    latch(self.now + 1, "t2")
+                    notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[ids["color"]])
+                self.assertEqual([self.looked("open-last", attached=True)[0] for _ in "abc"], ["needs you" if left else "working"] * 3)
+                self.assertEqual((watch.questions.pending(SEAT), watch._cut_line(self.cfg, SEAT)),
+                                 (left, watch.ASKED_LINE if left else watch.MIDTURN_LINE))
+        self.assertEqual(self.posts, [])
 
-    def test_one_taken_back_and_the_other_skipped_goes_on_once_reopened(self):
+    def test_one_taken_back_beside_one_skipped_asks_no_more(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
-        receipt, ids = codex.prepare(SEAT, self.root, None), [codex.question_id("call_1", at) for at in (0, 1)]
-        watch.keep_questions(SEAT, [("Which size?", ids[0]), ("Which color?", ids[1])])
-        self.looked("open"), notify.settled("Which size?")
-        self.assertEqual(watch._cut_line(self.cfg, SEAT), watch.ASKED_LINE)
-        with codex._locked_receipt(receipt) as data:
-            data["skipped_questions"] = ids[1:]
-        self.assertEqual((self.looked("open-last")[0], watch._cut_line(self.cfg, SEAT)), ("working", watch.MIDTURN_LINE))
+        self.status, ids = "delivered", [codex.question_id("call_1", at) for at in (0, 1)]
+        ask = lambda at: watch.keep(SEAT, ("Which size?", "Which color?")[at], question_id=ids[at])
+
+        def looked(name, height=40):
+            with patch.object(watch, "_pane_frame", return_value=(height, "\n".join(PANES[name]))):
+                return self.looked(name)[0]
+        for words, left in (["Which size?"], True), ([], False):        # all: no reopening, which forgets the skip, asks it
+            receipt = codex.prepare(SEAT, self.root, None)
+            ask(0), ask(1), self.looked("open")
+            if left:
+                notify.settled(*words)
+                self.assertEqual(watch._cut_line(self.cfg, SEAT), watch.ASKED_LINE)
+            with codex._locked_receipt(receipt) as data:
+                data["skipped_questions"] = ids[1:]
+            if not left:
+                notify.settled()
+            self.assertEqual((looked("open-last"), watch._cut_line(self.cfg, SEAT)), ("working", watch.MIDTURN_LINE))
+            self.assertEqual(bool(watch.seat_read(SEAT)["unasked"]), left)
+            notify.clear(SEAT), watch.turn_ended(SEAT)
+        # one gone with no receipt of its skip stays gone, until more are drawn than the one taken back
+        codex.prepare(SEAT, self.root, None), looked("worked-on"), ask(1)
+        self.assertEqual([looked(name) for name in ("counting", "worked-on")], ["needs you", "working"])
+        ask(0), looked("open-last"), notify.settled("Which size?"), self.posts.clear()
+        self.assertEqual([looked("open-last"), looked("open-last"), looked("worked-on", 4), len(self.posts)], ["working"] * 3 + [0])
+        self.assertEqual((looked("queued"), watch.questions.pending(SEAT)), ("needs you", ["Which color?"]))
 
     def test_skip_retry(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))

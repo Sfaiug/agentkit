@@ -3020,37 +3020,36 @@ def _prompt_turn(name):
     return turn, config.native_turn(data.get("native_turn"))
 
 
-def _of_turn(name, kept):
-    """Those of the questions `kept` which a native card of that seat's current turn asks (native id when
-    available, else `prompted_at`).  A goal's own next turn has the last prompt's stamp."""
-    turn, native = _prompt_turn(name)
-    current = native if native is not None else turn
-    return [q for q in kept if isinstance(q.get("id"), str) and q["id"]
-            and (q.get("native_turn", q.get("prompted_at")) == current or q.get("native_turn")
-                 and q.get("prompted_at") == turn and (not native or q["native_turn"][0] == native[0]))]
-
-
-def taking_back(name, data, gone):
-    """The fields for the write that takes the kept questions `gone` off that seat's record `data` as it takes
-    them back: those of its current turn stay noted, as their cards may be drawn until it ends."""
+def taking_back(data, gone):
+    """The fields for the write that takes the kept questions `gone` off a seat's record `data` as it takes them
+    back.  Their cards may be drawn until its turn ends: their ids stay noted till then (`turn_ended`)."""
     return {"unasked": _kept([q for q in questions_kept(data.get("unasked")) if q not in gone]),
-            "taken_back": _kept(_of_turn(name, [*questions_kept(data.get("taken_back")), *gone]))}
+            "taken_back": [*(data.get("taken_back") or ()),
+                           *(q["id"] for q in gone if q["id"] and "ended" not in q)] or None}
 
 
 def _less_taken_back(name, found, record):
-    """That look, as working where the queue it found draws only cards their seat took back in this turn
-    (`taking_back`): they ask no more.  Whatever it asked since is on its record before it is drawn."""
-    if (found.get("rule") == notify.QUEUED_RULE and _of_turn(name, questions_kept(record.get("taken_back")))
-            and not _turn_questions(name, record)):
+    """That look, as working where the queue it found draws only cards their seat took back (`taking_back`): they
+    ask no more.  Whatever it asked since is on its record before it is drawn, and asks unless its card is gone."""
+    cards = found.get("queue_cards") or {}
+    if (found.get("rule") == notify.QUEUED_RULE and record.get("taken_back")
+            and all(cards.get(q["id"]) is False for q in _turn_questions(name, record, every=True))):
         return {**found, "state": "working", "hooked": "working"}
     return found
 
 
-def _turn_questions(name, data=None):
-    """Kept native questions of the current turn (`_of_turn`), not yet answered, by a reply to its card
-    or any message the owner typed since (`notify.AGAIN`), nor explicitly skipped."""
+def _turn_questions(name, data=None, every=False):
+    """Kept native questions owned by the current turn (native id when available, else `prompted_at`),
+    not yet answered, by a reply to its card or any message the owner typed since (`notify.AGAIN`),
+    nor explicitly skipped.  A goal's own next turn has the last prompt's stamp.  With `every`, whichever
+    turn owns them: without a native id, a reply to one card reads as a new turn for the others."""
+    turn, native = _prompt_turn(name)
+    current = native if native is not None else turn
     unasked = (seat_read(name) if data is None else data).get("unasked")
-    kept = [q for q in _of_turn(name, questions_kept(unasked)) if not q.get("ended")]
+    kept = [q for q in questions_kept(unasked)
+            if isinstance(q.get("id"), str) and q["id"] and not q.get("ended")
+            and (every or q.get("native_turn", q.get("prompted_at")) == current or q.get("native_turn")
+                 and q.get("prompted_at") == turn and (not native or q["native_turn"][0] == native[0]))]
     if kept:
         record = config.session_record(name)
         skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
@@ -3069,19 +3068,21 @@ def _turn_questions(name, data=None):
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     """{id: whether its card still waits} of the questions looks saw in the queue or held hidden, for a
     side chat hides which left it: one is gone, as a skip no receipt names leaves it, once the seat's
-    own chat, tall enough for the queue, draws its composer and no queue."""
+    own chat, tall enough for the queue, draws its composer and no queue.  One taken back counts on."""
     limit = screen(harness)["queue_rows"]
     if limit is None:       # moved off the harness whose queue it was
         return None
     cards = previous.get("queue_cards") or {}
+    taken = seat_read(name).get("taken_back") or []      # read after `pending`, which one taken back since is still in
     if drawn:
+        pending = dict.fromkeys([*pending, *taken])
         gone = [qid for qid in pending if cards.get(qid) is False]
         back = drawn > len(pending) - len(gone)     # more drawn than were left: a gone one is back
         return {qid: back or qid not in gone for qid in pending}
     hidden = _question_ids(previous.get("clipped_questions")) + AskOrigins.reading(name, previous)[1]
     cards = dict.fromkeys(hidden, True) | cards
     waits = {qid for qid, waiting in cards.items() if waiting}
-    if (waits and not side_chat(harness, pane) and waits.intersection(q["id"] for q in _turn_questions(name))
+    if (waits and not side_chat(harness, pane) and waits.intersection([*taken, *(q["id"] for q in _turn_questions(name))])
             and (launch := frame()) and launch[0] >= limit
             and not side_chat(harness, launch[1]) and composer_draft(harness, launch[1]) is not None
             and screen_state(harness, launch[1])[1] != notify.QUEUED_RULE):
@@ -3435,7 +3436,9 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
                              and set(pending) == set(_question_ids(prior)) and drawn <= prior["drawn"] else None)
     frame = _look_frame(name, session)      # first for the ids to retire, which are read before it
     found["clipped_questions"] = _clipped_queue(name, harness, pane, found, previous, frame, retire=True)
-    found["queue_cards"] = _queue_cards(name, harness, pane, previous, pending, drawn, frame)
+    found["queue_cards"] = cards = _queue_cards(name, harness, pane, previous, pending, drawn, frame)
+    # as many drawn as are pending, yet one of those is gone: another is one taken back
+    found["queued_questions"] = [qid for qid in found["queued_questions"] if cards[qid]]
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.
@@ -3732,17 +3735,17 @@ def keep_questions(name, questions, ask_origin=None):
 
 def turn_ended(name):
     """Write down that the turn that seat asked in has ended, on each question it kept back in
-    that turn: by its stop hook as the stop stands, or by a look that finds it over.  The
-    record's own lock is all it takes, so it is on record whoever holds the notice then."""
-    if not isinstance(seat_read(name).get("unasked"), dict):
-        return      # nothing kept: a stop writes nothing
+    that turn: by its stop hook as the stop stands, or by a look that finds it over.  No card it took back
+    is drawn past that.  The record's own lock is all it takes, so it is on record whoever holds the notice then."""
+    record = seat_read(name)
+    if not (isinstance(record.get("unasked"), dict) or record.get("taken_back")):
+        return      # nothing kept or taken back: a stop writes nothing
     try:
         with seat_lock(name):
             data = seat_read(name)
             now = time.time()
             kept = [{"ended": now, **q} for q in questions_kept(data.get("unasked"))]
-            if kept:
-                _seat_put(name, data, {"unasked": _kept(kept)})
+            _seat_put(name, data, {"unasked": _kept(kept), "taken_back": None})
     except (OSError, config.Error):
         pass
 
