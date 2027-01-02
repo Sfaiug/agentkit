@@ -1105,12 +1105,10 @@ mkdir -p -- "$HOME/.agentkit/tmp"
 # second of them is here to run beside the first, not to die on the first one's directory.
 mkdir -- "$WORK" 2>/dev/null || WORK=$(mktemp -d -- "$WORK-XXXXXX") || exit 1
 PYTHONPATH="$REPO" python3 -m agentkit.retention begin "$WORK" smoke "$$" || :
-# The sandbox is settled on the suite's exit status, read before anything else can overwrite
-# it: a passed suite takes its own sandbox with it, a failed one keeps its own and takes the
-# older ones, so the host holds at most one failed sandbox, the newest, and `ak run gc` takes
-# what is a day old.
-BARE_INSTALL_PID= BARE_INSTALL_BLOCK=
+BARE_INSTALL_PID= BARE_INSTALL_BLOCK= SMOKE_PASSED=
 smoke_settle() {
+  # On a signal Bash can give EXIT the previous command's zero. Only finish can confirm a pass.
+  if [ "$SMOKE_RC" = 0 ] && [ -z "$SMOKE_PASSED" ]; then local SMOKE_RC=1; fi
   HOME="$SMOKE_CALLER_HOME" PYTHONPATH="$REPO" python3 -m agentkit.retention settle "$WORK" "$SMOKE_RC" || :
   [ -z "${SMOKE_SHARD_HOME:-}" ] || rm -rf -- "$SMOKE_SHARD_HOME" "$SMOKE_SHARD_TMP"
 }
@@ -5456,4 +5454,4 @@ if [ -n "$BARE_INSTALL_BLOCK" ]; then
 fi
 echo "coverage: the checks labeled above: offline fixtures at landing, harness/GitHub/browser/docker checks in the live mode"
 echo "NOT EXERCISED: interactive logins (separate certification)"
-finish
+finish && SMOKE_PASSED=1
