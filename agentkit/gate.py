@@ -3648,7 +3648,7 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
         sharded = command and cwd and names_shard(command)
         hold = _GATE_HELD.hold = _first_turn(command) if sharded and not defer else None
         if sharded:    # even a helper joining later shares the list's AK_TIMES
-            _, times = record.enter_context(_record(cwd))
+            _, times = record.enter_context(_record(cwd, commit=commit))
             if defer:
                 _GATE_HELD.first = ()    # between commands until the suite is reached
                 yield
@@ -3688,16 +3688,16 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
 
 
 @contextmanager
-def _record(cwd=None, env=None, *, snapshot=None):
-    """Read the repository ID and test times once for all pieces. A suite inside another's
-    turn (`gate_turn`) uses the same snapshot already sent to its helper, and a caller with
-    one already read (`roundloop._run_chosen_groups`) scopes it for this thread's run."""
+def _record(cwd=None, env=None, *, commit=None, snapshot=None):
+    """Read the repository ID and test times once for all pieces, those of `commit` where they
+    run that. A suite inside another's turn (`gate_turn`) uses the same snapshot already sent to
+    its helper, and a caller with one already read (`roundloop._run_chosen_groups`) scopes it for
+    this thread's run."""
     previous = getattr(_GATE_HELD, "times", None)
     if snapshot is None and previous is not None:
         yield previous
         return
-    _GATE_HELD.times = (suite_times.snapshot(cwd, **({"env": env} if env is not None else {}))
-                        if snapshot is None else snapshot)
+    _GATE_HELD.times = snapshot or suite_times.snapshot(cwd, env=env, ref=commit or "HEAD")
     try:
         yield _GATE_HELD.times
     finally:
@@ -4699,7 +4699,7 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
     reds = {}    # also where no caller asks: they decide which goes a suite's pieces get
     flakes = [] if flaky is not None or checked is not None else None
     try:
-        with _record(kwargs["cwd"], env=git_env) as (project, times):
+        with _record(kwargs["cwd"], env=git_env, commit=kwargs.get("commit")) as (project, times):
             return _run_suite(command, limit, project=project, times=times, confirmed=reds,
                               flaky=flakes, checked=checked, known=known, blamed=blamed,
                               git_env=git_env, **kwargs)

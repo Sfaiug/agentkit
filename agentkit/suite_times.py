@@ -5,9 +5,8 @@ A suite's box throws its HOME writes away, so the times live in ak's state inste
 the lander's among them, keeps those its pieces printed (`passed`, wherever each piece ran), but a
 round's of the tests it chose from this record (`gate.run_done_when`'s `chosen`), and
 every piece of a suite gets one copy, taken as the suite starts, in the file AK_TIMES names, so
-all of them cut the same shares (tests/every_file.py).  That copy prices only the versions of the
-test files its checkout holds (`timed_versions`): what picks or deals tests asks for the latest
-time of each instead, as a version nobody timed is still a test."""
+all of them cut the same shares (tests/every_file.py).  It prices only the versions its commit
+holds (`timed_versions`); what picks or deals tests asks for each one's latest time instead."""
 
 from bisect import bisect_left
 from functools import partial
@@ -44,7 +43,7 @@ def snapshot(cwd, *, limit=None, env=None, ref="HEAD"):
     files as the commit `ref` holds them, or with None each test's latest."""
     _, project = gitcall.repository_ids(cwd, env=env)
     return project, timed_versions.priced(
-        _kept(project, limit), ref and partial(timed_versions.blobs, cwd, ref=ref, env=env))
+        _kept(project, limit), ref and partial(timed_versions.at, cwd, ref=ref, env=env))
 
 
 def estimates(timing):
@@ -88,7 +87,7 @@ def recorded(cwd, base):
     if not read(text):
         return {}
     held = timed_versions.listed(gitcall.git_bytes(cwd, "ls-tree", "-r", "-z", base))
-    times = by_file(read(timed_versions.priced(text, lambda _labels: held)))
+    times = by_file(read(timed_versions.priced(text, partial(timed_versions.versions, files=held))))
     return {path: took for path, took in times.items()
             if path in held and prompts.test_named(path)}
 
@@ -514,7 +513,7 @@ def keep(cwd, log, requested=(), *, env=None, reports=None):
     try:
         # Every session's state waits on that lock: Git answers before it is taken.
         _, project = gitcall.repository_ids(cwd, env=env)
-        held = timed_versions.blobs(cwd, found, env=env)
+        held = timed_versions.at(cwd, found, env=env)
         with watch.state_lock():
             path = _path(project)
             times = timed_versions.added(_kept(project), found, held, lambda name: (

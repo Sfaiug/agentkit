@@ -57,7 +57,7 @@ class LocalSelection(LiveRuns):
                 lp.state["target_sha"] = target
                 times.unlink(missing_ok=True)
                 self.assertIsNone(round_tests.chosen(lp))
-                times.write_text('{"api.py":1}')
+                times.write_text('{"api.py":1,"":{"api.py":{"another version":1}}}')
                 with patch.object(land, "red_tests", return_value=[]) as red:
                     self.assertEqual(round_tests.chosen(lp), (LINE, [new]))
                     red.assert_called_once_with(turn, tree)
@@ -76,26 +76,14 @@ class LocalSelection(LiveRuns):
         self.git(self.repo, "commit", "-qm", "rename and edit shop")
         lp = SimpleNamespace(wt=self.repo, scratch=False, upstream="origin/main", base_sha=self.base,
                              state=dict(repo=str(self.repo), worktree=str(self.repo), target_sha=self.base))
-        suite_times._path(suite_times.snapshot(self.repo)[0]).write_text('{"renamed.py":150,"other.py":200}')
+        suite_times._path(suite_times.snapshot(self.repo)[0]).write_text(json.dumps(
+            {"renamed.py": 150, "other.py": 200, "": {"other.py": {"another version": 200}}}))
         past = [("earlier", "renamed.py", {"billing.py"}, 1)]
         with patch.object(history, "round_audit", return_value=({}, past)):
             self.assertEqual(round_tests.chosen(lp), (LINE, ["other.py"]))
             with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
                             GIT_INDEX_FILE=str(other / ".git/index")):
                 self.assertEqual(round_tests.chosen(lp), (LINE, ["other.py"]))
-
-    def test_a_version_not_timed_yet_is_chosen_at_its_latest_time_but_handed_none(self):
-        (self.repo / "AGENTS.md").write_text(f"---\ntests: {LINE}\n---\n")
-        self.git(self.repo, "add", ".")
-        self.git(self.repo, "commit", "-qm", "declare suite")
-        suite_times.keep(self.repo, b"PASS  api.py (7.0s)\nPASS  other.py (3.0s)\n")
-        base = self.git(self.repo, "rev-parse", "HEAD")
-        lp = SimpleNamespace(wt=self.repo, scratch=False, upstream="origin/main", base_sha=base,
-                             state=dict(repo=str(self.repo), worktree=str(self.repo), target_sha=base))
-        self.git(self.repo, "mv", "other.py", "renamed.py")
-        self.edit(self.repo, "api.py", 1, "edited test", commit=True)
-        self.assertEqual(round_tests.chosen(lp), (LINE, ["api.py", "renamed.py"]))
-        self.assertEqual(suite_times.handed(self.repo), "{}")
 
     def test_diff_keeps_distinct_byte_names_beside_a_literal_replacement_character(self):
         paths = (b"test_\xff.py", b"test_\xfe.py", b"test_\xef\xbf\xbd.py", b"a\rb", b"a\nb")

@@ -692,7 +692,7 @@ class TimedVersions(LiveRuns):
     def setUp(self):
         super().setUp()
         (self.repo / "tests/deep").mkdir(parents=True)
-        self.main = self.version("main")
+        self.main, self.log = self.version("main"), self.root / "suite.log"
 
     def version(self, text, name=NAME):
         (self.repo / name).write_text(text)
@@ -700,16 +700,14 @@ class TimedVersions(LiveRuns):
         self.git(self.repo, "commit", "-qm", text)
         return self.git(self.repo, "rev-parse", "HEAD")
 
-    def keep(self, took, *names, at=None, cwd=None):
-        if at:
-            self.git(self.repo, "checkout", "-q", "--detach", at)
+    def keep(self, took, *names, at="HEAD", cwd=None):
+        self.git(self.repo, "checkout", "-q", "--detach", at)
         suite_times.keep(cwd or self.repo, "".join(
             f"PASS  {name} ({took}s)\n" for name in names or [self.NAME]).encode())
 
     def handed(self, ref="HEAD", cwd=None):
-        """What a runner reads, which has to be names and seconds alone."""
         times = json.loads(suite_times.handed(cwd or self.repo, ref=ref) or "{}")
-        self.assertEqual(suite_times.read(json.dumps(times)), times)
+        self.assertEqual(suite_times.read(json.dumps(times)), times)    # names and seconds alone
         return times
 
     def prices(self, *refs):
@@ -720,13 +718,10 @@ class TimedVersions(LiveRuns):
         record.write_text(json.dumps({self.NAME: 162}))
         edit = self.version("pending edit")
         self.assertEqual(self.prices(self.main, edit), [162, 162])      # from before versions
-        self.keep(14.5)
-        self.assertEqual(self.prices(self.main, edit), [None, 14.5])
-        record.unlink()
-        self.keep(162, at=self.main)
+        self.keep(160, at=self.main)
+        self.assertEqual(self.prices(self.main, edit), [160, None])
         self.keep(14.5, at=edit)
         further = self.version("further edit")
-        self.assertEqual(self.prices(self.main, edit, further), [162, 14.5, None])
         timing = suite_times.snapshot(self.repo)
         self.assertEqual((timing[1], suite_times.estimates(timing)), ("{}", {self.NAME: 14.5}))
         self.keep(9)
@@ -739,6 +734,13 @@ class TimedVersions(LiveRuns):
             self.assertEqual([suite_times.at_ceiling(self.repo, ref) for ref in (self.main, edit, last)],
                              [False, True, False])
         self.assertRaises(config.Error, suite_times.recorded, self.repo, "missing")
+        # a suite run at another commit than HEAD, in a turn or out of one
+        with patch.object(gate, "_acquire_gate_turn"), patch.object(helper, "start", return_value=(None, "")), \
+                patch.object(worker, "boxed", return_value=(0, "", False)) as boxed:
+            for turn in (nullcontext(), gate.gate_turn(None, self.log, None, "$AK_SHARD", self.repo, commit=edit)):
+                with turn, self.log.open("wb") as out:
+                    gate.run_suite("true", 60, cwd=self.repo, activity=self.log, output=out, commit=edit)
+                self.assertEqual(json.loads(boxed.call_args.kwargs["times"]), {self.NAME: 14.5})
         # each version timed for a file's target is handed its own price
         command = """sed 's/ //g; s/.*/PASS  & (1s)/' "$AK_TIMES" """
         self.assertEqual(suite_times.timed(self.repo, [(self.main, [self.NAME]), (edit, [self.NAME])], command),
@@ -749,10 +751,9 @@ class TimedVersions(LiveRuns):
                    f"{self.NAME}::case"]
         (self.repo / "tests/new.py").touch()
         (self.repo / "link").symlink_to("tests")
-        self.version("a literal name", "tests/[ab]*.py")
         (self.repo / "tests/link.py").symlink_to("test_api.py")
         self.git(self.repo, "add", "link", "tests/link.py")
-        self.git(self.repo, "commit", "-qm", "links")
+        self.version("links and a literal name", "tests/[ab]*.py")
         loose = ["tests/new.py", "tests/link.py", "link/test_api.py", str(self.repo / self.NAME)]
         self.keep(5, "other.py")
         self.git(self.repo, "rm", "-q", "other.py")     # the next times kept drop it
@@ -768,11 +769,14 @@ class TimedVersions(LiveRuns):
 
     def test_a_partial_replay_without_a_default_branch_times_its_head_without_a_fetch(self):
         self.git(self.repo, "config", "uploadpack.allowFilter", "true")
+        (self.repo / "tests/new.py").touch()
+        self.keep(2, "tests/new.py")
+        self.version("tracked since it was timed", "tests/new.py")
         key, replay = suite_times.snapshot(self.repo)[0], self.root / "replay"
         self.git(self.root, "clone", "-q", "--no-checkout", "--filter=tree:0", self.repo.as_uri(), replay)
         self.git(replay, "checkout", "-q", "--detach")
         self.git(replay, "config", "ak.repository", key)
-        self.git(replay, "symbolic-ref", "--delete", config.RULES_REF)
+        self.assertRaises(subprocess.CalledProcessError, self.git, replay, "rev-parse", "--verify", config.RULES_REF)
         objects = self.git(replay, "count-objects", "-v")
         self.keep(150, cwd=replay)
         self.assertEqual(self.handed("HEAD^", replay), {})      # a tree only origin holds

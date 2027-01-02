@@ -1,11 +1,11 @@
 """Which version of its test file each kept time measured.
 
 The record (`suite_times`) is one JSON object, {label: its latest seconds}, whatever version took
-them: enough to list the tests and estimate them. This module hides what it holds beside those,
-under a name no label can have: for each label the last KEPT versions timed, oldest first, each
-the Git blob of the label's file, or "" where Git names none (an untracked file, a link). So a
-quicker edit in one change never prices, and so never stops, the file another checkout holds. A
-label without versions was timed before they were kept: its time still goes to any version.
+them: enough to list and estimate the tests. This module hides what it holds beside those, under
+a name no label can have: for each label the last KEPT versions timed, oldest first, each the Git
+blob of the label's file, or "" where its commit holds none (an untracked file, a link). So a quicker
+edit in one change never prices, and so never stops, the file another checkout holds. A label
+without versions was timed before they were kept: its time still goes to any version.
 """
 
 import json
@@ -34,9 +34,8 @@ def _parsed(text):
         return {}, None
     if not isinstance(entries, dict) or _VERSIONS not in entries:
         return entries, None
-    versions = entries.pop(_VERSIONS)
-    return entries, ({label: seconds(each) for label, each in versions.items()}
-                     if isinstance(versions, dict) else {})
+    timed = entries.pop(_VERSIONS)
+    return entries, {label: seconds(timed[label]) for label in timed} if isinstance(timed, dict) else {}
 
 
 def _path(label):
@@ -55,9 +54,14 @@ def listed(listing):
     return found
 
 
-def blobs(cwd, labels, ref="HEAD", env=None):
-    """{path: blob} of the folders of `labels`' files as the commit `ref` holds them, read without
-    a fetch; {} where Git cannot. Naming folders, not files, lists a whole suite in one read."""
+def versions(labels, files):
+    """{label: the version of its file among `files`, a commit's {path: blob}}."""
+    return {label: files.get(_path(label), "") for label in labels}
+
+
+def at(cwd, labels, ref="HEAD", env=None):
+    """`versions` of `labels` at the commit `ref`, read without a fetch; {} where Git cannot read
+    it, as no answer is no version. Naming folders, not files, lists a whole suite in one read."""
     folders = sorted({f"{os.path.dirname(path) or '.'}/".encode("utf-8", "surrogateescape")
                       for path in map(_path, labels) if path})
     env, found = {**(env or {}), **gitcall.EXACT_PATHS, **gitcall.LOCAL_OBJECTS}, {}
@@ -69,35 +73,33 @@ def blobs(cwd, labels, ref="HEAD", env=None):
         raise
     except (config.Error, OSError):
         return {}
-    return found
+    return versions(labels, found)
 
 
 def priced(text, read):
     """The record `text` as a runner takes it, plain {label: seconds}, with just the times of the
-    versions in the {path: blob} that `read` gives for the labels that have some. With no `read`,
-    each label's latest."""
-    entries, versions = _parsed(text)
-    if versions is None:
+    versions `read` gives ({label: version}) for the labels that have some. With no `read`, each
+    label's latest."""
+    entries, timed = _parsed(text)
+    if timed is None:
         return text
     if read:
-        held = read(versions)
-        for label, each in versions.items():
-            entries.pop(label, None)
-            if (took := each.get(held.get(_path(label), ""))) is not None:
-                entries[label] = took
+        held = read(timed)
+        entries = {label: took for label, took in entries.items() if label not in timed} | {
+            label: each[held[label]] for label, each in timed.items() if held.get(label) in each}
     return json.dumps(entries, sort_keys=True)
 
 
 def added(text, found, held, kept):
     """The record `text` with the times `found`, each its label's latest and that of its version in
-    `held` ({path: blob}), and only the labels `kept` passes."""
-    entries, versions = _parsed(text)
-    versions = versions or {}
+    `held` ({label: version}), if any, and only the labels `kept` passes."""
+    entries, timed = _parsed(text)
+    timed = timed or {}
     for label, took in found.items():
-        each = versions.setdefault(label, {})
-        each[held.get(_path(label), "")] = took     # a version timed again keeps its place
+        each = timed.setdefault(label, {})
+        if label in held:
+            each[held[label]] = took    # a version timed again keeps its place
         while len(each) > KEPT:
             del each[next(iter(each))]
     times = {label: took for label, took in sorted((seconds(entries) | found).items()) if kept(label)}
-    return json.dumps({**times, _VERSIONS: {label: versions[label] for label in times
-                                            if label in versions}})
+    return json.dumps({**times, _VERSIONS: {label: timed[label] for label in times if label in timed}})
