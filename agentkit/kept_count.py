@@ -140,6 +140,8 @@ def _same_work(path):
     def amount(n, key="at_once"):
         # by its key, never its own type: a Fraction and a Decimal of one key do not add up
         if _tokens(key):
+            if key != "rated" and (type(key) is not list or type(key[0]) not in (str, type(None))):
+                raise ValueError
             above, below = n
             if not ledger._whole(above) or not ledger._whole(below, 1):
                 raise ValueError

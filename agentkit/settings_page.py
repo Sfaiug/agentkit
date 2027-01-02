@@ -132,7 +132,7 @@ def _figures(price, rows, groups, setting, teams, *of):
         if got:
             launches, held_up, hours, lost, used = got
             prices = [(points, price(*plan)) for plan, points in used.items()]
-            unrated = {key[0]: tokens for key, tokens in sums.items() if len(key) == 1}
+            unrated = {key[0]: tokens for key, tokens in sums.items() if len(key) == 1 and tokens}
             lacks = rates.lacking(sum(unrated.values()), sums["rated"])
             paid = (own.fixed(own.cost(prices, 1), 2) + own.UsageAmounts.MARK * lacks
                     if prices and all(price is not None for _, price in prices) else "")

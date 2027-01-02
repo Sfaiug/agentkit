@@ -191,7 +191,7 @@ class TablesAtEveryWidth(Sandbox):
         for old, new in (("", ""), ("300", '"300"'), ("300", "null"), ("30]", "NaN]"), ("null", "3"),
                          ("9]", "1e999999999]"), ("9]", "1e%d]" % 10 ** 18), ("2,", "0,"),
                          ("30]", "[30,1]]"), ("9]", "[9,1]]"), ("[7,2]", "3.5"), ("[7,2]", "[7]"),
-                         ("[7,2]", "[7,0]"), ("[7,2]", "[1e-999999999,1]"),
+                         ('"rated"', "[3]"), ("[7,2]", "[7,0]"), ("[7,2]", "[1e-999999999,1]"),
                          ("[7,2]", "[7,null]"), ("[7,2]", "[true,1]"), ("[7,2]", "[7,true]"),
                          ("[7,2]", "[-7,1]"), ("[7,2]", "[7,-1]"),
                          ("[7,2]", "[%d,1]" % 10 ** 18),
@@ -280,16 +280,18 @@ class TablesAtEveryWidth(Sandbox):
                                          {*" ".join(map(plain, said)).split()})
 
     def test_a_table_s_note_names_the_models_its_marked_prices_leave_out(self):
-        took = lambda **lacks: Counter({("openai", "pro"): 9, **{(model,): n for model, n in lacks.items()}},
-                                       launches=20, merged=20, lines=2000, hours=20, rated=100)
+        took = lambda lacks: Counter({("openai", "pro"): 9, **lacks}, launches=20, merged=20,
+                                     lines=2000, hours=20, rated=100)
         kept_count.write_same_work([{**dict.fromkeys(ledger.ROLES), "at": {
-            ("executor_lines", 300): took(nova=2, gale=1), ("executor_lines", 200): took(bolt=0.5),
-            ("review_rounds", 3): took(bolt=0.5)}}], 1)
+            ("executor_lines", 300): took({("nova",): 2, ("gale",): 1, ("bolt",): 0}),
+            ("executor_lines", 250): took({("nova",): 1, (None,): 1}),
+            ("executor_lines", 200): took({("bolt",): 0.5}),
+            ("review_rounds", 3): took({("bolt",): 0.5})}}], 1)
         held = {**config.host_policy({}), settings_page.PAUSE: False}
         tables = settings_page._tables(self.cfg, held, kept_count.same_work())
         note = lambda key: settings_page._table(key, tables, held, 120, "$")[2]
-        line, = note("executor_lines")
-        self.assertTrue(line.endswith("* Usage leaves out tokens with no rate yet for Gale, Nova."), line)
+        self.assertEqual(note("executor_lines"), [
+            "  * Usage leaves out tokens with no rate yet for Gale, Nova, an unknown model."])
         self.assertEqual(note("review_rounds"), [])
 
     def test_a_price_too_wide_for_the_table_takes_its_mark_and_note_with_it(self):
