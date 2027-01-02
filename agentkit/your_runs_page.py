@@ -132,8 +132,9 @@ def _tables(mine, cfg, width, amounts, at, older, pairs, about):
         mark = menu.ROLE_MARKS[not terminal.utf8()][2 * (marked != "orchestrator") + (not on)]
         merged, *own_figures, took, price = rest or [""] * 3
         # cut for its own effort, not the longest: two releases of one model stay apart
-        name = _left(terminal.cut(name, sizes[0] - 3 - terminal.cells(effort)), name_w)
-        return line(role, f"{terminal.styled(mark, kind)} {text(name)} {muted(effort)}",
+        effort = effort and f" {effort}"
+        name = _left(terminal.cut(name, sizes[0] - 2 - terminal.cells(effort)), name_w)
+        return line(role, f"{terminal.styled(mark, kind)} {text(name)}{muted(effort)}",
                     muted(tasks), merged and terminal.share_line(
                         row["live"] / row["tasks"], bar, kind) + text(merged.rjust(5)),
                     map(text, own_figures), text(took), text(price)).rstrip()
