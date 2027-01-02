@@ -822,6 +822,18 @@ def update_run(run_id, *, log=None, check=None, accept=None, **fields):
     return _write(update, log, check)
 
 
+def reopen_delivery(run_id, *, log=None):
+    """Clear a finished, unmerged PASS row's obsolete ending when a delivery retry starts."""
+    # Narrow UPDATE rather than `start_run` so `change`, approvals, role attribution and retry
+    # evidence stay intact, and a missing, stopped or already-merged row is left untouched.
+    _write(lambda connection: connection.execute(
+        "UPDATE runs SET final_state='running', verdict=NULL, finished_at=NULL, total_seconds=NULL "
+        "WHERE run_id=? AND final_state='pass' AND (verdict IS NULL OR verdict='PASS') "
+        "AND merge_sha IS NULL AND merge_observed_at IS NULL "
+        "AND changed_lines IS NULL AND live_at IS NULL",
+        (run_id,)), log)
+
+
 def blame_merge(sha, source, *, log=None):
     """Mark the run that merged `sha` broken after merge, once; return its id, if known."""
     def blame(connection):

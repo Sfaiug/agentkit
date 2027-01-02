@@ -1,6 +1,6 @@
 """Passed runs leave a durable line position and no worker; callers follow the record. Offline."""
 
-from contextlib import nullcontext, redirect_stdout
+from contextlib import closing, nullcontext, redirect_stdout
 import copy
 import fcntl
 import io
@@ -132,6 +132,213 @@ class JoinLine(Sandbox):
 
     def test_merge_retry_without_pr_joins(self):
         self.retry()
+
+    def _seed_finished_pass(self, run_id=None, **updates):
+        run_id = run_id or self.directory.name
+        history.start_run(
+            run_id, repo="acme", started_at=9000, change="first",
+            executor="opus", reviewer="astra", orchestrator="opus",
+            orchestrator_effort="high", orchestrator_harness="claude",
+            orchestrator_model="claude-opus")
+        history.approved(run_id, 9050, "a" * 40)
+        with history.check((self.directory, 1, "done-when", "a" * 40), "true", 9010) as chk:
+            chk["exit"] = 0
+        history.finish_run(
+            run_id, final_state="pass", verdict="PASS", finished_at=9100,
+            executor="opus", reviewer="astra",
+            executor_effort="medium", executor_harness="claude", executor_model="claude-opus",
+            reviewer_effort="high", reviewer_harness="codex", reviewer_model="gpt-5",
+            landing_breaks=1, landing_flakes=0)
+        with closing(history._connect()) as db:
+            db.execute("UPDATE runs SET broke_after_merge='ci' WHERE run_id=?", (run_id,))
+            if updates:
+                cols = ", ".join(f"{key}=?" for key in updates)
+                db.execute(f"UPDATE runs SET {cols} WHERE run_id=?", (*updates.values(), run_id))
+            db.commit()
+
+    def _history_row(self, run_id=None):
+        with closing(history._connect()) as db:
+            row = db.execute("SELECT * FROM runs WHERE run_id=?",
+                             (run_id or self.directory.name,)).fetchone()
+            if row is None:
+                return None
+            return dict(zip((col[0] for col in db.execute("SELECT * FROM runs LIMIT 0").description), row))
+
+    def _assert_retry_reopens_history(self, pr):
+        roles = dict(
+            executor="opus", reviewer="astra",
+            executor_effort="medium", executor_harness="claude", executor_model="claude-opus",
+            reviewer_effort="high", reviewer_harness="codex", reviewer_model="gpt-5",
+        )
+        preserved = (
+            "started_at", "first_approved_at", "first_approved_head",
+            "landing_breaks", "landing_flakes", "broke_after_merge", "change",
+            "orchestrator", "orchestrator_effort", "orchestrator_harness", "orchestrator_model",
+            *roles,
+        )
+        self.lp.state.update(started_at=9000, notify_sink=None, **roles)
+        self.lp.write()
+        self._seed_finished_pass()
+        before = self._history_row()
+        self.assertEqual(before["total_seconds"], 100.0)
+
+        self.retry(pr=pr)
+
+        self.assertFalse(self.saved().get("finished_at"))
+        after = self._history_row()
+        self.assertEqual((after["final_state"], after["verdict"],
+                          after["finished_at"], after["total_seconds"]),
+                         ("running", None, None, None))
+        self.assertIn(self.directory.name, history.running())
+        for key in preserved:
+            self.assertEqual(after[key], before[key], key)
+        with closing(history._connect()) as db:
+            checks = db.execute("SELECT kind, command, exit FROM checks WHERE run_id=?",
+                                (self.directory.name,)).fetchall()
+        self.assertEqual(checks, [("done-when", "true", 0)])
+
+        # The parked retry stays open until its real ending updates the row.
+        with record.record(self.directory) as state:
+            state.update(state="pass", verdict="PASS", finished_at=15000, merged=True)
+            state.pop("waiting_on", None)
+        run.history_finish(self.saved())
+        ended = self._history_row()
+        self.assertEqual((ended["final_state"], ended["verdict"],
+                          ended["finished_at"], ended["total_seconds"]),
+                         ("pass", "PASS", 15000, 6000.0))
+        self.assertEqual(ended["change"], "first")
+        self.assertEqual(ended["first_approved_at"], 9050)
+
+    def test_merge_retry_with_pr_reopens_history_and_preserves_evidence(self):
+        self._assert_retry_reopens_history(pr=True)
+
+    def test_merge_retry_without_pr_reopens_history_and_preserves_evidence(self):
+        self._assert_retry_reopens_history(pr=False)
+
+    def test_merge_retry_keeps_refusals_merged_work_and_notify_sink_untouched(self):
+        self.lp.state.update(started_at=9000, state="pass", merge_failed=True,
+                             pr="https://github.com/acme/widget/pull/7")
+        self.lp.write()
+        self._seed_finished_pass()
+        before = self._history_row()
+
+        # Refused retry (missing delivery_sha) leaves history untouched.
+        with record.record(self.directory) as state:
+            state["delivery_sha"] = None
+        with self.assertRaises(config.Error):
+            run.cmd_merge([self.directory.name])
+        self.assertEqual(self._history_row(), before)
+
+        # Already-merged record returns 0 and leaves history untouched.
+        with record.record(self.directory) as state:
+            state.update(delivery_sha=self.lp.state["delivery_sha"], merged=True)
+        merged_before = self._history_row()
+        self.assertEqual(run.cmd_merge([self.directory.name]), 0)
+        self.assertEqual(self._history_row(), merged_before)
+
+        # Already-merged or non-PASS history rows stay untouched by reopen_delivery.
+        for label, extra in (
+                ("merge_sha", {"merge_sha": "b" * 40}),
+                ("merge_observed_at", {"merge_observed_at": 9090}),
+                ("changed_lines", {"changed_lines": 12}),
+                ("live_at", {"live_at": 9110}),
+                ("stopped", {"final_state": "stopped", "verdict": "STOPPED"}),
+                ("fail", {"final_state": "fail", "verdict": "FAIL"})):
+            with self.subTest(row=label):
+                rid = f"row-{label}"
+                self._seed_finished_pass(rid, **extra)
+                expected = self._history_row(rid)
+                history.reopen_delivery(rid)
+                self.assertEqual(self._history_row(rid), expected)
+
+        # A test run using notify_sink leaves both an existing row's ending and a missing row untouched.
+        with closing(history._connect()) as db:
+            db.execute("DELETE FROM runs WHERE run_id=?", (self.directory.name,))
+            db.commit()
+        self._seed_finished_pass()
+        self.lp.state.update(started_at=9000, merged=False, notify_sink="sink")
+        record.save_state(self.directory, self.lp.state)
+        self.lp.written = copy.deepcopy(self.lp.state)
+        self.retry(pr=True)
+        after_sink = self._history_row()
+        self.assertEqual((after_sink["final_state"], after_sink["verdict"],
+                          after_sink["finished_at"], after_sink["total_seconds"]),
+                         ("pass", "PASS", 9100, 100.0))
+
+        with closing(history._connect()) as db:
+            db.execute("DELETE FROM runs WHERE run_id=?", (self.directory.name,))
+            db.commit()
+        self.rights.reset_mock()
+        self.lp.state.update(started_at=9000, merged=False, notify_sink="sink")
+        record.save_state(self.directory, self.lp.state)
+        self.lp.written = copy.deepcopy(self.lp.state)
+        self.retry(pr=True)
+        self.assertIsNone(self._history_row())
+
+    def test_merge_retry_handles_missing_unavailable_history_and_stopped_attempts(self):
+        # Missing row does not block delivery and inserts no row.
+        self.lp.state.update(started_at=9000, notify_sink=None)
+        self.lp.write()
+        self.retry(pr=True)
+        self.assertIsNone(self._history_row())
+
+        # Unavailable history does not interfere with ordinary delivery or later final update.
+        self.rights.reset_mock()
+        self._seed_finished_pass()
+        self.lp.state.update(started_at=9000, merged=False, notify_sink=None)
+        record.save_state(self.directory, self.lp.state)
+        self.lp.written = copy.deepcopy(self.lp.state)
+        with patch.object(history, "_connect", side_effect=OSError("unavailable")):
+            self.retry(pr=True)
+        with record.record(self.directory) as state:
+            state.update(state="pass", verdict="PASS", finished_at=15000, merged=True)
+            state.pop("waiting_on", None)
+        run.history_finish(self.saved())
+        self.assertEqual(self._history_row()["finished_at"], 15000)
+
+        # A stop landing before the merge step aborts without reopening history.
+        with closing(history._connect()) as db:
+            db.execute("DELETE FROM runs WHERE run_id=?", (self.directory.name,))
+            db.commit()
+        self._seed_finished_pass()
+        before = self._history_row()
+        self.lp.state.update(started_at=9000, state="pass", merged=False, merge_failed=True,
+                             pr="https://github.com/acme/widget/pull/7", notify_sink=None)
+        record.save_state(self.directory, self.lp.state)
+        real_step = roundloop.Loop.step
+
+        def stopped_at_step(lp_self, name):
+            with record.record(self.directory) as cur:
+                cur.update(state="stopped", verdict="STOPPED")
+            return real_step(lp_self, name)
+
+        with patch.object(roundloop.Loop, "step", stopped_at_step), \
+                self.assertRaises(record.StopRequested):
+            run.cmd_merge([self.directory.name])
+        run._RUN_CONTEXT.state = {}
+        history.close_step(self.directory.name)
+        self.assertEqual(self._history_row(), before)
+
+        # A stopped delivery attempt (gh error) still records its final history update cleanly,
+        # and history_agree recovers a reopened row whose run stopped without calling finish.
+        self.lp.state.update(started_at=9000, state="pass", merged=False, merge_failed=True,
+                             pr="https://github.com/acme/widget/pull/7", notify_sink=None)
+        record._write_state(self.directory, copy.deepcopy(self.lp.state))
+        with patch.object(run, "pr_view", side_effect=config.Error("gh down")):
+            self.assertEqual(run.cmd_merge([self.directory.name]), 1)
+        row = self._history_row()
+        self.assertEqual((row["final_state"], row["verdict"], row["change"], row["first_approved_at"],
+                          row["finished_at"], row["total_seconds"]),
+                         ("pass", "PASS", "first", 9050, 10000.0, 1000.0))
+
+        history.reopen_delivery(self.directory.name)
+        self.assertEqual(self._history_row()["final_state"], "running")
+        with record.record(self.directory) as cur:
+            cur.update(state="stopped", verdict="STOPPED", finished_at=16000)
+        transitions.history_agree()
+        recovered = self._history_row()
+        self.assertEqual((recovered["final_state"], recovered["verdict"], recovered["finished_at"]),
+                         ("stopped", "STOPPED", 16000))
 
     def test_fork_target_waits_keep_their_recovery_timestamp_in_loop_and_merge_retry(self):
         self.rights.return_value = ("acme/widget", "READ")
