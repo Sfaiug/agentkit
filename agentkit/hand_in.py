@@ -3,6 +3,7 @@
 from collections import Counter
 from contextlib import suppress
 from dataclasses import dataclass, field
+import difflib
 import fcntl
 import json
 import os
@@ -575,6 +576,13 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
             raise config.Error("a dispute's command must exit 0 to show the behaviour is right")
         evidence = {"run": flags["--run"], "returncode": result.returncode,
                     "output": text}
+        if kind == "finding":
+            # a fault proven once more, "(clean proof)" behind its words, keeps its first ones, an earlier
+            # review's too, and so counts once (`Review.faults`): of 1,042 pairs on one line from 8 Dec 2026
+            # to 2 Jan 2027, 9 were alike from 0.87 up, each one fault twice, and the rest to 0.69
+            what = next((row["what"] for row in (*findings, *disputes, *records)
+                         if "what" in row and (row["path"], row["line"]) == (name, line)
+                         and difflib.SequenceMatcher(None, row["what"], what, False).ratio() > 0.8), what)
     row = {"kind": kind, "path": name, "line": line,
            "what": what, "why": why, "evidence": evidence}
     if kind == "follow-up" and "--before" in flags:
