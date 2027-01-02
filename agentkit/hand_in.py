@@ -30,14 +30,19 @@ OUTPUT_CAP = 8 * 1024
 ANSWERS = ("uphold", "concede")
 CLOSING = ("done", "blocked", "not-needed")
 RISK_KINDS = ("database", "payments", "access", "none")
+# What a reviewer names here keeps the change waiting for a whole suite.  Asked for stored data "changed
+# for good" and money "spent", reviewers named a kind for eight of one project's first 17 approvals, six
+# of them for a value stored wrong or missing, a wrong alert or an outside bill (2 Jan 2027).
 RISK_QUESTION = (
     "done refused: this repository has real users. Say what a mistake in this change could do to them:\n"
-    '  ak hand-in done database "WHAT"   stored data, or its shape, lost or changed for good\n'
-    '  ak hand-in done payments "WHAT"   money charged, spent or paid out wrongly\n'
-    '  ak hand-in done access "WHAT"     someone let in, shut out, or shown what is not theirs\n'
-    '  ak hand-in done none "WHY"        none of these: what it breaks ends with the release before it\n'
-    "The whole suite passes before anything but none goes live. Judge what the changed lines decide, "
-    "not the words in them; in doubt, name the kind; where two fit, either."
+    '  ak hand-in done database "WHAT"   many stored records, or their tables, changed or deleted at once\n'
+    '  ak hand-in done payments "WHAT"   someone charged, paid or refunded wrongly, or a wrong order placed\n'
+    '  ak hand-in done access "WHAT"     someone let in, shut out, or shown or sent what is not theirs\n'
+    '  ak hand-in done none "WHY"        none of these\n'
+    "The whole suite passes before anything but none goes live; none goes live now, and the suite follows. "
+    "So these are none too: a broken page, a late or wrong message, values stored wrong or not at all from "
+    "now on, and what an outside service costs. Judge what the changed lines decide, not the words in them; "
+    "in doubt, name the kind; where two fit, either."
 )
 
 
