@@ -1081,7 +1081,11 @@ def add(name, what, check, repo=None, advise=False):
                 if kept != old.strip():
                     write(current, [*text[:index], kept, *text[index + 1:]])
                 return kept
-        stamp = time.strftime(STAMP, time.localtime(time.time()))
+        # a run serves a line by its words and minute (`link`): the same words, for another project
+        # say, go under the next one free
+        now, taken = time.time(), {link(found) for old in text if (found := LINE.match(old.strip()))}
+        while link({"what": what, "when": (stamp := time.strftime(STAMP, time.localtime(now)))}) in taken:
+            now += 60
         line = ticked(compose(what, proof, where, stamp, base), passed)
         write(current, [*text, line])
     return f"{line}\n{NEW_TEST}" if lacked and failing else line

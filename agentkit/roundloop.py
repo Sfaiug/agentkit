@@ -174,7 +174,7 @@ class Loop:
         self.state.update(executor=self.executor, reviewer=self.reviewer,
                           exec_session=self.exec_sid, review_session=self.review_sid)
         self.write()
-        history.update_run(self.state.get("run_id"), repo=self.state.get("repo"),
+        history.update_run(self.state.get("run_id"), repo=history.run_repo(self.state),
                            executor=self.executor, reviewer=self.reviewer,
                            executor_effort=self.state.get("executor_effort"),
                            executor_harness=self.state.get("executor_harness"),

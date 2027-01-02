@@ -317,6 +317,11 @@ class PlanLines(PlanCheckout):
         line = plan.add("fix-api", "the direct test exists", "sh tests/test_direct.sh")
         self.assertEqual(line, self.plan_lines()[-1])
 
+    def test_lines_in_the_same_words_are_told_apart_within_a_minute(self):
+        with patch.object(plan.time, "time", return_value=1798800000):
+            lines = [plan.add("fix-api", "the total shows", check) for check in ("false", "exit 2", "exit 3")]
+        self.assertEqual(len({plan.link(plan.LINE.match(line)) for line in lines}), 3)
+
     def test_a_sparse_checkout_is_advised_on_what_it_lacked_and_stays_sparse(self):
         self.tests_on_main()
         self.git("sparse-checkout", "set", "src")
