@@ -511,7 +511,8 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
         renewed, renewed_at = _renewed(watch.questions_kept(watch.seat_read(session).get("unasked")))
         reply_at = typed or at
         if replies is None:
-            _typed(session, reply_at)
+            if last(session):       # on cards alone, they go as the message is read (`answer_written`)
+                _typed(session, reply_at)
         else:
             _cross_out(session, lambda times: max((when for when, card in times if card in replies and when < reply_at), default=-1))
         left = _left(asked, replies or ())

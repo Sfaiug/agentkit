@@ -957,9 +957,9 @@ class CodexLiveQuestions(Sandbox):
         chat(), look(posts + 2, "worked-on")        # no answer since was its own
         types(), port("13"), look(posts + 2), look(posts + 2)
         self.now += 300
-        types(), port("14"), port("15"), look(posts + 2, "queued"), look(posts + 3, "queued")
-        types(replies=[codex.question_id("14", 0)]), look(posts + 3)        # the other of its words stands, told of
-        types(), port("16"), look(posts + 3), look(posts + 3)
+        types(), port("14"), port("15"), look(posts + 2, "queued"), look(posts + 2, "queued")
+        types(replies=[codex.question_id("14", 0)]), look(posts + 2)        # the other of its words stands, told of
+        types(), port("16"), look(posts + 2), look(posts + 2)
         watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
         types(), notify.answer_typed(log=str)
 
@@ -2095,7 +2095,7 @@ class CodexLiveQuestions(Sandbox):
         card = {**notify._card_read(SEAT), "delivered_question_ids": [*ids, other], "delivered_form": ["f1"]}
         notify._card_write(SEAT, card)
         self.assertEqual((notify.answered(SEAT, self.now + 1), notify.answered(SEAT, self.now + 1, replies=[other]), notify._card_read(SEAT)), (False, False, card))
-        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._card_read(SEAT)), (True, {**card, "delivered_question_ids": [ids[1], other], "told": {}}))
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._card_read(SEAT)), (True, {**card, "delivered_question_ids": [ids[1], other]}))
         with notify.session_lock(SEAT):
             notify._said(SEAT, "needs", "Standing?", at=self.now + 10, question_ids={"Standing?": ids[1]})
         self.assertEqual((notify.answered(SEAT, self.now + 2, typed=self.now + 1, replies=[ids[1]]), notify._card_read(SEAT)["delivered_question_ids"]), (True, [ids[1], other]))
