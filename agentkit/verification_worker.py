@@ -6,7 +6,8 @@ without creating a host worktree, as the rule and command that commit itself sto
 (`verification_history.subject`) declare it.  Its answer counts
 only while the checkout keeps its original entries (`verification_inputs`) and no Git process
 reporting to the box's trace records an error; anything else is unknown, never a pass or a fail,
-and nothing is retried.  `selected_away` alone runs on a suite helper, in the box a piece gets there.
+and nothing is retried.  `compare_partition` alone makes several such runs, to judge a split
+against the unsplit command.  `selected_away` alone runs on a suite helper, in the box a piece gets there.
 """
 
 import codecs
@@ -23,8 +24,8 @@ import subprocess
 import time
 
 from . import (config, delivery_latency, gate, gitcall, helper, landing_history, record,
-               verification_checkout, verification_delta, verification_history, verification_inputs,
-               verification_patterns, verification_result, worker)
+               verification_checkout, verification_coverage, verification_delta, verification_history,
+               verification_inputs, verification_patterns, verification_result, worker)
 
 # Never inherited, beside Git's own: a shell's start-up files and `cd` search, and the controls
 # of whatever suite share the caller runs in (`gate.suite_env`).
@@ -188,8 +189,53 @@ def piece(repo, commit, target, env, index, total, times, limit):
     "pass" is a clean exit 0 naming tests run and none failed, "fail" a clean other exit naming
     failed tests, each among those run; anything else is "unknown".  It speaks for its share
     alone: only `check` and `all_reported` have kind "whole" and can be credited as the suite."""
-    if not (type(index) is type(total) is int and 1 <= index <= total
-            and 2 <= total <= verification_result.PIECES and type(times) is str
+    digest = _times_sha256(total, times, limit)
+    if digest is None or type(index) is not int or not 1 <= index <= total:
+        return None
+    share = f"{index}/{total}"
+    return _run(repo, commit, target, env, partial(_piece, share, digest), share, limit,
+                frozen_times=times)
+
+
+def compare_partition(repo, commit, target, env, total, times, limit):
+    """`verification_coverage.partition`'s summary, `kind` "split", where shares 1 to `total` of
+    `commit`'s split-capable `tests:` command pass and together name each test exactly once that
+    the same command, passing with AK_SHARD unset, names; None for anything else.
+
+    The unsplit run goes first, then each share once, all on `times` as `piece` reads it and one
+    copy of `env`, which is `check`'s.  `limit` seconds, at most the slowest delivery target as for
+    any background sample, cover everything, checkouts included, and the first answer no later
+    share could mend ends it.  It compares one split on these inputs: never a whole check, nor a
+    receipt to deliver on."""
+    digest = _times_sha256(total, times, limit)
+    if digest is None or limit > max(delivery_latency.TARGETS):
+        return None
+    deadline = time.monotonic() + limit
+    env = dict(env)
+    same = {"environment_sha256": hashlib.sha256(json.dumps(sorted(env.items())).encode()).hexdigest()}
+    reference, pieces, left = None, [], set()
+    for index in range(total + 1):
+        share = f"{index}/{total}" if index else None
+        result = _run(repo, commit, target, env, partial(_piece, share, digest), share,
+                      deadline=deadline, frozen_times=times)
+        if result is None or result["outcome"] != "pass" or time.monotonic() >= deadline:
+            return None
+        if index:
+            if not left.issuperset(result["ran"]):
+                return None
+            left.difference_update(result["ran"])
+            pieces.append({**result, **same})
+        else:
+            reference, left = {**result, **same, "total": total}, set(result["ran"])
+        if len(left) < total - index:    # each share still to run has to name a test
+            return None
+    return verification_coverage.partition(reference, pieces)
+
+
+def _times_sha256(total, times, limit):
+    """The SHA-256 of the text `times` as UTF-8, or None where it, the number of shares `total`
+    or the seconds `limit` is out of bounds."""
+    if not (type(total) is int and 2 <= total <= verification_result.PIECES and type(times) is str
             and len(times) <= verification_delta.LIMIT    # before a copy: never more than its bytes
             and record.finite_number(limit) and 0 < limit <= 3600 * record.CEILING_HOURS):
         return None
@@ -197,17 +243,14 @@ def piece(repo, commit, target, env, index, total, times, limit):
         raw = times.encode()
     except UnicodeEncodeError:
         return None
-    if len(raw) > verification_delta.LIMIT:
-        return None
-    share = f"{index}/{total}"
-    return _run(repo, commit, target, env, partial(_piece, share, hashlib.sha256(raw).hexdigest()),
-                share, limit, frozen_times=times)
+    return hashlib.sha256(raw).hexdigest() if len(raw) <= verification_delta.LIMIT else None
 
 
-def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given):
-    """One run of `share`, for `limit` seconds or a background sample's own ceiling, `given`
-    `worker.boxed`'s inputs.  `judge` turns its raw reports, exit code and whether that is no
-    clean ending into its result, or None to decline; without one the run is a whole check."""
+def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, deadline=None, **given):
+    """One run of `share`, for `limit` seconds, until `deadline` on the monotonic clock, its
+    checkout included, or a background sample's own ceiling, `given` `worker.boxed`'s inputs.
+    `judge` turns its raw reports, exit code and whether that is no clean ending into its result,
+    or None to decline; without one the run is a whole check."""
     pinned = verification_history.subject(repo, commit)
     if pinned is None or judge and not gate.names_shard(pinned[2]):
         return None
@@ -229,6 +272,8 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
                             activity=log, output=output, stdin=subprocess.DEVNULL,
                             stderr=subprocess.STDOUT, offline=True, worktree_view=True)
             ceiling = limit or min(3600 * record.CEILING_HOURS, max(delivery_latency.TARGETS))
+            if deadline is not None and (ceiling := deadline - time.monotonic()) <= 0:
+                return None
             try:
                 began = time.monotonic()
                 code, _, killed = boxed(
