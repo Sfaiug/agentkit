@@ -8,6 +8,7 @@ Offline: a real repository; proofs run in a clone of the reviewed commit.
 """
 
 from contextlib import ExitStack
+from itertools import chain, repeat
 import os
 from pathlib import Path
 import sys
@@ -171,6 +172,13 @@ class Weighed(unittest.TestCase):
 
     def test_a_failure_of_another_cause_on_base_shows_no_older_defect(self):
         self.lp.cmds = ["python3 api.py"]       # a check naming the product leaves base its own
+        actual, ran = prompts.proof_on, {}
+
+        def proof_on(lp, command, log_path, revision=None, *args, **kw):
+            if (command, revision) not in ran:      # asked again it prints the same
+                ran[command, revision] = actual(lp, command, log_path, revision, *args, **kw)
+            return ran[command, revision]
+
         for now, then, code, verdict, *own in (
                 ("no price", "no price", 8, "FAIL"), ("no price", "", 7, "FAIL"), ("1", "", 7, "FAIL"),
                 ("KeyError: no price", "ImportError: no price", 7, "FAIL"),
@@ -188,7 +196,63 @@ class Weighed(unittest.TestCase):
                 command = f"if grep -q branch api.py; then printf -- '{now}'; exit 7; fi; printf -- '{then}'; exit {code}"
                 row = {**followup(".gitignore:1", "the price is off", command), "kind": "finding"}
                 row["evidence"]["output"] = own[0] if own else now.replace("\\n", "\n")
+                with patch.object(prompts, "proof_on", proof_on):
+                    self.assertEqual(self.weigh(row)[0].verdict, verdict)
+
+    def test_a_time_printed_the_same_by_chance_makes_no_old_fault_new(self):
+        said = "AssertionError: {} != 1\nRan 1 test in 0.00{}s"
+        # what each run prints, and every later one: the reviewer's own and ak's on the change, then ak's on base
+        for name, change, base, verdict, asked in (
+                ("base comes to the same time", ["21"], ["22", "21"], "PASS", 4),
+                ("base prints two times", ["21"], ["22", "23"], "PASS", 4),
+                ("the change does at last", ["21"] * 6 + ["22"], ["23"], "PASS", 12),
+                ("another amount, whatever the time", ["01", "01", "02"], ["21", "22"], "FAIL", 12),
+                ("the change ends otherwise then", ["01", "01", "8:22"], ["21", "22"], "FAIL", 12),
+                ("base ends otherwise then", ["21"], ["22", "fixed"], "FAIL", 4),
+                ("other words at once", ["21"], ["no api"], "FAIL", 2)):
+            runs = {self.head: chain(change[1:], repeat(change[-1])), self.base: chain(base, repeat(base[-1]))}
+            logs = set()
+
+            def proof_on(lp, command, log_path, revision=None, *_, **_kw):
+                logs.add(log_path)
+                each = next(runs[revision])
+                code, _, text = each.partition(":") if ":" in each else ("0" if each == "fixed" else "7", "", each)
+                return {"returncode": int(code), "killed": False,
+                        "output": said.format(*text) if text.isdecimal() else text}
+
+            row = {**followup(".gitignore:1", "the amount is off", "python3 check.py"), "kind": "finding"}
+            row["evidence"]["output"] = said.format(*change[0])
+            with self.subTest(name), patch.object(prompts, "proof_on", proof_on):
                 self.assertEqual(self.weigh(row)[0].verdict, verdict)
+                self.assertEqual(len(logs), asked)      # a log of its own for each run
+        # a new non-test file a check names: each base run only words tell apart is asked again in its own layout
+        (self.wt / "table.py").write_text("import rows\n")
+        self.commit("Add a file named by a check")
+        self.head, self.lp.cmds = run.git(self.wt, "rev-parse", "HEAD"), ["python3 table.py"]
+        two = "AssertionError: {} != 1\n0.00{}s 0.00{}s"
+        for name, own, with_new, asked in (
+                ("crash with the new file", ["222", "211"], ["ModuleNotFoundError"], 5),
+                ("pass with the new file", ["222", "211"], ["fixed"], 5),
+                ("two times on base's own files", ["222", "211"], ["511"], 6),
+                ("old fault only with the new file", ["511"], ["222", "211"], 6)):
+            runs = {(self.head, False): repeat("211"),
+                    (self.base, False): chain(own, repeat(own[-1])),
+                    (self.base, True): chain(with_new, repeat(with_new[-1]))}
+            logs = set()
+
+            def proof_on(lp, command, log_path, revision=None, *_, laid=None, **_kw):
+                logs.add(log_path)
+                each = next(runs[revision, bool(laid)])
+                return {"returncode": 0 if each == "fixed" else 7, "killed": False,
+                        "output": two.format(*each) if each.isdecimal() else each}
+
+            row = {**followup(".gitignore:1", "the amount is off", "python3 check.py"), "kind": "finding"}
+            row["evidence"]["output"] = two.format(*"211")
+            with self.subTest(name), patch.object(prompts, "proof_on", proof_on):
+                submitted, weighed = self.weigh(row)
+                self.assertEqual((submitted.verdict, weighed["kind"]), ("PASS", "follow-up"))
+                self.assertEqual(weighed["evidence"]["base"]["returncode"], 7)
+                self.assertEqual(len(logs), asked)
 
     def test_a_mix_of_both_versions_never_speaks_for_the_old_one(self):
         # each version fails: the old one for its mode or by a crash, the change for its rows.  Its api, which a
