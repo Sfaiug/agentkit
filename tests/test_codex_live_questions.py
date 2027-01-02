@@ -791,6 +791,28 @@ class CodexLiveQuestions(Sandbox):
             notify._said(SEAT, "needs", "Which option 3?")      # the same again, in the chat and not on a card
         self.now += 1
         look(3, "worked-on"), look(4, "worked-on")
+        self.status = "delivered"
+        types(), ask(0), look(4), look(5)
+        for again in "ab":      # left open and asked again at once, in the same words: they were told of it
+            types(), watch.keep_questions(SEAT, [("Which option 0?", codex.question_id(again, 0))])
+            look(5), look(5), look(5)
+        ask(1), look(5, "queued"), look(5, "queued")        # one that joins it waits until it is over, as ever
+        types(replies=[codex.question_id("b", 0)]), look(5), look(6)
+
+        def both(call):         # one on a card, and one by command, which reads what was typed before it (`notify.shaped`)
+            watch.keep_questions(SEAT, [("Which port?", codex.question_id(call, 0))])
+            notify.answer_written(SEAT)
+            with notify.session_lock(SEAT):
+                notify._said(SEAT, "needs", "Which host?")
+        types(), both("c"), look(6), look(7)
+        types(), both("d"), look(7), look(7)
+        types(), both("e"), notify.main(["settled"]), both("f"), look(7), look(8)       # taken back, they are news
+        types(), watch.keep_questions(SEAT, [("Which port?", codex.question_id("g", 0))]), notify.answer_typed(log=str)
+        self.now += 70          # asked again at once, though a look finds it only once its turn's end has asked it in the chat
+        watch.turn_ended(SEAT)
+        with notify.session_lock(SEAT):
+            self.assertTrue(notify.ask_kept(SEAT))
+        look(8, "worked-on"), look(8, "worked-on")
         watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
         types(), notify.answer_typed(log=str)
 

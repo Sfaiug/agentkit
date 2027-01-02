@@ -572,6 +572,8 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
         previous["answered_at"] = at
         if not resolved(previous):
             return
+        if replies is None:
+            _typed(session, reply_at, questions(previous))
         if at > card.get("since", math.inf) and not _queue_card_open(session, card):
             _retire(card)
         if not withdrawn:
@@ -703,6 +705,7 @@ def answer_written(name, at=None, wait=0):
                     # It replies to no card and puts away each asked before it; what stands is judged by its own date, below.
                     with session_lock(name) as locked, ExitStack() as after:
                         took = _answered_kept(locked, past, message["at"], {}, {}, after=after)
+                        _typed(locked, message["at"], [q["text"] for q in took])
                     if took:
                         native_answered = True
                         # A stall alert has its own date below, even alongside a card.
@@ -999,6 +1002,10 @@ def settled(words=""):
             answered(name, time.time(), replies=one, withdrawn=True)
         elif clear(name) != unasked:      # one not drawn yet has joined them
             unasked = None
+        with suppress(OSError, ValueError, RecursionError):
+            if told := (card := _card_read(name)).get("told"):      # taken back and asked again, one is news
+                gone = {question_key(q) for q in taken}
+                _card_write(name, {**card, "told": {q: at for q, at in told.items() if q not in gone}})
         with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
             watch.put_away(name, unasked, one)
         plan._redress(name)     # its word and its bar with it, as asking showed them
@@ -1470,7 +1477,7 @@ def _covered(current, delivered):
 
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
-    carried = {"completed": card["completed"]} if card.get("completed") else {}
+    carried = {field: card[field] for field in ("completed", "told") if card.get(field)}
     went = {} if _queue_settled(card) else _retire(card)
     seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
             for q in ids if isinstance(q, str) and q]
@@ -1706,9 +1713,32 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     return bool(ids) and delivered.isdisjoint(ids)
 
 
-def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False):
+def _asked_now(session):
+    """{words: when asked, 0 where nothing says} of each question that seat has open, on a card or in the chat."""
+    from . import watch
+    notice = last(session)
+    asked = {question_key(q["text"]): q.get("at") for q in watch.questions_kept(watch.seat_read(session).get("unasked")) if q["id"]}
+    if watch.owner_question(notice) and not resolved(notice):
+        dates = {**(notice.get("asked_at") or {}), **(notice.get("card_times") or {})}
+        asked.update((q, dates.get(q)) for q in map(question_key, questions(notice)))
+    return {q: watch._stamp(when) or 0 for q, when in asked.items()}
+
+
+def _typed(session, at, asked):
+    """A message of its owner's at `at` puts away what that seat `asked`.  Its card keeps those of it an alert told
+    them of: one that message left open is asked again at once (`AGAIN`), and is no news (`needs_transition`)."""
+    card = _card_read(session)
+    event = _read_event(_card_key(card["episode"])) if card.get("word") == "needs you" and card.get("sent") else None
+    if event and event["status"] == "delivered":
+        told = {q: when for q, when in (card.get("told") or {}).items() if at - when <= CARD_WAIT}
+        told.update((q, at) for q in map(question_key, asked) if q in event.get("asked", ()))
+        _card_write(session, {**card, "told": told})
+
+
+def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False, known=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
-    covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed."""
+    covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed.
+    One its owner has had already (`known`) is kept as delivered, and goes nowhere."""
     from . import watch
     key = _card_key(card["episode"])
     asking = kind == "needs" and _read_event(key) is None
@@ -1745,9 +1775,11 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                      "session": session, "kind": kind, "text": text, "files": [],
                      "payload": payload, "message": f"{TITLES[kind]} · {session}: {text}",
                      "created_at": time.time(), "sink": sink() is not None,
-                     "status": "pending", "attempts": 0, "next_attempt": 0}
+                     "status": "delivered" if known else "pending", "attempts": 0, "next_attempt": 0}
             if kind == "done" and completion:
                 event["completion"] = completion
+            if kind == "needs":
+                event["asked"] = list(_asked_now(session))
             if question_ids:
                 event["question_ids"] = question_ids
                 if "question_rule" in answer:       # confirmed on screen, not in the chat
@@ -1769,7 +1801,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         _card_write(session, card)
         if fresh:
             prior = card.get("terminal_queue")
-            already = terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
+            already = known or terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
             enabled = True     # a broken destination blocks delivery, not the seat's own notice
             with suppress(config.Error):
                 enabled = channels.settings()[kind]
@@ -1931,6 +1963,12 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     card = _update_displayed(card, answer, now)
     if card is not previous:
         _card_write(session, card)
+    told = card.get("told") or {}
+    if told and not card.get("sent") and (chat or answer.get("question_rule") == QUEUED_RULE) and (
+            asked := _asked_now(session)) and all(0 <= when - told.get(q, math.inf) <= CARD_WAIT for q, when in asked.items()):
+        # All that is open was asked again within a minute of that message: this once, as its answer ends it.
+        card["told"] = {q: when for q, when in told.items() if q not in asked}
+        return _send_card(session, "needs", card, answer, recheck=wait > 0, known=True)
     if answered_here and not chat:
         return 0
     # His keys hold back a card that is not out yet, and a client in the seat holds back a
