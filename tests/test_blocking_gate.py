@@ -202,6 +202,14 @@ class BlockingGate(unittest.TestCase):
         for what, _ in faults:      # whoever mends them is told each in its own words
             self.assertIn(f"- api.py:2 - {what} - ", self.lp.findings)
 
+    def test_a_fault_named_again_inside_a_sentence_counts_once(self):
+        history.start_run("gate-fixture")
+        self.assertEqual(self.review(
+            finding("api.py:2", "The flag loses `name`", self.flag_fixed),
+            finding("api.py:2", "Verified: the flag loses `name`", probe('api.flag == "fixed"')),
+            finding("api.py:2", "Verified: the flag loses `Name`", self.never)), "FAIL")
+        self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 2)
+
     def test_a_fault_proven_twice_on_one_line_in_nearly_the_same_words_counts_once(self):
         history.start_run("gate-fixture")
         other = probe('api.flag == "fixed"')
