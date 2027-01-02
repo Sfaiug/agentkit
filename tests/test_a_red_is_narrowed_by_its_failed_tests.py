@@ -219,8 +219,8 @@ class RedNarrowedByItsFailedTests(NarrowFixture, unittest.TestCase):
             (on(1, 2, 4), None)])
 
 
-HIDING = ('[ -z "$AK_SHARD" ] || exit 0; test ! -f ../outage || exit 1; '
-          + NAMED.replace("broken.txt", "hidden.txt") + " # price")
+HIDING = ('flag=hidden; if [ -n "$AK_SHARD" ]; then flag=broken; elif [ -f ../outage ]; then exit 1; fi; '
+          + NAMED.replace("broken.txt", "$flag.txt") + " # price")
 
 
 class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
