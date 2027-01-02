@@ -4527,6 +4527,25 @@ def _norm_test_label(name):
     return (norm or ("." if path else "")) + rest
 
 
+def _test_file(test):
+    """The normalized relative file `test` is or is in, None where its path names no one file."""
+    from . import round_tests    # here, not at the top: it reaches this module
+    path = landing._file(_norm_test_label(test))
+    return path if round_tests._whole_file(path) and round_tests._literal_relative(path) else None
+
+
+def _flaked_files(flaked, ran):
+    """The files `flaked` names, or None unless each is one whole file `ran` names once, under
+    that spelling alone."""
+    files, beside = list(map(_test_file, flaked)), list(map(_test_file, ran))
+    if None in files + beside or any(
+            _norm_test_label(name) != file or not suite_times.selected_ran(
+                [name], [test for test, other in zip(ran, beside) if other == file])
+            for name, file in zip(flaked, files)):
+        return None
+    return files
+
+
 def _without_failed_times(reports, failed, only=None):
     """`reports` with None for each time contradicted by tests the same invocation named in
     AK_FAILED, and for each of a file it was handed only a part of (`only`), which a runner can
@@ -5009,7 +5028,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             failed_alone, passed_alone = Counter(), {}    # test -> log of its pass
             starts, helper_starts, first_shards = 0, 0, set()
             executed = set()
-            doubtful = False    # a go ended no plain way or named a flake, or a piece went whole again
+            # a go ended no plain way or named a flake not in `flaked`, or a piece went whole again
+            doubtful = False
+            flaked = set()    # files a whole tip's first goes named as flaky and as run
             can_account = whole_tip or full_landing
 
             def over():
@@ -5021,15 +5042,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     split_attempts.append(None if unclear else (shard, bool(only), set(tests)))
 
             def helper_reports(there, shard, code, killed):
-                nonlocal doubtful
                 if code in (*helper.GONE, helper.FULL) or killed and flaky is None:
                     return {}
-                keys = ("failed", "flaky") if split_attempts is None else (
+                keys = ("failed", "flaky") if split_attempts is None and not whole_tip else (
                     "ran", "failed", "flaky", "absent")
                 reports = helper.report_names(there, shard, keys)
                 if flaky is not None:
-                    if reports["flaky"] != []:    # unread, it may have named some
-                        doubtful = True
                     flaky.extend(reports["flaky"] or [])
                 return reports
 
@@ -5191,6 +5209,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                     shards = parcels.setdefault((there.alias, there.key), {})
                                     shards[shard] = (None if shard in shards else ended, there.memory_mb)
                         raw_code, failed = code, tests
+                        reports = {"ran": ran, "flaky": reported}
                         if there:
                             reports = helper_reports(there, shard, code, killed)
                             failed = reports.get("failed")
@@ -5245,9 +5264,15 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         can_account = False
                     if bad_failed:
                         doubtful = True
-                    # A test its own runner saw fail, then pass, may be any piece's: no plain end.
-                    if track_flakes and reported:
-                        doubtful = True
+                    # A test its own runner saw fail, then pass, may be any piece's: no plain end,
+                    # but for a file a tip's first go also ran, which `settled_by` compares.
+                    if track_flakes and reports.get("flaky", []) != []:    # unread, it may name some
+                        named = (_flaked_files(reports["flaky"], reports["ran"])
+                                 if whole_tip and first and None not in reports.values() else None)
+                        if named is None:
+                            doubtful = True
+                        else:
+                            flaked.update(named)
                     if unclear and (killed or not there or code not in (*helper.GONE, helper.FULL)):
                         doubtful = True
                     discard = speculative and (
@@ -5856,7 +5881,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 def settled_by():
                     """The confirmed tests beside which the remaining whole goes decide nothing.
                     A tip check that keeps `split_attempts` may excuse a single red for a repair
-                    merged meanwhile (`land._one_confirmed_piece`), which needs the replays."""
+                    merged meanwhile (`land._one_confirmed_piece`), which needs the replays.
+                    So does a flake, unless two pieces are confirmed and no failure is in its file."""
                     if known or doubtful:
                         return []
                     if unrun and not (full_landing and pieces_left.stopped and stopped_by
@@ -5877,6 +5903,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             return []
                         labels = sorted(map(_norm_test_label, first_failed), key=len)
                         if any(_in_tests(test, labels[:i]) for i, test in enumerate(labels)):
+                            return []
+                        # A flake beside one red, or in a file that may have failed, is no aside.
+                        owners = set(map(_test_file, first_failed)) if flaked else set()
+                        if flaked and (len(confirmed) < 2 or None in owners or owners & flaked):
                             return []
                     else:
                         return []
