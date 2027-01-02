@@ -4302,7 +4302,8 @@ def check_cheaper(argv):
     holds them in a checkout of its own and as the branch does here, run at the same time, so a
     busy machine slows both alike.  Each side runs as one piece by name and must pass, naming
     and timing each file but those it names as holding no test (`AK_NOT_THERE`); the branch's
-    seconds are at most two thirds of the target's."""
+    seconds are at most two thirds of the target's.  One of the target's own commits, unchanged,
+    fails before any test runs."""
     from . import prompts, roundloop
     here, given = Path.cwd(), argv[:1] == ["--target"]
     # This command and its runners work in two checkouts. Let each find its own .git.
@@ -4311,6 +4312,11 @@ def check_cheaper(argv):
     ref = f"origin/{argv[1]}" if given else gitcall.default_branch(here, print)[1]
     target = gitcall.branch_name(ref)
     tip = gitcall.base_tip(here, ref)
+    # A red landing check is repeated on the target's commits (`roundloop.target_fails`): with no
+    # change there to be faster, both sides' tests would take up to an hour for nothing.
+    if (gitcall.git_out(here, "merge-base", "--is-ancestor", "HEAD", tip)[0] == 0
+            and not gitcall.git(here, "status", "--porcelain", "--untracked-files=normal")):
+        raise SystemExit(f"This is a commit of {target} with no change: nothing to compare")
     argv = argv[2 * given:]
     changed = gitcall.git_bytes(here, "diff", "--name-only", "--no-renames", "-z", f"{tip}...HEAD")
     files = sorted({*argv, *filter(prompts.test_named, changed.split("\0"))})
