@@ -6866,7 +6866,8 @@ def offer_arrived(name, mark, cfg=None, deadline=None, stale=lambda held: False)
 def _offer_main(session, mark, receipt, stale, cfg):
     """Queue the line of that mark on the seat's main conversation: keys go to whichever chat its
     pane has open.  True once a turn there has it.  `receipt` keeps the mark before the line goes,
-    and is handed None where it did not; without one, True unless the line cannot have gone."""
+    and is handed None where it did not; without one no later pass looks for the line, so one look
+    here begins it where it stands, and True unless it cannot have gone."""
     text, kept = mark["line"], False
     try:
         # with a receipt a seat held elsewhere is tried next pass; its caller can hold it itself
@@ -6896,9 +6897,15 @@ def _offer_main(session, mark, receipt, stale, cfg):
                 if kept and receipt:
                     receipt(None)
                 return False
+            if receipt is None:
+                # Its owner's Escape left it standing there (1 Jan 2027); `continue_main` begins its own.
+                # Still under this lock: a look that finds it taken leaves the line to a next pass.
+                if offer == plugin.queue_result:
+                    offer_arrived(held, mark, cfg, stale=stale)
+                return True
     except (OSError, config.Error):
         return False
-    return receipt is None or _wait_ready(lambda name: offer_arrived(name, mark, cfg, deadline, stale) is True, held)
+    return _wait_ready(lambda name: offer_arrived(name, mark, cfg, deadline, stale) is True, held)
 
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,

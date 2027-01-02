@@ -2159,9 +2159,20 @@ def _goal_on(client, thread, refused=None):
         status == "paused" and refused and _asked_beside(refused)) else False
 
 
-def continue_submission(name, expected, *args, refused=False, **kwargs):
-    return queue_submission(name, expected, *args, goal=lambda client, target: _goal_on(
-        client, expected, refused and target.rollout), **kwargs)
+def continue_submission(name, expected, *args, refused=False, deadline=None, **kwargs):
+    """Set that thread's goal going again, else queue the line and try once to begin it: no later pass
+    looks for it where its owner's Escape leaves it standing (`start_submission`).  That try has as long
+    again as the offer: one whose answer never came took all its time, and can have queued the line."""
+    goal, wait = None, deadline and deadline - time.monotonic()
+
+    def asked(client, target):
+        nonlocal goal
+        goal = _goal_on(client, expected, refused and target.rollout)
+        return goal
+    outcome = queue_submission(name, expected, *args, goal=asked, deadline=deadline, **kwargs)
+    if outcome != "unsent" and goal is None:
+        start_submission(name, expected, *args, deadline=wait and time.monotonic() + wait)
+    return outcome
 
 
 def start_submission(name, expected, line, message_id, allow, *args, **kwargs):

@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import socket
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -236,6 +237,58 @@ class SideChat(MainResult):
                 send()
                 self.assertEqual((len(self.standing), told(), self.queued), (standing, done, ["main"]))
             self.queued.clear()
+
+    def test_a_parked_run_s_line_begins_as_it_is_queued_after_its_owner_s_escape_too(self):
+        self.ended("20260101-0900-ui", "acme", state="running", finished_at=None, stalls=[{"step": "review"}] * 2)
+        card = self.enterContext(patch.object(notify, "shaped", return_value=0))
+        self.escaped, self.whole = True, 5.1    # the look takes all its time: a turn of hours came before
+        self.enterContext(patch.object(watch, "stall_clock", return_value=1))    # its first pass parks it
+        said = "run 20260101-0900-ui stalled three times at loop gone; parked: ak run resume 20260101-0900-ui"
+        taken, answer = [], self.answer
+
+        def another():
+            with notify.name_lock("acme", wait=False) as held:
+                taken.append(held)
+
+        def meanwhile(method, **kw):    # another look at that seat would take its lock during this one
+            if method == "thread/turns/list":
+                (look := threading.Thread(target=another)).start(), look.join()
+            return answer(method, **kw)
+        self.answer = meanwhile
+        for self.status, heard in ("active", []), ("idle", [said]), ("idle", [said]):
+            watch.recover_runs(self.cfg, log=QUIET)
+            turns = [turn["items"][0]["content"][0]["text"] for turn in self.turns]
+            self.assertEqual((turns, self.standing, card.call_count), (heard, [], 0))
+        self.assertEqual(set(taken), {False})
+
+    def test_a_chat_without_a_goal_goes_on_after_its_owner_s_escape_too(self):
+        self.escaped, self.goal, self.pane = True, None, (REPO / "tests/fixtures/codex-covered-pane.txt").read_text()
+        self.enterContext(patch.object(notify, "shaped", return_value=0))
+        config.plan_path("acme").write_text("- [ ] it parses · check: `false` · acme · written 2026-01-01 12:00\n")
+        config.record_hook_fact("acme", {"event": "Stop", "at": 9960})
+        cfg = self.cfg | {"continue_safety_pause": True}
+        self.enterContext(patch.object(config, "load", return_value=cfg))
+        answer = self.answer
+
+        def late(method, **kw):     # the line is queued, but that answer takes all the offer's time
+            reply = answer(method, **kw)
+            self.now += watch.SENT_WAIT * (method == "thread/queue/add")
+            return reply
+        self.answer = late
+
+        def stopped():
+            watch.live_state(self.seats[0], "codex", self.pane, cfg)
+            watch.stop_nudge(self.seats[0], "codex", self.pane, None, [], False, QUIET)
+        refused = lambda: watch.safety_continued(cfg, self.seats[0], "codex", False, QUIET)
+        for goes_on, line in (stopped, watch.CONTINUE_LINE), (refused, watch.SAFETY_LINE):
+            for _ in range(2):
+                goes_on()
+                turns = [turn["items"][0]["content"][0]["text"] for turn in self.turns]
+                self.assertEqual((turns, self.standing, self.queued), ([line], [], ["main"]))
+            self.turns.clear(), self.queued.clear()
+            with self.path.open("a") as out:
+                out.writelines(json.dumps(row | {"timestamp": 9970}) + "\n"
+                               for row in failed("codex", "cyber_policy", None, "Declined."))
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True
@@ -555,7 +608,7 @@ class SideChat(MainResult):
                 self.assertEqual(wire(), [])
                 config.set_seat_paused("acme", False)
                 watch.health(cfg, state, False, QUIET)      # resumed: continues at once
-            self.assertIn(expected_method, wire())
+            self.assertIn(expected_method if self.goal else "thread/queue/list", wire())     # a line is begun after
             self.assertEqual(self.queued, ["main"] if self.goal is None else [])
             self.assertIsNotNone(watch.seat_read("acme").get("safety_pause"))
 
