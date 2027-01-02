@@ -33,8 +33,9 @@ _GIT_ADMIN_SIZES = (
 
 GitInputs = namedtuple(
     "GitInputs",
-    ("index", "index_listing", "refs_listing", "packed_refs", "oid_bytes", "exclude", "alternates"),
-    defaults=(None, b"", None, None, 20, None, None),
+    ("index", "index_listing", "refs_listing", "packed_refs", "oid_bytes", "exclude", "alternates",
+     "dirty"),    # byte paths that can become new objects; None, where unknown, means every path
+    defaults=(None, b"", None, None, 20, None, None, None),
 )
 
 
@@ -52,25 +53,70 @@ def _file_size(path):
     return 0
 
 
-def _scan(source, inputs, unit):
-    """(working_file_bytes, working_dir_bytes) for one tree walked through `inputs`."""
+class _Snapshot:
+    """Git data the copy's first `git add -A` and `write-tree` can create: a loose object for each
+    changed file or link and for each directory above a changed path, deletions included."""
+
+    def __init__(self, dirty, oid_bytes, unit):
+        self.dirty, self.oid_bytes, self.unit = dirty, oid_bytes, unit
+        self.objects = self.bytes = 0
+        self.folders = {b""} if dirty else set()
+        for path in dirty or ():
+            # Git lists a nested repository whole as `<dir>/` and stores only a link to its commit.
+            parent = path.rstrip(b"/").rpartition(b"/")[0]
+            while parent not in self.folders:
+                self.folders.add(parent)
+                parent = parent.rpartition(b"/")[0]
+
+    def _add(self, size):
+        self.objects += 1
+        # Random data grows when deflated: zlib adds under 1/1024, its own and Git's header.
+        # The object's name also takes an entry in its fan-out directory.
+        self.bytes += _round(size + (size >> 10) + 64, self.unit) + 2 * self.oid_bytes + 32
+
+    def file(self, path, size):
+        if self.dirty is None or path in self.dirty:
+            self._add(size)
+            # Its index entry, in the snapshot's index and the lock file that replaces it.
+            self.bytes += 2 * (50 + self.oid_bytes + len(path))
+
+    def folder(self, path, entries, names):
+        if self.dirty is None or path in self.folders:
+            self._add(entries * (8 + self.oid_bytes) + names)
+
+    def total(self):
+        # A loose object's directory is named for the first byte of its id.
+        return _round(self.bytes, self.unit) + min(self.objects, 256) * self.unit
+
+
+def _scan(source, inputs, unit, snapshot=None, prefix=b""):
+    """(working_file_bytes, working_dir_bytes) for one tree walked through `inputs`, telling
+    `snapshot` each file, link and directory."""
     # Keep the known subtotal when a live suite removes an entry or a directory can't be read.
-    files = dirs = 0
-    entry_bytes = 32    # `.` and `..`
+    files = dirs = count = names = 0
     with suppress(OSError), inputs(source) as entries:
         for entry in entries:
             with suppress(OSError):
                 info = entry.stat(follow_symlinks=False)
-                if stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
-                    entry_bytes += 32 + len(os.fsencode(entry.name))
+                name = os.fsencode(entry.name)
+                regular = stat.S_ISREG(info.st_mode)
                 if stat.S_ISDIR(info.st_mode):
-                    sub_files, sub_dirs = _scan(entry.path, inputs, unit)
+                    sub_files, sub_dirs = _scan(entry.path, inputs, unit, snapshot, prefix + name + b"/")
                     files += sub_files
                     dirs += sub_dirs
-                elif stat.S_ISREG(info.st_mode):
-                    # copy2 can fill sparse holes and gives each hard link its own allocation.
-                    files += _round(info.st_size, unit)
-    return files, dirs + _round(entry_bytes, unit)
+                elif regular or stat.S_ISLNK(info.st_mode):
+                    if regular:
+                        # copy2 can fill sparse holes and gives each hard link its own allocation.
+                        files += _round(info.st_size, unit)
+                    if snapshot:
+                        snapshot.file(prefix + name, info.st_size)
+                else:
+                    continue
+                count += 1
+                names += len(name)
+    if snapshot:
+        snapshot.folder(prefix[:-1], count, names)
+    return files, dirs + _round(32 * (count + 1) + names, unit)    # `.` and `..` take the extra 32
 
 
 def _expanded_index_bytes(listing, oid_bytes):
@@ -113,13 +159,11 @@ def _git_bytes(git, unit):
 
 
 def _needed(source, inputs, unit, git=None):
-    files, dirs = _scan(source, inputs, unit)
-    if git is None:
-        return files
     measured = git() if callable(git) else git
     if measured is None:
-        return files
-    return files + dirs + _git_bytes(measured, unit)
+        return _scan(source, inputs, unit)[0]
+    snapshot = _Snapshot(measured.dirty, measured.oid_bytes, unit)
+    return sum(_scan(source, inputs, unit, snapshot)) + _git_bytes(measured, unit) + snapshot.total()
 
 
 def _record_bytes(run_dir, device, unit):

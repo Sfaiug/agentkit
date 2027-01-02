@@ -1120,7 +1120,30 @@ def _review_git_inputs(wt, env):
         oid_bytes=oid_bytes,
         exclude=common / "info" / "exclude",
         alternates=common / "objects" / "info" / "alternates",
+        dirty=_snapshot_paths(wt, read_env),
     )
+
+
+def _snapshot_paths(wt, env):
+    """Every path, as bytes, the copy's first snapshot can store anew, or None where Git can't tell:
+    that snapshot starts from HEAD, so an index flag that hides an edit here hides nothing there."""
+    env = {**env, "GIT_OPTIONAL_LOCKS": "0"}
+    # The copy lacks this repository's own config, so a file ignored only through it is added there.
+    scope = git(wt, "config", "--show-scope", "--get", "core.excludesFile", check=False, env=env)
+    if scope.startswith(("local\t", "worktree\t")):
+        return None
+    try:
+        # Not `dirty_paths`: its `git diff` rewrites the source's index even with optional locks off.
+        listed = _listing(wt, "-c", "advice.sparseIndexExpanded=false", "status", "--porcelain", "-z",
+                          "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty",
+                          check=True, env=env)
+        paths = [entry[3:] for entry in listed.split("\0") if entry]
+        paths += [path for tag, _, path in index_entries(wt, env) if tag.islower() or tag == "S"]
+    except Stopped:
+        raise
+    except config.Error:    # an unreadable directory, say, which the copy skips with a warning
+        return None
+    return {os.fsencode(path) for path in paths}
 
 
 @contextmanager
