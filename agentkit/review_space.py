@@ -34,8 +34,9 @@ _GIT_ADMIN_SIZES = (
 GitInputs = namedtuple(
     "GitInputs",
     ("index", "index_listing", "refs_listing", "packed_refs", "oid_bytes", "exclude", "alternates",
-     "dirty"),    # byte paths that can become new objects; None, where unknown, means every path
-    defaults=(None, b"", None, None, 20, None, None, None),
+     "dirty",     # byte paths that can become new objects; None, where unknown, means every path
+     "staged"),   # Git's listing of the paths staged, None as above
+    defaults=(None, b"", None, None, 20, None, None, None, None),
 )
 
 
@@ -83,6 +84,20 @@ class _Snapshot:
     def folder(self, path, entries, names):
         if self.dirty is None or path in self.folders:
             self._add(entries * (8 + self.oid_bytes) + names)
+
+    def index(self, listing):
+        """The trees `write-tree` makes of an index that lists these paths."""
+        folders = {}
+        for path in listing.split(b"\0"):
+            while path:
+                parent, _, name = path.rpartition(b"/")
+                names = folders.setdefault(parent, set())
+                if name in names:
+                    break
+                names.add(name)
+                path = parent
+        for path, names in folders.items():
+            self.folder(path, len(names), sum(map(len, names)))
 
     def total(self):
         # A loose object's directory is named for the first byte of its id.
@@ -163,7 +178,13 @@ def _needed(source, inputs, unit, git=None):
     if measured is None:
         return _scan(source, inputs, unit)[0]
     snapshot = _Snapshot(measured.dirty, measured.oid_bytes, unit)
-    return sum(_scan(source, inputs, unit, snapshot)) + _git_bytes(measured, unit) + snapshot.total()
+    # What is staged can differ from the files, so its trees come on top of the snapshot's.
+    paths = measured.staged
+    staged = _Snapshot(None if paths is None else set(filter(None, paths.split(b"\0"))),
+                       measured.oid_bytes, unit)
+    staged.index(measured.index_listing)
+    return (sum(_scan(source, inputs, unit, snapshot)) + _git_bytes(measured, unit)
+            + snapshot.total() + staged.total())
 
 
 def _record_bytes(run_dir, device, unit):

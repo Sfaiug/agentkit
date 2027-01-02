@@ -571,6 +571,48 @@ class Join(JoinBench):
                     self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
                     self.assertEqual(go.call_count, ran)
 
+    def test_a_saved_full_pass_after_a_failed_selection_needs_all_it_chose_to_pass_again(self):
+        new = "t/test_price.sh"
+        lp = self.chose_limit("101", users="real", **{new: "true\n"})
+        (self.owner / "t/limit.sh").write_text('test "$(cat price)" -ge "$(cat floor)"\n')
+        (self.owner / "floor").write_text("121")
+        (self.owner / "t/link.sh").symlink_to("ok.sh")
+        self.integrate_target(lp)
+        chose = ["./t/limit.sh", "t/limit.sh", "t/ok.sh", new]
+        self.assertFalse(self.ahead(lp, *chose, command=HANDED, exit=1, selected=None))
+        lp.state["review"].update(gitcall.commit_identity(lp.wt), risk={"kind": "none", "why": "prices only"})
+        (self.owner / "floor").write_text("100")
+        (self.owner / "t/link.sh").unlink()
+        (self.owner / "t/link.sh").write_text("true\n")
+        self.advance()
+        self.parked(lp)
+        tree = lp.state["review"]["tree_sha"]
+        lp.state["waiting_on"].update(land=tree, after={})
+        land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=[HANDED])
+        saved, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
+        lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED], line_tree=tree)
+        self.assertTrue(self.decided(lp))       # on the very tree that passed nothing runs again
+        receipt, at = json.loads(self.receipt.read_text()), self.receipt.stat().st_mtime_ns
+
+        def named(*tests):
+            self.receipt.write_text(json.dumps({**receipt, "tests": [{"name": test} for test in tests]}))
+            os.utime(self.receipt, ns=(at, at))
+        for floor, act, ran, lands in (
+                ("99", lambda: None, chose, True), ("102", lambda: None, chose, False),
+                ("98", lambda: lp.state["review"].update(risk={"kind": "access", "why": "paid access"}), None, False),
+                ("97", lambda: named(new, "t/ok.sh"), [new, "t/ok.sh"], True),
+                ("96", lambda: named("t/limit.sh", "t/ok.sh"), None, False),    # without the test it adds
+                ("95", lambda: named(new, "t/link.sh"), None, False),           # a link when reviewed
+                ("94", self.receipt.unlink, None, False)):                      # nobody knows what failed
+            lp.state = json.loads(saved)
+            run.git(lp.wt, "reset", "--hard", head)
+            act()
+            (self.owner / "floor").write_text(floor)
+            self.advance()
+            with self.subTest(floor), self.goes(lp) as go:
+                self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
+                self.assertEqual([call.kwargs["only"] for call in go.call_args_list], [sorted(ran)] if ran else [])
+
     def test_a_changed_chosen_test_needs_a_report_that_agrees(self):
         lp = self.chose_limit("101")
         for text, ahead in (("true", True), ("true  # custom", True), ('echo ./t/limit.sh >>"$AK_FLAKY"', False),

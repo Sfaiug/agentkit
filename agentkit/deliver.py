@@ -1454,10 +1454,12 @@ def _pass_covers(lp, turn, verdict, tip):
             or _line_checks(lp, turn, verdict, tip) is not None)
 
 
-def _saved_line_pass(lp, tip, suite, own):
+def _saved_line_pass(lp, tip, suite, own, *, retry=False):
     """The chosen tests the target changed since the whole suite passed this approval on its line, None
     without a pass that stands. They run once more first (`_moved_tests_pass`): a busy target changes one
-    within the hour, and while that ended the pass, three green checks landed 1 of 19 (2 Jan 2027)."""
+    within the hour, and while that ended the pass, three green checks landed 1 of 19 (2 Jan 2027).
+    With `retry`, all a failed selection chose: it has no clean go to compare the target's changes with."""
+    from . import verification_selection
     passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
     if not passed or passed != _approval(lp.state):
         return None
@@ -1472,10 +1474,11 @@ def _saved_line_pass(lp, tip, suite, own):
     if not (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
             and _added_tests(lp, tip, tested) is not None):
         return None
-    if not ("chosen_times" in lp.state or history.check_passed(lp.run_dir, "chosen", reviewed)
+    # Any attempt since time 0 counts: one that failed and left no receipt is unknown, not absent.
+    if not ("chosen_times" in lp.state or verification_selection.before_choice(lp.run_dir, reviewed, 0)
             or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json"))):
         return []
-    return _moved_tests(lp, tip, reviewed, None, tested)
+    return _moved_tests(lp, tip, reviewed, suite if retry else None, tested, retry=retry)
 
 
 def _prior_times(lp, reviewed, env):
@@ -1563,27 +1566,29 @@ def _added_tests(lp, tip, tested, *, chosen=False):
     return required
 
 
-def _moved_tests(lp, tip, reviewed, suite, since=...):
-    """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven."""
+def _moved_tests(lp, tip, reviewed, suite, since=..., *, retry=False):
+    """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven.
+    With `retry`, every name of a selection that failed on `reviewed`, once anything changed."""
     from . import verification_history, verification_selection
-    required = _added_tests(lp, tip, reviewed, chosen=True) if since is ... else set()
+    required = _added_tests(lp, tip, reviewed, chosen=True) if retry or since is ... else set()
     if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):
         return None
     tree, env = _exact_tree(lp)
     changed = _changes(lp, since, tree, env)
     if required or changed:
-        chosen = verification_selection.whole_files(lp.run_dir, reviewed, suite)
+        chosen = (verification_selection.retry_files if retry else verification_selection.whole_files)(
+            lp.run_dir, reviewed, suite)
         if not chosen or not required <= set(chosen.values()):
             return None
     if not changed:
         return []
     # Behind a case, a link or an old path, any change could be the test's: no reading of its name tells.
     # That holds on either side: a file in a link's place is not the test the review ran.
-    paths = set(chosen.values())
+    paths, sides = set(chosen.values()), (since, tree, *([reviewed] if retry else ()))
     if None in paths or any(not all(entries.get(path) in verification_history._REGULAR for path in paths)
-                            for side in (since, tree) for entries in (_tree_entries(lp, side, env, paths),)):
+                            for side in sides for entries in (_tree_entries(lp, side, env, paths),)):
         return None
-    return sorted(name for name, path in chosen.items() if path in changed)
+    return sorted(name for name, path in chosen.items() if retry or path in changed)
 
 
 def _moved_tests_pass(lp, tip, suite, tests, *, run):
@@ -1599,7 +1604,7 @@ def _moved_tests_pass(lp, tip, suite, tests, *, run):
     # all that one did: a test whose edit was taken back can still fail on the newer tip.
     before = goes.get(f"{wait.get('tip')} {wait.get('land')}", ())[1:]
     if tests and not run and wait.get("behind") and here not in goes and {*before} <= {*tests}:
-        raise _Reintegrate(f"the chosen tests the target changed have not run on {tip[:12]}", tip)
+        raise _Reintegrate(f"the chosen tests to run again have not run on {tip[:12]}", tip)
     if run and tests and here not in goes:
         from . import gate, suite_times
         goes = lp.state["moved_tests"] = {**goes, here: []}
@@ -1627,7 +1632,7 @@ def _moved_tests_pass(lp, tip, suite, tests, *, run):
     tested, *ran = goes.get(here) or [None]
     passed = ran == tests and history.check_passed(lp.run_dir, "chosen-moved", tested, command=suite)
     if run:
-        lp.log(f"--- merge: chosen tests the target changed ({' '.join(tests)}) on "
+        lp.log(f"--- merge: chosen tests run again ({' '.join(tests)}) on "
                f"{head[:12]}: {'passed' if passed else 'unproven; the whole suite decides'}")
     return passed
 
@@ -1656,7 +1661,7 @@ def ahead_users(lp, tip):
 
 def _merges_ahead(lp, tip, line, *, checked=False, run=False):
     """Whether the review's checks let it merge ahead of the suite on `tip`. With `run`, the chosen
-    tests the target changed since run first (`_moved_tests_pass`).
+    tests it asks for again run first (`_moved_tests_pass`).
 
     The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
     real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
@@ -1685,10 +1690,11 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
                 return False, ""
             # The probe head can predate a conflict fix, and HEAD can be a later rebase.
             reviewed = lp.state["review"].get("reviewed_head_sha")
-            if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
-                              and verification_result.suite_passed(
-                                  line, history.suite_repository(lp.state.get("repo")), suite)
-                              and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None):
+            if (suite and (moved := _saved_line_pass(lp, tip, suite, own, retry=True)) is None
+                    and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
+                             and verification_result.suite_passed(
+                                 line, history.suite_repository(lp.state.get("repo")), suite)
+                             and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None)):
                 return False, ""
         # Only the line runs task # once checks.
         return (all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))
