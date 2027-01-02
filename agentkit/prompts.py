@@ -962,7 +962,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 continue
             # the next fixer weighs it against base as the first one did, wherever main stands by now
             base = {} if lp.scratch else {"base": {"sha": lp.base_sha, **proof_before(
-                lp, now["run"], lp.round_dir / f"replay-{index}-base.log", lp.base_sha, head, proof=now)}}
+                lp, now["run"], lp.round_dir / f"replay-{index}-base.log", lp.base_sha, head,
+                cited=row["path"], proof=now)}}
             extra.append({**row, "kind": "finding", "evidence": {**row["evidence"], **now, **base}, "replayed": (
                 "still failing; it blocks until its proof passes"
                 + ("; the fix changed its line" if touched else ""))})

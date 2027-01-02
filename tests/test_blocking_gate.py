@@ -287,6 +287,7 @@ class BlockingGate(unittest.TestCase):
 
     def test_an_old_fault_newer_main_brought_into_a_fix_is_no_fix_of_the_change(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        self.lp.state["review_records"][0]["evidence"]["base"]["returncode"] = 0     # no replay may go by it
         reviewed, state = self.head, json.dumps(self.lp.state)
         run.git(self.wt, "checkout", "-q", "main")
         (self.wt / ".gitignore").write_text("*.log\n")

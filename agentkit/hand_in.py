@@ -55,7 +55,8 @@ def output_excerpt(output, start=0):
 
 def proof_text(proof):
     status = "did not finish" if proof.get("killed") or proof["returncode"] < 0 else f"exit {proof['returncode']}"
-    return f"[{status}]\n{proof['output']}"
+    # a run started before 2 Jan 2027 saved what it inherited (`prompts.inherited_findings`) without any
+    return f"[{status}]\n{proof.get('output', '')}"
 
 
 def proof_failed(proof):
@@ -159,7 +160,8 @@ def item_text(row, site=None):
             text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
     if "since" in evidence:
         text += f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since"
-    elif row["kind"] == "finding" and row.get("handed") == "follow-up" and "base" in evidence:
+    elif (row["kind"] == "finding" and row.get("handed") == "follow-up" and (base := evidence.get("base"))
+          and base["returncode"] == 0 and not base.get("killed")):      # base may fail it by a later replay
         text += "\nBlocking: its proof passes on base and fails on this commit, so this change caused it"
     if row.get("before"):
         text += "\nBefore the task: " + row["before"]

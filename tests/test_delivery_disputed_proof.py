@@ -207,7 +207,8 @@ class DisputedProof(unittest.TestCase):
                 self.assertEqual(blocking, [("flag is wrong", 2, self.head)] * (verdict == "FAIL"))
                 self.assertNotIn("passes on base", self.lp.findings)    # it did for that attempt alone
                 prompt = self.prompt()
-                self.assertNotIn(" then\n", prompt + self.lp.findings)   # nor what it read then
+                asked = (self.lp.round_dir / "earlier.json").read_text() + json.dumps(self.lp.state["disputes"])
+                self.assertNotRegex(prompt + self.lp.findings + asked, "(said|base) then")      # nor what it read then
                 for text in ("- api.py:1 - mode is wrong - Breaks callers\n  proof: true - fixed (the proof passes now)\n",
                              "- api.py:1 - mode is wrong - Breaks readers\n  proof: true - fixed (the proof passes now)\n",
                              f"- api.py:1 - flag is wrong - Breaks callers\n  proof: {self.flag_fixed} - "
@@ -235,6 +236,9 @@ class DisputedProof(unittest.TestCase):
         built = prompts.inherited_section(prompts.inherited_findings(self.lp))
         self.assertIn(f"challenge it): Fix the flag.\n  $ {self.flag_fixed}\n  Commit c0:\n  [exit 7]\n  said then\n  \n"
                       "  Base b0:\n  [exit 0]\n  base then\n", built)
+        self.assertIn("  $ true\n  [exit 1]\n", prompts.inherited_section([    # saved by the ak before, without what was read
+            {**row, "evidence": {key: row["evidence"][key] for key in ("run", "returncode")}}
+            for row in self.lp.state["inherited"]]))
         self.assertEqual(self.review(["uphold", "api.py:2", "The task says so."], ["concede", "api.py:3", "It never read it."]), "FAIL")
         self.assertIn(f"\n  Commit {self.head}:\n  [exit 7]\n  \n  Base {self.base}:\n  [exit 7]\n", self.lp.findings)
 
