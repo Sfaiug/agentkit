@@ -564,6 +564,8 @@ class LanderWakes(Sandbox):
         self.assertEqual((state["state"], state["verdict"]), ("waiting", "PASS"))
         self.assertEqual(state["waiting_on"]["joined"], wait["joined"])
         self.assertNotIn("fix", state["waiting_on"])
+        # what it waits for now, not the integration its fixers gave up on before
+        self.assertEqual(transitions.delivery(state), f"WAITING: {state['error']}")
         self.assertEqual([entry["round"] for entry in state["round_summaries"]], [1, 2])
         executor_prompts = [text for name, text in self.fixer_inputs if name == "executor"]
         self.assertEqual(len(executor_prompts), 1)

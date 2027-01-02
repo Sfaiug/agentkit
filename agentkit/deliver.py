@@ -1765,6 +1765,7 @@ def _join_line(lp, upstream, deliver):
                     _wait_out(lp, turns.transient_delay(again))
                 continue
             joined = lp.state.pop("waiting_on").get("joined")     # kept as in `rejoin_line`
+            lp.state.update(merge_note=None, error=None)     # of the attempt that ends here
             lp.write()
 
 
