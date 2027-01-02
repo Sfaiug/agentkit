@@ -19,6 +19,7 @@ from collections import namedtuple
 from contextlib import contextmanager, suppress
 from functools import lru_cache, wraps
 from itertools import groupby
+from types import SimpleNamespace
 
 from . import config, guard, look, motion, reads, warm
 from .themes import BLACK, KEPT, ROLES, WHITE, depth, fits, said, theme_of, theme_of_rgb
@@ -63,6 +64,8 @@ _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.mon
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
 _LINES = False     # this process's screens are read a line at a time: no colour (`screens`)
 BOX = None         # the seat whose models are drawn alone, in the box over it (`menu.box`)
+NOTHING = SimpleNamespace(at=None, read=None, lit=lambda: None, drawn=lambda: ((), {}, ()))
+OVER = NOTHING     # what stands over the page on every screen of `c` (an `over.Over`)
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
 _SETS = re.compile(r"([34]8);(?:5|2;\d+;\d+);\d+;")     # an ink or a background one sets, `;` last
 _OSC11 = b"\033]11;?\033\\"   # ask the terminal's background colour (OSC 11)
@@ -623,6 +626,8 @@ def keys(*rest, space=None, enter, move=True):
     and a click on a mark does the same; Enter goes forward -- opens, starts, answers -- and
     flips no mark but a main row's option, which either presses (`seat_options`)."""
     ascii_ = not utf8()
+    if OVER.lit():      # the light is on what stands over the page
+        space, enter, move = None, "open", True
     named = ([MOVE_KEYS[ascii_]] if move is True else
              [f"{arrows} {word}" for arrows, word in zip(ARROWS[ascii_], move or ())])
     named += [f"{'space' if ascii_ else '␣'} {space}"] if space else []
@@ -728,7 +733,7 @@ def is_sequence(answer):
 
 def top():
     """The screen row a frame's body starts on: under its header and rule, or the first in a BOX."""
-    return 1 if BOX else 3
+    return (1 if BOX else 3) + len(OVER.drawn()[0])     # and under what stands OVER it
 
 
 def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None, said="",
@@ -753,11 +758,12 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     global _NAME, _BODY
     keys = key_line(keyline, first=first)
     _NAME = name if keys else _NAME     # one reading no key is a wait over the screen (`named`)
+    spots = {top() + line: place for line, place in (places or {}).items()}
+    body = [*OVER.drawn()[0], *body]
     _BODY = len(body) - waits
     lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled, said=said), *body,
              *[""] * bool(keys or not (waits and _BODY)), *keys]
     lines = body[:height()] if BOX else lines
-    spots = {top() + line: place for line, place in (places or {}).items()}
     spots.update({} if BOX else key_spots(keys, 4 + len(body)))
     if taken():
         show(lines, spots, drawn, name)
@@ -944,10 +950,10 @@ def named():
     return _NAME
 
 
-def away():
+def away(page=True):
     """Whether the screen up draws no row or cell the keys' highlight is on: the pointer is off its
     rows (`off_rows`), or a card asks on it (`confirm`), its answers having it until it closes."""
-    return _AWAY or _CARD
+    return _AWAY or _CARD or page and bool(OVER.lit())      # or what stands OVER its page has it
 
 
 def off_rows():
@@ -955,7 +961,7 @@ def off_rows():
     or blank space -- which lost the keys' highlight when it left: a key brings it back where it
     was, the keys going on from there.  Never while a card asks (`confirm`): the pointer leaving
     its answers moves nothing of the screen under it, so they stay where they were."""
-    return _AWAY and not _CARD
+    return away() and not _CARD
 
 
 def unseen():
@@ -1420,6 +1426,7 @@ def read_key(timeout=None, wake=None):
     global _ASKED, _POINTER, _POINTED, _MOVED, _NEXT, _HELD, _AWAY, _UNSEEN, _UP
     global _RESIZES, _STALE
     _rest()
+    OVER.read = None      # the next draw reads the meters anew
     (key, on), _NEXT = _NEXT or (None, None), None
     if key is not None and key.name == "click" and _thing(key) != on:
         # the draw of the move before it put something else there: the pointer's move onto that
@@ -1960,11 +1967,11 @@ def on_screen():
 
 
 def page_up():
-    """A function giving the lines of the page up between its rule and its key line, as drawn, for a
+    """A function giving the lines of the page up between what is OVER it and its key line, for a
     wait to leave there (`menu._saving`): none at a time they do not fit, the terminal another
     width than they were drawn at or without a line for what is waited on under them."""
-    wide, lines = _SPOT_WIDTH, _PAINTED[2:2 + _BODY]
-    return lambda: lines if layout_width() == wide and len(lines) + 4 < height() else []
+    wide, lines = _SPOT_WIDTH, _PAINTED[top() - 1:2 + _BODY]
+    return lambda: lines if layout_width() == wide and len(lines) + top() + 1 < height() else []
 
 
 def lights():

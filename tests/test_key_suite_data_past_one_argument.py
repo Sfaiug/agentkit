@@ -18,6 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, akmachine, fakeadapter, taskfile
 from fixtures.akbin import Home
+from fixtures.akline import SUITE, proven
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
@@ -46,9 +47,10 @@ class SuiteDataPastOneArgument(unittest.TestCase):
         home = Home()
         self.addCleanup(home.close)
         rig = Rig(home, "widgets", files={
-            "AGENTS.md": '---\nhealth: none\ntests: : "$AK_SHARD"; sh suite.sh\n---\n# widgets\n',
+            "AGENTS.md": f"---\nhealth: none\ntests: {SUITE}\n---\n# widgets\n",
             "suite.sh": SUITE_SH, "widget.txt": "v1\n",
             "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"})
+        proven(rig, SUITE)      # a suite is split only once its split has passed
         GitHub(home).grant(rig.slug, "WRITE")
         akconfig.write(home, ["opus", "astra"],
                        settings={"suite_helper": "acme-linux"} if helper else None)

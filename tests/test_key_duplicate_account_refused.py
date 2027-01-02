@@ -22,7 +22,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.measured import measured_menu
 
-PAGE, ADD = "agentkit · config · subscriptions", "agentkit · config · add a subscription"
+PAGE = "agentkit · config · subscriptions"
 OWNER, SECOND, OTHER = "owner@acme.test", "second@acme.test", "other@acme.test"
 # Claude Code's sign-in, always as the owner, into the directory it is given
 CLAUDE = """#!/bin/sh
@@ -71,7 +71,7 @@ class DuplicateAccountRefused(unittest.TestCase):
         self.term.wait(on(PAGE, "[sign in]"))
 
     def add(self, label):
-        """`label` picked under `+ add a subscription`, Claude and ChatGPT each held once."""
+        """`label` added from `+ add a subscription`'s line, Claude and ChatGPT each held once."""
         self.fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
         for harness, held in (("claude", OWNER), ("codex", OTHER)):
             self.fakes[harness].answer("login-end", json.dumps({"email": held}), account="default")
@@ -83,14 +83,7 @@ class DuplicateAccountRefused(unittest.TestCase):
         self.before = self.config.read_bytes()
         self.logins(anthropic={"default": OWNER}, openai={"default": OTHER})
         self.subscriptions(2)
-        self.term.keys("Down", "Down")
-        self.term.wait("› + add a subscription")
-        self.term.keys("Enter")
-        rows = [line[2:].strip() for line in self.term.wait(on(ADD, label)).split("\n")[2:]
-                if line[:2] in ("  ", "› ")]             # no company's heading
-        self.term.keys(*["Down"] * rows.index(label))
-        self.term.wait(on(ADD, f"› {label}"))
-        self.term.keys("Enter")
+        self.term.add(label.split()[0])
 
     def real(self):
         """Claude I and Claude II signed in under the real adapter, on Subscriptions."""

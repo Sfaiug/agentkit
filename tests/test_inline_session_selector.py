@@ -66,6 +66,8 @@ class InlineSessionSelector(Sessions):
         left = self.term.wait(lambda screen: key_line(screen) == key_line(grid))
         self.assertEqual(lines(left)[3:], lines(grid)[3:])
         self.unwritten()
+        self.term.keys("Up", "Up", "Up", "a")       # from a meter: the panel has the light
+        self.term.wait("  › ■ orchestrates")
 
     def test_an_unticked_seat_stays_out_folded_and_open_and_enter_leaves_it(self):
         self.page()

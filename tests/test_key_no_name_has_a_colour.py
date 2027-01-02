@@ -45,7 +45,7 @@ LIT = "48;2;8;48;93"                    # the black theme's selection
 POINT = "\x1b[<35;{column};{row}M"      # the pointer moved, no button down, to a cell from 1
 METER = "━╸─"                           # a meter's cells (terminal.share_parts)
 SAID = r" +{} +resets "                  # what a screen says under the grid of one pointed
-SHORT = (120, 12)                       # too short for c to keep its usage over its page
+SHORT = (120, 20)                       # as short as c has its usage as meters
 PAGE = ("Gemini", "ChatGPT")            # on Subscriptions, the one the keys are on and another
 CLICK = "\x1b[<0;{0};{1}M\x1b[<0;{0};{1}m"     # pressed and let go at a column and line from 1
 
@@ -221,19 +221,18 @@ class NoNameHasAColour(Screens):
                                  [ink(shown) for _, shown in was[plain(line).rstrip()]],
                                  plain(line))
 
-    def test_on_a_c_too_short_for_its_usage_to_stay_on_top_it_lights_alike(self):
+    def test_on_the_shortest_c_with_its_usage_as_meters_it_lights_alike(self):
         term = self.term
         term.resize(*SHORT)
-        # ↑ past the first model onto the meters, as far as the first, which brings the grid in
+        # ↑ past the first model onto the meters, as far as the first
         term.keys("c", *["Up"] * 8)
         shown = self.rest(lambda text: "esc back" in text and "Gemini " in text
                           and "ChatGPT " in text)
         # with no row shown the pointer cannot be away: on another meter it is off this one
         before = self.point(shown, "ChatGPT")
         self.assert_lit_alone(before, self.point(before, "Gemini"))
-        # its usage pages with the rest: gone once the highlight is on the last row
-        term.keys(*["Down"] * 30)
-        end = self.rest(lambda text: "› Your runs" in text)
+        term.resize(120, 12)        # shorter it is gone, the light on a row of the page
+        end = self.rest(lambda text: "\n› " in text or "\nAntigravity ›" in text)
         self.assertFalse(any("% left" in plain(line) for line in end))
 
 

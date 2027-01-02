@@ -194,13 +194,7 @@ class SubscriptionPriceQuestion(Sandbox):
             "anthropic": {"default": [94, 100, None, 88]}}))
         asks, first = "is what I pay another price", {"default": ("pro", None)}
         buttons = {"add": "+ add a subscription", "keep": "is what I pay", "other": "another price"}
-
-        def add(c, _):
-            accounts = c["providers"]["anthropic"]["accounts"]
-            if "new" not in accounts:       # back out of a second add
-                accounts.append("new")
-                config.save(c)
-
+        add = lambda c, *_: c["providers"]["anthropic"]["accounts"].append("new") or config.save(c)
         self.cfg["providers"]["anthropic"]["accounts"] = [*first]
         for wide, (plan, cost, keys, paid) in itertools.product((80, 110), (
                 ("max 5x", 90, "enter", None), ("max 5x", 90, "right enter 9 5 enter", 95),
@@ -226,7 +220,7 @@ class SubscriptionPriceQuestion(Sandbox):
 
             def keyed():
                 nonlocal wide
-                yield from map(terminal.Key, ("down", "enter"))
+                yield from map(terminal.Key, ("down", "enter", "enter"))
                 if paid:                            # its plan named by its first reading alone
                     self.assertNotIn(asks, shown())
                     yield from map(terminal.Key, ("right", "enter"))    # keep it on the removal card
@@ -264,7 +258,7 @@ class SubscriptionPriceQuestion(Sandbox):
             with self.subTest(wide=wide, plan=plan, keys=keys), redirect_stdout(io.StringIO()), \
                     patch.multiple(terminal, frame=drawn, read_key=Mock(side_effect=keyed()),
                                    width=lambda: wide), \
-                    patch.object(menu, "config_add_provider", add), \
+                    patch.object(menu, "_add_picked", add), \
                     patch.object(menu, "config_remove_provider", return_value=""), \
                     patch.object(logins, "renewed", lambda *_: self.write_state(
                         {**first, "new": (None if paid else plan, None)}, [])):

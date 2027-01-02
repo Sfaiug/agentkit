@@ -136,7 +136,8 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
 # A Makefile can name a Python older than 3.11, which has no -P: drop the checkout from the path here.
 # Only a test function defined in the discovered test root counts as its pass, not one imported or inherited
 # from elsewhere (for root discovery, a root test_*.py module, not an imported root helper like prices.py).
-# Root discovery also rejects unexecuted coroutines/generators.
+# A coroutine or generator that a test returns never ran, which unittest itself counts as a success. It fails
+# the run by itself too, because @expectedFailure would swallow the error.
 # Require a completion token from the child so os._exit(0) or exec cannot certify an unfinished run.
 # Project code can create a link after the walk. A cached import only stats its source,
 # so check that path as well as every file opened under the discovered root.
@@ -144,35 +145,10 @@ PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTES
 # __init__.py the checkout has gained.
 def _unittest(start):
     root = start == "."
-    imports = "functools, inspect, os, unittest" if root else "functools, os, unittest"
     target = "os.getcwd()" if root else f'os.path.join(os.getcwd(), "{start}")'
-    method_hooks = """
-def reject_unrun(value):
-    if inspect.isawaitable(value) or inspect.isgenerator(value) or inspect.isasyncgen(value):
-        if inspect.iscoroutine(value):
-            value.close()
-        raise TypeError("unittest test method returned unexecuted " + type(value).__name__)
-
-def checked_async_call(self, method):
-    reject_unrun(self._callMaybeAsync(method))
-
-unittest.TestCase._callTestMethod = lambda self, method: reject_unrun(method())
-unittest.FunctionTestCase.runTest = lambda self: self._testFunc()
-""" if root else ""
-    start_test = """
-    def startTest(self, test):
-        super().startTest(test)
-        async_case = sys.modules.get("unittest.async_case")
-        if async_case and async_case.IsolatedAsyncioTestCase._callTestMethod is not checked_async_call:
-            async_case.IsolatedAsyncioTestCase._callTestMethod = checked_async_call
-""" if root else ""
     passed = (
         'file = os.path.normpath(getattr(module, "__file__", None) or "")\n'
-        '        async_case = sys.modules.get("unittest.async_case")\n'
-        '        is_async = bool(async_case and isinstance(test, async_case.IsolatedAsyncioTestCase))\n'
-        '        unrun = (inspect.isgeneratorfunction(ran) or inspect.isasyncgenfunction(ran)\n'
-        '                 or inspect.iscoroutinefunction(ran) and not is_async)\n'
-        '        self.passed |= (not unrun and os.path.dirname(file) == tests\n'
+        '        self.passed |= (os.path.dirname(file) == tests\n'
         '                        and os.path.basename(file).startswith("test_") and file.endswith(".py"))'
         if root else
         'self.passed |= (getattr(module, "__file__", None) or "").startswith(tests + os.sep)'
@@ -181,7 +157,7 @@ unittest.FunctionTestCase.runTest = lambda self: self._testFunc()
     top = "None" if root else '"." if not sys.argv[1:] and os.path.isfile("tests/__init__.py") else None'
     return "python3 -B -E -c 'exec(" + json.dumps(f"""import sys
 del sys.path[0]
-import {imports}
+import functools, inspect, os, unittest
 from importlib.machinery import SourceFileLoader
 
 tests = {target}
@@ -204,7 +180,21 @@ if pid:
         sys.exit("unittest stopped before it finished")
     sys.exit(0)
 os.close(r)
-{method_hooks}
+
+unrun = []
+def reject_unrun(value):
+    if inspect.isawaitable(value) or inspect.isgenerator(value) or inspect.isasyncgen(value):
+        unrun.append(value)
+        if inspect.iscoroutine(value):
+            value.close()
+        raise TypeError("unittest test method returned unexecuted " + type(value).__name__)
+
+def checked_async_call(self, method):
+    reject_unrun(self._callMaybeAsync(method))
+
+unittest.TestCase._callTestMethod = lambda self, method: reject_unrun(method())
+unittest.FunctionTestCase.runTest = lambda self: self._testFunc()
+
 class Results(unittest.TextTestResult):
     passed = False
 
@@ -213,7 +203,13 @@ class Results(unittest.TextTestResult):
     def stop(self):
         self.stopped = True
         super().stop()
-{start_test}
+
+    def startTest(self, test):
+        super().startTest(test)
+        async_case = sys.modules.get("unittest.async_case")
+        if async_case and async_case.IsolatedAsyncioTestCase._callTestMethod is not checked_async_call:
+            async_case.IsolatedAsyncioTestCase._callTestMethod = checked_async_call
+
     def addSuccess(self, test):
         super().addSuccess(test)
         ran = getattr(test, "_testFunc", None) or getattr(test, getattr(test, "_testMethodName", ""), None)
@@ -256,7 +252,7 @@ if not result.passed:
     sys.exit("unittest reported no passing test calls")
 if result.stopped or result.shouldStop:
     sys.exit("unittest stopped before it finished")
-if not result.wasSuccessful():
+if unrun or not result.wasSuccessful():
     sys.exit(1)
 os.write(w, token)
 os.close(w)
@@ -640,6 +636,9 @@ def flat_suite(sources):
                 return None
     except (SyntaxError, ValueError, RecursionError):
         return None
+    if commands == {ROOT_UNITTEST, UNITTEST} and "tests/__init__.py" not in sources:
+        # Root discovery walks past a non-package tests/, so verify both roots separately.
+        return f"{ROOT_UNITTEST} && {UNITTEST}"
     return commands.pop() if len(commands) == 1 else None
 
 

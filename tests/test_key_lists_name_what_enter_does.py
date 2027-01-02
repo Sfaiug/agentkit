@@ -31,15 +31,6 @@ esac
 """
 
 
-def downs_to_opencode(term):
-    """How many rows below the first, where the highlight starts, `+ add a subscription`'s first
-    list has OpenCode's `another provider`, its last: its rows are two cells in, under their
-    companies' names, which the keys pass over."""
-    shown = lines(term.wait(lambda screen: "  another provider" in lines(screen)
-                            and key_line(screen) == KEYS.format("add")))
-    return sum(line[:2] in ("  ", "› ") for line in shown[2:shown.index("  another provider")])
-
-
 def on(term, row, enter):
     """The screen once the highlight is on the line that starts `row` and the key line
     names Enter as `enter`."""
@@ -70,13 +61,11 @@ def open_opencode(case):
     term.wait("› Subscriptions")
     term.keys("Enter")
     term.wait("+ add a subscription")
-    term.keys("Down", "Down")                         # past ChatGPT
-    term.wait(KEYS.format("open"))
-    term.keys("Enter")
-    on(term, "Claude II", "add")                      # another subscription
-    term.keys(*["Down"] * downs_to_opencode(term))
-    on(term, "another provider", "add")               # a harness that lists providers
-    term.keys("Enter")
+    term.offers()
+    on(term, "Add  [Claude]", "add")                  # another subscription
+    term.keys(*["Right"] * 9)
+    on(term, "Add   Claude ", "add")
+    term.keys("Enter")                                # a harness that lists providers
     return home, term, on(term, "  MiMo V2.6 Pro", "open")
 
 

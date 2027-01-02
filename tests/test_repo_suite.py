@@ -49,6 +49,31 @@ class Charge(unittest.TestCase):
         self.assertEqual(4, 4)
     def test_b(self): self.assertEqual(99, 100)
 """
+# Cases whose bodies never run, which unittest itself reports as passing.
+UNRUN = (
+    "import unittest\nclass C(unittest.TestCase):\n"
+    "    async def test_fee(self): self.assertEqual(99, 100)\n",
+    "import unittest\nclass C(unittest.TestCase):\n"
+    "    def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+    "import unittest\nclass C(unittest.TestCase):\n"
+    "    async def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+    "import unittest\nfrom unittest.mock import patch\nclass C(unittest.TestCase):\n"
+    "    def test_ok(self): self.assertEqual(4, 4)\n"
+    "    @patch('os.sep', '/')\n    def test_gen(self):\n        yield 4\n        self.fail()\n",
+    "import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
+    "    def test_gen(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+    "import unittest\nasync def check(): assert False\n"
+    "def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(check)])\n",
+    CASE + "    @unittest.expectedFailure\n    async def test_tax(self): self.assertEqual(4, 4)\n",
+)
+# Coroutines that do run: in unittest's own async case, and in a project's.
+ASYNC = (
+    "import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
+    "    async def test_ok(self): self.assertEqual(4, 4)\n",
+    "import asyncio, unittest\nclass C(unittest.TestCase):\n"
+    "    def _callTestMethod(self, method): asyncio.run(method())\n"
+    "    async def test_ok(self): self.assertEqual(4, 4)\n",
+)
 
 
 class RepoSuiteFixture:
@@ -494,7 +519,10 @@ class Pending(unittest.TestCase):
         passed = run_suite()
         self.assertEqual(passed.returncode, 0, passed.stderr)
         self.assertIn(b"test_fee", passed.stderr)
-        for source in ("", "raise ImportError\n", EARLY_EXIT, INTERRUPTED, CASE.replace("4, 4", "4, 5"),
+        for source in ASYNC:
+            module.write_text(source)
+            self.assertEqual(run_suite().returncode, 0, source)
+        for source in ("", "raise ImportError\n", EARLY_EXIT, INTERRUPTED, *UNRUN, CASE.replace("4, 4", "4, 5"),
                        CASE + "    def test_tax(self): self.fail()\n",
                        CASE.replace("class Charge", "@unittest.skip('later')\nclass Charge")):
             with self.subTest(source=source):
@@ -608,13 +636,15 @@ class Pending(unittest.TestCase):
             self.assertEqual(gitcall.declared_suite(work, ref=pinned, env=env), command or "true")
             return command
 
+        both = f"{suite_entry.ROOT_UNITTEST} && {suite_entry.UNITTEST}"
         for path in ("test_fee.py", "fee_test.py", "tests/fee_test.py"):
             with self.subTest(path=path):
                 for files in ({"tests/test_tax.py": plain}, {"prices/__init__.py": ""}, {"docs/usage.md": "Usage\n"}):
                     self.assertEqual(found({path: plain, **files}), suite_entry.PYTEST)
                 self.assertEqual(found({path: CASE}), suite_entry.ROOT_UNITTEST if path == "test_fee.py" else None)
+                self.assertEqual(found({path: CASE, "tests/test_tax.py": CASE}), both if path == "test_fee.py" else None)
                 for files in ({path: "print('x')\n"}, {path: plain, "tests/test_tax.py": CASE},
-                              {path: CASE, "tests/test_tax.py": CASE}, {path: plain, "tests/conftest.py": ""},
+                              {path: plain, "tests/conftest.py": ""},
                               # The background check reads neither of these, so launch must not either.
                               {path: plain + "#" * verification_history.RULE_BYTES},
                               {path: plain, "AGENTS.md": "Run the tests before merging.\n"}):
@@ -763,11 +793,16 @@ class Pending(unittest.TestCase):
 
         # Abstain on mixed collections, *_test.py, or competing indicators; allow explicit overrides.
         plain = "def test_tax(): assert 1 + 1 == 2\n"
+        both = f"{suite_entry.ROOT_UNITTEST} && {suite_entry.UNITTEST}"
         for extra, expected in (
-                ({"charge_test.py": CASE}, None), ({"tests/test_tax.py": CASE}, None),
+                ({"charge_test.py": CASE}, None), ({"tests/test_tax.py": CASE}, both),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": ""}, None),
+                ({"tests/test_charge.py": CASE}, None), ({"tests/test_tax.py": plain}, None),
                 ({"test_tax.py": plain}, None), ({"tests/__init__.py": "load_tests = None\n"}, None),
                 ({"AGENTS.md": "---\ntests: none\n---\n"}, None),
-                ({"AGENTS.md": "---\ntests: custom\n---\n"}, "custom")):
+                ({"AGENTS.md": "---\ntests: custom\n---\n"}, "custom"),
+                ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: none\n---\n"}, None),
+                ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: custom\n---\n"}, "custom")):
             self.git("reset", "-q", "--hard", heads[0])
             for name, body in extra.items():
                 (self.repo / name).parent.mkdir(exist_ok=True)
@@ -801,8 +836,8 @@ class Pending(unittest.TestCase):
                                "    test_fee = functools.partialmethod(check, 4)\n"))
         self.assertTrue(passes("from unittest.mock import patch\n"
                                f"with patch('os.getcwd', side_effect=FileNotFoundError): exec({CASE!r})\n"))
-        self.assertTrue(passes("import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
-                               "    async def test_ok(self): self.assertEqual(4, 4)\n"))
+        for source in ASYNC:
+            self.assertTrue(passes(source), source)
         (self.repo / "base64.py").write_text("def b64encode(data): return b'YQ'\n")
         self.assertFalse(passes("import unittest\nfrom base64 import b64encode\nclass C(unittest.TestCase):\n"
                                 "    def test_pad(self): self.assertEqual(b64encode(b'a'), b'YQ==')\n"))
@@ -813,20 +848,7 @@ class Pending(unittest.TestCase):
                     EARLY_EXIT,
                     "import atexit, os, unittest\natexit.register(os._exit, 0)\n"
                     "class C(unittest.TestCase):\n    def test_b(self): self.assertEqual(99, 100)\n",
-                    INTERRUPTED,
-                    "import unittest\nclass C(unittest.TestCase):\n"
-                    "    async def test_fee(self): self.assertEqual(99, 100)\n",
-                    "import unittest\nclass C(unittest.TestCase):\n"
-                    "    def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
-                    "import unittest\nclass C(unittest.TestCase):\n"
-                    "    async def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
-                    "import unittest\nfrom unittest.mock import patch\nclass C(unittest.TestCase):\n"
-                    "    def test_ok(self): self.assertEqual(4, 4)\n"
-                    "    @patch('os.sep', '/')\n    def test_gen(self, _):\n        yield 4\n        self.fail()\n",
-                    "import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
-                    "    def test_gen(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
-                    "import unittest\nasync def check(): assert False\n"
-                    "def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(check)])\n",
+                    INTERRUPTED, *UNRUN,
                     "from prices import Charge\n",
                     "import prices\nclass Sub(prices.Charge): pass\n",
                     "import functools, prices, unittest\nclass C(unittest.TestCase):\n"
@@ -857,6 +879,66 @@ class Pending(unittest.TestCase):
             self.assertFalse((self.repo / "followed").exists())
             (self.repo / late).unlink()
             shutil.rmtree(self.repo / "__pycache__", ignore_errors=True)
+
+    def test_root_and_tests_unittest_modules_both_verify_without_a_tests_line(self):
+        charge = ("import unittest\nfrom prices import price\nclass Charge(unittest.TestCase):\n"
+                  "    def test_price(self): self.assertGreaterEqual(price(100), 100)\n")
+        smoke = "from unittest import TestCase\nclass Smoke(TestCase):\n    def test_one(self): self.assertLess(1, 2)\n"
+        both = f"{suite_entry.ROOT_UNITTEST} && {suite_entry.UNITTEST}"
+        (self.repo / "tests").mkdir()
+        (self.repo / "test_smoke.py").write_text(smoke)
+        (self.repo / "tests/test_charge.py").write_text(charge)
+        heads = []
+        for amount in (100, 99):
+            (self.repo / "prices.py").write_text(f"def price(n): return {amount}\n")
+            self.git("add", ".")
+            self.git("commit", "-qm", f"price {amount}")
+            heads.append(self.git("rev-parse", "HEAD"))
+        (self.repo / "untracked.py").write_text("raise Exception()\n")
+        (self.repo / "tests/test_charge.py").write_text("ignored")
+        for head, outcome in zip(heads, ("pass", "fail")):
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=head), both)
+            self.assertEqual(subject and subject[2], both)
+            answer = verification_worker.check(self.repo, head, "origin/main",
+                                               {**check_gate.suite_env(), "AK_HEAVY_TURN": "1"})
+            self.assertEqual((answer["outcome"], answer["command_sha256"]),
+                             (outcome, verification_service._digest(both)))
+        self.assertEqual((self.repo / "tests/test_charge.py").read_text(), "ignored")
+        self.git("update-ref", "refs/remotes/origin/main", heads[0])
+        self.git("update-ref", config.RULES_REF, heads[0])
+        run.require_project_contract(self.repo)
+        self.launch("both-unittest", ["true"])
+        self.assertEqual(self.finals(), [["true"], [both]])
+
+        # The other order fails on the root file too, and neither group can pass without its own call.
+        self.git("reset", "-q", "--hard", heads[1])
+        self.git("rm", "-q", "test_smoke.py", "tests/test_charge.py")
+        (self.repo / "tests").mkdir(exist_ok=True)
+        (self.repo / "test_charge.py").write_text(charge)
+        (self.repo / "tests/test_quick.py").write_text(smoke)
+        self.git("add", ".")
+        self.git("commit", "-qm", "root checks price")
+        tip = self.git("rev-parse", "HEAD")
+        self.assertEqual(gitcall.declared_suite(self.repo, ref=tip), both)
+        self.assertEqual(verification_history.subject(self.repo, tip)[2], both)
+        failed = subprocess.run(["bash", "-c", both], cwd=self.repo, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(b"test_price", failed.stdout + failed.stderr)
+        (self.repo / "prices.py").write_text("def price(n): return n\n")
+        self.assertEqual(subprocess.run(["bash", "-c", both], cwd=self.repo, capture_output=True).returncode, 0)
+        skipped = smoke.replace("class", "@unittest.skip('later')\nclass").replace(
+            "from unittest import TestCase", "import unittest\nfrom unittest import TestCase")
+        for path in ("test_charge.py", "tests/test_quick.py"):
+            module = self.repo / path
+            original = module.read_text()
+            for bad in ("x = 1\n", EARLY_EXIT, skipped):
+                with self.subTest(path=path, bad=bad.splitlines()[0]):
+                    module.write_text(bad)
+                    self.assertNotEqual(subprocess.run(["bash", "-c", both], cwd=self.repo,
+                                                       capture_output=True).returncode, 0)
+            module.write_text(original)
+        self.assertEqual(subprocess.run(["bash", "-c", both], cwd=self.repo, capture_output=True).returncode, 0)
 
     def test_only_plain_asserting_functions_imply_pytest(self):
         plain = b"def test_fee() -> None:\n    fee = 4\n    assert fee > 0\n"

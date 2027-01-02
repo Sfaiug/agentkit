@@ -27,8 +27,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-LIST_KEYS = "  ↑↓←→ move   ⏎ add   esc back"     # on every row
-PAGE, ADD = "agentkit · config · subscriptions", "agentkit · config · add a subscription"
+PAGE = "agentkit · config · subscriptions"
 
 
 def lines(screen):
@@ -44,15 +43,6 @@ def row_at(screen, row, mark="[› ]"):
     """The line of `row` on the screen, a subscription's with its meter after it, or None."""
     return next((number for number, line in enumerate(lines(screen))
                  if re.fullmatch(rf"{mark} {re.escape(row)}(  .*)?", line)), None)
-
-
-def offered(screen):
-    """The rows the list offers, the highlight's mark off them, its companies' names over them
-    no rows: of the lines under the rule down to the blank one over its keys, those two cells
-    in; None while one is not drawn yet, blank."""
-    shown = lines(screen)
-    page = shown[2:shown.index(LIST_KEYS) - 1]
-    return None if "" in page else [line[2:] for line in page if line[:2] in ("  ", "› ")]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -91,23 +81,8 @@ class NewSubscriptionSignsInAfresh(unittest.TestCase):
             self.term.wait(lambda screen: lines(screen)[now] != shown[now])
         self.fail(f"the highlight never reached {row}")
 
-    def add_list(self, row=None):
-        """`+ add a subscription`, and the rows it offers (`listed`)."""
-        self.to("+ add a subscription")
-        self.term.keys("Enter")
-        return self.listed(row)
-
-    def listed(self, row=None):
-        """The rows `+ add a subscription` offers, `row` among them when one is named."""
-        # every row drawn, and `row` whole: the last one read can be half written
-        return offered(self.term.wait(lambda screen: title(screen) == ADD
-                                      and LIST_KEYS in lines(screen) and offered(screen)
-                                      and "+ add a subscription" not in offered(screen)
-                                      and (row is None or row in offered(screen))))
-
     def pick(self, row):
-        rows = self.add_list(row)
-        self.term.keys(*["Down"] * rows.index(row), "Enter")
+        self.term.add(row.split()[0])
 
     def logins(self, harness):
         """The AGENTKIT_ACCOUNT each `login` of that harness ran under."""
@@ -116,7 +91,7 @@ class NewSubscriptionSignsInAfresh(unittest.TestCase):
     def test_a_provider_the_config_lacks_signs_in_under_a_new_account_and_lists_only_it(self):
         self.open({"fable": "claude"})
         self.pick("ChatGPT")
-        self.term.wait(lambda screen: title(screen) == PAGE and "ChatGPT" in screen)
+        self.term.wait(lambda screen: title(screen) == PAGE and row_at(screen, "ChatGPT"))
         [account] = self.logins("codex")
         self.assertTrue(account)                         # never the usual login
         saved = akconfig.read(self.home)["providers"]
@@ -184,9 +159,9 @@ class NewSubscriptionSignsInAfresh(unittest.TestCase):
     def test_no_login_on_disk_is_offered_even_one_just_removed(self):
         self.open({"fable": "claude", "astra": "codex"},
                   providers={"anthropic": {"mode": "subscription", "accounts": ["default", "a1"]}})
-        self.assertFalse([row for row in self.add_list() if row.startswith("Use ")])
+        self.assertFalse([row for row in self.term.offers() if row.startswith("Use ")])
         self.term.keys("Escape")
-        self.term.wait(lambda screen: title(screen) == PAGE)
+        self.term.wait("› + add a subscription")
         # `− remove` under Claude II, then ChatGPT whole
         for row in ("Claude II", "ChatGPT"):
             self.to(row)
@@ -196,7 +171,7 @@ class NewSubscriptionSignsInAfresh(unittest.TestCase):
             self.term.wait(lambda screen: title(screen) == PAGE and row_at(screen, row) is None)
         saved = akconfig.read(self.home)["providers"]
         self.assertEqual((saved["anthropic"]["accounts"], "openai" in saved), (["default"], False))
-        rows = self.add_list()
+        rows = self.term.offers()
         self.assertIn("ChatGPT", rows)
         self.assertFalse([row for row in rows if row.startswith("Use ")], rows)
 

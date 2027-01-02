@@ -245,8 +245,10 @@ def show(read, add):
                 for line, (row, _) in places.items()])
         menu.came_in_view(clock)
         spot, was, said = ids.index(moved) if moved in ids else spot, seen, "" if act else said
-        if moved != here:
-            here, on, words = moved, "", {}
+        if moved != here:       # ↑ and ↓ stay in the column of marks they are in
+            stays = (on in MARKS and moved[0] == "machine"
+                     and terminal.step(terminal.Key(act, act)))
+            here, on, words = moved, on if stays else "", {}
         elif clicked is not None and words:
             on = [*words][clicked]
         flash, what = None, on if on in words and act in (
@@ -266,10 +268,16 @@ def show(read, add):
                 now, _, why, _ = rows(read())
                 was, note = [(key, *row) for key, row in now], menu.note_lines(why)
                 shown = [*lay(now, None, {})[0], *under]
-                first, room = menu.matrix_page(shown, {len(shown) - len(under): ("lines", [])},
-                                               "lines", top, note, keys)
-                terminal.frame(TITLE, [*shown[first:first + room], *note], keys)
-                return 3 + len(shown) - len(under) - first
+                at = len(shown) - len(under)
+                first, room = menu.matrix_page(
+                    shown, {line: ("lines", []) for line in range(at, len(shown))},
+                    "lines", top, note, keys, keyed=0)
+                page = shown[first:first + room]
+                # Keep an unbroken line with its wrapped blank rows, or drop it whole so it never scrolls.
+                cut = next((i for i, line in enumerate(page)
+                            if i + len(terminal.unbroken(line)) > len(page)), len(page))
+                terminal.frame(TITLE, [*page[:cut], *note], keys)
+                return terminal.top() + at - first
             clock.forget()          # drawn off the clock: the page back is drawn as it is
             said = add(draw) or ""
         elif what == "rename":

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from test_a_long_models_list_says_what_it_hides import hidden
-from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen, highlighted
+from test_config_matrix import DOWN, ENTER, ESC, RIGHT, SPACE, UP, Screen, highlighted
 from test_models_page import CHILD, ONE, TWO, shown
 from agentkit import config, menu, terminal
 
@@ -139,7 +139,7 @@ class DropsItsModels(unittest.TestCase):
     def test_a_list_the_screen_cuts_counts_its_own_models(self):
         full = lambda lines: "□ Haiku 5" in shown(lines)
         every = shown(Screen(self, child=CHILD, session=None, text=OLDER).press(UP + ENTER, full))
-        for rows in 15, 11:
+        for rows in 13, 11:
             screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER)
             screen.press(UP + ENTER, shown)
             for name in every:
@@ -197,7 +197,7 @@ def late(*a):
     return catalog(*a)
 config.catalog = late
 # a login""")
-        screen = Screen(self, child=child, session=None, rows=15, text=TWO)
+        screen = Screen(self, child=child, session=None, rows=13, text=TWO)
         lines = screen.press(UP + ENTER, shown)
         row = max(number for number, line in enumerate(lines, 1) if "│" in line)
         screen.press(f"\x1b[<35;6;{row}M".encode())
@@ -313,12 +313,10 @@ class EmptiedHarness(unittest.TestCase):
         screen.press(UP + ENTER, lambda lines: "■ DeepSeek V4.1 Flash Free" in shown(lines))
         screen.press(SPACE, lambda lines: "□ DeepSeek V4.1 Flash Free" in shown(lines))
         self.assertEqual(names(screen.through(ESC)), ["OpenCode", "Claude Code"])
-        for row, opens in (("Subscriptions", "subscriptions"), ("+ add", "add a subscription")):
-            to(row)
-            screen.press(ENTER, lambda lines: opens in lines[0])
-        to("another provider")
-        for lit in "DeepSeek", "max":
-            screen.press(ENTER, lambda lines: lit in highlighted(lines))
+        to("Subscriptions")
+        screen.press(ENTER, lambda lines: "subscriptions" in lines[0])
+        for keys, lit in (b"+" + RIGHT * 9 + ENTER, "DeepSeek"), (ENTER, "max"):  # another provider
+            screen.press(keys, lambda lines: lit in highlighted(lines))
         screen.press(ENTER, lambda lines: lines[0].startswith("agentkit · config · subscriptions"))
         lines = screen.press(ESC, lambda lines: lines[0].startswith("agentkit · config  "))
         self.assertEqual(names(lines), ["OpenCode", "Claude Code"])

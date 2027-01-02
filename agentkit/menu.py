@@ -139,7 +139,7 @@ from types import SimpleNamespace
 
 from . import command_help, config, gitcall, handback, matrix, motion, notifications_page, notify, orch, owner, staffing, terminal, transitions, update, usage, your_runs_page
 from . import (apply_panel, behind, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
-               logins, look, machines, money, open_runs, parsed)
+               logins, look, machines, money, open_runs, over, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, standby, takers, warm
 from . import machines_page, popup, table as tables, week_meters
 from .harness import load as harness_plugin
@@ -1232,7 +1232,7 @@ def spinner_lines(doing, began, above, keys):
             + terminal.styled(terminal.cut(doing, terminal.layout_width() - 4), "dim")
             ] if doing else []
     below = keys + 1 if keys or not above else 0     # none in a key line's place (terminal.frame)
-    return said if 2 + above + len(said) + below < terminal.height() else []
+    return said if terminal.top() - 1 + above + len(said) + below < terminal.height() else []
 
 
 def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True,
@@ -4730,7 +4730,7 @@ AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (con
 MACHINES = ("row", "Machines")
 SETTINGS = ("row", "Settings")   # config.POLICY's numbers and the safety pause (settings_page)
 YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_page)
-GRID = "usage", "model", "effort"    # what a row over Apply's panel is: a meter, a model, its efforts
+GRID = "model", "effort"    # what a row over Apply's panel is: a model, its efforts
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
 # Its line opens lit on `sign in` or `keep`, else on a price offered, and on nothing else: `reset`
@@ -4745,7 +4745,7 @@ def act_word(choice):
 
 
 def company_name(cfg, provider):
-    """What `+ add a subscription` heads `provider`'s with: its company, else its own name."""
+    """`provider`'s company, else its own name."""
     return config.COMPANIES.get(provider) or config.provider_name(cfg, provider)
 
 
@@ -4963,6 +4963,7 @@ def _role_lined(places, shows, was, here, column, act, top, first, on_page):
         # A mark can take the keys even when neither it nor its effort takes a click.
         for role in shows[row[1]][::way]:
             if role < 3 and (row != was or (role - column % 3) * way > 0):
+                terminal.OVER.at = None     # ↑ leaves the row for a meter off its first line alone
                 # The name takes the top line, even on a page turned down to `in use`.
                 return row, role + (3 if column >= 3 else 0), min(first if row == was else top, mine[role])
     return here, column, top
@@ -5553,29 +5554,11 @@ def config_meters(cfg, at=None, moves=None):
     return [*meters, detail], spots
 
 
-def meters_led(meters, body, places, under, keys, moves=()):
-    """The lines over the `c` screen's page and their places, its `body`, `places` and `moves`,
-    as it draws them with `under` under the page: the meters (config_meters: their lines and
-    places) over the page while they leave it page_least, else its first lines, which scroll
-    with it, so a short screen keeps its room for what is under the page."""
-    over, spots = meters
-    if terminal.BOX:        # its name and its key stay over the page, but on one row the lit line has it
-        led = terminal.height() > 1
-        return (body[:led], {0: places[0]} if led else {}, body[1:],
-                {line - 1: place for line, place in places.items() if line},
-                [(line - 1, *rest) for line, *rest in moves])
-    if page_room(under, keys, over) >= page_least(body, places):
-        return over, spots, body, places, list(moves)
-    return [], {}, [*over, *body], {**spots, **{line + len(over): place for line, place
-                                                in places.items()}}, [
-        (line + len(over), *rest) for line, *rest in moves]
-
-
-def page_room(under, keys, over=(), lead=None):
-    """The lines a matrix screen has for its rows between `over` and `under`, lines of its own
-    above and below them, and its key line, a box having neither: under 1 where those leave none."""
-    own = 0 if terminal.BOX else 5 + len(terminal.key_line(keys, first=lead))
-    return terminal.height() - own - len(under) - len(over)
+def page_room(under, keys, lead=None):
+    """The lines a matrix screen has for its rows over `under`, lines of its own, and its key line,
+    a box having none: under 1 where those and what is OVER them leave none."""
+    own = 0 if terminal.BOX else 3 + len(terminal.key_line(keys, first=lead))
+    return terminal.height() + 1 - terminal.top() - own - len(under)
 
 
 LISTS = ("effort", "listed", "login")    # what a row of an open list is
@@ -5591,8 +5574,8 @@ def page_least(body, places):
     return min(len(body), 2 + max(*lines.values(), len(drop_list.hung(body)) + 1)) if listed else 0
 
 
-def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None):
-    """The page of a matrix screen's rows that fits between `over` and `under` (page_room): (top,
+def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
+    """The page of a matrix screen's rows that fits over `under` (page_room): (top,
     room), the first line of `body` shown and how many are, a short page's counts (page_least)
     under them, which a line page_room leaves spare holds; one of a single line has them on the
     rule over it (page_rule), as a line more would scroll the screen from under what a click is
@@ -5602,7 +5585,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     that makes it so, never past the last page; a row that is a cell of another (tables.OPEN's)
     has all the lines of that one, if the page does.  The pointer lighting a row, or leaving
     rows, never turns it."""
-    room = page_room(under, keys, over, lead)
+    room = page_room(under, keys, lead)
     short = room < page_least(body, places)
     room = max(2, room - 1) if short and room > 1 else max(1, room)
     # A page too short for every row follows `here` rather than keep its top, which a review of
@@ -5615,7 +5598,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
                  and terminal.pointer_spot().what == here and not terminal.away()
-                 and 0 <= (at := ptr.row - terminal.top() - len(over)) < room and top + at in drawn)):
+                 and 0 <= (at := ptr.row - terminal.top()) < room and top + at in drawn)):
         return top, room
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
@@ -5686,11 +5669,11 @@ def page_said(body, places, top, room, here=None):
             **{at: body[line] for at, line in enumerate(kept, lead)}}
 
 
-def page_shown(body, places, here, top, room, over=0):
+def page_shown(body, places, here, top, room):
     """The lines of a matrix screen's page, `room` from `top` and a short one's counts, and their
     places (page_places), what page_said has for them over all but the lines of `here`, whose
     first line leads a short page turned past it."""
-    shown, spots = body[top:top + room], page_places(places, top, room, over)
+    shown, spots = body[top:top + room], page_places(places, top, room)
     for at, line in page_said(body, places, top, room, here).items():
         if room == 1 or at < 0:     # its line whole, its name and the counts on the rule (page_rule)
             continue
@@ -5698,10 +5681,10 @@ def page_shown(body, places, here, top, room, over=0):
             shown.append(line)
         elif at < len(shown) and here not in rows_on(places, top + at):
             shown[at] = line
-            spots.pop(over + at, None)
+            spots.pop(at, None)
         elif at == 0:
             first = min(line for line in places if here in rows_on(places, line))
-            shown[0], spots[over] = body[first], page_places(places, first, 1, over)[over]
+            shown[0], spots[0] = body[first], page_places(places, first, 1)[0]
     return shown, spots
 
 
@@ -5720,8 +5703,8 @@ def page_rule(body, places, here, top, room):
         terminal.cut(name, terminal.layout_width() - 6 - terminal.cells(counts)), counts)))
 
 
-def page_places(places, top, room, over=0):
-    """A matrix screen's `places` on the `room` lines of its page from `top`, `over` lines above
+def page_places(places, top, room):
+    """A matrix screen's `places` on the `room` lines of its page from `top`, numbered from 0 on
     them, as terminal.frame takes them: each with which of its row's lines it is, counted from
     the row's first though the page starts past it, so a row taller than its page is known
     line by line wherever it is turned to (terminal.held).  A line of a row whose cells are on
@@ -5731,8 +5714,8 @@ def page_places(places, top, room, over=0):
     celled = {row for row, cells in places.values()
               if cells or isinstance(row, tuple) and row[:1] == ("model",)}
     first = {places[line][0]: line for line in sorted(places, reverse=True)}
-    return {over + line - top: (row, cells if cells or row not in celled else [(1, 0, None)],
-                                0 if row is None else line - first[row])
+    return {line - top: (row, cells if cells or row not in celled else [(1, 0, None)],
+                         0 if row is None else line - first[row])
             for line, (row, cells) in places.items() if top <= line < top + room}
 
 
@@ -5743,17 +5726,17 @@ def note_lines(note):
 
 
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
-               began=None, going=None, clock=None, moves=(), under=(), over=(),
-               over_places=None, lead=None, keyed=None, placed=None, doing="",
+               began=None, going=None, clock=None, moves=(), under=(),
+               lead=None, keyed=None, placed=None, doing="",
                room_keys=None, flash=None, wake=None, ticks=False, decorate=None, beside=None, across=0):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
     through, and on a row cells, one a column.  `places` is {line: (row, cells)}, each cell
     (first, last, column) counted from 1 as the terminal counts.  On a screen too short for
-    every row the part the highlight is on is shown, `over` has lines of its own above it and
+    every row the part the highlight is on is shown, and
     `under`, then `note`, under it, whatever the height; `moves` counts `under`'s on after
-    `body`'s, and `over_places` are `over`'s, each cell on a line a row of its own (a meter on
+    `body`'s, and the light may be on a cell of what stands OVER them, `here` staying (a meter on
     `c`).  ↑/↓, k/j and the wheel move `here` through `rows`, turning the pages of a row
     taller than the page, as far as its line `keyed` stays shown (matrix_page), before
     they leave it, from `across` where a row's cells are columns, and ←/→ along those that
@@ -5773,7 +5756,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     as `waited` does, where the screen holds it and every line of `body`, and the read ends,
     None, once it lands.  `going` without `began` ends the read so too, nothing gliding.
     `clock` moves what `moves` -- (line, key, value, start) -- says is news (`motion.Clock.look`)
-    on the lines shown, `over`'s counted back from the page's first, -1 its last, each by `start(clock, row, since, before)`, its frames drawn while the
+    on the lines shown, each by `start(clock, row, since, before)`, its frames drawn while the
     key is waited for; a key or acting click, not the pointer, ends them on their last frames.  When `placed` is
     given, it holds the screen's spots from that draw.  `flash`, (row, *cells), blinks (`blink`,
     `held_cells`), the read then ending None so it is drawn again.  `decorate` may change the
@@ -5786,25 +5769,27 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     sized = (room_keys if room_keys is not None and len(terminal.key_line(keys, first=lead))
              <= len(terminal.key_line(room_keys, first=lead)) + 1 else keys)
     said = note_lines(note)
-    waits = spinner_lines(doing, began, len(over) + len(body) + len(under) + len(said),
+    waits = spinner_lines(doing, began, len(body) + len(under) + len(said),
                           len(terminal.key_line(sized, first=lead)))
     said = [*said, *waits]
     below = [*under, *said]
-    top, room = matrix_page(body, places, here, top, below, sized, over, lead, keyed)
-    shown, visible = page_shown(body, places, here, top, room, len(over))
+    top, room = matrix_page(body, places, here, top, below, sized, lead, keyed)
+    shown, visible = page_shown(body, places, here, top, room)
     if terminal.BOX:        # no line to spare for a short page's counts
-        shown = shown[:max(1, page_room(below, sized, over))]
+        shown = shown[:max(1, page_room(below, sized))]
     if (came := terminal.came(here, visible)) is not None:
         return None, here, came, top      # its word under the pointer lit with the row
-    first = terminal.top() + len(over)     # the screen row of the page's first
+    first, head, (_, heads, led) = terminal.top(), terminal.OVER, terminal.OVER.drawn()
+    heads, meters = ((dict.fromkeys(heads, (beside, [])), []) if beside and not terminal.BOX else
+                     (heads, [cell[3] for _, cells in heads.values() for cell in cells if cell[3:]]))
     if began is not None and clock is None:
         clock = motion.Clock()
-    lines = [*over, *shown, *under, *said]
+    lines = [*shown, *under, *said]
     if decorate:
         decorate(lines, visible)
     spots = terminal.frame(title, lines, keys, first=lead, said=page_rule(body, places, here, top, room),
-        places={**(over_places or {}), **visible},
-        drawn=clock and (lambda: clock.drawn(moves, lambda line: first + line if line < 0
+        places={**heads, **visible},
+        drawn=clock and (lambda: clock.drawn([*led, *moves], lambda line: first + line if line < 0
                                              else first + len(shown) + line - len(body)
                                              if line >= len(body) else first + line - top
                                              if top <= line < top + len(shown)
@@ -5834,7 +5819,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if act in ("click", "point"):
         spot = terminal.under(key, spots)
         if spot.what is not None:
-            here, column = spot.what, None if isinstance(spot.cell, tuple) else spot.cell
+            head.at = spot.what if spot.what in meters else None
+            if not head.at:
+                here, column = spot.what, None if isinstance(spot.cell, tuple) else spot.cell
         if act == "point":
             return None, here, column, top
         if spot.what is None:         # a key-line item does what its key does
@@ -5845,28 +5832,36 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
                    or item == "+" else None)
             here, act = (beside, "enter") if act is None and beside else (here, act)
         else:
-            act = ("enter" if isinstance(here, str) or here[0] in ("row", "usage", "harness", "listed")
+            act = ("enter" if head.at or isinstance(here, str) or here[0] in ("row", "harness", "listed")
                    else None)   # runs its step
             if column is not None:
                 act = "space" if column < marks else "click"
     if clock is not None and act is not None:
         clock.settle()                # a key ends what moves on its last frame
-    if act in ("esc", "eof"):       # the end of a box's keys closes it and asks nothing
+    if act in ("esc", "eof", "back"):       # the end of a box's keys closes it and asks nothing
+        head.at = None            # the light is the page's again, or the row's it goes back to
         return "eof" if terminal.BOX and act == "eof" else "back", here, column, top
-    step, drawn = terminal.step(key), [*(over_places or {}).values(), *places.values()]
-    if step and rows:
-        mine = [line for line, (row, _) in places.items() if row == here]
+    at, rows, drawn = head.at or here, [*meters, *rows], [*heads.values(), *places.values()]
+    if act == "enter" and head.at:
+        raise over.Pressed(at[1])
+    step = terminal.step(key)
+    if step and rows and (at is not None or step < 0):
+        mine = [line for line, (row, _) in places.items() if row == at]
         # a short page's top line is not its own once turned past the row's first (page_shown)
         turn = room - (1 < room < page_least(body, places))
-        turned = matrix_page(body, places, here, top + step * turn, below, sized, over, lead,
-                             keyed)[0]
+        turned = matrix_page(body, places, here, top + step * turn, below, sized, lead, keyed)[0]
         if mine and (mine[-1] >= top + room if step > 0 else mine[0] < top) and turned != top:
             top = turned          # a row taller than the page: its next page before the next row
         else:
-            here = terminal.moved(here, rows, drawn, step, across=across)
-    elif act in ("left", "right") and here in rows:
-        here = terminal.moved(here, rows, drawn, along=1 if act == "right" else -1)
-    return act, here, column, top
+            at = terminal.moved(at, rows, drawn, step, across=across)
+    elif act in ("left", "right") and at in rows:
+        at = terminal.moved(at, rows, drawn, along=1 if act == "right" else -1)
+    if head.at and at not in meters:        # ↓ gives the page its light back, where it was
+        act, at = None, here
+    was_over, head.at = bool(head.at), at if at in meters else None
+    if head.at:                   # the page's own row stays, and no key of a row is its
+        return None if was_over and step or act in ("left", "right", "space") else act, here, None, top
+    return act, at, column, top
 
 
 @terminal.clicks_its_own
@@ -5916,15 +5911,15 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     stands under the rows from TOKEN_WARN_DAYS out.
     """
     global _held, _stood, _presses
-    outer = _held, _stood, _presses
-    _stood, _presses = {}, None
+    outer = _held, _stood, _presses, terminal.OVER
+    _stood, _presses, terminal.OVER = {}, None, over.Over(lambda: cfg if born else _held[0])
     if not born:
         _held = cfg, NOT_READ
     try:
         with _HubWake() as hub:
             return _config_matrix(cfg, keyboard, session, selected or {}, providers, born, hub)
     finally:
-        _held, _stood, _presses = outer
+        _held, _stood, _presses, terminal.OVER = outer
 
 
 def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet=None):
@@ -5968,9 +5963,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             here = sheet.follow(cfg, here)
         elif not born:
             marks_read(cfg, session, selected)
-        # the meter the highlight or the pointer is on, lit as the main screen lights one
         moves = []
-        over, meters = config_meters(cfg, None if terminal.away() else here, moves)
         names = config_models(cfg)
         was = list(_stood)
         if under:
@@ -5980,9 +5973,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             here, dropped = ("harness", next_head), None        # the light on the name there
         models = [*(("model", name) for name in names),
                   *(("row", row) for row in under)]
-        rows = [cell[3] for _, cells in meters.values() for cell in cells] + models
+        rows = models
         if under:       # on `c` each harness over its models
-            rows[-len(models):] = [*(row for harness in _stood for row in (("harness", harness), *(
+            rows = [*(row for harness in _stood for row in (("harness", harness), *(
                 ("model", name) for name in names if cfg["models"][name]["harness"] == harness))),
                 *models[len(names):]]
         shows = {name: config_columns(cfg, selected, name, pool=pool) for name in names}
@@ -6024,9 +6017,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             mark = column - 3 if column >= 3 else column
             column = (mark if mark in columns else
                       max((col for col in columns if col < mark), default=columns[0]))
-        on_model = here[0] == "model"
+        on_model = here[0] == "model" and not terminal.OVER.lit()
         acts = on_model and cell_acts(cfg, as_drawn, selected, here[1], column, pool=pool)
-        opens = lambda row: row[0] in ("row", "usage")     # else in place
+        opens = lambda row: row[0] == "row"     # else in place
         continues = not born and on_model and cell_acts(cfg, as_drawn, selected, here[1], column, "w", pool=pool)
 
         # Enter starts born's session, applies on a mark of Apply's; a seat's own mark opens none
@@ -6060,6 +6053,11 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                    as_drawn, providers, moves, under, shows=shows,
                                    room=drawn_room, in_use=in_use, boxes=boxes, pool=pool,
                                    kept=sheet.kept if sheet else ())
+        if terminal.BOX:        # its name and its key stay over the page, but on one row the lit line has it
+            name = (body[:1], {-1: places[0]}, ()) if terminal.height() > 1 else ((), {}, ())
+            terminal.OVER = SimpleNamespace(**{**vars(terminal.NOTHING), "drawn": lambda: name})
+            body, places = body[1:], {line - 1: place for line, place in places.items() if line}
+            moves = [(line - 1, *rest) for line, *rest in moves]
 
         def keep_in_use(lines, visible):
             if any(row in in_use and part == in_use[row][0] for row, _, part in visible.values()):
@@ -6084,13 +6082,11 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                       if isinstance(note, orch.RoleRefusal) else said)
         told = "\n".join(filter(None, (version_line, shown_note)))
         if sheet:
-            if (laid := sheet.lay((over, meters, body, places, moves), here, top, make_keys, note)) is None:
+            if (laid := sheet.lay((body, places, moves), here, top, make_keys, note)) is None:
                 return cfg
-            over, meters, body, places, moves, below, keys, here, top, apply = laid
+            body, places, moves, below, keys, here, top, apply = laid
             rows, told = rows if listed else [*rows, *sheet.targets], ""
         else:
-            over, meters, body, places, moves = meters_led((over, meters), body, places,
-                                                           note_lines(told), keys, moves)
             below, apply = (), None
         if listed:      # over the rows under its cell, which stay where they are
             before = body
@@ -6098,31 +6094,35 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 ("harness", dropped), 0, 1, min(drawn_room, max(boxes[dropped][2], 5 + max(
                     terminal.cells(text) for _, _, text, _ in listed))))    # no name cut
             body, places = drop_list.laid(body, places, cell, listed, here)
-            meters = meters if terminal.BOX else dict.fromkeys(meters, (drop_list.BESIDE, []))
             # what moves on a line it covers would be drawn over it
-            moves = [move for move in moves if move[0] < 0 or body[move[0]] == before[move[0]]]
+            moves = [move for move in moves if body[move[0]] == before[move[0]]]
         keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
         first = top
         if on_model:
             first, room = matrix_page(body, places, here, top, [*below, *note_lines(told)], keys,
-                                      over, keyed=keyed)
+                                      keyed=keyed)
             _, visible = page_shown(body, places, here, first, room)
             if not (on_page := any(row == here and part == (keyed[0] if isinstance(keyed, tuple) else keyed)
                                    for row, _, part in visible.values())):
                 keys, room_keys = make_keys(False, apply), keys
         terminal.rows_are({None: here})     # what the key line's keys act on
-        column, across = _stands([*meters.values(), *places.values()], boxes, shows, here, column)
-        was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
+        column, across = _stands([*terminal.OVER.drawn()[1].values(), *places.values()], boxes,
+                                 shows, terminal.OVER.lit() or here, column)
+        try:
+            was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
                                             timeout=STIR, going=asked.is_alive if dropped and asked
                                             and asked.is_alive() else going,
-                                            clock=clock, moves=moves, over=over,
-                                            over_places=meters,
+                                            clock=clock, moves=moves,
                                             keyed=keyed,
                                             room_keys=room_keys,
                                             decorate=keep_in_use if in_use else None,
                                             wake=hub.fd, beside=listed and drop_list.BESIDE,
                                             across=across)
+        except over.Pressed as pressed:
+            clock.forget()
+            note = config_subscriptions(cfg, keyboard, pressed.args[0])
+            continue
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
         here, column, top = _role_lined(places, shows, was, here, column, act, top, first, on_page)
         if act is None:
@@ -6142,21 +6142,21 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
 
         def around(card, keys):   # the matrix laid out at this draw's size, the question under it
             if terminal.BOX:      # the question alone, which Esc answers there: no `esc close`
+                terminal.OVER = terminal.NOTHING
                 return framed(clock, title, card[1:], -1, card, keys)
-            over, meters, body, places, _ = meters_led(config_meters(cfg), *config_body(
-                cfg, None if terminal.away() else here, column, as_drawn, providers, rows=under,
-                shows=shows, pool=pool), card, keys)
-            first, room = matrix_page(body, places, here, top, card, keys, over,
+            body, places = config_body(cfg, None if terminal.away() else here, column, as_drawn,
+                                       providers, rows=under, shows=shows, pool=pool)
+            first, room = matrix_page(body, places, here, top, card, keys,
                                       keyed=_model_keyed(places, here, column))
-            page, spots = page_shown(body, places, here, first, room, len(over))
-            shown = [*over, *page]
-            return framed(clock, title, [*shown, *card], len(shown), card, keys, {**meters, **spots},
+            page, spots = page_shown(body, places, here, first, room)
+            return framed(clock, title, [*page, *card], len(page), card, keys,
+                          {**terminal.OVER.drawn()[1], **spots},
                           page_rule(body, places, here, first, room))
 
         def grid(draft, sheet):     # new seats' models over the sessions `a` lists, as `c` has them
             _config_matrix(cfg, keyboard, None, draft, providers, False, hub, sheet)
         ask = asking(clock, around)
-        if act in ("back", "close", "eof") or born and act == "enter" and here[0] != "usage":   # a meter opens
+        if act in ("back", "close", "eof") or born and act == "enter":
             # closing applies what the page holds; what that could not do keeps it open, said
             ask = ask if act != "eof" else lambda *_: False
             if not (note := seat and apply_held(cfg, seat, held, ask, providers)):
@@ -6165,14 +6165,12 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         try:
             if act == "a" and under:
                 clock.forget()            # what moved ends as the sessions open
+                terminal.OVER.at = None
                 note = apply_defaults(cfg, grid, clock, presses.worked, presses.changed())
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
-            if here[0] == "usage":
-                if act == "enter":
-                    note = config_subscriptions(cfg, keyboard, here[1])
-            elif here == ("row", CONFIG_ROWS[0]):
+            if here == ("row", CONFIG_ROWS[0]):
                 if act == "enter":
                     note = config_subscriptions(cfg, keyboard)
             elif here[0] == "row":
@@ -6234,6 +6232,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     on_page or clicked is not None) and act in ("space", "w", "click")):
                 if mine := [line for line, (row, _) in places.items() if row == here]:
                     top = min(top, mine[1 + column % 3 if _model_folded(places, mine) else 0])
+        except over.Pressed as pressed:     # over a page a row opened, or one from that
+            note = config_subscriptions(cfg, keyboard, pressed.args[0])
         except Changed:     # the page it was made on closed; the next pass reads the file
             note = CHANGED
         except config.Error as exc:     # a page reading config.toml mid-edit closed, and why
@@ -6652,7 +6652,7 @@ def _add_subscription(cfg, keyboard, provider, listed, picked):
 
 
 def addable(cfg):
-    """What `+ add a subscription` offers, {(how, whose): name}: one `more` of each provider the
+    """What `+ add a subscription` opens on, {(how, whose): name}: one `more` of each provider the
     config has whose harness keeps more than one login, in the order `Subscriptions` lists them;
     each `new` one ak ships and the config has not; and `through` each harness that runs any
     provider it can log in to (config.provider_hosts), standing in for those shipped on it."""
@@ -6670,42 +6670,6 @@ def _one_more(cfg, provider, fresh):
     listed = [*(config.accounts(cfg, provider) or [config.DEFAULT_ACCOUNT]), fresh]
     return listed, config.account_label({"providers": {provider: {
         "name": config.provider_name(cfg, provider), "accounts": listed}}}, provider, fresh)
-
-
-@terminal.clicks_its_own
-def config_add_provider(cfg, keyboard):
-    """`+ add a subscription` on `c`, read as `Subscriptions` is: each company's name bold over
-    what it adds (company_name), each row of `addable` named as `Subscriptions` will name it once
-    added, and Enter or a click adding it (_add_picked), called off coming back here.  Esc goes
-    back with nothing done.  It comes up as a page does.  What to say under the matrix, or ""."""
-    shipped, hosts, offers = config.shipped(), config.provider_hosts(), []
-    for (how, name), row in addable(cfg).items():       # one row a company, as the page lists them
-        offers.append((hosts[name] if how == "through" else
-                       company_name(shipped if how == "new" else cfg, name),
-                       _one_more(cfg, name, "+")[1] if how == "more" else row, (how, name, row)))
-    rows, here, top = [("row", number) for number in range(len(offers))], ("row", 0), 0
-    clock = motion.Clock(page=True)
-    while True:
-        body, places, at = [], {}, None if terminal.away() else here
-        room = terminal.layout_width()
-        # wrapped, so a line the terminal would wrap never moves the next under another's place
-        for number, (company, row, _) in enumerate(offers):
-            body += [terminal.styled(part, "bold") for part in terminal.wrap(company, room)]
-            for line, part in enumerate(terminal.wrap(row, room - 2)):
-                places[len(body)] = (("row", number), [])
-                body.append(terminal.highlight(f"  {part}", mark=not line)
-                            if at == ("row", number) else f"  {part}")
-        act, here, _, top = matrix_key("config · add a subscription", body, places, rows, here,
-                                       top, "", terminal.keys("esc back", enter="add"),
-                                       clock=clock)
-        if act == "back":
-            return ""
-        if act != "enter" or not offers:
-            continue
-        said = _add_picked(cfg, keyboard, *offers[here[1]][2])
-        if said is not _CANCELLED:
-            return said
-        clock.forget()                # the login's screen: the list back from it is as it is
 
 
 @terminal.clicks_its_own
@@ -6756,7 +6720,7 @@ def _add_picked(cfg, keyboard, how, name, picked):
         return failed
     table, seen = {**shipped["providers"][name], "accounts": [fresh]}, []
     try:              # its models are the ones its new login lists
-        models = _offered(harness, "config · add a subscription", provider=name,
+        models = _offered(harness, "config · subscriptions", provider=name,
                           cfg={**cfg, "providers": {**cfg["providers"], name: table}},
                           seen=seen)
     except Back:
@@ -6903,9 +6867,9 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, price=None):
 @terminal.clicks_its_own
 def config_subscriptions(cfg, keyboard, whose=None):
     """`Subscriptions` on `c`: a table (`tables.laid`) of each subscription, then in as many lines
-    whichever is lit what else its login says, then `+ add a subscription`
-    (config_add_provider), which `+` opens on what can be added (`addable`) in its own line, till
-    one is (_add_picked), Esc or another row lit; opened on the row of subscription `whose`,
+    whichever is lit what else its login says, then `+ add a subscription`, which Enter, a click or
+    `+` from any row opens on what can be added (`addable`) in its own line, till one is
+    (_add_picked), Esc or another row lit; opened on the row of subscription `whose`,
     wherever that is in
     usage_rows order, as Enter or a click on its meter opens it, on the ak screen, `c` and a
     new seat's models alike, else on the first.  The row the keys or the pointer are on shows
@@ -6920,16 +6884,19 @@ def config_subscriptions(cfg, keyboard, whose=None):
     Whichever screen opens it, it is made of config.toml read as it opens, `cfg` where that will
     not load, held as `c` holds it (holding), so a save over the file changed since writes nothing
     and closes the page; what was held before is held again after.  What to say under the
-    screen back: CHANGED, or ""."""
+    screen back: CHANGED, why config.toml would not load, or ""."""
     global _held
-    outer, _held = _held, (cfg, NOT_READ)
+    outer = _held, terminal.OVER
+    _held, terminal.OVER = (cfg, NOT_READ), terminal.NOTHING      # a column of its own has them
     try:
         with _HubWake() as hub:
             return _subscriptions(holding(cfg), keyboard, whose, hub)
     except Changed:
         return CHANGED
+    except config.Error as exc:         # it read config.toml mid-edit
+        return str(exc)
     finally:
-        _held = outer
+        _held, terminal.OVER = outer
 
 
 def _subscriptions(cfg, keyboard, whose, hub=None):
@@ -7030,8 +6997,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             # its price's cell comes before its words; gone, only one asked for is offered, a word
             acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
                     if priced or asked or act[0] != "price"}
-            line = whose, here in visible     # the question and the usual acts each open once
-            if line != opened:
+            line = whose, here in visible, priced     # the question and the usual acts each open
+            if not opened or line[:2] != opened[:2] or (     # once, and a price back in view
+                    on is None and priced and not opened[2]):
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
             opened = line
             on = on if on in acts else None
@@ -7141,7 +7109,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 at, lit, acts = moved, moved[1], visible[moved]
                 visible = {at: acts}
                 choices = list(acts)
-                opened = fresh, True
+                opened = fresh, True, priced
             on = choices[clicked]
         here, flash = moved, None
         if act is None:
@@ -7152,16 +7120,16 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             return ""
         if act == "back":
             here = ("row", "add")
-        elif act == "+":
+        elif act == "+" or act == "enter" and here == ("row", "add"):
             here, on = tables.OPEN, None
         elif act in ("left", "right") and here[0] == "sub":
             step = 1 if act == "right" else -1
             on = terminal.moved(on, [None, *choices], (), step)     # None, the login itself, first
-        elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):
+        elif (act == "enter" or clicked is not None) and on in acts:
             before, seen = list(map(subscription, subs)), clock.seen
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
-            said = (acts[on]() if here[0] == "sub" else config_add_provider(cfg, keyboard)
-                    if here[0] == "row" else _add_picked(cfg, keyboard, *on, acts[on]))
+            said = (acts[on]() if here[0] == "sub" else
+                    _add_picked(cfg, keyboard, *on, acts[on]))
             # called off or failed, the line stands open on what was picked
             here = ("row", "add") if here == tables.OPEN and said == "" else here
             flash, said = isinstance(said, New), "" if said is _CANCELLED else said or ""
@@ -7254,7 +7222,7 @@ def page_body(rows, at=None, moves=None, room=None):
     """The lines of a page `c` opens and the row each is, {line: (row, cells)}: of `rows`,
     (row, label, value) each, its label and then its value, lined up past the widest label
     beside a value as `c`'s own rows are, or with no label indented under the row above it, as
-    a choice of a list opened there is and `add a subscription`'s are, or as a line of that
+    a choice of a list opened there is, or as a line of that
     row's own, lit with it but never marked; `room` wide.  A value is
     text, or parts: (text, kind) each, a space apart, or a list of (text, kind) kept whole as one
     unit with a two-space gutter after it, wrapped at a word under itself as `c`'s
@@ -7515,7 +7483,7 @@ def _config_page(name, page, hub):
                 body[end:end], said = lines, note_lines(note)
                 first, room = matrix_page(body, {end: ("lines", [])}, "lines", top, said, keys)
                 terminal.frame(title, [*body[first:first + room], *said], keys)
-                return 3 + end - first
+                return terminal.top() + end - first
             worded, up = isinstance(rows[at][2], tuple), terminal.on_screen()
             said = (rows[at][2][0] if worded else rows[at][2])(draw)
             if isinstance(said, New):
@@ -8386,7 +8354,7 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
             space = "mark" if here != ("choose",) else "fold" if opened else "open"
             keyed = lambda enter: (terminal.keys("esc back", space=space, enter=enter)
                                    if listed_here else make_keys(True, enter))
-            keys, (over, meters, body, places, moves) = keyed(asked and asked[0]), page
+            keys, (body, places, moves) = keyed(asked and asked[0]), page
             places = {**places, **{len(body) + 1 + line: place for line, place in hits.items()}}
             body = [*body, "", *panel]
             if asked and asked[1]:
@@ -8403,7 +8371,7 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
                 under = ["  " + terminal.styled(part, "done")
                          for part in (terminal.wrap(done, width) if done else ())]
                 if refused:
-                    total = page_room((), keys, over) - len(under)
+                    total = page_room((), keys) - len(under)
                     budget = (total - len(body) if total > len(body) else
                               total - len(panel) if total > len(panel) else
                               max(1, total - max(LEAST, total // 2)))
@@ -8417,29 +8385,27 @@ def apply_defaults(cfg, grid, clock=None, roles=(), changed=()):
                 asked = None
                 keys = keyed(None)
                 under = under[:max(0, page_room([], keys) - 2)] + ["  Enlarge the terminal to confirm."]
-            over, meters, body, places, moves = meters_led((over, meters), body, places,
-                                                           under, keys, moves)
             if turn:     # Apply or its list just opened: from the heading if left under half the page
                 line = next(line for line, (_, cells) in places.items()
                             if any(cell[3:] == (("choose",),) for cell in cells))
-                first, room = matrix_page(body, places, here, top, under, keys, over)
+                first, room = matrix_page(body, places, here, top, under, keys)
                 top, turn = line if line - first > room // 2 else top, False
-            laid = over, body, places, status, keys
-            return over, meters, body, places, moves, under, keys, here, top, asked and asked[0]
+            laid = body, places, status, keys
+            return body, places, moves, under, keys, here, top, asked and asked[0]
 
     def press(act, here, top, lists):
         """A key of the panel's own, or Enter where no effort `lists` its choices, which applies:
         where the highlight goes; None for the models' own."""
         nonlocal included, opened, turn, outcome, original
-        outcome, (over, body, places, status, keys) = None, laid
+        outcome, (body, places, status, keys) = None, laid
         if act == "back" and opened:
             opened = False
             return ("choose",) if here in sheet.targets else here
-        if act == "enter" and not lists and here[0] != "usage":     # a meter opens
+        if act == "enter" and not lists:
             if asked and confirmed and ask(True) == asked and terminal.as_drawn():
-                first, room = matrix_page(body, places, here, top, status, keys, over)
-                page, spots = page_shown(body, places, here, first, room, len(over))
-                outcome = (*apply_once([*over, *page, *status], spots),
+                first, room = matrix_page(body, places, here, top, status, keys)
+                page, spots = page_shown(body, places, here, first, room)
+                outcome = (*apply_once([*page, *status], spots),
                            asked[2][2], asked[2][3], restarted)
                 if outcome[0]:
                     original = current_roles.either(cfg, original, draft, included)

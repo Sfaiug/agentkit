@@ -19,14 +19,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 from test_key_subscriptions_page import ADD, MAIN_KEYS, PAGE, lines, title
 
-ADD_KEYS = "  ↑↓←→ move   ⏎ add   esc back"
 THROUGH_KEYS = "  ↑↓←→ move   ⏎ open   esc back"
-
-
-def add_rows(screen):
-    """The selectable rows of `+ add a subscription`, between its rule and the blank line."""
-    shown = lines(screen)
-    return [line[2:] for line in shown[2:shown.index("", 2)] if line[:2] in ("  ", "› ")]
 
 
 def through_rows(screen):
@@ -36,7 +29,7 @@ def through_rows(screen):
 
 
 def open_add(case, home):
-    """Open `c` -> `Subscriptions` -> `+ add a subscription` in `home`: `(term, screen)`."""
+    """`c` -> `Subscriptions` in `home`, `+ add a subscription` on it: its terminal."""
     term = Terminal(home, size=(100, 40), env={"NO_COLOR": "1"})
     case.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane,
                     "sleep 86400", server=SERVER)
@@ -48,12 +41,7 @@ def open_add(case, home):
     term.keys("Enter")
     term.wait(lambda screen: title(screen) == PAGE and "› Claude" in screen
               and "+ add a subscription" in screen)
-    term.keys("Down")                                 # past `Claude` onto `+ add a subscription`
-    term.wait("› + add a subscription")
-    term.keys("Enter")
-    screen = term.wait(lambda screen: title(screen) == ADD and ADD_KEYS in lines(screen)
-                       and "another provider" in screen)
-    return term, screen
+    return term
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -68,12 +56,9 @@ class AddingASubscriptionTakesTheNewestRelease(unittest.TestCase):
             "codex-nova-3\tNova 3\thigh\n",
         )
         akconfig.write(home, {"fable": "claude"})
-        term, screen = open_add(self, home)
-        rows = add_rows(screen)
-        term.keys(*["Down"] * rows.index("ChatGPT"))
+        term = open_add(self, home)
+        term.add("ChatGPT")
         term.wait("› ChatGPT")
-        term.keys("Enter")
-        term.wait(lambda screen: title(screen) == PAGE and "ChatGPT" in screen)
         models = akconfig.read(home)["models"]
         self.assertEqual(models["astra"]["model"], "codex-nova-3")
 
@@ -88,11 +73,8 @@ class AddingASubscriptionTakesTheNewestRelease(unittest.TestCase):
             "acme/nova-3\tNova 3\thigh\n",
         )
         akconfig.write(home, {"fable": "claude"})
-        term, screen = open_add(self, home)
-        rows = add_rows(screen)
-        term.keys(*["Down"] * rows.index("another provider"))
-        term.wait("› another provider")
-        term.keys("Enter")
+        term = open_add(self, home)
+        term.add("another provider")
         screen = term.wait(lambda screen: title(screen) == f"{ADD} · OpenCode"
                            and THROUGH_KEYS in lines(screen)
                            and "Zeta Cloud" in screen and "Nova 3" in screen)
