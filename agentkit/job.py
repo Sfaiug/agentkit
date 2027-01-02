@@ -1263,6 +1263,8 @@ def job_await(run_dir, poll=lambda: None):
     gone, never from earlier: the driver started its lander before it left, and a start
     racing that one, before it holds the line's lock, is a second lander for the same pass.
     """
+    # The follower can outlive setup by hours while the run waits to land.
+    turns._trim_free_heap()
     asked = None
     while True:
         poll()

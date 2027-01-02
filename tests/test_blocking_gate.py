@@ -250,6 +250,27 @@ class BlockingGate(unittest.TestCase):
         # one the reviewer itself calls old is tried on base alone
         self.assertEqual(self.review(["follow-up", "api.py:3", "extra is odd", "callers read it", "--run", odd]), "PASS")
 
+    def test_a_replay_qualifies_an_earlier_commits_pass_as_historical(self):
+        check, cmd = self.wt / "test_extra.py", "python3 -S test_extra.py"
+        check.write_text("import api\nassert api.extra == 2\n")
+        self.write('mode = "draft"\nflag = "branch"\nextra = 2\n', "Set extra")
+        reviewed = self.head
+        self.assertEqual(self.review(finding("api.py:1", "mode wrong", self.mode_fixed)), "FAIL")
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix mode, revert extra")
+        self.assertEqual(self.review(finding("api.py:3", "extra reverted", cmd)), "FAIL")
+        self.assertIn(f"Blocking: its proof passes on {reviewed}, reviewed before, so it broke since", self.lp.findings)
+        self.assertNotIn("## For the fixer", self.lp.findings)
+        # a replay does not re-run `since`, so it qualifies that earlier pass as historical and warns when both fail
+        check.write_text("import api\nassert api.extra == 3\n")
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 2\n', "Restore extra and update expected value")
+        self.assertEqual(self.review(), "FAIL")
+        self.assertNotIn(f"its proof passes on {reviewed}", self.lp.findings)
+        self.assertIn(
+            f"Blocking: an earlier review saw its proof pass on {reviewed}, reviewed before, as the checks stood then",
+            self.lp.findings)
+        self.assertIn("## For the fixer", self.lp.findings)
+        self.assertIn("api.py:3", self.lp.findings.split("## For the fixer", 1)[1])
+
     def test_an_old_fault_a_restored_test_shows_again_is_no_fix_of_the_change(self):
         test, unit = self.wt / "test_api.py", "python3 -S -m unittest test_api || exit 7"
         run.git(self.wt, "checkout", "-qb", "tested", self.base)
@@ -266,8 +287,28 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.review(finding("api.py:3", "extra is odd", unit)), "PASS")
         self.assertEqual(self.records("follow-up"), [("api.py", 3, "")])
 
+    def test_an_old_fault_moved_out_of_a_file_a_check_names_is_still_an_old_one(self):
+        rules = self.wt / "rules.py"
+        rules.write_text('rows = {"sale", "refund"}\n')
+        self.write('import rules\nshown = rules.rows - {"refund"}\n', "Show all but refunds")
+        self.lp.state["base_sha"], self.lp.cmds = self.head, ["python3 api.py"]
+        rules.write_text('rows = {"sale"}\n')
+        self.write("import rules\nshown = rules.rows\n", "Leave refunds out where the rows are kept")
+        # the change's api.py beside base's rules.py would show them, which neither version did
+        self.assertEqual(self.review(finding("api.py:1", "refunds are left out",
+                                             probe('"refund" in api.shown'))), "PASS")
+        self.assertEqual(self.records("follow-up"), [("api.py", 1, "")])
+
+    def test_another_error_behind_the_same_last_line_is_no_old_fault(self):
+        said = ("import api, time; print(f'AssertionError: {api.NAME} at {time.time()}\\nFAILED (failures=1)'); "
+                "raise SystemExit(1)")
+        for name, verdict in ("extra", "PASS"), ("mode", "FAIL"):     # base has that `extra`, another mode
+            command = "python3 -S -c " + shlex.quote(said.replace("NAME", name))
+            self.assertEqual(self.review(finding("api.py:3", name, command)), verdict)
+
     def test_an_old_fault_newer_main_brought_into_a_fix_is_no_fix_of_the_change(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        self.lp.state["review_records"][0]["evidence"]["base"]["returncode"] = 0     # no replay may go by it
         reviewed, state = self.head, json.dumps(self.lp.state)
         run.git(self.wt, "checkout", "-q", "main")
         (self.wt / ".gitignore").write_text("*.log\n")
@@ -285,8 +326,8 @@ class BlockingGate(unittest.TestCase):
                 run.git(self.wt, *brought, "-q", "origin/main")
                 self.head, self.lp.validation = run.git(self.wt, "rev-parse", "HEAD"), run.commit_identity(self.wt)
                 self.lp.state = json.loads(state)
-                self.assertEqual(self.review(), "FAIL")     # what base did before that main tells nothing now
-                self.assertNotIn("base", self.lp.state["review_records"][0]["evidence"])
+                self.assertEqual(self.review(), "FAIL")
+                self.assertEqual(self.lp.state["review_records"][0]["evidence"]["base"]["returncode"], 7)
                 self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
                 self.lp.state = json.loads(state)
                 self.assertEqual(self.review(flagged), "PASS")

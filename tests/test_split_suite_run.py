@@ -517,6 +517,18 @@ class TidyRun(unittest.TestCase):
             done = self.cheaper(*args, CART)
             self.assertEqual(done.returncode, 2, done.stdout)
 
+    def test_a_commit_of_the_target_has_nothing_to_compare(self):
+        self.timed_cart(45)
+        self.commit({CART: "90"}, "main")
+        # the tip, and an older one that would pass: its test took half as long
+        for commit in ("origin/main", "origin/main^"):
+            with self.subTest(commit):
+                run.git(self.repo, "checkout", "-q", "--detach", commit)
+                done = self.cheaper(CART, STARTED=(started := tempfile.mkdtemp(dir=self.root)))
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("nothing to compare", done.stdout)
+                self.assertEqual(os.listdir(started), [])    # neither side's tests ran
+
     def test_a_target_expression_uses_origins_reflog(self):
         self.timed_cart(240)
         self.commit({CART: "45"}, "main")

@@ -250,7 +250,7 @@ def before_choice(run_dir, head, written):
 
 def whole_files(run_dir, head, command):
     """{runner name: Git path or None} of what `command` (or any command, when None) ran on `head`,
-    empty unless a single clean go timed exactly the tests its receipt names."""
+    empty unless a single clean go ran exactly the tests its receipt names, timed or not."""
     run = Path(run_dir).name
     try:
         with _snapshot() as db:
@@ -406,7 +406,7 @@ def _receipt(db, run, suite, began, measured):
         times = None
         if measured:
             times = _measured(db, run, saved, matches, written, merged)
-            if not times:
+            if not times or None in times.values():
                 return None
         else:
             commands = db.execute(
@@ -438,9 +438,10 @@ def _sha256(text):
 
 
 def _measured(db, run, saved, matches, written, ended):
-    """Consume each proposed label exactly once, before folding cases into files."""
-    times = dict.fromkeys(test["name"] for test in saved["tests"])
-    if not times or len(times) != len(saved["tests"]):
+    """Consume each proposed label exactly once, before folding cases into files. One that ran
+    without a time is None."""
+    names, times = {test["name"] for test in saved["tests"]}, {}
+    if not names or len(names) != len(saved["tests"]):
         return None
     # Filtering on success or time here could hide a second attempt.
     rows = db.execute(
@@ -459,11 +460,10 @@ def _measured(db, run, saved, matches, written, ended):
         packed -= len(blob)
         group, size = _group_times(blob, expanded)
         expanded -= size
-        for name, seconds in group.items():
-            if name not in times or times[name] is not None:
-                return None
-            times[name] = seconds
-    if None in times.values():
+        if not group.keys() <= names - times.keys():
+            return None
+        times.update(group)
+    if times.keys() != names:
         return None
     if len(splits) == 1 and rerun:
         return None
@@ -481,9 +481,9 @@ def _group_times(blob, remaining):
         raise ValueError("expected test times")
     for name, seconds in times.items():
         if (not re.fullmatch(r"[^\s\0\ufffd]+", name)
-                or type(seconds) not in (int, float) or seconds < 0):
+                or seconds is not None and (type(seconds) not in (int, float) or seconds < 0)):
             raise ValueError("invalid test time")
-    suite_times._positive_total(times.values())
+    suite_times._positive_total(seconds or 0 for seconds in times.values())
     return times, len(raw)
 
 

@@ -812,6 +812,7 @@ class HistoryTests(unittest.TestCase):
             ("acme", "cloud", "chosen", 9, {"t/b": 90}),        # asked for before, begun after
             ("acme", "mini", "chosen", 20, {"t/a": 90}), ("acme", "cloud", "chosen", 14, None),
             ("acme", "cloud", "landing", 13, {"t/b": 900}),
+            ("acme", "helper", "chosen", 13, {"t/b": None, "t/e": 1}),      # b ran there without a time
             ("beta", "mac", "chosen", 15, {"t/b": 7}))]         # another project's b
         with closing(history._connect()) as db, db:
             db.executemany("INSERT INTO checks (run_id, place, kind, requested_at, selected_times) "

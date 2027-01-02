@@ -789,6 +789,7 @@ class GcHome(Sandbox):
             *actions, counts, estimate = self.preview("--automatic", "--dry-run").splitlines()
         self.assertCountEqual(actions, [
             f"gc: would remove ended-worktree {selected}",
+            f"gc: would keep worktree {gone}: no run record, recent",
             f"gc: would retry saving old-run {retry_dir} and remove it only if the save succeeds"])
         self.assertTrue(counts.startswith("gc: worktrees kept without a run record"))
         self.assertTrue(counts.endswith(" 1 recent"))

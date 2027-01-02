@@ -55,7 +55,8 @@ def output_excerpt(output, start=0):
 
 def proof_text(proof):
     status = "did not finish" if proof.get("killed") or proof["returncode"] < 0 else f"exit {proof['returncode']}"
-    return f"[{status}]\n{proof['output']}"
+    # a run started before 2 Jan 2027 saved what it inherited (`prompts.inherited_findings`) without any
+    return f"[{status}]\n{proof.get('output', '')}"
 
 
 def proof_failed(proof):
@@ -144,7 +145,9 @@ def item_text(row, site=None):
         cited = row.get("cited", "ak has not checked it against the task")
         text += ("\nTask requirement (present in the task): " if cited == "present" else
                  f"\nTask requirement (UNVERIFIED: {cited}; challenge it): ") + row["requirement"]
-    evidence = row["evidence"]
+    evidence, base = row["evidence"], row["evidence"].get("base")
+    # until 2 Jan 2027 ak kept base's run though the fix had changed the tests it ran, and did not say whose those were
+    older = base and base.get("tests") != evidence.get("commit")
     if "quote" in evidence:
         text += "\nQuote:\n" + evidence["quote"]
     else:
@@ -152,15 +155,19 @@ def item_text(row, site=None):
         if "commit" in evidence:
             text += f"Commit {evidence['commit']}:\n"
         text += proof_text(evidence)
-        if "base" in evidence:
-            base = evidence["base"]
+        if base:
             restored = (" (cited path restored from the reviewed commit)"
                         if base.get("cited_path_restored") else "")
-            restored += ", as an earlier review ran it" if row.get("replayed") else ""
+            restored += ", as an earlier review ran it, maybe with older tests" if older else ""
             text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
     if "since" in evidence:
-        text += f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since"
-    elif row["kind"] == "finding" and row.get("handed") == "follow-up" and "base" in evidence:
+        # a replay does not re-run `since`, and tests or checks may have changed meanwhile
+        text += (f"\nBlocking: an earlier review saw its proof pass on {evidence['since']}, "
+                 "reviewed before, as the checks stood then"
+                 if row.get("replayed") else
+                 f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since")
+    elif (row["kind"] == "finding" and row.get("handed") == "follow-up" and base and not older
+          and base["returncode"] == 0 and not base.get("killed")):      # base may fail it by a later replay
         text += "\nBlocking: its proof passes on base and fails on this commit, so this change caused it"
     if row.get("before"):
         text += "\nBefore the task: " + row["before"]
@@ -292,7 +299,7 @@ def read(path, *, strict=False):
         records = rows[1:]
         role = rows[0].get("role", "reviewer")
         allowed = (("finding", "follow-up", *ANSWERS, "done") if role.startswith("reviewer")
-                   else ("dispute", *CLOSING) if role.startswith("fixer") else CLOSING)
+                   else ("dispute", *CLOSING) if may_dispute(role, rows[0].get("findings")) else CLOSING)
         if any(row.get("kind") not in allowed for row in records):
             return bad
         for row in records:
@@ -435,6 +442,11 @@ def objection(finding, evidence):
     return [each.get(key) for each in (finding["evidence"], evidence) for key in ("run", "quote")]
 
 
+def may_dispute(role, findings):
+    """A fixer, and a builder handed what an earlier attempt at its change was sent back for."""
+    return role.startswith("fixer") or role == "executor" and bool(findings)
+
+
 def owner_check(role, shared_quote_dir):
     return role == "reviewer-scratch" and shared_quote_dir == OWNER_DIR
 
@@ -464,7 +476,7 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         return {"kind": argv[0], "why": argv[1].strip()}
     if argv and argv[0] in ("finding", "follow-up") and not reviewing:
         raise config.Error("finding and follow-up are only for review turns")
-    if argv and argv[0] == "dispute" and not role.startswith("fixer"):
+    if argv and argv[0] == "dispute" and not may_dispute(role, findings):
         raise config.Error("dispute is only for fixer turns")
     if argv and argv[0] == "done" and real_users and role in ("reviewer", "reviewer-pr"):
         if len(argv) == 3 and argv[1] in RISK_KINDS and argv[2].strip():

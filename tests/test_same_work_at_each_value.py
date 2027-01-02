@@ -27,6 +27,7 @@ SETTINGS = ("executor_lines", "review_rounds", "extra_rounds", "rescope_findings
 def points(number):
     used = Usage()
     used.points["acme", "pro", "acme-1"], used.unrated["acme-2"] = number, 10 * number
+    used.valued["acme-1"] = 2000 * number
     return used
 
 
@@ -76,8 +77,8 @@ class SameWork(Sandbox):
             for setting, value, sums in team["at"]:
                 sums = {str(key): took for key, took in sums}
                 merged, spent = sums["merged"], sums["['acme', 'pro']"]
-                self.assertEqual((sums["lines"], sums["unrated"]), (
-                    runs[0]["first_review_lines"] * merged, 10 * spent))
+                self.assertEqual((sums["lines"], sums["unrated"], sums["rated"]), (
+                    runs[0]["first_review_lines"] * merged, [10 * spent, 1], [2000 * spent, 1]))
                 if sums["launches"] == 1:
                     self.assertEqual(sums["lost"], sums["hours"] * (not merged))
                 counts.add(sums["launches"])
@@ -185,13 +186,30 @@ class SameWorkAtEachValue(unittest.TestCase):
 class TablesAtEveryWidth(Sandbox):
     def test_a_count_of_a_wrong_type_or_none_of_this_version_reads_as_none(self):
         text = ('{"at_once":2,"teams":[{"orchestrator":null,"executor":null,"reviewer":null,"at":[['
-                '"lines",300,[["merged",30],[["a","b"],9]]]]}],"version":%d}') % kept_count.VERSION
+                '"lines",300,[["merged",30],["rated",[7,2]],[["a","b"],9]]]]}],"version":%d}'
+                ) % kept_count.VERSION
         for old, new in (("", ""), ("300", '"300"'), ("300", "null"), ("30]", "NaN]"), ("null", "3"),
                          ("9]", "1e999999999]"), ("9]", "1e%d]" % 10 ** 18), ("2,", "0,"),
+                         ("30]", "[30,1]]"), ("9]", "[9,1]]"), ("[7,2]", "3.5"), ("[7,2]", "[7]"),
+                         ("[7,2]", "[7,0]"), ("[7,2]", "[1e-999999999,1]"),
+                         ("[7,2]", "[7,null]"), ("[7,2]", "[true,1]"), ("[7,2]", "[7,true]"),
+                         ("[7,2]", "[-7,1]"), ("[7,2]", "[7,-1]"),
+                         ("[7,2]", "[%d,1]" % 10 ** 18),
                          ("2,", "1e-999999999,"), ('"at_once":2,', ""),
                          ('"version":', '"version":1'), ("}]", "")):
             (self.root / "kept.json").write_text(text.replace(old, new, 1))
             self.assertEqual(kept_count._same_work(self.root / "kept.json") is None, bool(old), new)
+
+    def test_a_price_is_marked_at_exactly_a_hundredth_of_tokens_its_seat_s_changes_share(self):
+        held = {**config.host_policy({}), settings_page.PAUSE: False}
+        for rated, mark in (33, "*"), (34, ""):
+            at = {("executor_lines", size): Counter({("openai", "pro"): 9}, launches=20, merged=20,
+                                                    lines=20 * size, hours=20, rated=Fraction(rated),
+                                                    unrated=Fraction(1, 3)) for size in (290, 300)}
+            kept_count.write_same_work([{**dict.fromkeys(ledger.ROLES), "at": at}], 1)
+            tables = settings_page._tables(self.cfg, held, kept_count.same_work())
+            figures, = [row for row in tables["executor_lines"][1][0][1] if type(row) is tuple]
+            self.assertEqual(re.sub(r"[\d.]+", "", figures[5]), mark)
 
     def test_the_collector_waits_while_it_is_read_and_is_as_it_was_after(self):
         """Half of Settings' first opening after a count went into garbage never there."""
@@ -222,6 +240,7 @@ class TablesAtEveryWidth(Sandbox):
             (150, 30, 20, 42, 20, (("acme", "x"), 5)), (200, 30, 20, 42, 20),
             (300, 30, 15, 63, 30, pro), (360, 19, 10, 9, 1), (2000, 1, 1, 1, 1))}
         at["review_rounds", 3] = took(30, 20, 700, 10, (pro[0], 18000))
+        at["review_rounds", 3].update(rated=99, unrated=1)
         held = {**config.host_policy({}), settings_page.PAUSE: False}
         team = {**dict.fromkeys(("orchestrator", "executor", "reviewer")), "at": at}
         tables, bare = (settings_page._tables(self.cfg, held, kept) for kept in (([team], 2), None))
@@ -234,8 +253,8 @@ class TablesAtEveryWidth(Sandbox):
                         patch.object(terminal, "styled", styled), self.subTest(sign, width=width):
                     drawn = {key: settings_page._table(key, tables, held, width, sign)
                              for key in SETTINGS}
-                    rows = {key: [plain(line) for line in lines] for key, (_, lines) in drawn.items()}
-                    heads = {" ".join(map(plain, heading)) for heading, _ in drawn.values()}
+                    rows = {key: [plain(line) for line in lines] for key, (_, lines, _) in drawn.items()}
+                    heads = {" ".join(map(plain, heading)) for heading, _, _ in drawn.values()}
                     self.assertEqual(len(heads), 1)         # as tall, each column in its place
                     head, coloured = heads.pop().split(), drawn["executor_lines"][1][5]
                     there = [name in head for name in ("through", "tasks", "held")]
@@ -244,12 +263,13 @@ class TablesAtEveryWidth(Sandbox):
                     self.assertLessEqual(sum(there), seen)      # none comes back
                     seen = sum(there)
                     self.assertLessEqual({*"all of it done after".split(), sign}, {*head})
-                    self.assertLessEqual(max(terminal.cells(line) for key, (heading, _) in
-                                             drawn.items() for line in (*heading, *rows[key])), width)
+                    for key, (heading, lines, note) in drawn.items():
+                        self.assertEqual(bool(note), key == "review_rounds")
+                        self.assertLessEqual(max(map(terminal.cells, (*heading, *lines, *note))), width)
                     self.assertEqual([rows["executor_lines"][n].split()[-3:] for n in (0, 2, 5, 7)], [
                         ["not", "tried", "yet"], [*rows["executor_lines"][3].split()[-3:-2], "10.5", "h"],
                         ["21.0", "h", "2.77"], ["too", "few", "yet"]])
-                    self.assertEqual(rows["review_rounds"][2].split()[-3:], ["175.0", "h", "4153.85"])
+                    self.assertEqual(rows["review_rounds"][2].split()[-3:], ["175.0", "h", "4153.85*"])
                     if bar := rows["executor_lines"][5].count(fill):    # 21.0 h, 10 of them held up
                         self.assertEqual(len(drawn["executor_lines"][0]), 1)
                         self.assertEqual(len("".join(re.findall(f"\x1b\\[32m({fill}+)", coloured))),
@@ -259,13 +279,25 @@ class TablesAtEveryWidth(Sandbox):
                     self.assertLessEqual({"not", "counted", "yet", sign},
                                          {*" ".join(map(plain, said)).split()})
 
+    def test_a_price_too_wide_for_the_table_takes_its_mark_and_note_with_it(self):
+        held = {**config.host_policy({}), settings_page.PAUSE: False}
+        price = "123456789012345678901234.56*"
+        row = ("20", Fraction(1), "0", Fraction(30), 0, price)
+        tables = {"review_rounds": ([(3, "3 reviews")], [("by every team", [row])])}
+        for width, fits in (40, False), (60, True):
+            head, rows, note = settings_page._table("review_rounds", tables, held, width, "$")
+            self.assertLessEqual(max(map(terminal.cells, (*head, *rows, *note))), width)
+            self.assertEqual(("$" in "".join(head), price in rows[0], bool(note)), (fits,) * 3)
+
     def test_an_orchestrator_s_changes_lose_bars_money_hours_then_the_builder_s_beside_them(self):
-        took = lambda n, merged, hours: Counter(
-            {("openai", "pro"): 9}, launches=n, merged=merged, lines=9 * merged, hours=hours)
+        took = lambda n, merged, hours, points=9: Counter(
+            {("openai", "pro"): points}, launches=n, merged=merged, lines=9 * merged, hours=hours)
         team = {**dict.fromkeys(("orchestrator", "executor", "reviewer")), "at": {
             ("orchestrator_lines", 10): took(21, 10, 10), ("executor_lines", 10): took(20, 0, 10),
             ("orchestrator_lines", 40): took(30, 24, 60), ("orchestrator_lines", 70): took(19, 9, 9),
-            ("executor_lines", 40): took(20, 15, 18), ("executor_lines", 70): took(20, 10, 15)}}
+            ("executor_lines", 40): took(20, 15, 18),
+            ("executor_lines", 70): took(20, 10, 15, 26_000_000)}}
+        team["at"]["executor_lines", 70].update(rated=99, unrated=1)
         held = {**config.host_policy({}), settings_page.PAUSE: False}       # 50 in force
         tables, bare = (settings_page._tables(self.cfg, held, kept) for kept in (([team], 2), None))
         styled = lambda text, kind: text and f"\x1b[{2 if kind == 'dim' else 37}m{text}\x1b[0m"
@@ -276,23 +308,24 @@ class TablesAtEveryWidth(Sandbox):
             for width in range(120, 39, -1):
                 with patch.object(terminal, "utf8", return_value=utf8), \
                         patch.object(terminal, "styled", styled), self.subTest(sign, width=width):
-                    (heading, rows), (none, _) = (settings_page._beside(
+                    (heading, rows, note), (none, _, _) = (settings_page._beside(
                         "orchestrator_lines", one, held, width, sign) for one in (tables, bare))
                     head, said = " ".join(map(plain, heading)).split(), [*map(plain, rows)]
-                    there = [name in head for name in ("builder", "live", sign)] + [fill in said[3]]
+                    there = [name in head for name in ("builder", "merged", sign)] + [fill in said[3]]
                     if there[3] and utf8:      # 10 of 21 is short of half, even when 48% rounds up
                         self.assertIn("━━━━━╸──────  48%", said[0])
                         self.assertTrue(said[0].endswith("too few yet"))
                     self.assertEqual(there, sorted(there, reverse=True))
                     self.assertLessEqual(sum(there), seen)      # none comes back
                     seen = sum(there)
-                    self.assertLessEqual(max(map(terminal.cells, (*heading, *rows, *none))), width)
+                    self.assertEqual(bool(note), there[2])
+                    self.assertLessEqual(max(map(terminal.cells, (*heading, *rows, *none, *note))), width)
                     side = lambda share, hours, money: [share, *[hours, "h"] * there[1],
                                                         *[money] * there[2]]
                     self.assertEqual([re.sub("[━╸─=-]", "", said[n]).split()[5:] for n in (3, 4, 6)], [
                         side("80%", "2.5", "0.17") + side("75%", "1.2", "0.28") * there[0],
                         ["not", "tried", "yet"] * (1 + there[0]),
-                        ["too", "few", "yet"] + side("50%", "1.5", "0.42") * there[0]])
+                        ["too", "few", "yet"] + side("50%", "1.5", "1200000.00*") * there[0]])
                     # who does not do changes of that size now: a builder up to 50 lines
                     self.assertEqual([dim(rows[3]), dim(rows[6])], [["75%"] * there[0], []])
                     self.assertLessEqual({"not", "counted", "yet"},

@@ -1579,7 +1579,8 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
             self.assertIn("○ waiting", row(lines, name))
         for name in ("settled", "old", "stopped"):
             self.assertIn("✓ done", row(lines, name))
-        self.assertEqual(lines.count("waiting for suite 2m"), 3)
+        self.assertEqual(lines.count("live, waiting for full tests 2m"), 1)
+        self.assertEqual(lines.count("waiting for full tests 2m"), 2)
         self.assertEqual(lines.count("waiting for health <1m"), 1)
         with patch.object(behind, "_read_pending", wraps=behind._read_pending) as reads:
             direct = [terminal.plain(g[0]) for g in status.status_rows(
@@ -1614,7 +1615,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                             if directory is upstream:
                                 self.assertIn("not merged:", line)
                             else:
-                                self.assertIn(f"merged {expected}", line)
+                                self.assertIn(f"merged {'live, ' * (directory is live)}{expected}", line)
                     if args != [live.name]:
                         self.assertIn("waiting" if "--plain" in args else "○ waiting", row(lines, "late"))
                         self.assertIn("pass" if "--plain" in args else "✓ done", row(lines, "settled"))
@@ -1641,7 +1642,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                         text = "\n".join(lines)
                         self.assertEqual(text.count("running tests on "), len(covered), args)
                         self.assertIn("working", row(lines, "live"))
-                        self.assertIn("waiting for suite 8d", text)
+                        self.assertIn("waiting for full tests 8d", text)
                         self.assertIn("3 older run(s) hidden", lines[-1])
                     self.assertEqual(json.loads("\n".join(draw(["--json"]))), [])
         finally:
@@ -1655,7 +1656,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
         self.assertIn("○ waiting", row(lines, "deploy"))
         self.assertIn("○ waiting", row(lines, "late"))
         self.assertEqual(lines.count("waiting for health <1m"), 1)
-        self.assertEqual(lines.count("waiting for suite 2m"), 1)
+        self.assertEqual(lines.count("live, waiting for full tests 2m"), 1)
         late_state = record.read_state(late)
         self.assertIsNone(status._activity(None, late_state))
         self.assertEqual(status.status_state_word(late_state), "done")
@@ -1720,7 +1721,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                 lines = draw(args)
                 self.assertIn("waiting" if "--plain" in args else "○ waiting", row(lines, "acme"))
                 self.assertIn("needs you" if "--plain" in args else "! needs you", row(lines, "unacked"))
-                self.assertTrue(any("waiting for suite 2m" in line for line in lines), args)
+                self.assertTrue(any("waiting for full tests 2m" in line for line in lines), args)
                 if args:
                     self.assertTrue(any(recovery in line for line in lines), args)
                     self.assertTrue(any("Worker exited after merge" in line for line in lines), args)
@@ -1767,14 +1768,14 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
             with patch("time.time", return_value=NOW + 8 * 86400):
                 lines = draw([])
                 self.assertIn("○ waiting", row(lines, "acme"))
-                self.assertIn("waiting for suite 8d", "\n".join(lines))
+                self.assertIn("waiting for full tests 8d", "\n".join(lines))
 
             behind.settle(turn, ["acme", "unacked", "parked"])
             for args in ([], ["--why"], ["--plain"]):
                 lines = draw(args)
                 self.assertIn("interrupted" if "--plain" in args else "✓ done", row(lines, "acme"))
                 self.assertIn("interrupted" if "--plain" in args else "! needs you", row(lines, "unacked"))
-                self.assertFalse(any("running tests" in line or "waiting for suite" in line
+                self.assertFalse(any("running tests" in line or "waiting for full tests" in line
                                      for line in lines), args)
 
 
