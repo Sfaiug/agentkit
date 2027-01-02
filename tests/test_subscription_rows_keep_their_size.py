@@ -132,6 +132,12 @@ class RowsKeepTheirSize(Sandbox):
             with patch.object(terminal, "utf8", return_value=False):
                 self.assertIn(" < [reset Fable] remove", draw(40, 1, at_remove)[0][1])
                 self.assertIn("[reset weekly] reset Fable  >", draw(40, 0, hovered)[0][1])
+            # The last word fits in the space its arrow leaves. Hovering keeps it there.
+            words = [(word, word) for word in (
+                "sign in", "reset standard", "reset Fable", "reset 5h", "remove")]
+            lines, places = draw(44, 2)
+            self.assertIn("← [reset Fable] reset 5h  remove", lines[1])
+            self.assertEqual(draw(44, 3, places)[1], places)
         # hovering the left of `reset Fable` after moving to `remove`, then clicking, spends Fable
         (config.STATE / "usage.json").write_text(json.dumps({"providers": {"anthropic": {
             "resets": 4, "reset_kinds": [{"kind": "weekly", "left": 1, "usable": True},

@@ -5562,7 +5562,7 @@ def page_more(body, places, top, room):
         return ""
 
     def rows(lines):
-        return {row for line in lines for row in rows_on(places, line)}
+        return {row for line in lines for row in rows_on(places, line, drawn=True)}
     said, inside = [], rows(range(top, top + room))
     for arrow, out in zip("↑↓" if terminal.utf8() else "^v", (
             range(top), range(top + room, len(body)))):
@@ -5639,11 +5639,13 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
     return min(clear or tops, key=lambda at: abs(at - top)), room
 
 
-def rows_on(places, line):
+def rows_on(places, line, drawn=False):
     """The rows on `line` of a page: its own, and each cell's that is one (terminal.under), but
-    the one beside a list open (drop_list.BESIDE)."""
+    the one beside a list open (drop_list.BESIDE).  A cell over no column keeps lines together
+    for paging but does not show its row there (`drawn`)."""
     row, cells = places.get(line) or (None, ())
-    return {row, *(cell[3] for cell in cells if len(cell) > 3)} - {None, drop_list.BESIDE}
+    return {row, *(cell[3] for cell in cells if len(cell) > 3 and (
+        not drawn or cell[0] <= cell[1]))} - {None, drop_list.BESIDE}
 
 
 class Heads(str):

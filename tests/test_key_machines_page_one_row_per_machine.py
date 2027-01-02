@@ -374,7 +374,8 @@ class HistoryUnderTheTable(unittest.TestCase):
         self.term.keys(*["Down"] * 6)
         self.term.wait(lambda s: any("›" in line and "7 days" in line for line in s.splitlines()))
         self.term.keys("Down", "Down", "Down")  # and from them over the charts to their last line
-        self.term.wait(lambda s: re.search(r"storage +▆+ +60 GB\n +\w+ \d\d:\d\d\n", s))
+        # The time under the charts is in view with the ranges, but is not the ranges.
+        self.term.wait(lambda s: re.search(r"storage +▆+ +60 GB\n +\w+ \d\d:\d\d\n  ↑ 7 more\n", s))
         self.leave()
 
     leave = OneTable.leave

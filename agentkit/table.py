@@ -6,41 +6,34 @@ OPEN = ("add",)      # a page's `+ add a …`, its row ("row", "add"), open on i
 ARROW = 3            # the cells of one beside a lit row's words, a blank either side
 
 
-def _shown(sizes, most, on, lo):
-    """Contiguous word indices fitting in `most` with `on` in view, keeping words already standing
-    when `on` is among them so hovering one never slides another under the pointer."""
-    if not sizes:
-        return []
-    lo = min(lo, len(sizes) - 1) if on is None or on >= lo else on
-    hi, used = lo, sizes[lo]
-    while hi + 1 < len(sizes) and used + sizes[hi + 1] <= most:
-        hi += 1
-        used += sizes[hi]
-    if on is not None and on > hi:
-        lo, hi, used = on, on, sizes[on]
-    while lo > 0 and used + sizes[lo - 1] <= most:
-        lo -= 1
-        used += sizes[lo]
-    while hi + 1 < len(sizes) and used + sizes[hi + 1] <= most:
-        hi += 1
-        used += sizes[hi]
-    return list(range(lo, hi + 1))
-
-
 def _strip(sizes, most, on, lo, keyed):
-    """(the words `_shown` in `most`, the next of `keyed` past their first and past their last, None
-    where none is), an arrow on each such side having room too; where the one word that must stand
-    leaves it for a single arrow that is the one past the last, where for none there is none."""
-    for arrows in range(3):
-        room = most - arrows * ARROW
-        shown = [n for n in _shown(sizes, room, on, lo) if sizes[n]]
-        past = [max((n for n in keyed if n < min(shown, default=0)), default=None),
-                min((n for n in keyed if n > max(shown, default=-1)), default=None)]
-        free = most - sum(sizes[n] for n in shown)
-        if free >= arrows * ARROW and 2 - past.count(None) <= arrows:
-            return shown, past
-    past = [n if free >= ARROW else None for n in past]
-    return shown, past if past[1] is None else [None, past[1]]
+    """Word indices and the next keyed one past each end. Keep the standing words when lighting
+    one of them. Count arrows as we go: reaching the last word frees its arrow's space."""
+    if not sizes:
+        return [], (None, None)
+
+    def fits(first, last):
+        arrows = (first > keyed[0]) + (last < keyed[-1]) if keyed else 0
+        return sum(sizes[first:last + 1]) + arrows * ARROW <= most
+
+    if on is not None:
+        lo = min(lo, on)
+    hi = lo
+    while hi + 1 < len(sizes) and fits(lo, hi + 1):
+        hi += 1
+    if on is not None and on > hi:
+        lo = hi = on
+    while lo and fits(lo - 1, hi):
+        lo -= 1
+    while hi + 1 < len(sizes) and fits(lo, hi + 1):
+        hi += 1
+    # The lit word stands even without room for both arrows. The right one comes first.
+    free = most - sum(sizes[lo:hi + 1])
+    right = next((n for n in keyed if n > hi), None) if free >= ARROW else None
+    if right is not None:
+        free -= ARROW
+    left = next((n for n in reversed(keyed) if n < lo), None) if free >= ARROW else None
+    return [n for n in range(lo, hi + 1) if sizes[n]], (left, right)
 
 
 def clear(rows, words, width):
