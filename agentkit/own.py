@@ -462,9 +462,15 @@ class UsageAmounts:
         self.missing = set()
 
     def marked(self, amount, row, roles):
-        missing = {model for role in roles for model in row["usage"][role].unrated}
-        self.missing.update(missing)
-        return amount + self.MARK if missing else amount
+        """`amount` with the `MARK` where a hundredth or more of the tokens `roles` took have no
+        rate yet: on 31 Dec 2026 four rows of ten were marked for a thousandth of theirs, and a
+        mark that says nothing hides the one that does."""
+        used = [row["usage"][role] for role in roles]
+        unrated = sum(part.unrated.total() for part in used)
+        if not unrated or 100 * unrated < unrated + sum(part.valued.total() for part in used):
+            return amount
+        self.missing.update(model for part in used for model in part.unrated)
+        return amount + self.MARK
 
     def note(self):
         """What the `MARK` by an amount drawn says, "" where none was."""

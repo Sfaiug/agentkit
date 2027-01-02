@@ -5167,7 +5167,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 on_timeout=stopped, silence=silence if first else later or silence,
                                 **here, **callbacks, **kwargs)
                         except (OSError, subprocess.SubprocessError):
-                            if not speculative or only is None:
+                            if not speculative:
                                 raise
                         finally:
                             with check_activity._optional():
@@ -5177,7 +5177,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                     executed.add(shard)
                                 if publish:
                                     publish.finished(piece)
-                            if reported and flaky is not None and not speculative:
+                            if reported and flaky is not None and not (speculative and only):
                                 flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.
                             if there and (killed or code != helper.FULL):
@@ -5213,6 +5213,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     # check row but leave the ordinary replay due, without stopping them.
                     if speculative and only is None and (stops == ["silence"]
                             or not killed and measure.starved(code, kills)):
+                        if track_flakes and reported:
+                            doubtful = True
                         if split_attempts is not None:
                             note_attempt(shard, only, tests, True)
                         return None
@@ -5242,11 +5244,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         doubtful = True
                     if unclear and (killed or not there or code not in (*helper.GONE, helper.FULL)):
                         doubtful = True
-                    discard = speculative and only and unclear
+                    discard = speculative and (
+                        unclear if only else not killed and not over()
+                        and code != SUITE_BUSY and not ran_to_end(code))
                     if speculative:
                         if code == SUITE_BUSY and not killed:
                             return code, piece, killed, tests, ran    # goes gives back the hold
-                        if flaky is not None and not discard:
+                        if flaky is not None and only and not discard:
                             flaky.extend(reported)
                     elif not there and not killed and measure.starved(code, kills):
                         starved.add(shard)
@@ -5366,7 +5370,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                 def fresh(index=None):
                     nonlocal early, replay, retries
-                    if (not full_landing or not hold or away or helper_starts
+                    if (not (full_landing or whole_tip) or not hold or away or helper_starts
                             or len(first_shards) != count or unavailable()
                             or not (turn := pieces_left.retry(index, over))):
                         return
@@ -5810,7 +5814,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     code, piece, killed, tests, ran = yield only
                 # A sibling stopped the suite before this go could answer. Its raw exit
                 # stays recorded, but it cannot replace a failure we already have.
-                if original and cancel.is_set() and (code == SUITE_BUSY or piece in aborted):
+                if original and (code is None or cancel.is_set()
+                                 and (code == SUITE_BUSY or piece in aborted)):
                     code, piece, killed, tests, ran = repeated.get(index, original)
                     if index not in repeated:
                         passed = None

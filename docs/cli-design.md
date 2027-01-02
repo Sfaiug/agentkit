@@ -17,9 +17,10 @@ Layout is 40 to 120 columns, listings to 100 (owner, 18 Nov
 its seats, models or subscriptions (`+ add a subscription`'s too), two spaces in; a blank
 line parts projects.
 
-Rows are fixed columns, sized once per draw, split by two-space gutters, never ` · `:
+Rows are fixed columns, sized once per draw, split by two-space gutters, never `·`:
 number, first's `■` or blank, name, model, state, count, tasks, line.
-Actions stay at the lit row's right end so rows keep their size (`table.laid`).
+Actions end the lit row so rows keep their size (`table.laid`).
+`remove` asks there, `no` lit.
 
 Drop columns first. Wrap at words, indent continuations and trim trailing spaces; a table's row
 stays one line, its columns leaving in turn (`your_runs_page`).

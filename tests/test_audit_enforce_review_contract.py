@@ -20,9 +20,23 @@ from agentkit import usage, worktrees
 from agentkit import record
 
 
+def _sandbox_dir(shm=SHM):
+    # ScriptedRuns places its fake adapter scripts inside the sandbox; directory X_OK is
+    # only search permission, so fall back to REPO unless SHM is proven executable.
+    noexec = getattr(os, "ST_NOEXEC", None)
+    statvfs = getattr(os, "statvfs", None)
+    if not shm or not noexec or statvfs is None or not os.access(shm, os.W_OK | os.X_OK):
+        return REPO
+    try:
+        flags = getattr(statvfs(shm), "f_flag", None)
+    except OSError:
+        return REPO
+    return REPO if flags is None or (flags & noexec) else shm
+
+
 class ReviewContract(ScriptedRuns):
     def setUp(self):
-        super().setUp(directory=SHM)
+        super().setUp(directory=_sandbox_dir())
         # Scripted workers run in process. Probing nested boxes on every launch and resume
         # made the review matrix depend on host load. Proofs still run in a real box.
         self.stack.enter_context(patch.object(run.box, "check", return_value=None))
@@ -335,6 +349,26 @@ class ReviewContract(ScriptedRuns):
         self.respond({"astra": [{"code": 1, "text": "VERDICT: PASS"}]})
         self.assertEqual(run.review(lp, "foreign PR", True, "passed"), "FAIL")
         self.assertFalse(run.review_pass(state, self.cfg))
+
+    def test_sandbox_dir_falls_back_to_repo_when_shm_cannot_execute(self):
+        self.assertEqual(self.root.parent, Path(_sandbox_dir()))
+        self.assertTrue(os.access(config.adapter("claude"), os.X_OK))
+        noexec = getattr(os, "ST_NOEXEC", 8)
+        with patch.object(os, "access", return_value=True):
+            with patch.object(os, "ST_NOEXEC", noexec, create=True):
+                with patch.object(os, "statvfs", return_value=type("VFS", (), {"f_flag": 0})()):
+                    self.assertEqual(_sandbox_dir("/dev/shm"), "/dev/shm")
+                with patch.object(os, "statvfs", return_value=type("VFS", (), {"f_flag": noexec})()):
+                    self.assertEqual(_sandbox_dir("/dev/shm"), REPO)
+                with patch.object(os, "statvfs", side_effect=OSError("statvfs failed")):
+                    self.assertEqual(_sandbox_dir("/dev/shm"), REPO)
+                with patch.object(os, "statvfs", return_value=type("VFS", (), {})()):
+                    self.assertEqual(_sandbox_dir("/dev/shm"), REPO)
+                with patch.object(os, "statvfs", None):
+                    self.assertEqual(_sandbox_dir("/dev/shm"), REPO)
+                self.assertEqual(_sandbox_dir(None), REPO)
+            with patch.object(os, "ST_NOEXEC", None, create=True):
+                self.assertEqual(_sandbox_dir("/dev/shm"), REPO)
 
 
 if __name__ == "__main__":

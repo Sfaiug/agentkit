@@ -350,8 +350,26 @@ def validate_names(cfg):
             raise config.Error(f"{path}: [{NAMES}.{host}] {why}")
 
 
-def rename(name, to):
-    """Set or clear `name`'s name in `[machine_names]` by probe host name; empty `to` removes it."""
+def no_longer_listed(name, cfg):
+    """Why a row of `name` has gone from the page, or ""."""
+    return "" if name in _listed(cfg) else f"{name} is no longer listed"
+
+
+def _row_host(name, cfg, record, drawn):
+    """The host name to change, or why the machine a page drew is no longer there."""
+    if not drawn or name == HERE:
+        return _host_of(name, cfg, record), ""
+    if why := no_longer_listed(name, cfg):
+        return None, why
+    was, now = (drawn.said or {}).get("name"), _said_host(record, name)
+    if was and now and was != now:
+        return None, f"{name} is another machine now"
+    return now or was, ""
+
+
+def rename(name, to, drawn=None):
+    """Set or clear `name`'s name in `[machine_names]` by probe host name; empty `to` removes it.
+    Refuse a different machine from `drawn`, the Machine its row was drawn from."""
     if not isinstance(name, str) or not name.strip():
         return "a machine must be named to rename it"
     saved = None
@@ -359,7 +377,10 @@ def rename(name, to):
         config.ensure_dirs()
         with config._config_lock(), look.aside():
             cfg, record = config._load(check_defaults=False), _record()
-            if not (host := _host_of(name, cfg, record)):
+            host, why = _row_host(name, cfg, record, drawn)
+            if why:
+                return why
+            if not host:
                 return f"{name} has not answered yet, so ak does not know its host name"
             names = cfg.get(NAMES)
             if to == "":
@@ -388,6 +409,25 @@ def rename(name, to):
     finally:
         if saved is not None:
             look.keep(("machines config", os.fspath(config.HOME / config.CONFIG_NAME)), saved)
+
+
+def unlist(cfg, drawn):
+    """`drawn`, the Machine of a row, out of `cfg`: its table, its place as the suite's helper, and
+    its name unless it is the home or another address on the list is the same machine's.  Gives
+    why not if the machine changed, else ""."""
+    name, record = drawn.name, _record()
+    host, why = _row_host(name, cfg, record, drawn)
+    if why:
+        return why
+    if cfg.get("suite_helper") == name:
+        del cfg["suite_helper"]
+    cfg.get("machines", {}).pop(name, None)
+    if host not in [_host_of(listed, cfg, record) for listed in (HERE, *_listed(cfg))]:
+        cfg.get(NAMES, {}).pop(host, None)
+    for key in ("machines", NAMES):
+        if cfg.get(key) == {}:
+            del cfg[key]
+    return ""
 
 
 def work(name, cfg=None):

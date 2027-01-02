@@ -128,7 +128,8 @@ CREATE TABLE IF NOT EXISTS phases (
 PHASE_MIGRATIONS = (("wait_kind", "TEXT"),)
 
 # One row per check a round or the lander runs, and per new answer of a merged run's live probe,
-# written where it runs (`check`): `kind` is a round's `done-when`, `chosen`, `rules`, `base-proof` or `replay`, the
+# written where it runs (`check`): `kind` is a round's `done-when`, `chosen`, `rules`, `base-proof` or `replay`, a
+# delivery's `chosen-moved` (the chosen tests its target changed, on the commit to merge), the
 # lander's `landing` or `tip` (`round` NULL), or the live probe's `health`; `command` the text ak
 # ran (a list a helper ran as one shell, a command a line; a suite's piece its `AK_SHARD=` share
 # before it), `tree` the commit checked (the base's for a base proof, the target's tip for `tip`,
@@ -3101,42 +3102,31 @@ def machine_name(name=None):
     return name or socket.gethostname()
 
 
-def piece_lengths(since, until):
-    """Each machine's median test piece in seconds, by the name `checks` records: of its finished
-    `AK_SHARD=` rows whose `started_at` is in `[since, until)` and whose `exit` is none of
-    `helper`'s own failures.  A missing table or column, or any read error, gives `{}`."""
-    from . import helper
-    pieces = {}
+def test_lengths(since, until):
+    """What a test file takes on each machine, in seconds, by the name `checks` records, of the
+    chosen tests asked for in `[since, until)`: where most files ran the median one, and on any
+    other machine as much more or less as the files both ran took there, for each is handed
+    different tests.  One that ran none of the same has no figure; a read error gives `{}`."""
+    import zlib
+    ran = {}
     try:
-        if not (math.isfinite(since) and math.isfinite(until) and since < until):
-            return {}
-        with _LOCK:
-            connection = _connect(readonly=True)
-            try:
-                if {"place", "command", "exit", "started_at", "finished_at"} <= {
-                        row[1] for row in connection.execute("PRAGMA table_info(checks)")}:
-                    failed = (*helper.GONE, helper.FULL)
-                    marks = ",".join("?" * len(failed))
-                    for who, started, finished in connection.execute(
-                        "SELECT place, started_at, finished_at FROM checks "
-                        "WHERE typeof(place) = 'text' AND place <> '' "
-                        f"AND {_TIMED_SHARDS} AND started_at >= ? AND started_at < ? "
-                        f"AND typeof(exit) = 'integer' AND exit NOT IN ({marks})",
-                        (since, until, *failed)):
-                        if math.isfinite(length := finished - started):
-                            pieces.setdefault(who, []).append(length)
-            finally:
-                connection.close()
+        with _LOCK, contextlib.closing(_connect(readonly=True)) as connection:
+            # by the runs not over before it, whose checks an index finds: none finds them by time
+            for who, repo, times in connection.execute(
+                    "SELECT place, repo, selected_times FROM runs CROSS JOIN checks USING (run_id) "
+                    "WHERE (runs.finished_at IS NULL OR runs.finished_at >= ?) "
+                    "AND checks.kind = 'chosen' AND place <> '' AND selected_times IS NOT NULL "
+                    "AND requested_at >= ? AND requested_at < ?", (since, since, until)):
+                files = ran.setdefault(who, {})
+                for name, seconds in json.loads(zlib.decompress(times)).items():
+                    files.setdefault((repo, name), []).append(seconds)
     except Exception:
         return {}
-
-    def middle(values):
-        # halving before adding avoids float overflow when two large lengths average
-        ordered = sorted(values)
-        mid = len(ordered) // 2
-        return ordered[mid] if len(ordered) % 2 else ordered[mid - 1] / 2 + ordered[mid] / 2
-
-    return {who: middle(lengths) for who, lengths in pieces.items()}
+    took = {who: {one: median(got) for one, got in files.items()} for who, files in ran.items()}
+    most = took[max(ran, key=lambda who: sum(map(len, ran[who].values())))] if ran else {}
+    beside = {who: [seconds / most[one] for one, seconds in files.items() if most.get(one)]
+              for who, files in took.items()}
+    return {who: median(most.values()) * median(shares) for who, shares in beside.items() if shares}
 
 
 def _runs_where(condition, values, suite=None):

@@ -100,11 +100,12 @@ class MachinesOnC(unittest.TestCase):
         self.assertIn("Machines 3 machines Settings", " ".join(self.config_screen.split()))
         self.assertLess(shown.index("this one"), shown.index("acme-mac"))
         self.assertLess(shown.index("acme-mac"), shown.index("acme-linux"))
-        # Nothing on a row is lit as it is reached, so Space and Enter do nothing there.
+        # A row reached has its `rename` lit, which Space does nothing on.
         self.term.keys("Space", "Down")
         same = self.term.wait("› acme-mac")
         keys = next(line for line in reversed(same.splitlines()) if line.strip())
-        self.assertNotRegex(keys, "[⏎␣]")
+        self.assertIn("⏎ rename", keys)
+        self.assertNotIn("␣", keys)
         # The added machines are the last rows but the one that adds another.
         self.term.keys("Down", "Down")
         self.term.wait("› + add a machine")

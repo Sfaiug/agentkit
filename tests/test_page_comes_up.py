@@ -131,7 +131,7 @@ class PageComesUp(Sandbox):
 
     def pages(self):
         """The pages `c` opens: each one's name and how it opens."""
-        return (("models", lambda: menu.models_page(self.cfg, None)),
+        return (("settings", lambda: menu.settings_page.show(self.cfg)),
                 ("notifications", menu.notifications_page.show),
                 ("weekly audit", lambda: menu.config_audit(self.cfg)),
                 ("machines", lambda: menu.config_machines(self.cfg)),

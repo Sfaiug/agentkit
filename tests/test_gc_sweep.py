@@ -242,6 +242,37 @@ class GcSweep(Sandbox):
         self.assertEqual(source.read_bytes(), b"log\n")
         self.assertEqual(broken.read_bytes(), packed)
 
+    def test_automatic_compression_retries_only_matching_gzip_partials(self):
+        directory, _, _ = self.receipt("retry", self.repo)
+        prefix = b"run output\n" * 100000
+        data = prefix + b"saved event\n"
+        older = gzip.compress(prefix)
+        same = older + gzip.compress(b"saved event\n")
+        different = older + gzip.compress(b"other event\n")
+        cases = []
+        for index, (packed, retry) in enumerate((
+                (b"", True), (same, True), (older[:len(older) // 2], True), (same[:-4], True),
+                (older, False), (same + gzip.compress(b"more"), False),
+                (different, False), (different[:-4], False))):
+            root = directory / f"round-{index + 1}"
+            root.mkdir()
+            log, part, dest = (root / ("donewhen.log" + suffix) for suffix in ("", ".gz.part", ".gz"))
+            log.write_bytes(data)
+            part.write_bytes(packed)
+            cases.append((log, part, dest, packed, retry))
+
+        with patch.object(gc, "pack_repositories"):
+            for _ in range(2):
+                gc.gc(lambda _: None, automatic=True)
+                for log, part, dest, packed, retry in cases:
+                    with self.subTest(log=log):
+                        if retry:
+                            self.assertFalse(log.exists() or part.exists())
+                            self.assertEqual(gzip.decompress(dest.read_bytes()), data)
+                        else:
+                            self.assertFalse(dest.exists())
+                            self.assertEqual((log.read_bytes(), part.read_bytes()), (data, packed))
+
     def test_fragment_lookup_failure_keeps_nonempty_logs_eligible_once_per_device(self):
         logs = {self.receipt(name, self.repo)[0] / "log.txt" for name in ("first", "second")}
         with patch.dict(os.environ, {"AK_HOST_READINGS": "{}"}), \

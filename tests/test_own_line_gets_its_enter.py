@@ -113,7 +113,7 @@ class OwnLineGetsItsEnter(Sandbox):
 
     def test_both_recovery_lines_and_stop_nudges_are_recognized_on_captured_composers(self):
         for harness in COMPOSERS:
-            lines = [watch.ACCOUNT_LINE, watch.MIDTURN_LINE, "continue"]
+            lines = [watch.ACCOUNT_LINE, watch.OLD_ACCOUNT_LINE, watch.MIDTURN_LINE, "continue"]
             if harness == "codex":
                 lines.append(config.manifest(harness)["resume"]["key"])
             for line in lines:

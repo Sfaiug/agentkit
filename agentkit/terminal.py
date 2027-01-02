@@ -1779,11 +1779,12 @@ def step(key):
             or {"k": -1, "j": 1}.get(key.char, 0))
 
 
-def moved(here, rows, drawn, down=0, along=0):
+def moved(here, rows, drawn, down=0, along=0, across=0):
     """The one of `rows` an arrow takes the highlight to from `here`: `down` that many lines or
     `along` its own, stopping at the ends.  Each row is a line but those that are cells of one
     line `drawn`, as `under` reads them -- meters, buttons, places -- which ↑/↓ leave for the
-    one over or under their middle, or the nearest to it."""
+    one over or under their middle, or the nearest to it; a row with a line to itself is left
+    from `across`, where on it the highlight stands."""
     # a row's own buttons are no place of it, its one cell is; of a name on two lines, the one left
     spots = {cell[3]: (line, *cell[:2])
              for line, (row, cells, *_) in [*enumerate(drawn)][::-1 if down < 0 else 1]
@@ -1795,7 +1796,7 @@ def moved(here, rows, drawn, down=0, along=0):
         return lines[at][min(max(lines[at].index(here) + along, 0), len(lines[at]) - 1)]
     # line by line, so a swipe ends where its notches would one by one
     for line in lines[at + 1:to + 1] if to > at else lines[to:at][::-1]:
-        middle = sum(spots.get(here, (0, 0, 0))[1:]) / 2
+        middle = sum(spots[here][1:]) / 2 if here in spots else across
         here = min(line, key=lambda row: max(0, spots[row][1] - middle, middle - spots[row][2])
                    if row in spots else 0)
     return here

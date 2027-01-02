@@ -84,7 +84,7 @@ def mark_return(module, name):
             print(f"<back {name}>", flush=True)
     setattr(module, name, screen)
 
-for module, name in ((menu, "config_matrix"), (menu, "models_page"),
+for module, name in ((menu, "config_matrix"),
                      (menu, "config_subscriptions"), (menu, "config_add_provider"),
                      (menu.notifications_page, "show"), (terminal, "field"), (menu, "config_audit"),
                      (menu, "config_machines"), (menu.settings_page, "show"),
@@ -252,9 +252,9 @@ class EscBack(unittest.TestCase):
         menu_.screen()
         menu_.press(b"c", title("config"))
         menu_.press(DOWN * 30 + UP * (len(menu.CONFIG_ROWS) - 1), lambda lines:
-                    title("config")(lines) and any(line.startswith("› Models") for line in lines))
-        models = title("config · models")
-        menu_.press(ENTER, models)
+                    title("config")(lines) and any(line.startswith("› Subscriptions") for line in lines))
+        subscriptions = title("config · subscriptions")
+        menu_.press(ENTER, subscriptions)
         send = menu_.send
 
         def queued(keys):
@@ -271,7 +271,7 @@ class EscBack(unittest.TestCase):
                 menu_.proc.send_signal(signal.SIGCONT)
 
         with patch.object(menu_, "send", side_effect=queued):
-            menu_.back("models_page", models)
+            menu_.back("config_subscriptions", subscriptions)
         menu_.back("config_matrix", title("config"))
         menu_.leave()
 
@@ -302,10 +302,8 @@ class EscBack(unittest.TestCase):
         config_ = title("config")        # the highlighted seat's
         menu_.press(b"c", config_)
         menu_.press(DOWN * 30 + UP * (len(menu.CONFIG_ROWS) - 1), lambda lines:
-                    config_(lines) and any(line.startswith("› Models") for line in lines))
-        menu_.press(ENTER, title("config · models"))
-        menu_.back("models_page", title("config · models"))
-        menu_.press(DOWN + ENTER, title("config · subscriptions"))
+                    config_(lines) and any(line.startswith("› Subscriptions") for line in lines))
+        menu_.press(ENTER, title("config · subscriptions"))
         menu_.press(DOWN * 20, lambda lines: title("config · subscriptions")(lines) and any(
             line.startswith("›") and "add a subscription" in line for line in lines))
         menu_.press(ENTER, title("config · add a subscription"))

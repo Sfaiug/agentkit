@@ -25,7 +25,7 @@ from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import PANE, Seat
 from test_key_a_limit_menu_is_dismissed import CONVERSATION, REFUSED
 
-ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
+ACCOUNT_LINE = ("Your turn was cut off when its usage ran out or its login ended, and it can go on now. "
                 "Continue that turn and finish it; do not start over.")
 THREAD = "019a6043-9e6d-7f32-a041-5dbc8e3f6a01"
 LAUNCH = "a" * 32

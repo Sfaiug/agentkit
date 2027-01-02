@@ -2,7 +2,7 @@
 mark and no screen of the model's own opens.
 
 Before, ← reached the label and Enter opened `config · <model>`, which only repeated what the
-matrix and `Models` set.  Black-box: the program `AK_BIN` names, in a person's terminal
+matrix sets.  Black-box: the program `AK_BIN` names, in a person's terminal
 (tests/fixtures/akterm.py), its harnesses the fakes of tests/fixtures/fakeadapter.py, judged by
 what the terminal shows and config.toml; this test fails against `/bin/false`.  The terminal
 has no colour (NO_COLOR).

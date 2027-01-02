@@ -5,6 +5,7 @@ counting once themselves (`build`) when none can be read."""
 
 from collections import Counter
 from contextlib import suppress
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 import fcntl, json, os, subprocess, sys, tempfile, time
@@ -12,8 +13,9 @@ import fcntl, json, os, subprocess, sys, tempfile, time
 from . import config, history, ledger, owner, parsed, rates
 
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
-AGE, VERSION, NICE, _UNSET = 3600, 6, 19, object()
+AGE, VERSION, NICE, _UNSET = 3600, 7, 19, object()
 HOURS = ("build", "review")
+MOST = 10 ** 18         # more than runs take of anything: a larger number is no count
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
 _stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_size)
 _finite = lambda v: type(v) in (int, float) and abs(v) <= sys.float_info.max
@@ -29,9 +31,10 @@ def _unpack(raw):
     if not (isinstance(raw, dict) and type(raw.get("version")) is int
             and raw["version"] == VERSION and _finite(raw.get("at"))):
         return None
-    def usage(pts, unr, secs):
+    def usage(pts, val, unr, secs):
         used = rates.Usage()
         used.points.update({(p, pl, m): Fraction(v) for p, pl, m, v in pts})
+        used.valued.update({m: Fraction(v) for m, v in val})
         used.unrated.update({m: Fraction(v) for m, v in unr})
         used.seconds.update({(h, m): Fraction(v) for h, m, v in secs})
         return used
@@ -84,8 +87,8 @@ def used_before():
 
 
 def tests():
-    """Each machine's median test piece of the 7 days before the count, in seconds, by the name its
-    checks record (history.piece_lengths); none where the count holds none or cannot be read."""
+    """What a test takes on each machine, in seconds, by the name its checks record, of the day
+    before the count (history.test_lengths); none where the count holds none or cannot be read."""
     with suppress(OSError, ValueError, RecursionError, AttributeError):
         return parsed.read(path(), _tests)
     return {}
@@ -94,7 +97,8 @@ def tests():
 def write(plans, own_teams, worked, at=None, before=None, tests=None):
     """Write the kept count atomically as plain JSON, `before` as used_before() and `tests` as
     tests() read them: its stamp."""
-    u = lambda d: [[[p, pl, m, _text(v)] for (p, pl, m), v in d.points.items()], [[m, _text(v)] for m, v in d.unrated.items()],
+    u = lambda d: [[[p, pl, m, _text(v)] for (p, pl, m), v in d.points.items()],
+                   *([[m, _text(v)] for m, v in part.items()] for part in (d.valued, d.unrated)),
                    [[*ran, _text(v)] for ran, v in d.seconds.items()]]
     body = {"version": VERSION, "at": time.time() if at is None else at, "before": before or {}, "plans": {p: list(f) for p, f in (plans or {}).items()},
             "teams": [{**{r: t[r] for r in ledger.ROLES}, **{k: t[k] for k in ledger.OWN_COUNTS},
@@ -120,13 +124,13 @@ def same_work():
 
 def _same_work(path):
     def amount(n):
-        if not _finite(n):
+        if type(n) not in (int, Decimal) or not -MOST < n < MOST:
             raise ValueError
-        return int(n) if n == int(n) else Fraction(str(n))
+        return round(n, 9)      # as `_num` wrote it: a Fraction of 1e-999999999 would never end
 
-    with suppress(KeyError, TypeError, ValueError, AttributeError, RecursionError):
-        raw = json.loads(path.read_bytes())
-        at_once = amount(raw["at_once"])
+    with suppress(KeyError, TypeError, ValueError, AttributeError, ArithmeticError, RecursionError):
+        raw = json.loads(path.read_bytes(), parse_float=Decimal)
+        at_once = Fraction(amount(raw["at_once"]))
         teams = [{**{role: team[role] and dict(team[role]) for role in ledger.ROLES}, "at": {
             (setting, value): Counter({tuple(key) if type(key) is list else key: amount(took)
                                        for key, took in sums})
@@ -176,7 +180,7 @@ def build(cfg, *, until=None, quiet=True):
     got = matrix.counted(cfg, with_own=True) if until is None else matrix.counted(cfg, until=until, with_own=True)
     res = {p: list(f) for p, f in (got[1] or {}).items()}, got[3], got[4]
     at = time.time() if until is None else until
-    took = history.piece_lengths(at - 7 * 86400, at)
+    took = history.test_lengths(at - 86400, at)
     with suppress(OSError) if quiet else suppress():
         stamp = write(*res, at=at, before=week_meters.before(cfg, at), tests=took)
         if not quiet:

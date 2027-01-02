@@ -1121,6 +1121,14 @@ class Pending(unittest.TestCase):
                                 ({"tests": "120000"}, ["python3"]), ({"init": "120000"}, ["python3"])):
             self.assertEqual(owed(root, **modes), expected, modes)
 
+        smoke = "@pytest -qx test_smoke.py ./other.py -s"
+        pytests = f"{smoke}\n\tpython3.11 -B -m pytest ./test_smoke.py::Charge::test_fee -vv"
+        self.assertEqual(owed(pytests), [])
+        self.assertEqual(owed(f"{pytests}\n\t{root}"), ["python3"])
+        self.assertEqual(owed(f"{root}\n\t{pytests}\n\t{explicit}"), [])
+        for args in ("-q", ".", "tests/", "test_smoke.py ./tests/test_price.py", "-p plugin.py", "-qt smoke.py"):
+            self.assertEqual(owed(f"{root}\n\t{smoke}\n\tpytest {args}"), [], args)
+
         tests, init = self.repo / "tests", self.repo / "tests/__init__.py"
 
         def pinned():
@@ -1211,6 +1219,98 @@ class Pending(unittest.TestCase):
             (tests / late).unlink()
         shutil.rmtree(tests)
         self.assertNotEqual(subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True).returncode, 0)
+
+    def test_narrowing_pytest_to_a_root_file_restores_unittest_discovery_on_that_commit(self):
+        (self.repo / "test_smoke.py").write_text(CASE)
+        price = self.repo / "tests/test_price.py"
+        price.parent.mkdir()
+        price.write_text(CASE)
+        makefile = self.repo / "Makefile"
+        recipe = "test:\n\tpython3 -B -m unittest discover\n\t@python3 -B -m pytest -q"
+        makefile.write_text(recipe + "\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "all tests")
+        broad = self.git("rev-parse", "HEAD")
+        makefile.write_text(recipe + " ./test_smoke.py::Charge::test_fee\n")
+        self.git("commit", "-qam", "only smoke")
+        head = self.git("rev-parse", "HEAD")
+        command = suite_entry.MAKE_TEST + " && " + suite_entry.UNITTEST + " no-package"
+        for ref, expected in ((broad, suite_entry.MAKE_TEST), (head, command)):
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=ref), expected)
+            self.assertEqual(verification_history.subject(self.repo, ref)[2], expected)
+
+        if not subprocess.run(["python3", "-B", "-c", "import pytest"], capture_output=True).returncode:
+            for source, passes in ((CASE, True), (CASE.replace("4, 4", "4, 5"), False)):
+                price.write_text(source)
+                ended = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True,
+                                       env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""})
+                self.assertEqual(ended.returncode == 0, passes, ended.stderr)
+
+    def test_standalone_node_needs_one_clear_collection(self):
+        test = b"const test = require('node:test'); test('price', () => {});"
+        esm = b'import { test } from "node:test"; test("fee", () => {});'
+        project = {"price.cjs": b"module.exports = n => n;", "price.test.js": test}
+
+        def discover(files):
+            paths = suite_entry.unittest_paths(files)
+            if paths:
+                return suite_entry.flat_suite({path: files[path] for path in paths})
+
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("ran during discovery")):
+            command = discover(project)
+            self.assertEqual(shlex.split(command), ["node", "--test", shlex.split(suite_entry.NODE_TEST)[-1]])
+            for name in ("test.js", "test-fee.cjs", "fee_test.mjs", "tests/fee-test.js", "tests/fee.test.mjs",
+                         "test/charge.js"):
+                body = esm if name.endswith(".mjs") else test
+                self.assertEqual(discover({"lib/price.js": b"exports.price = 1", name: body}), command, name)
+            self.assertEqual(suite_entry.unittest_paths(["src/price.cjs"]), [])
+            self.assertIsNone(discover({"test.js": test}))
+            named = b"'use strict';\n// Prices\n" + test.replace(b"const test", b"const { test }")
+            self.assertEqual(discover({**project, "test/fee.cjs": named}), command)
+            self.assertIsNone(discover({**project, "src/other.js": b"describe('fee', () => {});"}))
+            self.assertIsNone(discover({**project, "fee.test.mjs": test}))
+            self.assertIsNone(discover({**project, "fee.test.cjs": esm}))
+            for name in ("test_fee.js", "tests/test_fee.js", "price.spec.js", "tests/charge.js", "extra.js",
+                         "src/fee.test.js", "tests/unit/fee.test.js", "__tests__/fee.js", "node_modules/fee.js",
+                         "package.json", "web/package.json", "package-lock.json", "jest.config.js", "deno.json",
+                         "test_env.sh", "tests/test_fee.py", "Makefile", "Cargo.toml", "go.mod"):
+                self.assertIsNone(discover({**project, name: test}), name)
+            for body in (b"", b"describe('fee', () => {});", b"// " + test, b"/*\n" + test + b"\n*/",
+                         b"const message = `\n" + test + b"\n`;", b"function unused() {\n" + test + b"\n}",
+                         b"if (false) { " + test + b" }", test.replace(b"node:test", b"vitest"),
+                         test + b"require('mocha');"):
+                self.assertIsNone(discover({**project, "fee.test.js": body}), body)
+
+    def test_standalone_node_verifies_committed_prices_without_npm(self):
+        if not shutil.which("node"):
+            if os.environ.get("AGENTKIT_ACCEPTANCE_REQUIRED") == "1":
+                self.fail("node is required")
+            self.skipTest("node is unavailable")
+        price, fee = self.repo / "src/price.cjs", self.repo / "tests/fee.test.mjs"
+        price.parent.mkdir()
+        fee.parent.mkdir()
+        imports = ("import assert from 'node:assert/strict';\nimport test from 'node:test';\n"
+                   "import price from '../src/price.cjs';\n")
+        fee.write_text(imports + "test('fee', () => assert.equal(price(100), 100));")
+        heads = []
+        for amount in (100, 99):
+            price.write_text(f"module.exports = n => {amount};")
+            self.git("add", ".")
+            self.git("commit", "-qm", "price")
+            heads.append(self.git("rev-parse", "HEAD"))
+        fee.write_text("stale")
+        (self.repo / "package.json").write_text("{}")
+        for head, outcome in zip(heads, ("pass", "fail")):
+            command = gitcall.declared_suite(self.repo, ref=head)
+            self.assertEqual(verification_history.subject(self.repo, head)[2], command)
+            answer = verification_worker.check(self.repo, head, "origin/main",
+                                               {**check_gate.suite_env(), "AK_HEAVY_TURN": "1"})
+            self.assertEqual((answer["outcome"], answer["command_sha256"]),
+                             (outcome, verification_service._digest(command)))
+        for body in ("", "test.skip('fee', () => {});", "test.todo('fee');"):
+            fee.write_text(imports + body if body else "")
+            result = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, timeout=60)
+            self.assertNotEqual(result.returncode, 0, body)
 
     def test_only_plain_node_test_gets_the_reporter(self):
         def discover(test, **package):

@@ -59,7 +59,7 @@ def newer(models, running):
     """{id: (current label, newest listed label)} for releases behind on this harness.
 
     The listing names both releases, unless the running id is unlisted, when its config
-    label stands in just as it does on Models. Only a listed release can be news.
+    label stands in just as it does in its harness's list. Only a listed release can be news.
     """
     best = _best(models)
     labels = {model["id"]: model["label"] for model in models}

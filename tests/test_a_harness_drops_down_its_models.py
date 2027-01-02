@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from test_a_long_models_list_says_what_it_hides import hidden
 from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen, highlighted
-from test_models_page import CHILD, ONE, TWO, models_page, shown
+from test_models_page import CHILD, ONE, TWO, shown
 from agentkit import config, menu, terminal
 
 SLOW = CHILD.replace("config.catalog = lambda harness, cfg=None: ",
@@ -59,6 +59,42 @@ class DropsItsModels(unittest.TestCase):
         self.assertIn("flash", screen.saved()["models"])
         screen.through(ESC)
         screen.leave()
+
+    def test_a_model_has_one_name_in_the_list_and_on_its_row(self):
+        """Its row's where the config runs it, and its harness's where its id names none."""
+        screen = Screen(self, text=TWO, session=None, child=CHILD.replace(
+            "('claude-opus-5-5', 'Opus 5.5'",
+            "('default', 'Its own model', ['high']), ('claude-opus-5-5', 'Opus'"))
+        lines = screen.press(UP + ENTER, lambda lines: "□ Its own model" in shown(lines))
+        self.assertEqual(shown(lines)[:2], ["□ Its own model", "■ Opus 5.5"])
+        screen.press(UP + SPACE, lambda lines: "■ Its own model" in shown(lines))
+        self.assertTrue(any(line.startswith("  Its own model  ") for line in screen.through(ESC)))
+        screen.leave()
+        kept = {"own": {"model": "default", "label": "Its own model"}}      # by an older ak
+        self.assertEqual(config.model_name({"models": kept}, "own"), "own")
+        cfg, data = config.shipped(), (config.catalog_table("codex"), None)
+        cfg["models"] |= {n: dict(harness="codex", provider="openai", model="default", effort=e)
+                          for n, e in (("quick", "low"), ("deep", "high"))}
+        rows, press = (listed := menu.model_lists(cfg, None)[0])("codex", data)
+        self.assertEqual([t for k, _, t, on in rows if k == ("listed", "default") and on], ["quick, deep"])
+        with patch.object(menu, "_saved", return_value=""):
+            self.assertEqual(press(("listed", "default")), "")
+        self.assertEqual([t for k, _, t, on in listed("codex", data)[0] if k[1] == "default" and not on],
+                         ["Codex's own model"])
+        ids = ["acme-cloud-router-us/anthropic/claude-sonnet-4-5-20250929",
+               "acme-cloud-router-eu/anthropic/claude-sonnet-4-5-20250929",
+               "acme-cloud-router-eu/anthropic/claude-sonnet-4-5-20251121", "beta/claude-sonnet-4-5"]
+        cfg["models"] |= {f"m{i}": dict(harness="opencode", model=k, provider="anthropic", effort="high")
+                          for i, k in enumerate(ids[:3])}
+        got = ([dict(id=k, label=f"S {i}" if i < 3 else "Sonnet 4.5", efforts=["high"]) for i, k in enumerate(ids)],
+               [(k.split("/")[0], k.split("/")[0], "payg", "") for k in ids])
+        with patch.object(terminal, "layout_width", return_value=32):
+            self.assertEqual([t for k, _, t, _ in menu.model_lists(cfg, None)[0]("opencode", got)[0] if k[1] in ids],
+                             ["Sonnet 4.5  us 20250929", "Sonnet 4.5  eu 20250929",
+                              "Sonnet 4.5  eu 20251121", "Sonnet 4.5  beta"])
+        self.assertEqual(list(menu._list_tags(
+            [f"{p}/claude-sonnet-4-5" for p in ("acme-cloud-router", "acme-cloud-router-eu", "eu")],
+            14, str).values()), ["acme-cloud-ro…", "acme-cloud-…eu", "eu"])
 
     def test_a_seat_s_page_keeps_the_names_as_headings(self):
         seat = Screen(self)
@@ -115,33 +151,28 @@ class DropsItsModels(unittest.TestCase):
                 screen.through(DOWN)
 
     def test_an_open_list_alone_is_counted_down_to_its_last_model(self):
-        plain = lambda lines: [line[4:] for line in lines if line[4:5] in tuple("■□")]
         every = ["■ Opus 5.5", "□ Sonnet 5.5", "□ Haiku 5", "■ Opus 5.4", "■ Opus 5.3"]
-        for rows, page, listed in (18, None, shown), (12, models_page, plain):
-            screen = Screen(self, child=CHILD, session=None, rows=rows, text=OLDER)
-            page and page(screen)
-            screen.press(ENTER if page else UP + ENTER, listed)
-            for name in every:
-                lines = screen.frame(lambda lines: name in lines[lines.lit[0]]
-                                     and {*listed(lines)} <= {*every})      # asked again
-                first, *others = map(every.index, listed(lines))
-                self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
-                screen.through(DOWN)
+        screen = Screen(self, child=CHILD, session=None, rows=18, text=OLDER)
+        screen.press(UP + ENTER, shown)
+        for name in every:
+            lines = screen.frame(lambda lines: name in lines[lines.lit[0]]
+                                 and {*shown(lines)} <= {*every})      # asked again
+            first, *others = map(every.index, shown(lines))
+            self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
+            screen.through(DOWN)
 
     def test_a_click_refused_leaves_the_count_of_the_models_below(self):
         """On the only orchestrator marked: why not takes lines, and the row the count's line."""
         every = ["□ Opus 5.5", "■ Sonnet 5.5", "□ Haiku 5", "■ Opus 5.4", "■ Opus 5.3"]
         child = CHILD.replace("# a login", "config.catalog_held = lambda *a, **_kw: config.catalog(*a)\n"
                                            "# a login")     # whole as it comes up
-        plain = lambda lines: [line[4:] for line in lines if line[4:5] in tuple("■□")]
         at = lambda name, lines: next(row for row, line in enumerate(lines, 1) if name in line)
-        for rows, cols, page, listed in ((15, 100, Screen.frame, shown), (12, 100, models_page, plain),
-                                         (16, 40, models_page, plain)):
+        for rows, cols in ((15, 100), (17, 40)):
             screen = Screen(self, child=child, session=None, rows=rows, cols=cols,
                             text=OLDER.replace("claude-opus-5-5", "claude-sonnet-5-5"))
-            row = at("■ Sonnet", screen.click(4, at("Claude Code", page(screen)), listed))
+            row = at("■ Sonnet", screen.click(4, at("Claude Code", screen.frame()), shown))
             lines = screen.click(8, row, lambda lines: "is the only orch" in " ".join(lines))
-            first, *others = map(every.index, listed(lines))
+            first, *others = map(every.index, shown(lines))
             self.assertEqual(hidden(lines), (first, len(every) - first - len(others) - 1), lines)
             self.assertIn("■ Sonnet", lines[row - 1])      # where it was clicked
 
@@ -176,7 +207,7 @@ config.catalog = late
 
     def test_a_press_is_answered_off_the_list_as_drawn_whatever_is_listed_since(self):
         cfg = tomllib.loads(TWO)
-        page, listed, _ = menu.model_lists(cfg, None)
+        listed, stand = menu.model_lists(cfg, None)
         rows = [dict(id=f"{provider}/flash", label="Flash 星", efforts=["high"])
                 for provider in ("acme", "opencode", "openai")]
         with patch.object(config, "catalog_held", side_effect=AssertionError), \
@@ -193,7 +224,7 @@ config.catalog = late
                              ["Flash.  acme/flash", "Flas.  openai/flash"])
             self.assertEqual(press(live[1][0]), "")
             self.assertEqual(cfg["models"]["flash-2"]["mode"], "payg")
-            self.assertIn("Codex", [row[0] for row in page()[0]])
+            self.assertIn("codex", stand())
 
 
 def names(lines):
@@ -258,14 +289,15 @@ class EmptiedHarness(unittest.TestCase):
         opus, flash = cfg["models"].values()
         cfg["models"] = {"old": {**opus, "provider": "lost"}, "flash": flash, "opus": opus}
         cfg["defaults"] = {"orchestrator": "flash", "workers": ["flash"]}
-        _, listed, stand = menu.model_lists(cfg, None)
+        listed, stand = menu.model_lists(cfg, None)
+        stood = stand()
         with patch.object(menu, "_saved", return_value=""):
             for models in ["old", "flash"], ["old", "flash", "opus"]:
                 self.assertEqual(listed("claude", ([], None))[1](("listed", opus["model"])), "")
-                self.assertEqual((list(cfg["models"]), list(stand())),
+                self.assertEqual((list(cfg["models"]), list(stood := stand(stood))),
                                  (models, ["opencode", "claude"]))
         del cfg["models"]["flash"], cfg["providers"]["opencode"]        # on an earlier visit
-        listed = menu.model_lists(cfg, None)[1]
+        listed = menu.model_lists(cfg, None)[0]
         rows = [dict(id=free, label="Flash", efforts=["max"])]
         self.assertEqual([row[0][1] for row in listed("opencode", (rows, None))[0]], [free])
 

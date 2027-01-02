@@ -36,11 +36,12 @@ class InlineSessionSelector(Sessions):
         self.before = self.records()
         self.term.keys("Down", "Right")
         grid = self.term.wait(lambda screen: re.search(r"› Opus 5\.5 +□ +\[□\]", screen))
+        under = next(n for n, line in enumerate(lines(grid)) if line.startswith("  Subscriptions "))
         shown = [line.replace("−", "□") for line in self.asked()]
         # the models as they were, under meters whose readings move on their own
         self.assertEqual(shown[3:shown.index("  ↓ Choose sessions  All 3 selected") - 2],
                          [line.replace("› Opus", "  Opus").replace("[□]", " □ ").rstrip()
-                          for line in lines(grid)[3:lines(grid).index("  Models") - 1]])
+                          for line in lines(grid)[3:under - 1]])
         for press, shown in ((("Opus 5.5 ", "−"),
                               lambda s: "■" in next(l for l in lines(s) if "Opus 5.5 " in l)),
                              (("Opus 5.5 ", "−"), "■ reviews"),
@@ -118,6 +119,21 @@ class InlineSessionSelector(Sessions):
         self.assertIn("  − All (3)  Current orchestrator", lines(self.term.wait("› ↓ Choose sessions")))
         self.unwritten()
 
+    def test_up_and_down_go_between_a_role_and_the_mark_over_it(self):
+        self.up(size=(80, 30))
+        self.term.keys("a", "Right", "Right")
+        for width in 80, 85:        # at 85 the padding of `builds` is under `reviews` too
+            self.term.resize(width, 30)
+            self.term.wait(lambda s: "› □ reviews" in s and "─" * width in s.splitlines())
+            for key, shown in (("Up", "[■]medium"), ("Down", "› □ reviews"),
+                               ("Up", "[■]medium"), ("Down", "› □ reviews")):
+                self.term.keys(key)
+                self.term.wait(shown)
+        self.term.resize(50, 35)        # each role on its own line: over `builds` is an effort
+        self.term.wait(lambda s: "› □ reviews" in s and "─" * 50 in s.splitlines())
+        self.term.keys("Left", "Up", "Space")
+        self.term.wait("│")             # its list
+
     def test_a_page_of_one_line_over_the_question_takes_every_press(self):
         self.up({f"acme-{n}-tools-of-a-long-name": SEATS["acme-docs"] for n in range(6)}, size=(80, 9))
         self.term.keys("a")
@@ -126,7 +142,7 @@ class InlineSessionSelector(Sessions):
         self.term.wait("› □ reviews")
         self.click("orchestrates", "□")
         self.term.wait("■ builds")
-        self.term.keys("Up", "Right")
+        self.term.keys("Up", "Left")        # nearest over `builds` is the mark of `reviews`
         self.term.wait("[−]")
         self.term.keys("Space")
         self.term.wait("[■]")

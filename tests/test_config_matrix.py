@@ -312,6 +312,11 @@ def lit(lines, name):
     return lines.lit[1] if lines.lit and lines.lit[0] + 1 == row(lines, name)[0] else None
 
 
+def meter(lines):
+    """The name of the meter the keys are on, off the line that says when it resets."""
+    return next(line for line in lines if " resets " in line).split()[0]
+
+
 def on_effort(lines, name):
     return lit(lines, name) in menu.EFFORT_RANK
 
@@ -354,7 +359,6 @@ class Matrix(unittest.TestCase):
         self.assertEqual(row(lines, "opus")[1].split(), ["Opus", "5.5", *("■", "xhigh") * 3])
         self.assertEqual(row(lines, "haiku")[0], row(lines, "opus")[0] + 1)   # under Claude
         tail = [line.strip() for line in lines]
-        self.assertIn("Models", tail)
         self.assertTrue(any(re.fullmatch("Subscriptions +6 logins", line) for line in tail), tail)
         self.assertTrue(any(line.startswith("Notifications") and line.endswith("not connected")
                             for line in tail), tail)
@@ -451,6 +455,33 @@ class Matrix(unittest.TestCase):
         screen.press(SPACE, lambda lines: "□" in row(lines, "opus")[1])
         self.assertEqual(screen.record()["reviewers"], ["astra"])
         self.assertEqual(screen.saved()["models"]["opus"]["effort"], "xhigh")
+        screen.leave()
+
+    def test_up_and_down_keep_to_their_side_between_the_models_and_the_meters(self):
+        for session, over in ("fix-api", 1), (None, 2):      # new seats' are under harnesses' rows
+            with self.subTest(session=session):
+                screen = Screen(self, session=session)
+                screen.frame()
+                self.assertEqual(meter(screen.through(UP * over + RIGHT)), "MiMo")
+                screen.through(DOWN * over + SPACE)     # the mark under it: `reviews`
+                screen.frame(lambda lines: row(lines, "fable")[1].split()[-2:] == ["■", "xhigh"])
+                self.assertEqual(meter(screen.through(UP * over)), "MiMo")
+                screen.leave()
+
+    def test_up_and_down_go_by_what_is_drawn_not_by_its_column_or_its_clicks(self):
+        screen = Screen(self, cols=80)      # only the padding of `orchestrates` is under MiMo
+        screen.frame()
+        self.assertEqual(meter(screen.through(UP + RIGHT)), "MiMo")
+        self.assertEqual(lit(screen.through(DOWN), "fable"), "□")
+        screen.leave()
+        # a model's only effort takes no click
+        text = (REPO / "config.default.toml").read_text().replace(
+            "[models.fable]", HAIKU.replace("xhigh", "none") + "\n[models.fable]")
+        screen = Screen(self, cols=120, workers=["haiku"], text=text)
+        screen.frame()
+        self.assertEqual(lit(screen.through(RIGHT * 4), "haiku"), "none")
+        self.assertEqual(meter(screen.through(UP)), "MiMo")
+        self.assertEqual(lit(screen.through(DOWN), "haiku"), "none")
         screen.leave()
 
     def test_space_opens_an_effort_s_list_and_picks_or_ticks_in_it(self):
@@ -622,10 +653,10 @@ class Matrix(unittest.TestCase):
     def test_enter_on_notifications_runs_its_step_and_version_is_no_stop(self):
         screen = Screen(self, session=None)
         lines = screen.frame()
-        # past every model, `Models` and `Subscriptions`
+        # past every model and `Subscriptions`
         models = lines[headings(lines) + 1:next(n for n, line in enumerate(lines)
-                                                if line.strip() == "Models")]
-        down = sum(1 for line in models if line.strip()) + 1    # its harnesses' names too
+                                                if line.strip().startswith("Subscriptions"))]
+        down = sum(1 for line in models if line.strip())    # its harnesses' names too
         lines = screen.press(DOWN * down, lambda lines: highlighted(lines).startswith("› Notifications"))
         self.assertEqual(lines[-1], OPEN_KEYS)
         mark = len(screen.text())
@@ -666,8 +697,7 @@ class Matrix(unittest.TestCase):
         self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])      # and on the last
         self.assertNotIn("6 Astra cannot build: not logged in", "\n".join(lines))  # till a key
         # Wait for selection: the row is already visible on the first Up redraw.
-        lines = screen.press(UP * 5, lambda lines: highlighted(lines) == "› Models")
-        self.assertEqual(highlighted(lines), "› Models")
+        lines = screen.press(UP * 4, lambda lines: highlighted(lines).startswith("› Subscr"))
         self.assertLessEqual(len(lines), 23)
         screen.leave()
 
@@ -699,8 +729,8 @@ with closing(""", 1)
                 (16, 40, "fix-api", CHILD, 0, "› Fable"),
                 (12, 40, "fix-api", noted, 3, "› Opus"),
                 (15, 40, None, noted, 3, "› Opus"),
-                (12, 46, None, CHILD, 33, "› Settings"),        # a value on two lines
-                (15, 44, None, CHILD, 33, "› Settings")):
+                (12, 46, None, CHILD, 32, "› Settings"),        # a value on two lines
+                (15, 44, None, CHILD, 32, "› Settings")):
             with self.subTest(rows=rows, cols=cols, lit=lit):
                 screen = Screen(self, workers=["opus"], rows=rows, cols=cols, session=session,
                                 child=child)

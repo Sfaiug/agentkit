@@ -660,6 +660,8 @@ def _watch_tmp_opens(stack, libc, parent, name):
 def rename_noreplace(parent, source, target):
     """Claim a name or put it back without overwriting a concurrent publication."""
     libc = ctypes.CDLL(None, use_errno=True)
+    if not hasattr(libc, "renameat2"):
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), source, None, target)
     if libc.renameat2(parent, os.fsencode(source), parent, os.fsencode(target), 1):  # RENAME_NOREPLACE
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), source, None, target)
@@ -1122,18 +1124,22 @@ def settle(path, passed):
     return True
 
 
+def _matches_log(plain, archive):
+    # Compare each block before asking for more: a truncated stream can still
+    # contain different bytes. Leave the source offset ready for compression.
+    offset = 0
+    with closed_stream.gzip_reader(archive) as decoded:
+        while chunk := decoded.read1(64 * 1024):
+            if os.pread(plain, len(chunk), offset) != chunk:
+                return False
+            offset += len(chunk)
+    return offset == os.fstat(plain).st_size
+
+
 def _same_contents(plain, packed):
-    # Decode with closed_stream so planning and replay accept only archives readers will open.
     try:
-        with (os.fdopen(plain, "rb", closefd=False) as source,
-              os.fdopen(packed, "rb", closefd=False) as archive,
-              closed_stream.gzip_reader(archive) as decoded):
-            while True:
-                chunk = source.read(1024 * 1024)
-                if chunk != decoded.read(1024 * 1024):
-                    return False
-                if not chunk:
-                    return True
+        with os.fdopen(packed, "rb", closefd=False) as archive:
+            return _matches_log(plain, archive)
     except (EOFError, zlib.error):
         return False
 
@@ -1339,48 +1345,60 @@ class _PartWriter(io.FileIO):
             self.size += count
         return count
 
-    def reclaim(self, part, writer, info):
+    def reclaim(self, parent, part, writer, info):
         expected = _stat_fingerprint(info)
         fd = writer.fileno()
-        if info.st_size != self.size or not _checked_part(part, fd, expected):
+        if info.st_size != self.size or not _checked_part(parent, part, fd, expected):
             return
         # A duplicate or mapping shares the original lease. Keep the inode pinned
         # across opens, then require a fresh lease that excludes both during readback.
         fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
-        with _open_part(part, "r+") as check:
+        with _open_part(parent, part, "r+") as check:
             writer.close()
             fd = check.fileno()
             if _stat_fingerprint(os.fstat(fd)) != expected:
                 return
             _lease(fd, fcntl.F_WRLCK)
             if (hashlib.file_digest(check, "sha256").digest() == self.digest.digest()
-                    and _checked_part(part, fd, expected)):
+                    and _checked_part(parent, part, fd, expected)):
                 os.ftruncate(fd, 0)
 
 
-def _open_part(part, mode):
+def _open_part(parent, part, mode):
     def opener(path, flags):
-        # Even legacy partials need validation before truncation.
-        if mode == "w":
-            flags &= ~(os.O_CREAT | os.O_TRUNC)
-        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666)
-    return io.FileIO(part, mode, opener=opener)
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOATIME, 0o666, dir_fd=parent)
+    return io.FileIO(part.name, mode, opener=opener)
 
 
-def _checked_part(part, fd, expected):
+def _checked_part(parent, part, fd, expected):
     # Hard links do not break a lease. Check the name and link count last.
     if not _write_leased(fd):
         return None
-    identity = fingerprint(part)
+    identity = _stat_fingerprint(os.stat(part.name, dir_fd=parent, follow_symlinks=False))
     info = os.fstat(fd)
     if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
             and (expected is None or identity == expected) and _stat_fingerprint(info) == identity):
         return info
 
 
-def _write_named(source, name, part, previous):
+def _reusable_part(plain, writer, size):
     try:
-        writer = _open_part(part, "x" if previous is None else "w")
+        return _matches_log(plain, writer)
+    except EOFError:
+        # All decoded bytes matched and the compressor stopped mid-stream.
+        return writer.tell() == size
+    except zlib.error:
+        # Legacy fragments have no gzip signature. Keep damaged gzip data.
+        header = os.pread(writer.fileno(), 2, 0)
+        return len(header) == 2 and header != b"\x1f\x8b"
+
+
+def _publish_named(path, expected, parent, source, part, dest, previous):
+    # Even opening a partial breaks its lease: first be sure this is the source's directory.
+    if not _source_matches(path, expected, parent, source.fileno()):
+        return False
+    try:
+        writer = _open_part(parent, part, "x" if previous is None else "r+")
     except (FileExistsError, BlockingIOError):
         return False
     with _closing(writer.close):
@@ -1389,31 +1407,45 @@ def _write_named(source, name, part, previous):
             _lease(fd, fcntl.F_WRLCK)
         except BlockingIOError:
             return False
-        info = _checked_part(part, fd, previous)
+        info = _checked_part(parent, part, fd, previous)
         if info is None or (previous is None and info.st_size):
             return False
         if info.st_size:
+            if not _reusable_part(source.fileno(), writer, info.st_size):
+                return False
+            writer.seek(0)
+            if (not _source_matches(path, expected, parent, source.fileno())
+                    or fcntl.fcntl(source.fileno(), fcntl.F_GETLEASE) != fcntl.F_RDLCK
+                    or not _checked_part(parent, part, fd, previous)):
+                return False
             os.ftruncate(fd, 0)
+        fcntl.fcntl(source.fileno(), fcntl.F_SETLEASE, fcntl.F_UNLCK)
 
         before_sync = None
         raw = _PartWriter(fd)
         try:
             output = io.BufferedWriter(raw)
             with _closing(output.close):
-                packed = gzip.GzipFile(filename=name, mode="wb", fileobj=output, mtime=0)
+                packed = gzip.GzipFile(filename=path.name, mode="wb", fileobj=output, mtime=0)
                 with _closing(packed.close):
                     shutil.copyfileobj(source, packed)
                 output.flush()
             before_sync = os.fstat(fd)
             os.fsync(fd)
+            # Anything else now under either name stays; a later pass reuses our own partial.
+            if (not _source_matches(path, expected, parent, source.fileno())
+                    or not _checked_part(parent, part, fd, None)):
+                return False
+            # One rename: an interruption never leaves two names for one archive.
+            rename_noreplace(parent, part.name, dest.name)
         except BlockingIOError:
             return False                # another opener broke the lease: the partial is theirs
         except OSError:
             # Close both buffers before truncation so neither can put the bytes back.
             with suppress(OSError, MemoryError):
-                raw.reclaim(part, writer, before_sync or os.fstat(fd))
+                raw.reclaim(parent, part, writer, before_sync or os.fstat(fd))
             raise
-        return _write_leased(fd)
+        return True
 
 
 def compress(path, expected):
@@ -1434,22 +1466,16 @@ def compress(path, expected):
             return done
     elif not safe(part):
         return False
-    with reading(path) as fd:
+    with reading(path.parent, directory=True) as parent, reading(path) as fd:
         # Named compression requires leases both to guard .part and to finish publication.
         # Probe on the source before creating a fresh .part on a filesystem without them.
         try:
             _lease(fd, fcntl.F_RDLCK)
         except BlockingIOError:
             return False
-        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
         with os.fdopen(fd, "rb", closefd=False) as source:
-            if not _write_named(source, path.name, part, previous):
+            if not _publish_named(path, expected, parent, source, part, dest, previous):
                 return False
-            if fingerprint(path) != expected:
-                part.unlink()
-                return False
-            os.link(part, dest)         # publish only if nobody created an archive meanwhile
-            part.unlink()
     return _finish_named_archive(path, expected, dest)
 
 

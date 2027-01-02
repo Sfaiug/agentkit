@@ -1,5 +1,5 @@
 """On `c` and on a project's Features screen, Space changes the highlighted mark in place, or opens
-its effort's list, and Enter opens: Enter on an unticked mark, and Space on `Models`, do nothing.
+its effort's list, and Enter opens: Enter on an unticked mark, and Space on a row, do nothing.
 
 The owner's rule (27 Oct 2026, `terminal.keys`): "everywhere enter is for like opening, new page
 and stuff like that, and space should be select / unselect".  Each key line names Space and
@@ -100,13 +100,13 @@ class ConfigKeys(unittest.TestCase):
         until(lambda: akconfig.read(self.home)["defaults"].get("role_choices") == {
             "executor": {"fable": ["xhigh", "max"]}})
 
-    def test_space_on_models_does_nothing_and_enter_opens_it(self):
+    def test_space_on_subscriptions_does_nothing_and_enter_opens_it(self):
         self.term.keys("j", "j", "j")      # past Codex
-        self.term.wait(shows("› Models", OPEN_KEYS))
-        self.term.keys("Space", "j")      # still on `c`: the highlight moves on from Models
-        self.term.wait("› Subscriptions")
+        self.term.wait(shows("› Subscriptions", OPEN_KEYS))
+        self.term.keys("Space", "j")      # still on `c`: the highlight moves on from it
+        self.term.wait("› Notifications")
         self.term.keys("k", "Enter")
-        self.term.wait(lambda screen: screen.startswith("agentkit · config · models"))
+        self.term.wait(lambda screen: screen.startswith("agentkit · config · subscriptions"))
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

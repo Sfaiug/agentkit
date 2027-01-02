@@ -146,13 +146,13 @@ class APressThatChangesNothingBlinksNothing(Screens):
         self.assertEqual([cell[0] for cell in cells], [row])
 
     def catalog(self, pick, marked=lambda: False, asked=lambda: None):
-        """`Models`, a list of several of one choice, `Bolt`, whose pick is `pick`, Space on it:
+        """A list of several of one choice, `Bolt`, whose pick is `pick`, Space on it:
         what `blink` was given.  `asked()` runs each time the list is asked."""
         def choices():
             asked()
             return [([("■" if marked() else "□", "dim"), ("Bolt", None)], pick, marked(), "bolt")]
         with patch.object(menu, "blink") as blinked, no_frame_passes():
-            run(lambda: menu.config_page("catalog", lambda: ([("Models", "", (choices, True))], "")),
+            run(lambda: menu.config_page("catalog", lambda: ([("Acme", "", (choices, True))], "")),
                 b"", b"\r", b" ", ESC, ESC)
         return blinked.call_args_list
 

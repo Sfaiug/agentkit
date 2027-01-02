@@ -49,7 +49,7 @@ class SpentOnlyWhenEveryLoginIs(unittest.TestCase):
             if seat is not None:
                 home.write(".agentkit/state/session-fix-api.json", {
                     "orchestrator": OPUS, "workers": [OPUS, FABLE], "account": seat,
-                    "cwd": str(rig.path), "created": 1})
+                    "cwd": str(rig.path), "created": 1, "asleep": 2})   # not reopened at a run's end
                 home.write(".agentkit/state/plan-fix-api.md", PLAN_LINE + "\n")
                 home.env["AGENTKIT_SESSION"] = "fix-api"
             now = time.time()

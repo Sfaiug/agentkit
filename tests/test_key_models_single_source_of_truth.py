@@ -1,4 +1,4 @@
-"""`[models.*]` (`c` -> Models) is the single model on/off switch: leftover `companies` and
+"""`[models.*]` (`c`) is the single model on/off switch: leftover `companies` and
 `models_off` keys (list or non-list) are ignored on load, `ak models --json` includes every
 configured model in `live`, configured models run, pair and open seats (`ak orch fix-api --model <name>
 --dry-run`) regardless of those keys, removing a model from `[models.*]` turns it off, and
