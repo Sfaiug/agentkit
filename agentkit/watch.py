@@ -6900,7 +6900,8 @@ def _offer_main(session, mark, receipt, stale, cfg):
     except (OSError, config.Error):
         return False
     if receipt is None:
-        if offer == plugin.queue_result:    # its owner's Escape left it standing there (1 Jan 2027)
+        # its owner's Escape left it standing there (1 Jan 2027); `continue_main` begins its own
+        if offer == plugin.queue_result:
             offer_arrived(held, mark, cfg, stale=stale)
         return True
     return _wait_ready(lambda name: offer_arrived(name, mark, cfg, deadline, stale) is True, held)

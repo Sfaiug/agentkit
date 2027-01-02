@@ -248,6 +248,28 @@ class SideChat(MainResult):
             turns = [turn["items"][0]["content"][0]["text"] for turn in self.turns]
             self.assertEqual((turns, self.standing, card.call_count), (heard, [], 0))
 
+    def test_a_chat_without_a_goal_goes_on_after_its_owner_s_escape_too(self):
+        self.escaped, self.goal, self.pane = True, None, (REPO / "tests/fixtures/codex-covered-pane.txt").read_text()
+        self.enterContext(patch.object(notify, "shaped", return_value=0))
+        config.plan_path("acme").write_text("- [ ] it parses · check: `false` · acme · written 2026-01-01 12:00\n")
+        config.record_hook_fact("acme", {"event": "Stop", "at": 9960})
+        cfg = self.cfg | {"continue_safety_pause": True}
+        self.enterContext(patch.object(config, "load", return_value=cfg))
+
+        def stopped():
+            watch.live_state(self.seats[0], "codex", self.pane, cfg)
+            watch.stop_nudge(self.seats[0], "codex", self.pane, None, [], False, QUIET)
+        refused = lambda: watch.safety_continued(cfg, self.seats[0], "codex", False, QUIET)
+        for goes_on, line in (stopped, watch.CONTINUE_LINE), (refused, watch.SAFETY_LINE):
+            for _ in range(2):
+                goes_on()
+                turns = [turn["items"][0]["content"][0]["text"] for turn in self.turns]
+                self.assertEqual((turns, self.standing, self.queued), ([line], [], ["main"]))
+            self.turns.clear(), self.queued.clear()
+            with self.path.open("a") as out:
+                out.writelines(json.dumps(row | {"timestamp": 9970}) + "\n"
+                               for row in failed("codex", "cyber_policy", None, "Declined."))
+
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True
         directory = self.ended("20260101-0900-api", "acme", pr=url, foreign=True)
@@ -566,7 +588,7 @@ class SideChat(MainResult):
                 self.assertEqual(wire(), [])
                 config.set_seat_paused("acme", False)
                 watch.health(cfg, state, False, QUIET)      # resumed: continues at once
-            self.assertIn(expected_method, wire())
+            self.assertIn(expected_method if self.goal else "thread/queue/list", wire())     # a line is begun after
             self.assertEqual(self.queued, ["main"] if self.goal is None else [])
             self.assertIsNotNone(watch.seat_read("acme").get("safety_pause"))
 
