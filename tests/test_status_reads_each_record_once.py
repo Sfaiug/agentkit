@@ -166,6 +166,42 @@ class ReadsEachRecordOnce(unittest.TestCase):
                 self.assertEqual(history, [reader] if count else [])
             self.assertNotIn("rounds_used", rows[-1])
 
+    def test_a_long_json_history_reaches_stdout_in_pieces(self):
+        limited = r"""
+import runpy, sys
+send = sys.stdout.write
+def write(text):
+    if text.count('"run_id":') > 11:
+        raise AssertionError("most of the history in one write")
+    return send(text)
+sys.stdout.write = write
+del sys.argv[0]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        with Home() as home:
+            ids = [f"20261204-0900-acme-{n:02d}" for n in range(23)]
+            now = time.time()
+            for n, run_id in enumerate(ids):
+                home.write(f".agentkit/runs/{run_id}/run.json", {
+                    "run_id": run_id, "launched_session": SEAT, "state": "pass", "merged": True,
+                    "finished_at": now - n, "tree_stopped": [None, None],
+                    "details": ["a\nb", {"name": "☀"}]})
+            done = home.run(sys.executable, "-c", limited, AK, "run", "status", "--history", "--json",
+                            env={"AGENTKIT_SESSION": SEAT})
+            self.assertEqual(done.code, 0, done.err)
+            rows = json.loads(done.out)
+            self.assertEqual([row["run_id"] for row in rows], ids)
+            self.assertEqual(rows[-1]["details"], ["a\nb", {"name": "☀"}])
+            self.assertEqual(done.out, json.dumps(rows, indent=2) + "\n")
+
+            # A damaged history field in the last row cannot leave a partial array.
+            self.history_rows(home, str(home.path / "acme"), ids[-1])
+            with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
+                db.execute("UPDATE runs SET kind=? WHERE run_id=?", (b"broken", ids[-1]))
+            broken = home.ak("run", "status", "--history", "--json")
+            self.assertNotEqual(broken.code, 0)
+            self.assertEqual(broken.out, "")
+
     def test_json_keeps_the_highest_measured_memory(self):
         with Home() as home:
             # History samples the busy worker. Its record can hold only the last, smaller reading.
