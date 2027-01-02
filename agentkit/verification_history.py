@@ -266,7 +266,9 @@ def _flat_blobs(listing, tree, native):
             return {}
     go = "go.mod" in listing(tree)
     # Each folder gets the same layout check, even before we visit tests/.
-    driver = not (native or go) and _tree_entry(listing, tree, suite_entry.DRIVER)[0] in _REGULAR
+    driver_entry = "" if native or go else _tree_entry(listing, tree, suite_entry.DRIVER)[0]
+    driver = driver_entry in _REGULAR
+    conftest = not (native or go or driver_entry) and _tree_entry(listing, tree, suite_entry.CONFTEST)[0] in _REGULAR
     blobs, folders, room = {}, [("", tree)], TREE_BYTES
     while folders:
         prefix, folder = folders.pop()
@@ -287,7 +289,7 @@ def _flat_blobs(listing, tree, native):
             if room < 0:
                 raise _Unsupported("too many paths")
         # Each folder costs two Git processes: a large project with a competing file stops here.
-        if not go and suite_entry.unittest_paths(files, driver=driver) is None:
+        if not go and suite_entry.unittest_paths(files, driver=driver, conftest=conftest) is None:
             raise _Unsupported("competing suite")
         blobs.update(files)
     return blobs
