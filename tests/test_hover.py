@@ -699,9 +699,12 @@ class Screens(Sandbox):
             self.assertEqual(terminal.read_key(1).name, "point")
             self.assertLess(clock.now - began, 0.1)
             terminal.lit(drawn, {3: ("a", []), 4: ("b", [])})     # drawn: a is highlighted
+            was = terminal.pointer_moved()
+            clock.now += 0.01
             os.write(write, move(9, 3))
             self.assertIsNone(terminal.read_key(0.2))
             self.assertEqual(terminal.pointer(), terminal.Key("point", "", 9, 3))   # for a draw
+            self.assertGreater(terminal.pointer_moved(), was)     # even within one spot
             os.write(write, move(9, 4) + b"j")                  # a key read past a move is next
             self.assertEqual(terminal.read_key(1), terminal.Key("point", "", 9, 4))
             self.assertEqual(terminal.read_key(1), terminal.Key("char", "j"))

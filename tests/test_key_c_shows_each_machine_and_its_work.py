@@ -128,7 +128,7 @@ class MachinesOnC(unittest.TestCase):
         self.term.keys("Down")
         # the row's next page: its charts, and the highlight has not left the ranges
         self.term.wait(lambda screen: "  processor " in screen and "+ add a machine" not in screen
-                       and "←→ range" in screen)
+                       and "[7 days]" in screen and "←→ range" in screen)
         self.term.keys("Up")
         self.term.wait(first)
         self.term.keys("Up")

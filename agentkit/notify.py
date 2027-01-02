@@ -2384,23 +2384,26 @@ def owner_messages(name, seat=None, *, after=None):
         return []
 
 
-def dialog_answers(name, seat=None):
+def dialog_answers(name, seat=None, cards=False):
     """(when, replies, asked) of each dialog the owner answered in that seat, each question there as
     [its words, *choices] (`answered`), as its conversation tells and not every hook does.  A reply
-    to a queued card, dated as its message is, answers that card alone, and a harness that lists
-    its open dialogs (`forms`) says itself which are left."""
-    seat, dialogs = seat or conversation_of(name), {}
+    to a queued card, dated as its message is, answers that card alone: with `cards` it is listed
+    too, by the ids it names.  A harness that lists its open dialogs (`forms`) says itself which
+    are left."""
+    seat, dialogs, queued = seat or conversation_of(name), {}, []
     with suppress(OSError, ValueError), harness.one_read():
         if seat and seat[3] and seat[0].forms(*seat[1:]) is None:
-            queued = {m["at"] for m in (owner_messages(name, seat) if seat[0].names_answered else ())
-                      if "replies" in m}
+            queued = [(m["at"], m["replies"], ()) for m in (
+                owner_messages(name, seat) if seat[0].names_answered else ()) if "replies" in m]
+            on_cards = {at for at, *_ in queued}
             for one in seat[0].answers(*seat[1:], True):
-                if one["at"] not in queued:
+                if one["at"] not in on_cards:
                     replies, asked = dialogs.setdefault(one["at"], ([], []))
                     asked.append([one["question"], *(choice["label"] for choice in one["choices"])])
                     if one["answer"].strip():
                         replies.append(asked[-1])
-    return [(at, replies, asked) for at, (replies, asked) in dialogs.items() if replies]
+    return [*(queued if cards else ()),
+            *((at, replies, asked) for at, (replies, asked) in dialogs.items() if replies)]
 
 
 def _intent(name, done_at):

@@ -5593,7 +5593,7 @@ def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
     # a page kept at its top would hide the role the highlight moves to.
     drawn = [line for line in places if here in rows_on(places, line)] or [0]
     row = places.get(drawn[0], (None,))[0]        # the one `here` is, or is a cell of
-    whole = [line for line in places if places[line][0] == row is not None]
+    whole = [line for line in places if places[line][0] == row not in (None, here)]
     drawn = whole if 0 < len(whole) <= room else drawn
     if (terminal.as_drawn() and 0 <= top <= max(0, len(body) - room)
             and (terminal.off_rows() or (ptr := terminal.pointer())
