@@ -515,7 +515,6 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
                               withdrawn=withdrawn) if replies is not None else []
         partial = bool(took)
         _over(session, _asked_when(took))
-        by = None if replies is not None else reply_at      # only a message can leave one open
         ask_kept(session, ended=True)
         previous = dict(last(session) or {})      # its own: what is answered goes in below
         if replies is None and typed is not None and not previous and not typed > (asked_at(session) or math.inf):
@@ -526,11 +525,12 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
                     and watch.seat_write(session, stall_over=typed)):    # what ak gave up on before (`watch.standing`)
                 clear(session, notice=previous["text"])
             return
-        notice_ids = set()
+        notice_ids, dated = set(), _asked_when(notice=previous)
 
-        def record_answer():
+        def record_answer(over):
             record(session, previous["kind"], previous["text"],
                    **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
+            _over(session, over, reply_at if replies is None else None)     # only a message can leave one open
             if notice_ids:
                 _prune_delivered(session, notice_ids)
 
@@ -544,7 +544,6 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
             remaining = [q for q in questions(previous) if q not in matched]
             if remaining:
                 matched_keys = {question_key(q) for q in matched}
-                _over(session, {q: when for q, when in _asked_when(notice=previous).items() if q in matched_keys}, by)
                 if not withdrawn:
                     waited(session, {"asked_at": {k: v for k, v in (previous.get("asked_at") or {}).items()
                                                  if k in matched_keys}}, at)
@@ -558,7 +557,7 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
                         session, card, {"question_source": "chat"}, notice=previous):
                     _retire(card)
                     previous["earlier_answer_at"] = at      # its alert stands for none that is left
-                record_answer()
+                record_answer({q: when for q, when in dated.items() if q in matched_keys})
                 return True
             if at <= previous["time"]:      # its turn's end asked it since: answered now, after that
                 at = max(time.time(), math.nextafter(previous["time"], math.inf))
@@ -575,12 +574,11 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
         previous["answered_at"] = at
         if not resolved(previous):
             return
-        _over(session, _asked_when(notice=previous), by)
         if at > card.get("since", math.inf) and not _queue_card_open(session, card):
             _retire(card)
         if not withdrawn:
             waited(session, previous, at)
-        record_answer()
+        record_answer(dated)
     if not withdrawn:
         watch.forget(session, acknowledge=False)    # after the notice lock: forget takes the state lock
     return True

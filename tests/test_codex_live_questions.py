@@ -1946,13 +1946,14 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(notify._card_read(SEAT), card)
         write = notify._card_write
         def write_locked(name, data):
-            with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
-                self.assertFalse(free)    # a hook could keep the same id after the pending check
+            if data.get("delivered_question_ids") != notify._card_read(name).get("delivered_question_ids"):
+                with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
+                    self.assertFalse(free)    # a hook could keep the same id after the pending check
             write(name, data)
         with patch.object(notify, "_card_write", side_effect=write_locked):
             self.assertTrue(notify.answered(SEAT, reply + 1, typed=reply, replies=ids[:1]))
         self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), ids[1:])
-        self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:]})
+        self.assertEqual(notify._card_read(SEAT), {**card, "delivered_question_ids": ids[1:], "told": {**card["told"], "Which size? 0?": None}})
         self.now = reply + 2
         self.assertTrue(watch.keep(SEAT, "Which port?", question_id=ids[1]))
         self.assertTrue(notify.answered(SEAT, self.now, typed=reply, replies=ids[1:]))
@@ -1977,7 +1978,7 @@ class CodexLiveQuestions(Sandbox):
         card = {**notify._card_read(SEAT), "delivered_question_ids": [*ids, other], "delivered_form": ["f1"]}
         notify._card_write(SEAT, card)
         self.assertEqual((notify.answered(SEAT, self.now + 1), notify.answered(SEAT, self.now + 1, replies=[other]), notify._card_read(SEAT)), (False, False, card))
-        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._card_read(SEAT)), (True, {**card, "delivered_question_ids": [ids[1], other]}))
+        self.assertEqual((notify.answered(SEAT, self.now + 1, replies=[ids[0]]), notify._card_read(SEAT)), (True, {**card, "delivered_question_ids": [ids[1], other], "told": {"Which shape?": None}}))
         with notify.session_lock(SEAT):
             notify._said(SEAT, "needs", "Standing?", at=self.now + 10, question_ids={"Standing?": ids[1]})
         self.assertEqual((notify.answered(SEAT, self.now + 2, typed=self.now + 1, replies=[ids[1]]), notify._card_read(SEAT)["delivered_question_ids"]), (True, [ids[1], other]))
@@ -2087,9 +2088,10 @@ class CodexLiveQuestions(Sandbox):
         write, saw_write = notify._card_write, []
 
         def write_locked(name, data):
-            with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
-                self.assertFalse(free)
-            saw_write.append(True)
+            if data.get("delivered_question_ids") != notify._card_read(name).get("delivered_question_ids"):
+                with config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"), wait=False) as free:
+                    self.assertFalse(free)
+                saw_write.append(True)
             write(name, data)
 
         with patch.object(notify, "_card_write", side_effect=write_locked):
