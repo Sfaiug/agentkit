@@ -85,7 +85,6 @@ class Machine(Home):
         self._faulting = threading.Lock()   # while a call takes its fault: a write's, one push's
         self.held = threading.Semaphore(0)      # released for each call the origin holds silent
         self.clock = None       # a minute passed for each byte in it: `skip_silence`
-        self._silent = 0        # silent origin calls currently held open
         self._starting, self._started = threading.Lock(), []
         self.sshd = self.tmux_dir / "sshd.sock"     # short, as a socket's path must be
         # ak's cgroups beside its home, never in it: a copy of a home carries none to another
@@ -155,6 +154,7 @@ class Machine(Home):
         of its own advances the clock, and one without still waits for ever."""
         self.clock = self.root / "minutes"
         self.clock.touch()
+        (self.root / "silent").mkdir(exist_ok=True)
         self.env["PYTHONPATH"] = str(self.at / "bin")
         clock, silent = str(self.at / "minutes"), str(self.at / "silent")
         (self.bin / "sitecustomize.py").write_text(f"""import os, selectors, time
@@ -164,7 +164,9 @@ def _select(self, timeout=None):
     if timeout is None:
         return wait(self, None)
     ready = wait(self, min(timeout, 0.05))
-    if not ready and timeout > 0 and os.path.exists({silent!r}):
+    if not ready and timeout > 0 and any(
+            os.path.exists(os.path.join({silent!r}, str(os.fstat(key.fd).st_ino)))
+            for key in self.get_map().values()):
         with open({clock!r}, "ab") as clock:
             clock.write(b"+")
     return ready
@@ -254,7 +256,7 @@ def _session(peer, caller, machines):
     exit; an ssh gone before it ends ends it, as sshd does."""
     with peer:
         asked, fds, _, _ = socket.recv_fds(peer, 1 << 16, 3)
-        proc = hung = lost = silent = out = None
+        proc = hung = lost = None
         try:     # whatever it asks, its input and outputs are this side's no longer
             while not asked.endswith(b"\n"):     # the rest of its line
                 more = peer.recv(1 << 16)
@@ -276,14 +278,10 @@ def _session(peer, caller, machines):
                                      f"{os.strerror(errno.EHOSTUNREACH)}\n".encode())
                 elif how == "silent":
                     hung = True
-                    if caller.clock:
-                        # git's SIGTERM leaves ssh alive; its closed stdout pipe reports POLLERR
-                        out = os.dup(fds[1])
-                        silent = caller.root / "silent"
-                        with caller._faulting:
-                            caller._silent += 1
-                            silent.touch()
                     caller.held.release()
+                    if caller.clock:
+                        # keyed by ssh's stderr pipe inode so only this waiting call sees it
+                        (caller.root / "silent" / str(os.fstat(fds[2]).st_ino)).touch()
                 else:
                     out = fds[1]
                     if lost:
@@ -312,21 +310,7 @@ def _session(peer, caller, machines):
             for fd in fds:
                 os.close(fd)
         if hung:
-            try:
-                if out is None:
-                    return peer.recv(1)     # an ssh sends nothing past its line: till it is gone
-                poller = select.poll()
-                poller.register(peer, select.POLLIN)
-                poller.register(out, 0)
-                return poller.poll()
-            finally:
-                if out is not None:
-                    os.close(out)
-                if silent:
-                    with caller._faulting:
-                        caller._silent -= 1
-                        if not caller._silent:
-                            silent.unlink(missing_ok=True)
+            return peer.recv(1)     # an ssh sends nothing past its line: till it is gone
         code = 255
         if proc is not None:
             ended = os.pidfd_open(proc.pid)
