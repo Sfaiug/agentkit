@@ -382,6 +382,8 @@ class TidyRun(unittest.TestCase):
 
     def setUp(self):
         SplitSuiteRun.setUp(self)
+        for key in gate.SUITE_CONTROLS:     # a suite running this file hands it its own
+            os.environ.pop(key, None)       # put back with the environment `setUp` patched
         self.now, clock = time.time(), Clock(time.sleep)
         clock.time = lambda: self.now
         self.times = {CART: 300, TAX: 200, LOGIN + "::a": 60, LOGIN + "::b": 40}
