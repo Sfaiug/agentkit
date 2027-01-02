@@ -239,8 +239,10 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.assertEqual(self.line.whole(), before)
 
     def test_a_saved_full_check_never_covers_under_a_cached_red(self):
-        (self.line.rig.path / ".git" / "release").touch()
-        for name in ("first", "second", "third"):
+        storage = self.line.rig.path / ".git"
+        (storage / "release").touch()
+        self.line.rig.commit({"t/1": RAN + 'test ! -f second.txt || test ! -e "$storage/breaks"\n'})
+        for name in ("first", "second", "third", "fourth"):
             self.line.member({f"{name}.txt": "x"})
         runs = [member / "run.json" for member in self.line.members]
         waiting = [run.read_text() for run in runs]
@@ -248,27 +250,48 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         receipts = (self.line.members[0].parent / self.line.line).with_suffix(".green")
         checked = receipts.with_suffix(".checked")
         proof = checked.read_text()
+        waiting[0] = waiting[0].replace('"waiting"', '"stopped"')
+        for run, text in zip(runs, waiting):
+            run.write_text(text)
+        self.assertEqual(self.line.land().code, 0)
         data = json.loads(receipts.read_text())
         code = next(iter(data["trees"].values()))["code"]
-        runs[0].write_text(waiting[0].replace('"waiting"', '"stopped"'))
-        for n in (1, 2):
-            runs[n].write_text(waiting[n])
-        self.assertEqual(self.line.land().code, 0)
-        rebuilt = self.line.verdict(3)["land"]
-        data = json.loads(receipts.read_text())
         data["trees"].clear()
-        data["red_stacks"] = {rebuilt: {"at": time.time(), "checks": [SUITE], "code": code,
-                                        "command": SUITE, "piece": "1/4", "tests": ["t/1"],
-                                        "line": "red", "log": str(self.line.members[2] / "x.log")}}
+        data["red_stacks"] = {self.line.verdict(3)["land"]: {
+            "at": time.time(), "checks": [SUITE], "code": code, "command": SUITE, "piece": "1/4",
+            "tests": ["t/1"], "line": "red", "log": str(self.line.members[2] / "x.log")}}
         receipts.write_text(json.dumps(data))
-        checked.write_text(proof)       # the same pass once more, its top red by now
-        for n in (1, 2):
-            runs[n].write_text(waiting[n])
-        ran = self.line.runs()
+        checked.write_text(proof)       # the same pass once more, red below its top by now
+        (storage / "breaks").touch()
+        for run, text in zip(runs, waiting):
+            run.write_text(text)
         self.assertEqual(self.line.land().code, 0)
-        self.assertIsNone(self.line.verdict(2).get("behind"))
-        self.assertIn("fix", self.line.verdict(3))
-        self.assertGreater(len(self.line.runs()), len(ran))
+        self.assertEqual(self.line.verdict(2)["fix"]["tests"], ["t/1"])
+        self.assertTrue(all(self.line.verdict(n).get("behind") for n in (3, 4)))
+        self.assertEqual(self.line.whole(), 1)
+
+    def test_an_answer_from_other_evidence_is_a_turn_of_the_saved_full_check_too(self):
+        (self.line.rig.path / ".git" / "release").touch()
+        self.line.member({"second.txt": "x"})
+        second = self.line.members[0] / "run.json"
+        waiting = second.read_text()
+        self.assertEqual(self.line.land().code, 0)      # its own pass stays on record
+        self.line.member({"first.txt": "x"})
+        first = self.line.members[1] / "run.json"
+        state = json.loads(first.read_text())
+        state["waiting_on"]["joined"] = 0.5
+        first.write_text(json.dumps(state))
+        second.write_text(waiting)
+        self.assertEqual(self.line.land().code, 0)
+        self.assertIn("fix-2", self.line.verdict(1)["after"])
+        first.write_text(json.dumps({**state, "state": "stopped"}))
+        for moved in ({}, {"moved.txt": "x"}):     # answered by that pass, then back on a moved target
+            if moved:
+                self.line.rig.commit(moved)
+            second.write_text(waiting)
+            self.assertEqual(self.line.land().code, 0)
+            self.assertEqual(self.line.verdict(1)["after"], {})
+            self.assertNotIn("behind", self.line.verdict(1))
 
     def test_a_requeued_member_keeps_its_own_full_pass(self):
         (self.line.rig.path / ".git" / "release").touch()

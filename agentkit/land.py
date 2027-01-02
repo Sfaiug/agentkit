@@ -2767,7 +2767,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     answers[tree, checks, excused] = green_answer(tree, green[tree]["tested"])
                 elif cached := cached_red(tree, checks, excused):
                     answers[tree, checks, excused] = cached
-            batched = len({stack[3:] for stack in stacks if stack[3:] not in answers}) > limit
+            # what one check proved is asked of all it had at once, a red among them found as in a batch
+            batched = bool(rerun) or len({stack[3:] for stack in stacks if stack[3:] not in answers}) > limit
 
             def covered_stacks(index):
                 return stacks[:index + 1] if batched else [stacks[index]]
@@ -2831,7 +2832,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 path = turn.with_suffix(".checked")
                 fresh = path.with_name(path.name + ".new")
                 fresh.write_text(json.dumps({**vars(proof), "answered": [s[0].name for s in under] + [
-                    s[0].name for s in stacks if "land" in answers.get(s[3:], {})]}))
+                    s[0].name for s in stacks if "land" in (verdicts.get(s[0]) or answers.get(s[3:], {}))]}))
                 fresh.replace(path)
 
             def answer_tree(index, checks, check, failed=None, over_used=()):
@@ -3044,6 +3045,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             with ThreadPoolExecutor(max_workers=max(1, limit)) as pool:
                 running = {}
                 try:
+                    if rerun:       # an answer from other evidence is its member's turn too
+                        keep(rerun)
                     decide()
                     # Try the last check's reds before going whole. Where its passes stand,
                     # each removal asks the original check again, even for parts just passed.
@@ -3051,15 +3054,15 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     probeable = set(commands(top)) - cold
                     carried[:] = [part for part in carried if part["command"] in probeable]
                     parts = None
-                    if rerun and not (rebuild or target_red or stopped()) and stacks[top][3:] not in answers:
+                    # A red on record below the top is some member's: passing on top clears nobody under it.
+                    if (rerun and not (rebuild or target_red or stopped()) and stacks[top][3:] not in answers
+                            and not any("fix" in answer for answer in answers.values())):
                         parts = _run_again(stacks, rerun, carried, suite) if suite in probeable else None
                         if parts is None:
                             rebuild = go_whole()
                             if target_moved():
                                 keep_carried()
                                 return verdicts
-                        else:
-                            batched = True
                     for part in parts if parts is not None else list(carried):
                         if stacks[top][3:] in answers or rebuild or target_red or stopped():
                             break
