@@ -992,11 +992,10 @@ def gate_holds():
 
 def _selected_times(times):
     """Keep a clean group's exact test labels and seconds together or none of them. A test that ran
-    without a time of its own (`suite_times.selected`) took 0."""
+    without a time of its own (`suite_times.selected`) keeps None."""
     try:
         if type(times) is not dict or not times:
             return None
-        times = {name: 0 if seconds is None else seconds for name, seconds in times.items()}
         import zlib
         from .verification_selection import RECEIPT
 
@@ -1005,10 +1004,10 @@ def _selected_times(times):
         for name, seconds in times.items():
             if (type(name) is not str or len(name) > remaining
                     or not re.fullmatch(r"[^\s\0\ufffd]+", name)
-                    or type(seconds) not in (int, float) or seconds < 0):
+                    or seconds is not None and (type(seconds) not in (int, float) or seconds < 0)):
                 return None
             remaining -= len(name)
-        if not 0 < math.fsum(times.values()) < math.inf:
+        if not 0 < math.fsum(seconds or 0 for seconds in times.values()) < math.inf:
             return None
         raw = json.dumps(times, ensure_ascii=False, separators=(",", ":")).encode()
         return zlib.compress(raw) if len(raw) <= RECEIPT else None
@@ -3157,7 +3156,8 @@ def test_lengths(since, until):
                     "AND requested_at >= ? AND requested_at < ?", (since, since, until)):
                 files = ran.setdefault(who, {})
                 for name, seconds in json.loads(zlib.decompress(times)).items():
-                    files.setdefault((repo, name), []).append(seconds)
+                    if seconds is not None:
+                        files.setdefault((repo, name), []).append(seconds)
     except Exception:
         return {}
     took = {who: {one: median(got) for one, got in files.items()} for who, files in ran.items()}
