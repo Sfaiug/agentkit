@@ -643,23 +643,37 @@ def proof_before(lp, command, log_path, revision, head, cited=None, proof=None, 
                                revision, head, cited=cited, laid=laid))
         if proofs[-1]["returncode"] == 0 and not proofs[-1]["killed"]:
             return proofs[-1]
-        if proof and fails_alike(proof, again, proofs[0]):
+        if proof and told_apart([proof, again], proofs[:1]) == []:
             return proofs[0]
         if proofs[-1]["returncode"] not in (126, 127):
             started.append(proofs[-1])
     return next(filter(hand_in.proof_failed, reversed(started)), (started or proofs)[0])
 
 
-def fails_alike(proof, again, base):
-    """Whether `base` shows the fault `proof` does: it ends with that exit code and prints the same words.
-    Only where `again`, the same command on the commit of `proof`, prints another word does base's count for
-    nothing: a time, say, or a temporary path.  Of 139 findings off the change's lines whose command failed
-    on base too from 15 Dec 2026 to 2 Jan 2027, 83 are older faults by this."""
-    now, twice, then = (each.get("output", "").split() for each in (proof, again, base))
-    if len(twice) != len(now):
-        twice = now
-    return (hand_in.fails_as(base, proof) and len(then) == len(now)
-            and all(word == there or word != once for word, once, there in zip(now, twice, then)))
+def told_apart(here, there):
+    """The words by which base's runs, `there`, show another fault than the change's, `here`: none where they
+    show the same, and None where they end with another exit code or print another number of words.  A word
+    that two runs of one version print differently counts for nothing: a time, say, or a temporary path."""
+    said = [[each.get("output", "").split() for each in runs] for runs in (here, there)]
+    mine, old = ([words for words in runs if len(words) == len(said[0][0])] for runs in said)
+    if len(old) < len(there) or not all(hand_in.fails_as(each, here[0]) for each in there):
+        return None
+    return [now[0] for now, then in zip(zip(*mine), zip(*old))
+            if len({*now}) == len({*then}) == 1 and now[0] != then[0]]
+
+
+def old_fault(lp, row, evidence, log_path, head):
+    """Whether base shows the fault `evidence` shows at `head`.  Of 139 findings off the change's lines whose
+    command failed on base too from 15 Dec 2026 to 2 Jan 2027, 83 are older faults by this.
+    The time a quick test took often comes out the same in both runs here and not in the one there, 1 in 4
+    at worst.  So words that tell the versions apart are asked for again: after five times it is 1 in 4,096."""
+    here, there = [evidence, row["evidence"]], [evidence["base"]]
+    while (apart := told_apart(here, there)) and len(there) < 6:
+        log = log_path.with_stem(f"{log_path.stem}-again{len(there)}")
+        here.append(proof_on(lp, evidence["run"], log.with_stem(f"{log.stem}-commit"), head))
+        there.append(proof_before(lp, evidence["run"], log.with_stem(f"{log.stem}-base"), lp.base_sha, head,
+                                  proof=evidence, again=row["evidence"]))
+    return apart == []
 
 
 def before_at_base(lp, row):
@@ -877,7 +891,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     (`replayed`) is weighed with the reviewer's, each where the fix left its line (`placed`): one
     still failing as proven blocks whether or not the reviewer handed it in again; one fixed,
     failing otherwise or unable to run is a note.
-    What fails alike on base (`fails_alike`) is an older defect, a follow-up off the change's
+    What fails alike on base (`old_fault`) is an older defect, a follow-up off the change's
     lines, unless it passes on `since`: it broke again.  What the task asks for (`cite`)
     blocks in every round though base lacks it too: 7 merges lacked work a review had proven
     missing so (18 to 27 Dec 2026).
@@ -931,7 +945,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 kind = "note"
             elif not lp.scratch and not asked and not changed_line(lp, row, head):
                 base = evidence["base"]
-                if fails_alike(evidence, row["evidence"], base):
+                if old_fault(lp, row, evidence, lp.round_dir / f"proof-{index}.log", head):
                     kind = "follow-up"
                 elif not hand_in.proof_failed(base) and (base["returncode"] != 0 or base["killed"]):
                     kind = "note"
