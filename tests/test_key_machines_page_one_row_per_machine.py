@@ -172,6 +172,16 @@ class ChangedOnItsRow(unittest.TestCase):
             "work": ["turns", "tests"]})
         self.leave()
 
+    def test_up_and_down_stay_in_the_column_of_marks_they_are_in(self):
+        self.open_page()
+        row = lambda s: s.partition("\n› ")[2].partition("\n")[0]
+        for keys, name, lit in (("Left Left Down", "acme-linux", "[■ builds]"),
+                                ("Down", "acme-mac", "[□ builds]"), ("Right Up", "acme-linux", "[□ tests]"),
+                                ("Down Down Down Up", "acme-idle", "[rename]")):    # a row with no mark ends it
+            self.term.keys(*keys.split())
+            self.term.wait(lambda s: row(s).startswith(name) and lit in row(s))
+        self.leave()
+
     def test_a_name_is_typed_in_its_row_and_no_row_moves(self):
         names = lambda: akconfig.read(self.home).get("machine_names")
         self.open_page()

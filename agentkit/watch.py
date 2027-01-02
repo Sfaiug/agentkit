@@ -12492,7 +12492,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                       and ("started_at" not in st
                            or run_record.finite_number(st["started_at"]) and st["started_at"] <= finished)
                       and live_at and run_record.finite_number(live_at) and finished <= live_at <= now):
-                    expired[run_dir.name] = (st.get("repo"), finished, st.get("merge_sha"), live_at)
+                    expired[run_dir.name] = (history.run_repo(st), finished, st.get("merge_sha"), live_at)
     # A pass with nothing left to monitor may still owe history a lost or skewed write.
     # One exact snapshot spares settled runs two history writes and a delivery lock each tick.
     proven, _ = history.run_evidence(notified, now=now, exact_live=True)
