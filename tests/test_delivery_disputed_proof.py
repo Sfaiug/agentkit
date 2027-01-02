@@ -261,15 +261,15 @@ class DisputedProof(unittest.TestCase):
         self.lp.state = {"run_id": "now", "change": change}
         self.assertEqual([row["what"] for row in prompts.inherited_findings(self.lp)], ["flag is wrong"])
         self.assertEqual((self.lp.state.get("findings_by"), self.lp.state.get("turned_down")), (by, turned))
-        # Once a review passes, stopping, blocking or pending landing leaves nothing to take over, even on older state.
+        # Once a review passes, stopping, blocking or pending landing leaves nothing to take over, while the run keeps its own turned-down evidence.
         self.lp.state = mid
         self.write('mode = "branch"\nflag = "fixed"\nextra = 1\n', "Fix the flag")
         self.assertEqual(self.review(), "PASS")
         self.assertNotIn("findings_by", self.lp.state)
-        self.assertNotIn("turned_down", self.lp.state)
-        for extra in ({"verdict": "STOPPED", "turned_down": turned},
-                      {"verdict": "BLOCKED", "turned_down": turned},
-                      {"verdict": None, "review": None, "review_pending": {"earlier": []}, "turned_down": turned}):
+        self.assertEqual(self.lp.state.get("turned_down"), turned)
+        for extra in ({"verdict": "STOPPED"},
+                      {"verdict": "BLOCKED"},
+                      {"verdict": None, "review": None, "review_pending": {"earlier": []}}):
             (earlier / "run.json").write_text(json.dumps({**self.lp.state, **extra}))
             self.lp.state = {"run_id": "now", "change": change}
             self.assertEqual((prompts.inherited_findings(self.lp), self.lp.state.get("findings_by"),
