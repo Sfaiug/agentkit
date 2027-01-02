@@ -85,6 +85,7 @@ class Machine(Home):
         self._faulting = threading.Lock()   # while a call takes its fault: a write's, one push's
         self.held = threading.Semaphore(0)      # released for each call the origin holds silent
         self.clock = None       # a minute passed for each byte in it: `skip_silence`
+        self._silent = 0        # silent origin calls currently held open
         self._starting, self._started = threading.Lock(), []
         self.sshd = self.tmux_dir / "sshd.sock"     # short, as a socket's path must be
         # ak's cgroups beside its home, never in it: a copy of a home carries none to another
@@ -149,18 +150,25 @@ class Machine(Home):
                     _wait_gone(pid)
 
     def skip_silence(self):
-        """Pass a minute on this machine's monotonic clock for each call the origin holds silent.
-        The caller is told nothing, as by a real silent peer: only a wait with a timeout of its
-        own looks at the clock again, and one without still waits for ever."""
+        """Pass a minute on this machine's monotonic clock for each bounded wait the origin holds
+        silent.  The caller is told nothing, as by a real silent peer: only a wait with a timeout
+        of its own advances the clock, and one without still waits for ever."""
         self.clock = self.root / "minutes"
         self.clock.touch()
         self.env["PYTHONPATH"] = str(self.at / "bin")
-        clock = str(self.at / "minutes")
+        clock, silent = str(self.at / "minutes"), str(self.at / "silent")
         (self.bin / "sitecustomize.py").write_text(f"""import os, selectors, time
 real, wait = time.monotonic, selectors.PollSelector.select
 time.monotonic = lambda: real() + 60 * os.stat({clock!r}).st_size
-selectors.PollSelector.select = lambda self, timeout=None: wait(
-    self, None if timeout is None else min(timeout, 0.05))
+def _select(self, timeout=None):
+    if timeout is None:
+        return wait(self, None)
+    ready = wait(self, min(timeout, 0.05))
+    if not ready and timeout > 0 and os.path.exists({silent!r}):
+        with open({clock!r}, "ab") as clock:
+            clock.write(b"+")
+    return ready
+selectors.PollSelector.select = _select
 """)
 
     def hang(self):
@@ -246,7 +254,7 @@ def _session(peer, caller, machines):
     exit; an ssh gone before it ends ends it, as sshd does."""
     with peer:
         asked, fds, _, _ = socket.recv_fds(peer, 1 << 16, 3)
-        proc = hung = lost = None
+        proc = hung = lost = silent = None
         try:     # whatever it asks, its input and outputs are this side's no longer
             while not asked.endswith(b"\n"):     # the rest of its line
                 more = peer.recv(1 << 16)
@@ -269,8 +277,10 @@ def _session(peer, caller, machines):
                 elif how == "silent":
                     hung = True
                     if caller.clock:
-                        with caller.clock.open("ab") as clock:
-                            clock.write(b"+")
+                        silent = caller.root / "silent"
+                        with caller._faulting:
+                            caller._silent += 1
+                            silent.touch()
                     caller.held.release()
                 else:
                     out = fds[1]
@@ -300,7 +310,14 @@ def _session(peer, caller, machines):
             for fd in fds:
                 os.close(fd)
         if hung:
-            return peer.recv(1)     # an ssh sends nothing past its line: till it is gone
+            try:
+                return peer.recv(1)     # an ssh sends nothing past its line: till it is gone
+            finally:
+                if silent:
+                    with caller._faulting:
+                        caller._silent -= 1
+                        if not caller._silent:
+                            silent.unlink(missing_ok=True)
         code = 255
         if proc is not None:
             ended = os.pidfd_open(proc.pid)
