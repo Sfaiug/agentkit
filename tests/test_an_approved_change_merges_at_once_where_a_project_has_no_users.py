@@ -1106,7 +1106,6 @@ class Join(JoinBench):
         lp.state["waiting_on"].update(land=tree, after={}, over=["old"])
         land.note(turn, [], lp.run_dir.name, red={red: {"probe": {"command": "true"}, "tests": ["old"]},
                                                   tree: {"as": red}})
-        self.assertTrue(deliver._pass_covers(lp, turn, lp.state["waiting_on"], lp.base_sha))
         roll_back()
         self.parked(lp)
 

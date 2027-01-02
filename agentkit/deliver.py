@@ -1436,18 +1436,18 @@ def _line_checks(lp, turn, verdict, tip):
     return {"line_checks": []} if not suite else None
 
 
-def _pass_covers(lp, turn, wait, tip):
-    """Whether the lander's pass of the tree `wait` names, the one on `tip` now, covers `tip`.
+def _pass_covers(lp, turn, verdict, tip):
+    """Whether the lander's pass of `verdict`'s tree, the one on `tip` now, covers `tip`.
 
     A target rolled back or rewritten can leave that tree as it was, yet ask for another suite
     or no longer fail what the tree passed over."""
-    if "over" in wait:
+    if verdict.get("over"):
         target = gitcall.git(lp.wt, "rev-parse", f"{tip}^{{tree}}")
-        return landing._red(turn, wait["land"])[0] == landing._red(turn, target)[0]
+        return landing._red(turn, verdict["land"])[0] == landing._red(turn, target)[0]
     # The tree's own suite ran on it whatever the target asked (`land._landing_checks`): that holds
     # once the receipt naming the checks has expired.
-    return (gitcall.declared_at(lp.wt, wait["land"], "tests") == gitcall.declared_suite(lp.wt, ref=tip)
-            or _line_checks(lp, turn, wait, tip) is not None)
+    return (gitcall.declared_at(lp.wt, verdict["land"], "tests") == gitcall.declared_suite(lp.wt, ref=tip)
+            or _line_checks(lp, turn, verdict, tip) is not None)
 
 
 def _saved_line_pass(lp, tip, suite, own):
