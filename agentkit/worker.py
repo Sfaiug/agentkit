@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from types import FunctionType
 
@@ -823,7 +823,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
 
 def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times=None, only=None,
           failed=None, ran=None, started=None, flaky=None, absent=None, offline=False,
-          worktree_view=False, first=None, reporting=nullcontext, **kwargs):
+          worktree_view=False, first=None, reporting=nullcontext, whole=None, **kwargs):
     """The check watchdog and status, with worker walls and throwaway HOME writes.
 
     `first`, a shell line, goes before the command, and both see a throwaway copy of the checkout
@@ -838,10 +838,12 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
     `AK_STARTED` where it writes `AK_RAN` only on completion, `flaky` those it named as
     failing, then passing on a re-run, in `AK_FLAKY`'s, and `absent` those it named as not
     there, in `AK_NOT_THERE`'s, as it went: a killed one's too, as what it had begun and not
-    ended is what hung (`gate.unfinished`); `only`, test names, go one per line into the file
-    `AK_ONLY` names, for a command that runs just those, and `times`, the test-times record a
-    suite cuts its shares from, into the file `AK_TIMES` names: a variable holds no more than
-    131,072 bytes. `frozen_times`, offline only and never with `times`, mounts those exact UTF-8
+    ended is what hung (`gate.unfinished`). `whole`, a dict, gets the time the command ended as
+    `finished_at`, as `ran` each name in its `AK_RAN`, repeats too, where that can be read, and
+    as `reading` the seconds that took.
+    `only`, test names, go one per line into the file `AK_ONLY` names, for a command that runs
+    just those, and `times`, the test-times record a suite cuts its shares from, into the file
+    `AK_TIMES` names: a variable holds no more than 131,072 bytes. `frozen_times`, offline only and never with `times`, mounts those exact UTF-8
     bytes read-only at a box-controlled `AK_TIMES` path. `offline` runs it in a network of its
     own, holding only loopback; `worktree_view`, then, shows it `cwd` under `config.WT`."""
     if times is not None and frozen_times is not None:
@@ -853,6 +855,9 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
                                    ("AK_NOT_THERE", absent), ("AK_STARTED", started))
                  if into is not None}
         env = {**env, **{key: str(path) for key, (path, _) in named.items()}}
+        report = Path(out_dir) / "AK_RAN"
+        if whole is not None:
+            env = {**env, "AK_RAN": str(report)}
         listed = Path(out_dir) / "only-tests"
         if only is not None:
             listed.write_text("".join(f"{test}\n" for test in only), encoding="utf-8")
@@ -914,6 +919,12 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
                 elif said.is_file() and not said.is_symlink():
                     detail = said.read_text(errors="replace").strip() or f"exit {code}"
                     raise config.Error(f"could not prepare a copy of {cwd}: {detail}")
+        if whole is not None:
+            # Reading what it reports is no part of the command's time, nor can it fail the check.
+            whole["finished_at"], began = time.time(), (check or time).monotonic()
+            with suppress(OSError):
+                whole["ran"] = names(report, repeated=True)
+            whole["reading"] = (check or time).monotonic() - began
         for path, into in named.values():
             if killed:
                 # Only names AK_ONLY can carry can be retried after a silence stop.
@@ -924,24 +935,25 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
     return code, text, killed
 
 
-def parse_names(raw):
+def parse_names(raw, repeated=False):
     """The tests a suite named in one of ak's report files (`AK_RAN` and its kin), one a line,
     ended by LF or CRLF alone: any other break is part of its name, so one name never counts as
-    two tests run.  Each once and as written, keeping exact UTF-8 and surrogateescaped invalid
-    bytes so an undecodable line never collides with a literal U+FFFD name or vanishes from a
-    report."""
+    two tests run.  Each once, or as often as named with `repeated`, and as written, keeping
+    exact UTF-8 and surrogateescaped invalid bytes so an undecodable line never collides with a
+    literal U+FFFD name or vanishes from a report."""
     text = raw.decode("utf-8", "surrogateescape") if isinstance(raw, bytes) else raw
-    return list(dict.fromkeys(line for line in re.split(r"\r?\n", text) if line.strip()))
+    found = [line for line in re.split(r"\r?\n", text) if line.strip()]
+    return found if repeated else list(dict.fromkeys(found))
 
 
-def names(path):
+def names(path, repeated=False):
     """The tests a suite named in the file one of ak's variables names it (`AK_RAN` and its
-    kin), one a line, each once and as written, since ak hands them back in `AK_ONLY`; none where
-    it wrote none there.  Read outside the box, a link could reach a file the box masked, a
+    kin), one a line, each once and as written, since ak hands them back in `AK_ONLY`, or with
+    `repeated` as often as it did; none where it wrote none there.  Read outside the box, a link could reach a file the box masked, a
     credential: a link names none."""
     if not path.is_file() or path.is_symlink():
         return []
-    return parse_names(path.read_bytes())
+    return parse_names(path.read_bytes(), repeated)
 
 
 def recovered_session(out_dir):

@@ -6317,6 +6317,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     ran as not there, is red with no re-run, as its runner would report the same again.
     A check of kind `chosen` that is one command, clean on its first go (`_run_suite`'s
     `clean_start`), leaves in its `history.check` dict as `selected` the seconds of each of `only`.
+    A landing's suite that can run in pieces but runs whole (`Unsharded`) is handed AK_RAN, and
+    its pass leaves there as `timings_complete` whether its times answer for each test it ran.
     """
     # A fallback still belongs to the slot that asked the helper.
     if run_dir is None:
@@ -6432,6 +6434,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     clean_start = ([] if chosen and first_attempt and only and shard == "1/1"
                                    and len(cmds) == 1 and checked is not None
                                    and checked[2] == "chosen" else None)
+                    whole_landing = (isinstance(cmd, Unsharded) and names_shard(str(cmd))
+                                     and shard is None and checked is not None
+                                     and checked[2] == "landing")
                     if clean_start is not None:
                         started = time.monotonic()    # the review can pause the limit clock
                     first_attempt = False
@@ -6456,10 +6461,16 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         known=own_known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
                         helper_free=helper_free, clean_start=clean_start, split_attempts=split_attempts,
+                        **({"whole": ended} if whole_landing else {}),
                         **({"git_env": git_env} if git_env is not None else {}))
                     helper_free = None
                     ended["exit"] = None if killed else code
                     end = progress.tell()
+                    if whole_landing and code == 0 and not killed:
+                        began = clock()
+                        ended["timings_complete"] = suite_times.timings_complete(
+                            log_path, ended.get("ran"), offset)
+                        waited(clock() - began + ended.get("reading", 0))
                     if clean_start:
                         elapsed = time.monotonic() - started
                         began = clock()     # the go's own seconds leave this read out

@@ -126,7 +126,8 @@ class DeliveryBoxCpu(Sandbox):
             db.execute(history.SCHEMA)
             db.execute(history.CHECKS_SCHEMA)
             for name, kind in history.CHECK_MIGRATIONS:
-                if name not in ("box_cpu_seconds", "selected_times", "early_failures"):
+                if name not in ("box_cpu_seconds", "selected_times", "early_failures",
+                                "timings_complete"):
                     db.execute(f"ALTER TABLE checks ADD COLUMN {name} {kind}")
             db.execute("INSERT INTO runs (run_id, repo, final_state) VALUES ('fix-api', 'acme', 'pass')")
             db.execute(
@@ -138,6 +139,7 @@ class DeliveryBoxCpu(Sandbox):
             self.assertNotIn("box_cpu_seconds", before_cols)
             self.assertNotIn("selected_times", before_cols)
             self.assertNotIn("early_failures", before_cols)
+            self.assertNotIn("timings_complete", before_cols)
 
         self.assertTrue(history.check_passed("fix-api", "done-when", HEAD))
         with closing(sqlite3.connect(history.path())) as db:
@@ -156,6 +158,7 @@ class DeliveryBoxCpu(Sandbox):
         self.assertIsNone(rows[0]["selected_times"])
         self.assertIsNone(rows[0]["early_failures"])
         self.assertIsNone(rows[1]["early_failures"])
+        self.assertEqual([row["timings_complete"] for row in rows], [None, None])
         self.assertEqual(zlib.decompress(rows[1]["selected_times"]),
                          '{"./café::β":0,"café::α":1.234567}'.encode())
 
