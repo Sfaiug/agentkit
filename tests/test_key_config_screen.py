@@ -156,7 +156,7 @@ class UsageOverEveryPage(unittest.TestCase):
                          and "a apply" not in shown[-1] and " reading " not in shown[-3])
 
     def test_every_page_opens_under_them_and_the_light_goes_up_to_one_and_back(self):
-        for name in "Settings", "Notifications", "Your runs", "Machines":
+        for name in "Settings", "Notifications", "Your runs", "Subscriptions", "Machines":
             with self.subTest(page=name):
                 page = self.open(name)
                 self.assertRegex(page[2], "^  Claude +━.* left  ChatGPT +━.* left$")
@@ -176,7 +176,8 @@ class UsageOverEveryPage(unittest.TestCase):
                                    ("Your runs", "\x1b[<0;5;3M\x1b[<0;5;3m", "Claude")):
             self.open(name)
             self.term.type(press)
-            self.wait(lambda shown: "subscriptions" in shown[0] and lit(shown) == label)
+            self.wait(lambda shown: "subscriptions" in shown[0] and lit(shown) == label
+                      and shown[4].startswith("  [Models]  "))
             self.term.keys("Escape")
             self.wait(lambda shown: "a apply" in shown[-1] and shown[3].startswith(f"  {label}  "))
             self.term.keys("Escape")
@@ -201,6 +202,62 @@ class UsageOverEveryPage(unittest.TestCase):
             self.term.resize(*size)
             self.wait(lambda shown: shown[0].startswith("agentkit") and typed(shown)
                       and (not meters or "Claude" in shown[2] and "ChatGPT" in shown[3]))
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class PagesUnderTheirTab(unittest.TestCase):
+    """Subscriptions stands under the meters, and the tab it is a row of, as it does on `c`."""
+    setUpClass, setUp = classmethod(ConfigScreen.setUpClass.__func__), UsageOverEveryPage.setUp
+    wait, open = UsageOverEveryPage.wait, UsageOverEveryPage.open
+
+    def on(self, *own):
+        return ThreeTabs.on(self, *own)
+
+    def test_a_press_on_a_meter_lights_its_row_and_esc_goes_back_to_the_page_s_own(self):
+        page = self.open("Subscriptions")
+        self.assertEqual((page[4], page[6].split()[-2:], lit(page)),
+                         ("  [Models]  Machines   Settings", ["new", "week"], "Claude"))
+        for press, label in (("\x1b[A" * 2 + "\x1b[C\r", "ChatGPT"),
+                             ("\x1b[<0;5;3M\x1b[<0;5;3m", "Claude")):
+            self.term.type(press)
+            shown = self.wait(lambda shown: lit(shown) == label and not shown[3])
+            self.assertEqual(shown[1:7], page[1:7])
+        self.term.keys("Escape")
+        self.on("Models", "› Subscriptions")
+
+    def test_tab_or_a_click_on_any_tab_its_own_too_leaves_it(self):
+        for press, tab, first in (("\t", "Machines", "› this one"),
+                                  ("\x1b[<0;26;5M\x1b[<0;26;5m", "Settings", "  A builder adds"),
+                                  ("\x1b[<0;5;5M\x1b[<0;5;5m", "Models", "› Fable")):
+            with self.subTest(tab=tab):
+                self.open("Subscriptions")
+                self.term.type(press)
+                self.on(tab, first)
+                self.term.keys("Escape")
+                # the same where a meter over Apply's panel opened it
+                self.term.wait("esc leave")
+                self.term.keys("c", "a")
+                self.wait(lambda shown: any("Apply to current" in line for line in shown))
+                self.term.type("\x1b[<0;5;3M\x1b[<0;5;3m")
+                self.wait(lambda shown: "subscriptions" in shown[0] and lit(shown) == "Claude")
+                self.term.type(press)
+                self.on(tab, first)
+                self.term.keys("Escape")
+
+    def test_from_the_ak_screen_and_a_session_s_models_it_has_the_meters_and_no_tab(self):
+        def through(page):
+            """A press on Claude's meter over `page`, and back."""
+            self.term.wait(page)
+            self.term.type("\x1b[<0;5;3M\x1b[<0;5;3m")
+            shown = self.wait(lambda shown: "subscriptions" in shown[0] and lit(shown) == "Claude")
+            self.assertRegex(shown[2], "^  Claude +━.* left  ChatGPT +━.* left$")
+            self.assertEqual(shown[4].split()[-2:], ["new", "week"])
+            self.term.keys("Tab", "Escape")
+            self.assertNotIn("Machines", self.term.wait(page))
+
+        through("esc leave")
+        self.term.press("atoll-ask", "models")
+        through("atoll-ask · models")
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

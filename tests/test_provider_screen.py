@@ -111,8 +111,9 @@ def providers(lines):
 
 def subscriptions(lines):
     """The subscriptions `Subscriptions` lists, by name, as its rows are drawn."""
-    rows = lines[2:next((number for number, line in enumerate(lines)
-                         if line[2:5] in ("+ a", "Add")), 2)]
+    start = next((n for n, line in enumerate(lines) if "   Machines  " in line), 1) + 1
+    rows = lines[start:next((number for number, line in enumerate(lines)
+                             if line[2:5] in ("+ a", "Add")), 2)]
     return [re.split(r"\s{2,}", line[2:])[0] for line in rows   # no heading, nor a row's line
             if line[:1] in " ›" and line[2:3].strip()]
 
@@ -147,7 +148,7 @@ def open_row(screen, name):
     """`name`'s row on `Subscriptions`, from the matrix or the page: the page with it lit."""
     lines = screen.frame()
     lines = lines if title(lines) == PAGE else open_page(screen)
-    for key in [UP] * 20 + [DOWN] * 20:
+    for key in [DOWN] * 20 + [UP] * 20:         # ↑ off the first goes to the tabs
         # Enter's word is the lit act's, or `open`; none where nothing is lit, a login far from
         # its end offering no `log in again`
         if named(lines) == name:
@@ -285,8 +286,8 @@ class ProviderScreen(unittest.TestCase):
         meters = providers(screen.frame())
         self.assertEqual(sorted(subscriptions(open_page(screen))), meters)
         asked = remove_asked(screen, "Grok")
-        self.assertEqual((title(asked), asked[3]), ("agentkit · config · Grok",
-                                                    "  Remove Grok and its models?"))
+        self.assertEqual((title(asked), asked[-7]), ("agentkit · config · Grok",
+                                                     "  Remove Grok and its models?"))
         lines = screen.press(ENTER, lambda lines: title(lines) == PAGE)
         self.assertEqual(screen.path.read_bytes(), before)
         # a click on Claude's row points at it, opening its line, and one on its `− remove`

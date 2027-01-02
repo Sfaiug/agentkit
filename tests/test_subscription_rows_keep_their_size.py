@@ -16,7 +16,7 @@ from agentkit import config, machines_page, menu, table, terminal
 
 class RowsKeepTheirSize(Sandbox):
     def test_a_row_lit_changes_no_other_line_and_shows_every_word(self):
-        head, day = "plan left this week new week", 86400
+        head, priced, day = "plan new week", "plan $ a month new week", 86400
         week = {"name": "weekly", "used": 4, "resets_at": 10000 + day, "window_secs": 7 * day}
         (config.STATE / "usage.json").write_text(json.dumps({"providers": {"openai": {
             "meters": [week, {**week, "scope": "Fable", "used": 83},
@@ -29,8 +29,7 @@ class RowsKeepTheirSize(Sandbox):
         paid = {"openai": {"X Premium": 1172.9}, "meta": {"pro": 23.02}}
         self.cfg["money"] = {"paid": {"USD": paid}}
         config.save(self.cfg)
-        for width, cols in ((120, head.replace("plan", "plan $ a month")), (105, head),
-                            (60, head), (46, head[:19]), (40, head[5:19])):
+        for width, cols in ((120, priced), (88, priced), (87, head), (60, head), (40, head)):
             pages = []
             def matrix_key(_title, body, places, rows, here, top, *_a, **_kw):
                 self.assertEqual(len(places), len(rows))    # one line each: a press moves one row
@@ -46,21 +45,20 @@ class RowsKeepTheirSize(Sandbox):
             at = rest[0].find("$ a month")    # what each plan costs, over a rule and their sum
             self.assertEqual([line[at:at + 9] for line in rest[1:9]] if at > 0 else rest[7:8], [
                 "        ?", " 1,172.90", "    23.02", *["        –"] * 3, "─" * 9, " 1,195.92"]
-                if width == 120 else [""])
+                if cols == priced else [""])
             self.assertFalse(any(line.endswith(" ") for line in rest[1:len(pages)]))
-            # row `at` lit, its name where it was, and where there is room its meter
+            # row `at` lit, its name where it was, and where there is room its price
             stays = rest[0].index("new week") if width > 100 else 9
             for at, page in enumerate(lit, 1):
-                row = "› " + rest[at][2:stays].rstrip()
-                if width == 120:        # Claude's and Meta's price lit, in the blanks beside it
+                row = "› " + rest[at][2:stays]
+                if cols == priced:      # Claude's and Meta's price lit, in the blanks beside it
                     row = re.sub(r" (\?|23\.02) ", r"[\1]", row)
-                self.assertEqual(page[at][:stays].rstrip(), row)
+                self.assertEqual(page[at][:stays].rstrip(), row.rstrip())
                 self.assertEqual([*page[:at], len(page), *page[at + 1:len(pages)]],
                                  [*rest[:at], len(rest), *rest[at + 1:len(pages)]])
             self.assertRegex(lit[1][2].rstrip(), "^› ChatGPT .*sign in.* reset  remove$")
             self.assertIn("2 resets saved · Fable 17% left · 5h 40% left",
                           terminal.plain(" ".join(lit[1])))
-            self.assertIn("96% this month", rest[1])
         self.assertTrue(table.laid(("", "x"), (), [(1, ("a", "b"))], 40, 1)[0][1].startswith("› a"))
 
     def test_a_lit_machine_s_marks_stand_where_every_other_row_s_do(self):
@@ -90,8 +88,7 @@ class RowsKeepTheirSize(Sandbox):
             "accounts": {account: {"meters": [week]} for account in accounts}}}}))
         for plan, width, height, price, total in (
                 ("pro", 100, 16, True, True), ("pro", 100, 15, True, False),
-                ("pro", 100, 12, True, False), (None, 61, 16, True, False),
-                (None, 60, 16, False, False)):
+                ("pro", 100, 12, True, False), (None, 40, 16, True, False)):
             (config.STATE / "logins.json").write_text(json.dumps({"anthropic": {
                 account: {"plan": plan, "email": "owner@acme.test"} for account in accounts}}))
             with self.subTest(plan=plan, width=width, height=height), patch.multiple(

@@ -213,7 +213,7 @@ class ALoginJustAddedComesUp(Page, unittest.TestCase):
                 part.write_text(json.dumps(data))
                 part.replace(cache)
 
-        meter = re.compile(r"› Claude II .*?(\d+)%")
+        meter = re.compile(r"  Claude II +[━╸─]+ +(\d+)%")
         self.at(INSIDE)
         write_reading(70)
         self.term.wait(lambda screen: (m := meter.search(screen)) and m[1] == "70", bound=10)

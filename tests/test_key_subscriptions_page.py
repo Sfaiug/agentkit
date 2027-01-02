@@ -31,15 +31,16 @@ def title(screen):
     return lines(screen)[0].rsplit(" ", 1)[0].strip()
 
 
-def body(screen):     # the page between its rule and its key line
+def body(screen):     # the page between the tabs and its key line
     shown = lines(screen)
+    first = shown.index("  [Models]  Machines   Settings") + 1
     end = max(number for number, line in enumerate(shown) if line.startswith(PAGE_KEYS[:13]))
-    return "\n".join(shown[2:end]).strip("\n").split("\n")
+    return "\n".join(shown[first:end]).strip("\n").split("\n")
 
 
 def meters(screen):
     """{label: what it has left}, as the screen draws them, each bar full from the left for that,
-    to half a cell: the main screen's fill their cells and the page's are ten long."""
+    to half a cell."""
     found = re.findall(r"(Claude I+|ChatGPT)\s+([━╸─]+)  +(\d+)% left", screen)
     return {label: left for label, bar, left in found
             if re.fullmatch(r"━*╸?─*", bar)
@@ -129,7 +130,7 @@ class SubscriptionsPage(unittest.TestCase):
     def test_a_price_is_changed_on_its_row_and_an_enter_too_many_changes_nothing(self):
         yours, under = {"USD": {"anthropic": {"max 20x": 150.5}}}, {
             "  owner@acme.test · 5h 75% left", "  + add a subscription"}    # stay as it is typed
-        for keys, typing, price, total, paid in (           # the total with ChatGPT's 20
+        for keys, typing, price, total, paid in (    # with ChatGPT's 20, without Claude II's
                 ("Enter", 29, "[200]", "220", None), ("Enter", None, "[200]", "220", None),
                 ("Enter 1 5 0 . 5", 29, "[150.5]", "220", None),        # typed over it
                 ("Enter", None, "[150.50]", "170.50", yours),
@@ -138,31 +139,31 @@ class SubscriptionsPage(unittest.TestCase):
             self.term.keys(*keys.split())
             self.term.wait(lambda screen: {
                 "  ⏎ save   esc back" if typing else PRICE, *under,
-                f"› Claude I   ULTRA  {price:>10}".rstrip(), f"{total:>29}"} <= {
+                f"› Claude I   ULTRA  {price:>10}".rstrip(), f"{'at least ' + total:>29}"} <= {
                     *lines(screen), *(line[:30].rstrip() for line in lines(screen))}
-                and (not typing or self.cursor() == f"{typing} 3"))
+                and (not typing or self.cursor() == f"{typing} 8"))
             self.assertEqual(akconfig.read(self.home).get("money", {}).get("paid"), paid)
         self.term.keys("Escape")                    # the same sum on the row that opens the page
         self.term.wait(lambda screen: re.search(
-            r"› Subscriptions +3 logins  \$220 a month\n", screen))
+            r"› Subscriptions +3 logins  at least \$220 a month\n", screen))
 
     def test_a_price_is_typed_on_as_the_screen_narrows(self):
         self.term.keys("Enter", "1", "5")
         self.term.wait("[15]")
         self.term.resize(45, 30)
         self.term.keys("0")
-        self.term.wait(lambda screen: lines(screen)[3:6] == [
-            "› Claude I        [150] ━━━━━━━━━━━━──  84%",
-            "  Claude II          –  ━━━━──────────  29%",
-            "  ChatGPT           20  ━━━━━━━━━━━━━━ 100%"] and self.cursor() == "22 3")
+        self.term.wait(lambda screen: lines(screen)[9:12] == [
+            "› Claude I   ULTRA       [150] –",
+            "  Claude II  –              –  –",
+            "  ChatGPT    plus          20  –"] and self.cursor() == "29 9")
         self.term.keys("Enter")         # saved, its column goes, and with it what Enter acts on
         self.term.wait(lambda screen: "⏎" not in screen and "esc back" in screen)
         self.term.resize(160, 40)
         self.term.wait(lambda screen: PRICE in lines(screen) and "[150]" in screen)
 
     def test_a_click_on_a_price_lights_its_row_and_the_next_opens_it(self):
-        at = lines(self.page)[2].index("$ a month")       # its cell's first, the blank before it
-        row = next(n for n, line in enumerate(lines(self.page), 1) if " ChatGPT " in line)
+        at = body(self.page)[0].index("$ a month")        # its cell's first, the blank before it
+        row = next(n for n, line in enumerate(lines(self.page), 1) if " plus " in line)
         press, release = (f"\x1b[<0;{at};{row}{end}" for end in "Mm")
         self.term.type(press + release)
         self.term.wait(lambda screen: "› ChatGPT " in screen and "[20]" in screen)
@@ -210,7 +211,7 @@ class SubscriptionsPage(unittest.TestCase):
                                                                     "window_secs": 604800}]},
                                            "two": {"meters": [{"name": "weekly", "used": 50,
                                                                 "window_secs": 604800}]}}}}})
-        self.term.wait("━━━━━━━───────  50%")
+        self.term.wait(lambda screen: meters(screen).get("Claude II") == "50")
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -224,20 +225,20 @@ class UsedBefore(unittest.TestCase):
             "% used before", " 94  100    –   88", "  –    –    –    –", "  –    3   90    0")
         weeks = [94.4, 100, None, 88]
         for width, read in ((120, weeks), (120, ["94", *weeks[1:]]), (120, weeks),
-                            (120, weeks[1:]), (120, weeks), (90, weeks), (120, weeks)):
-            shown = [f"{row:<62}{used}" for row, used in zip(before, took)]
+                            (120, weeks[1:]), (120, weeks), (76, weeks), (77, weeks)):
+            shown = [f"{row:<41}{used}" for row, used in zip(before, took)]
             self.home.write(".agentkit/state/your-runs.json", {"before": {"anthropic": {
                 "default": read}, "openai": {"default": [None, 3, 90, 0]}}})
             self.term.resize(width, 40)
             self.term.wait(lambda screen: "a month" in screen and table(screen) == (
-                shown if (width, read) == (120, weeks) else before))
+                shown if width > 76 and read == weeks else before))
         self.term.keys("Enter", "1", "5")
         self.term.wait("[15]")
         self.term.resize(70, 40)               # while a price is typed too
         self.term.wait(lambda screen: "[15] " in screen and "% used" not in screen
-                       and lines(screen)[2].endswith(" new week"))
+                       and any(line.endswith(" new week") for line in lines(screen)))
         self.term.resize(45, 40)
-        self.term.wait("› Claude I         [15] ━━━━━━━━━━━━──  84%\n")
+        self.term.wait("› Claude I   ULTRA        [15] –\n")
 
 
 if __name__ == "__main__":
