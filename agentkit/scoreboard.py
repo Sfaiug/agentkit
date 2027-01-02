@@ -2,7 +2,6 @@
 alert after its reviews, and ak's cost."""
 
 import contextlib
-import math
 import os
 import re
 import sqlite3
@@ -29,6 +28,7 @@ MEASURES = (
     ("intent", "intent", ("measured", "hours", "live", "live_hours", "answer_share")),
     ("intent_live", "intent live", ("done", "count", "median", "p90", "p95", "max")),
     ("delivery", "delivery", ("latencies", "unfinished", "completed", "deadlines")),
+    ("handoff", "code to live", ("latencies", "unfinished", "completed", "deadlines")),
     ("owner", "owner", ("asked", "paged", "hours")),
     ("built", "built", ("seat_merged", "seat_first_round", "worker_merged", "worker_first_round")),
     ("waits", "waits", ("compute", "merge_hours", "lander_hours")),
@@ -475,16 +475,13 @@ def compute(now=None):
     board["intent_live"] = intent_live
     try:
         with contextlib.closing(history._connect(readonly=True)) as db:
-            # one snapshot for both weeks, taken by a first read, as BEGIN waits for one: a week
-            # whose query fails cannot leave the other to see a migration committed meanwhile
+            # BEGIN waits for a first read. Pin both clocks and weeks to the same schema
+            # even if a migration commits while reading an older history.
             db.execute("BEGIN")
             db.execute("SELECT 1 FROM sqlite_master").fetchall()
-            # each change in the week of its first approval as `in_week` bounds weeks: the shared
-            # boundary and `now` the last 7 days', and `measure` reads nothing after `now`
-            board["delivery"] = [delivery_latency.measure(db, now - week, math.inf, now),
-                                 delivery_latency.measure(db, now - 2 * week, now - week, now)]
+            board["delivery"], board["handoff"] = delivery_latency.weeks(db, now, week)
     except (OSError, sqlite3.Error):
-        board["delivery"] = [None, None]
+        board["delivery"], board["handoff"] = [None, None], [None, None]
     board["owner"] = owner
     board["built"] = built
     board["waits"] = waits
@@ -666,6 +663,9 @@ def render(board=None):
         text = f"{stats['count']} of {stats['done']} done intents timed from first message to live"
         return text + (f": {spread(stats)}" if stats["count"] else "")
 
+    def unfinished(ages):
+        return f"{len(ages)} unfinished" + (f", oldest {terminal.format_age(ages[-1])}" if ages else "")
+
     def delivered(stats):
         if stats is None:
             return "not recorded"
@@ -674,12 +674,26 @@ def render(board=None):
             return "no timed approval"
         text = f"{done['count'] + len(late)} changes approved, {done['count']} live"
         text += f": {spread(done)}" if done["count"] else ""
-        text += f"; {len(late)} unfinished" + (f", oldest {terminal.format_age(late[-1])}" if late else "")
+        text += f"; {unfinished(late)}"
         for deadline, due in stats["deadlines"].items():
             text += (f"; in {terminal.format_age(deadline)}: "
                      + (f"{due['live']} of {due['mature']} live" if due["mature"] else "none due yet"))
         half, most = map(terminal.format_age, delivery_latency.TARGETS)
         return text + f"; target: median {half}, 95% in {most}"     # the owner's, 15 Dec 2026
+
+    def handoff(stats):
+        if stats is None:
+            return "not recorded"
+        done, pending = stats["completed"], stats["unfinished"]
+        total = done["count"] + len(pending)
+        if not total:
+            return "no timed handoff"
+        text = f"{done['count']} of {total} live"
+        if done["count"]:
+            text += f", {spread(done)}"
+        if pending:
+            text += f". {unfinished(pending)}"
+        return text + ". Timed from first checks or PR receipt, including the wait before approval"
 
     def owner(stats):
         if stats is None:
@@ -699,8 +713,8 @@ def render(board=None):
         return text
 
     words = {"products": lambda stats: week(stats, False), "ak": lambda stats: week(stats, True), "tokens": tokens,
-             "intent": intent, "intent_live": reached, "delivery": delivered, "owner": owner, "built": built,
-             "waits": waited, "merged": split, "parks": parked,
+             "intent": intent, "intent_live": reached, "delivery": delivered, "handoff": handoff,
+             "owner": owner, "built": built, "waits": waited, "merged": split, "parks": parked,
              "checks": checks, "conflicts": conflicts, "sunk": sunk, "broke": broke, "rewritten": rewrote,
              "pairs": pairs, "findings": findings, "size": size}
     rows = [("", "last 7 days", "7 days before"),
