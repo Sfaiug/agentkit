@@ -2477,69 +2477,64 @@ def _run_again(stacks, rerun, carried, suite):
 
 def _carried_parts(parts, suite, *, stored=False):
     """Valid confirmed retry candidates for `suite`, deduplicated in order, or [] on bad input."""
-    from . import gate
-    if not (isinstance(suite, str) and suite and gate.names_shard(suite) and isinstance(parts, list)):
+    from . import gate, verification_result
+    if not (isinstance(suite, str) and suite and gate.names_shard(suite)
+            and isinstance(parts, list) and len(parts) <= verification_result.PIECES):
         return []
-    kept, seen = [], set()
+    keys, kept, seen = ({"piece", "tests"} if stored else {"command", "piece", "tests"}), [], set()
     for part in parts:
-        if (not isinstance(part, dict)
-                or (part.keys() != {"piece", "tests"} if stored
-                    else set(part) - {"command"} != {"piece", "tests"} or part.get("command") != suite)
+        if (not isinstance(part, dict) or part.keys() != keys or (not stored and part["command"] != suite)
                 or not (isinstance(piece := part["piece"], str)
-                        and re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", piece))
-                or int(piece.split("/")[0]) > int(piece.split("/")[1])
-                or not isinstance(part["tests"], list) or not part["tests"]
-                or any(not (isinstance(t, str) and t and suite_times.runner_path(t)) or t in seen
-                       for t in part["tests"])
-                or len(set(part["tests"])) != len(part["tests"])):
+                        and re.fullmatch(r"[1-9][0-9]{0,6}/[1-9][0-9]{0,6}", piece))):
             return []
-        seen.update(part["tests"])
-        kept.append({"piece": piece, "tests": list(part["tests"])})
+        k, n = map(int, piece.split("/"))
+        if (not 1 <= k <= n <= verification_result.PIECES
+                or not isinstance(tests := part["tests"], list) or not tests
+                or any(not (isinstance(t, str) and t and suite_times.runner_path(t)) or t in seen for t in tests)
+                or len(set(tests)) != len(tests)):
+            return []
+        seen.update(tests)
+        kept.append({"piece": piece, "tests": list(tests)})
     return kept
 
 
 def _pack_carried(parts, suite, pending, verdicts, at, checked_members):
     """Remaining confirmed target-suite parts to carry past a moved target, or None."""
-    if not (record.finite_number(at) and at > 0):
+    if not (record.finite_number(at) and at > 0 and landing_history._oid(code := _code())):
         return None
     kept = _carried_parts([p for p in parts if isinstance(p, dict) and p.get("command") == suite], suite)
     members = {m.name: head for m, s in pending
                if m not in verdicts and m in checked_members
                and landing_history._oid(head := (s.get("review") or {}).get("head_sha"))}
-    if not (kept and members):
-        return None
-    payload = {"at": at, "code": _code(), "suite": suite, "members": members, "parts": kept}
+    payload = {"at": at, "code": code, "suite": suite, "members": members, "parts": kept}
     with suppress(TypeError, ValueError):
-        if len(json.dumps(payload, allow_nan=False)) <= behind._LIMIT:
+        if kept and members and len(json.dumps(payload, allow_nan=False)) <= behind._LIMIT:
             return payload
     return None
 
 
 def _unpack_carried(raw, suite, stacks, scratch):
-    """Restore valid, non-stale target-suite leads matching `stacks`, or ([], None)."""
+    """Restore valid, non-stale target-suite leads matching `stacks`, or ([], None).
+    Hints only: another valid ak commit ID is accepted; only fresh checks decide outcomes."""
     from . import gate
     if (not isinstance(raw, dict) or raw.keys() != {"at", "code", "suite", "members", "parts"}
-            or raw["code"] != _code() or raw["suite"] != suite):
+            or not landing_history._oid(raw["code"]) or raw["suite"] != suite):
         return [], None
-    at, now, saved = raw["at"], time.time(), raw["members"]
-    if (not (record.finite_number(at) and 0 < at <= now and now - at < KEEP)
-            or not isinstance(saved, dict) or not saved
-            or not all(isinstance(n, str) and n and landing_history._oid(h) for n, h in saved.items())
-            or not (saved.items() & {m.name: (s.get("review") or {}).get("head_sha") for m, s, *_ in stacks}.items())):
-        return [], None
-    kept = _carried_parts(raw["parts"], suite, stored=True)
-    if not kept:
-        return [], None
-    try:
-        if len(json.dumps(raw, allow_nan=False)) > behind._LIMIT:
-            return [], None
-    except (TypeError, ValueError, RecursionError):
-        return [], None
-    if (green := gate.green_seconds(suite, scratch)) > 0:
-        times = suite_times.read(suite_times.handed(scratch, ref=None))
-        if sum(times.get(test, 0) for part in kept for test in part["tests"]) > green:
-            return [], None
-    return [{"command": suite, "piece": p["piece"], "tests": list(p["tests"])} for p in kept], at
+    with suppress(TypeError, ValueError, RecursionError):
+        if len(json.dumps(raw, allow_nan=False)) <= behind._LIMIT:
+            at, now, saved = raw["at"], time.time(), raw["members"]
+            if (record.finite_number(at) and 0 < at <= now and now - at < KEEP
+                    and isinstance(saved, dict) and saved
+                    and all(isinstance(n, str) and n and landing_history._oid(h) for n, h in saved.items())
+                    and any(m.name in saved and saved[m.name] == (s.get("review") or {}).get("head_sha")
+                            for m, s, *_ in stacks)
+                    and (kept := _carried_parts(raw["parts"], suite, stored=True))):
+                if (green := gate.green_seconds(suite, scratch)) > 0:
+                    times = suite_times.read(suite_times.handed(scratch, ref=None))
+                    if sum(times.get(test, 0) for part in kept for test in part["tests"]) > green:
+                        return [], None
+                return [{"command": suite, "piece": p["piece"], "tests": list(p["tests"])} for p in kept], at
+    return [], None
 
 
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
@@ -2673,9 +2668,9 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     _needs_whole(member, saved, cmd, where) for where in {str(repo), saved["repo"]}))
             whole = {member: checks & cold for member, checks in own_checks.items()}
             if prior_carried is not None:
-                target_known_red = bool(over or (_red(turn, target_tree)[1]
-                                                 and (passed(turn, target_tree) or {}).get("tested") != target_tree))
-                if not target_known_red and suite not in cold:
+                if (not over and suite not in cold
+                        and not (_red(turn, target_tree)[1]
+                                 and (passed(turn, target_tree) or {}).get("tested") != target_tree)):
                     carried[:], carried_at = _unpack_carried(prior_carried, suite, stacks, stacks[-1][2])
                 prior_carried = None
             # The first stack has no green prefix to attribute a cached failure to.
@@ -2980,11 +2975,10 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         ready({member: verdicts[member]})
 
             def keep_carried(parts=None):
-                if suite in cold:
+                if suite in cold or not any("fix" in answer for answer in verdicts.values()):
                     return
-                payload = _pack_carried(carried if parts is None else parts, suite, pending, verdicts,
-                                        carried_at, {s[0] for s in stacks})
-                if payload:
+                if payload := _pack_carried(carried if parts is None else parts, suite, pending,
+                                            verdicts, carried_at, {s[0] for s in stacks}):
                     held.carried = payload
                     if isinstance(getattr(held, "start", None), dict):
                         held.start["carried"] = payload
@@ -3003,9 +2997,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         if parts is None:
                             rerun = None
                             if target_moved():
-                                if any("fix" in answer for answer in verdicts.values()) and any(
-                                        member not in verdicts for member, _ in pending):
-                                    keep_carried()
+                                keep_carried()
                                 return verdicts
                         else:
                             batched = True
@@ -3024,10 +3016,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         if rerun and not passed_alone.get((top, failed)):
                             rerun = None
                             if target_moved():
-                                if any("fix" in answer for answer in verdicts.values()) and any(
-                                        member not in verdicts for member, _ in pending):
-                                    keep_carried([p for p in carried if not passed_alone.get(
-                                        (top, (p["command"], tuple(p["tests"]))))])
+                                keep_carried([p for p in carried if not passed_alone.get(
+                                    (top, (p["command"], tuple(p["tests"]))))])
                                 return verdicts
                             break
                         if not rerun:

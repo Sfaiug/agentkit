@@ -1898,18 +1898,23 @@ class MovedTargetLeads(LanderFixture, unittest.TestCase):
         _, m2, m3 = self.setup_moved(move_files={"t/2-c.sh": "true\n"})
         saved, now = land.passes(self.turn)["carried"], time.time()
         stack = [(m2, record.read_state(m2))]
-        for bad in ("bad", {}, {**saved, "extra": 1}, {**saved, "code": "0" * 40},
-                    {**saved, "at": now - land.KEEP}, {**saved, "at": now + 60}, {**saved, "at": True},
-                    {**saved, "members": {"other": "a" * 40}}, {**saved, "members": {"second": "bad"}},
-                    {**saved, "parts": [{"piece": "0/2", "tests": ["2-c.sh"]}]},
-                    {**saved, "parts": [{"piece": "3/2", "tests": ["2-c.sh"]}]},
-                    {**saved, "parts": [{"piece": "1/2", "tests": ["1-a.sh", "1-a.sh"]}]},
-                    {**saved, "parts": [{"piece": "1/2", "tests": ["bad\nname"]}]}):
+        self.assertTrue(land._unpack_carried({**saved, "code": "e" * 40}, self.SHARDED, stack, self.repo)[0])
+        bad_cases = [
+            "bad", {}, {**saved, "extra": 1},
+            *({**saved, "code": c} for c in ("0" * 40, "bad", None, "E" * 40)),
+            *({**saved, "at": a} for a in (now - land.KEEP, now + 60, True)),
+            *({**saved, "members": m} for m in ({"other": "a" * 40}, {"second": "bad"})),
+            *({**saved, "parts": [{"piece": p, "tests": t}]} for p, t in (
+                ("0/2", ["2-c.sh"]), ("3/2", ["2-c.sh"]), ("9" * 5000 + "/2", ["2-c.sh"]),
+                ("1/" + "9" * 5000, ["2-c.sh"]), ("1/" + "9" * 4000, ["2-c.sh"]),
+                ("1/2", ["1-a.sh", "1-a.sh"]), ("1/2", ["bad\nname"])))]
+        for bad in bad_cases:
             self.assertEqual(land._unpack_carried(bad, self.SHARDED, stack, self.repo), ([], None), bad)
         with patch.object(gate, "green_seconds", return_value=10.0), \
                 patch.object(suite_times, "read", return_value={"2-c.sh": 20.0}):
             self.assertEqual(land._unpack_carried(saved, self.SHARDED, stack, self.repo), ([], None))
-        land._keep_passes(self.turn, {**land.passes(self.turn), "carried": {**saved, "at": now - land.KEEP}})
+        bad_parts = [{"piece": "9" * 5000 + "/2", "tests": ["2-c.sh"]}]
+        land._keep_passes(self.turn, {**land.passes(self.turn), "carried": {**saved, "parts": bad_parts}})
         land.check_line(self.turn)
         self.assertFalse(any(kw.get("only") for _, _, kw in self.checks))
         self.assertNotIn("carried", land.passes(self.turn))

@@ -100,7 +100,7 @@ class ARedCheckSPiecesAreTriedBeforeTheNextWholeCheck(unittest.TestCase):
     def test_a_test_the_target_lacks_is_not_the_targets(self):
         self.assertEqual(self.target_red("a", "", **{"t/2-new.sh": "false\n"}), ["1-a.sh"])
 
-    def moved_target(self, commit_files):
+    def moved_target(self, commit_files, mutate=None):
         script = PIECES.replace(
             "code=0",
             'common=$(git rev-parse --git-common-dir)\n'
@@ -129,20 +129,31 @@ class ARedCheckSPiecesAreTriedBeforeTheNextWholeCheck(unittest.TestCase):
                             or ("land" if "land" in line.verdict(n) else None) for n in (1, 2, 3)]
         self.assertEqual(verdicts(), [["1-a.sh"], None, None])
         self.assertEqual(line.whole(), 1)
+        if mutate:
+            path = (line.members[0].parent / line.line).with_suffix(".passes")
+            snap = json.loads(path.read_text())
+            self.assertTrue(snap.get("carried"))
+            mutate(snap["carried"])
+            path.write_text(json.dumps(snap))
         second = line.land()
         self.assertEqual(second.code, 0, second.out + second.err)
         return line, verdicts(), (common / "fresh.log").read_text().splitlines()
 
     def test_moved_target_tries_confirmed_pieces_before_the_next_whole_check(self):
-        line, verdicts, _ = self.moved_target({})
-        self.assertEqual(verdicts, [["1-a.sh"], ["2-c.sh"], "land"])
-        self.assertEqual(line.whole(), 2, line.runs())
+        for mutate, whole in ((None, 2), (lambda c: c.__setitem__("code", "e" * 40), 2),
+                              (lambda c: c["parts"][0].__setitem__("piece", "9" * 5000 + "/2"), 3)):
+            with self.subTest(whole=whole, mutate=bool(mutate)):
+                line, verdicts, _ = self.moved_target({}, mutate)
+                self.assertEqual(verdicts, [["1-a.sh"], ["2-c.sh"], "land"])
+                self.assertEqual(line.whole(), whole, line.runs())
 
     def test_moved_target_fixing_second_test_still_lands_through_whole_check(self):
-        line, verdicts, fresh = self.moved_target({"t/2-c.sh": "true\n"})
-        self.assertEqual(verdicts, [["1-a.sh"], "land", "land"])
-        self.assertEqual(line.whole(), 2, line.runs())
-        self.assertTrue(fresh[0].startswith("1/1 "), fresh)
+        for mutate in (None, lambda c: c.__setitem__("code", "e" * 40)):
+            with self.subTest(updated=bool(mutate)):
+                line, verdicts, fresh = self.moved_target({"t/2-c.sh": "true\n"}, mutate)
+                self.assertEqual(verdicts, [["1-a.sh"], "land", "land"])
+                self.assertEqual(line.whole(), 2, line.runs())
+                self.assertTrue(fresh[0].startswith("1/1 "), fresh)
 
     def test_moved_target_with_new_suite_drops_old_leads(self):
         line, verdicts, _ = self.moved_target({"AGENTS.md": rules(SUITE + " moved"), "t/2-c.sh": "true\n"})
