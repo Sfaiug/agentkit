@@ -170,6 +170,7 @@ class KeptCountAndOpen(Sandbox):
     def test_the_main_menu_reads_both_counts_so_no_page_waits_for_them(self):
         """Settings took up to 160 ms to open on a busy host, most of it to read its count."""
         files, read_bytes, read = {kept_count.FILE, kept_count.SAME_WORK}, Path.read_bytes, []
+        poll, before = menu.Live.poll, []
         kept_count.write(*sample_count(self.cfg)[1:])
         kept_count.write_same_work([], 1)
 
@@ -177,10 +178,15 @@ class KeptCountAndOpen(Sandbox):
             read.append((file.name, threading.current_thread() is threading.main_thread()))
             return read_bytes(file)
 
+        def look(live):      # at every run: on a busy host the first takes seconds
+            before.append({name for name, _ in read})
+            return poll(live)
+
         live = menu.Live(self.cfg)
         self.addCleanup(live.close)
         with patch.object(menu.orch, "listing", return_value=[]), patch.object(Path, "read_bytes", reads), \
-                patch.object(menu.orch, "tmux_out", return_value=(0, "")), patch.object(kept_count.parsed, "FRESH", 0):
+                patch.object(menu.orch, "tmux_out", return_value=(0, "")), patch.object(kept_count.parsed, "FRESH", 0), \
+                patch.object(menu.Live, "poll", look):
             live.watch([[], None])
             for _ in range(3000):
                 if {(name, False) for name in files} <= {*read}:
@@ -193,7 +199,15 @@ class KeptCountAndOpen(Sandbox):
                 menu.settings_page.show(self.cfg)
             live.close()
         self.assertEqual({name for name, drawing in read if name in files and drawing}, set())
-        self.assertEqual({name for name, drawing in read if name in files}, files)
+        self.assertLessEqual(files, before[0])
+
+    def test_a_count_that_cannot_be_read_keeps_no_run_from_the_main_menu(self):
+        live, looked = menu.Live(self.cfg), threading.Event()
+        self.addCleanup(live.close)
+        with patch.object(kept_count, "read", side_effect=RuntimeError), \
+                patch.object(menu.Live, "poll", side_effect=looked.set):
+            live.watch([[], None])
+            self.assertTrue(looked.wait(30))
 
     def test_how_long_a_test_takes_each_machine_is_read_by_itself(self):
         with patch.object(matrix, "counted", return_value=(None, {}, {}, [], {}, [])), \
