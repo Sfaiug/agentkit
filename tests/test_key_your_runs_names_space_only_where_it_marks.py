@@ -110,7 +110,7 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         # 24 by 7 wraps the full key line to 3 rows, but the in-use orchestrator's 1-line key line
         # keeps its one body row visible.
         term.resize(24, 7)
-        orch = "  ● Ac… high       75%"
+        orch = "  ● Acme… high       75%"
         settled(term, [orch], [orch], ORCH_KEYS)
 
         def on(row):

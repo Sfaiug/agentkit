@@ -66,15 +66,15 @@ AT_40 = """\
   Your team   44 tasks    52% merged
   2.9 h of work a merged task
 
-  orchestrates        merged         $
-  ● Acme…     high       75%         –
+  orchestrates          merged         $
+  ● Acme Nova 7… high      75%         –
 
-  builds              merged         $
-  ■ Bolt 3    max        52%         –
+  builds                merged         $
+  ■ Bolt 3      max        52%         –
 
-  reviews             merged         $
-  ■ Crux 2[   medium     52%         –
-  □ echo      medium      0%  – in all
+  reviews               merged         $
+  ■ Crux 2[     medium     52%         –
+  □ echo        medium      0%  – in all
 """.splitlines()
 
 
@@ -189,7 +189,24 @@ class ModelsOwnTables(unittest.TestCase):
             for columns in (40, WIDE):
                 self.own(columns, home)
         with used_home(merged=0) as home:       # a price in all cuts the names, never leaves
-            self.assertIn("  ■ Bol… max         0%  $10.15 in all", self.priced(columns=40, home=home))
+            shown = self.priced(columns=40, home=home)
+        self.assertIn("  ● Acme…  high        0%   $3.23 in all", shown)
+        self.assertIn("  ■ Bolt 3 max         0%  $10.15 in all", shown)
+        # a name that fits beside its own effort is whole, whatever the longest effort is, and
+        # one without an effort leaves no blank for it
+        long = {"executor_effort": "persistent"}
+        with home_of([("new", 24, 18, long), ("prior", 20, 0, {**long, "orchestrator": "prior"}),
+                      ("bare", 20, 0, {"orchestrator": "prior", "executor": "bare",
+                                       "executor_effort": "none"})],
+                     kept={"nova": {**MODELS["nova"], "label": "Nova 5.6"},
+                           "prior": {**MODELS["nova"], "label": "Nova 5.5"},
+                           "bare": {**MODELS["bolt"], "label": "Acme Nova Plus 5.5",
+                                    "model": "bare", "effort": "none"},
+                           "bolt": {**MODELS["bolt"], "effort": "persistent"}}) as home:
+            shown = self.own(40, home)
+        self.assertIn("  ● Nova 5.6 high          75%         –", shown)
+        self.assertIn("  ○ Nova 5.5 high           0%  – in all", shown)
+        self.assertIn("  □ Acme Nova Plus 5.5      0%  – in all", shown)
 
     def test_it_asks_no_board(self):
         self.own(WIDE)

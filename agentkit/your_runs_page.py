@@ -131,8 +131,10 @@ def _tables(mine, cfg, width, amounts, at, older, pairs, about):
         kind, text = ("accent", str) if on else ("dim", muted)
         mark = menu.ROLE_MARKS[not terminal.utf8()][2 * (marked != "orchestrator") + (not on)]
         merged, *own_figures, took, price = rest or [""] * 3
-        name = terminal.pad(name, name_w)
-        return line(role, f"{terminal.styled(mark, kind)} {text(name)} {muted(effort)}",
+        # cut for its own effort, not the longest: two releases of one model stay apart
+        effort = effort and f" {effort}"
+        name = _left(terminal.cut(name, sizes[0] - 2 - terminal.cells(effort)), name_w)
+        return line(role, f"{terminal.styled(mark, kind)} {text(name)}{muted(effort)}",
                     muted(tasks), merged and terminal.share_line(
                         row["live"] / row["tasks"], bar, kind) + text(merged.rjust(5)),
                     map(text, own_figures), text(took), text(price)).rstrip()
@@ -214,7 +216,7 @@ def _sizes(rows, sign, width):
         spare = width - 2 - sum(size + 2 for size in sizes if size)
         if spare >= (0 if time else min(0, least - sizes[0])):
             break
-    sizes[0] = max(least, sizes[0] + min(spare, 0))
+    sizes[0] = max(least, sizes[0] + min(spare + 2, 0))     # into the margin first
     half = max(spare, 0) // 2 if time else 0
     sizes[4] += half
     sizes[5 if price else 2] += max(spare, 0) - half
