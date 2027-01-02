@@ -281,6 +281,64 @@ class DeliveryReceipts(Sandbox):
         self.assertTrue(verification_result.suite_passed("main", project, SUITE, split_above=4.5))
         self.assertFalse(verification_result.suite_passed("main", project, SUITE, split_above="bad"))
 
+    def test_untrusted_times_refuse_the_newest_pass_and_a_history_without_them_keeps_its_own(self):
+        project, head, tree = "a" * 12, "c" * 40, "b" * 40
+        self.attempt("land")
+
+        def whole(decision, kind):
+            base = tree if decision == "behind" else "a" * 40
+            with landing_history.check(self.root / "land", {"waiting_on": {"line": "main"}},
+                                       {"tree_sha": tree, "head_sha": head}, decision, None,
+                                       shadow=(base, tree, (SUITE,))) as result:
+                with history.check(("land", None, kind, head), SUITE, 10000) as check:
+                    check.update(exit=0)
+                result.outcome, result.marks = "pass", [0]
+
+        def passed():
+            return verification_result.suite_passed("main", project, SUITE)
+
+        whole("check", "landing")
+        whole("behind", "tip")
+        with closing(sqlite3.connect(history.path())) as db:
+            with db:
+                db.execute("UPDATE runs SET suite_repository_id=?", (project,))
+            big = "x" * (4 * verification_result.TEXT + 1)
+            for indexes in ((landing_history._WINDOW_INDEX,), (landing_history._REPLAY_INDEX,), ()):
+                for name in ("ak_landing_non_probe", "ak_landing_batch_replay"):
+                    db.execute(f"DROP INDEX IF EXISTS {name}")
+                for index in indexes:
+                    db.execute(index)
+                for value, trusted in ((None, True), (1, True), (0, False), (2, False), (1.5, False),
+                                       ("yes", False), (b"1", False), (big, False)):
+                    with self.subTest(indexes=indexes, value=str(value)[:9]), db:
+                        db.execute("UPDATE checks SET timings_complete=? WHERE kind='tip'", (value,))
+                        db.commit()
+                        self.assertEqual(passed(), trusted)
+                with db:    # a broken attempt is no pass, so its times refuse nothing
+                    db.execute("UPDATE checks SET exit=1 WHERE kind='tip'")
+                self.assertTrue(passed())
+                with db:
+                    db.execute("UPDATE checks SET exit=0 WHERE kind='tip'")
+
+            # An old history, with its line index or without, reads as it did and is not migrated.
+            db.execute("ALTER TABLE checks DROP COLUMN timings_complete")
+            db.execute(landing_history._WINDOW_INDEX)
+            self.assertTrue(passed())
+            db.execute("DROP INDEX ak_landing_non_probe")
+            db.execute(landing_history._REPLAY_INDEX)
+            with db:
+                db.executemany("INSERT INTO landing_decisions(line, decision) VALUES (?, 'check')",
+                               [("other",)] * 20000)
+            self.assertTrue(passed())
+            self.assertNotIn("timings_complete", {row[1] for row in db.execute("PRAGMA table_info(checks)")})
+            # The first new run adds the column, and the pass is still found behind the other lines.
+            self.attempt("next")
+            self.assertIn("timings_complete", {row[1] for row in db.execute("PRAGMA table_info(checks)")})
+            self.assertTrue(passed())
+            with db:
+                db.execute("UPDATE checks SET timings_complete=0 WHERE kind='tip'")
+            self.assertFalse(passed())
+
     def test_a_chosen_check_before_the_whole_suite_is_not_a_repeat_inside_it(self):
         self.attempt("land")
         project = "a" * 12
