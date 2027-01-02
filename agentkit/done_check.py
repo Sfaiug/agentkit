@@ -941,7 +941,7 @@ def suite_since(run, state):
     if failed:
         at, line = max(failed)
         last = f", last failed {stamp(at)}"
-        if tests := history.suite_reds(line, run):
+        if tests := history.suite_reds(line, run, at):
             last += f" in {json.dumps(tests[:10])}" + (f" and {len(tests) - 10} more" if tests[10:] else "")
     return f"whole_suite: not passed since the merge{last}\n" if owed else ""
 

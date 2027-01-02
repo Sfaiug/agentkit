@@ -488,7 +488,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                              [(first, "fail"), (second, "fail")])
         self.assertEqual(self.owed(), ["fix-a", "fix-b"] + ([repair.name] if owed else []))
         self.assertEqual([m["run"] for m in behind.owed(self.turn) if "failed_at" in m], ["fix-a", "fix-b"])
-        named = json.dumps(["test_other.sh"] * (other == "exit 1\n") + ["test_tax.sh"])
+        named = json.dumps(["test_other.sh"] * (other == "exit 1\n" and suite == SPLIT) + ["test_tax.sh"])
         for name in ("fix-a", "fix-b"):
             state = record.read_state(config.RUNS / name)
             self.assertTrue(done_check.suite_since(name, state).endswith(f" in {named}\n"))
@@ -557,6 +557,23 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
     def test_a_second_confirmed_piece_keeps_the_repair_without_a_probe(self):
         self.assert_repair_without_probe(other="exit 1\n")
+        # The final check hears that failure alone: no red of an earlier go on its tip, nor of a check stopped since.
+        state = record.read_state(config.RUNS / "fix-a")
+        heard = done_check.suite_since("fix-a", state)
+        with closing(history._connect(readonly=True)) as db:
+            [(run_id, tip, tree, began)] = db.execute(
+                "SELECT run_id, head_sha, tree_sha, started_at FROM landing_decisions "
+                "WHERE decision='behind' ORDER BY rowid DESC LIMIT 1")
+        checked = config.RUNS / run_id, None, "tip", tip
+        with patch.object(history.time, "time", return_value=began - 1):
+            history.test_reds(checked, {"1/2": ["test_earlier.sh"]}, ())
+        self.assertEqual(done_check.suite_since("fix-a", state), heard)
+        with self.assertRaises(record.StopRequested), landing_history.check(
+                checked[0], {"waiting_on": {"line": self.turn.name}}, {"head_sha": tip, "tree_sha": tree},
+                "behind", (["fix-a", "fix-b"], 2)):
+            history.test_reds(checked, {"1/2": ["test_stopped.sh"]}, ())
+            raise record.StopRequested("stopped")
+        self.assertEqual(done_check.suite_since("fix-a", state), heard)
 
     def test_two_confirmed_pieces_spare_only_the_whole_replays_after_passes_alone(self):
         suite = NAMING.replace("2/*) tests=$(ls test_*.sh)",

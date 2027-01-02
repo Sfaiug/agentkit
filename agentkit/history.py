@@ -1450,17 +1450,21 @@ def recent_test_reds(repo, since, until, current=None):
         return None
 
 
-def suite_reds(line, run):
-    """The tests the last finished whole suite of `line`'s target that covered `run`'s merge
-    (`land._prove_tip`) left failing; none where it named none or history cannot say."""
+def suite_reds(line, run, failed_at):
+    """The tests the whole suite of `line`'s target that failed `run`'s merge at `failed_at`
+    (`behind.failed`) left failing; none where it named none or history cannot say.  That date
+    picks the check, as one stopped since has finished too, and one killed has no outcome either;
+    its start leaves out what an earlier go on the same tip named."""
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             return [test for test, in db.execute(
-                "SELECT DISTINCT t.test FROM test_reds t JOIN (SELECT run_id, head_sha FROM landing_decisions "
-                "WHERE line=? AND decision='behind' AND finished_at IS NOT NULL "
-                "AND EXISTS (SELECT 1 FROM json_each(members) WHERE value=?) "
+                "SELECT DISTINCT t.test FROM test_reds t JOIN ("
+                "SELECT run_id, head_sha, started_at FROM landing_decisions "
+                "WHERE line=?1 AND decision='behind' AND finished_at<=?3 "
+                "AND EXISTS (SELECT 1 FROM json_each(members) WHERE value=?2) "
                 "ORDER BY rowid DESC LIMIT 1) d ON t.run_id=d.run_id AND t.tree=d.head_sha "
-                "WHERE t.kind='tip' AND t.flaky=0 ORDER BY t.test", (line, run))]
+                "AND t.at BETWEEN d.started_at AND ?3 "
+                "WHERE t.kind='tip' AND t.flaky=0 ORDER BY t.test", (line, run, failed_at))]
     except (OSError, sqlite3.Error):
         return []
 
