@@ -27,7 +27,8 @@ RUNNER = RUNNER.replace("ls t", "ls t/*").replace('"t/$t"', '"$t"').replace(
     'sh "$t" "$@" ||', 'sh "$t" "$@" && echo "PASS  $t (0.1s)" ||')
 TESTS = {"AGENTS.md": rules(SUITE).replace("health:", "users: none\nhealth:"), "suite.sh": RUNNER,
          "t/1": RAN + 'until [ -e "$storage/ran-2" ]; do sleep 0.1; done\ntest ! -f api.txt\n',
-         "t/2": RAN + 'test ! -f old.txt || exit 1\n'
+         "t/2": RAN + 'if [ -f flaky.txt ]; then echo ./t/2::case_1 >>"$AK_FLAKY"; exit 0; fi\n'
+                      'test ! -f old.txt || exit 1\n'
                       'until [ -e "$storage/release" ] || { [ -e "$storage/ran-3" ] &&\n'
                       '[ -e "$storage/ran-4" ]; }; do sleep 0.1; done\n',
          "t/3": RAN, "t/4": RAN + 'git rev-parse HEAD^{tree} >"$storage/tested"\n'
@@ -93,6 +94,24 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
             self.assertNotIn("delivery", trees[wait["land"]])
         self.assertEqual(self.line.verdict(3)["after"], {"fix-1": self.line.verdict(1)["land"]})
 
+    def test_a_requeued_member_keeps_its_own_full_pass(self):
+        (self.line.rig.path / ".git" / "release").touch()
+        self.line.member({"first.txt": "x"})
+        run = self.line.members[0] / "run.json"
+        waiting = run.read_bytes()
+        self.assertEqual(self.line.land().code, 0)
+        first = self.line.verdict(1)
+        receipts = (run.parent.parent / self.line.line).with_suffix(".green")
+        tree = first["land"]
+        receipt = json.loads(receipts.read_text())["trees"][tree]
+        run.write_bytes(waiting)
+        self.line.member({"api.txt": "bad"})
+        self.line.member({"last.txt": "x"})
+        self.assertEqual(self.line.land().code, 0)
+        self.assertTrue(self.line.verdict(3)["behind"])
+        self.assertEqual(self.line.verdict(1), first)
+        self.assertEqual(json.loads(receipts.read_text())["trees"][tree], receipt)
+
     def second_culprit(self, first):
         self.line.member({"api.txt": "bad", **first})
         self.line.member({"old.txt": "bad"})
@@ -108,6 +127,9 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
 
     def test_the_culprit_deleted_the_test_another_change_breaks(self):
         self.second_culprit({"t/2": None})
+
+    def test_a_file_timed_as_passing_with_a_flaky_case_runs_again(self):
+        self.second_culprit({"flaky.txt": "x"})
 
     def test_a_runner_that_stops_early_never_reached_the_second_failure(self):
         runner = RUNNER.replace("code=1; }", "exit 1; }").replace(

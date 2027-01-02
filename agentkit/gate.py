@@ -6621,6 +6621,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     deciding["failed"], deciding["unrun"], deciding["explained"] = (
                         last_go or ([], [], False))
             if timings is not None and (code == 0 or finish_all) and not killed:
+                # A red command's passes can stand on the rebuilt stack. A flaky
+                # case rules out its file's pass just as a failed case does.
+                if code:
+                    reports = _without_failed_times(reports, flakes)
                 timings[cmd] = suite_times.resolve_labels(reports), max(1, len(raw))
             if took is not None and code == 0 and not killed:
                 took[cmd] = go, cpu[cmd]

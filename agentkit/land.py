@@ -1928,7 +1928,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
                     and all(gate.ran_to_end(code) for tries in exits for code in tries)
                     and all(code == 0 or confirmed[suite].get(share) for share, code in codes.items())):
                 attempt.rerun = SimpleNamespace(tree=identity["tree_sha"], times=prices, took=took,
-                                                passed=timings[suite][0].keys() - set(flaky))
+                                                passed=timings[suite][0])
         times = prices if prices is not None else suite_times.read(suite_times.handed(scratch))
         if charge(times, (test for part in parts for test in part["tests"])) > took:
             parts.clear()
@@ -2685,10 +2685,10 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
 
             def cover(index, checks, tested, at=None, code=None, unsplit=cold, failed=(), behind=False):
                 covered = covered_stacks(index)
-                # Leave # once commands to their whole check. That check in turn must
-                # preserve the receipts already issued to members under it.
+                # A rerun cannot replace a whole pass or answer # once commands.
+                # Their whole check in turn must preserve the rerun receipts.
                 if behind:
-                    covered = [s for s in covered if s[4] == (suite,)]
+                    covered = [s for s in covered if s[4] == (suite,) and s[3:] not in answers]
                 else:
                     covered = [s for s in covered if not answers.get(s[3:], {}).get("behind")]
                 delivery = None
