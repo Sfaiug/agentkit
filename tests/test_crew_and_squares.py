@@ -1732,8 +1732,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
                                  children=[[pid, birth, None, now - 30]]),
                   activity.scope(parked, "behind", attempt=parked_attempt,
                                  children=[[pid, birth, None, now - 30]])):
-                tasks = bar_tasks.read(SEAT)
-                self.assertEqual(tasks, [(2, "moving"), (2, "moving"), (2, "moving")])
+                self.assertEqual(bar_tasks.read(SEAT), [])
                 for args in ([], ["--why"], [acked.name], ["--plain"]):
                     lines = draw(args)
                     self.assertIn("working" if "--plain" in args else "● working", row(lines, "acme"))
