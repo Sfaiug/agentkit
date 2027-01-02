@@ -1736,10 +1736,10 @@ def join_line(lp, upstream, deliver):
 
 
 def _join_line(lp, upstream, deliver):
-    tip, target, again = None, None, 0
+    tip, target, joined, again = None, None, None, 0
     while True:
         resuming = bool((lp.state.get("waiting_on") or {}).get("line"))
-        if not resuming and not _join(lp, upstream, tip):
+        if not resuming and not _join(lp, upstream, tip, joined):
             return False
         try:
             return land_from_line(lp, upstream, deliver, resuming=resuming)
@@ -1764,11 +1764,11 @@ def _join_line(lp, upstream, deliver):
                 if again:
                     _wait_out(lp, turns.transient_delay(again))
                 continue
-            lp.state.pop("waiting_on")
+            joined = lp.state.pop("waiting_on").get("joined")     # kept as in `rejoin_line`
             lp.write()
 
 
-def _join(lp, upstream, tip):
+def _join(lp, upstream, tip, joined=None):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
@@ -1789,7 +1789,7 @@ def _join(lp, upstream, tip):
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
     tip = lp.state.get("target_sha") or upstream
-    wait = {"line": line, "joined": time.time()}
+    wait = {"line": line, "joined": joined or time.time()}
     ahead, reason = _merges_ahead(lp, tip, line, run=True)
     if ahead:
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
@@ -2176,6 +2176,10 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
             lp.state.pop("waiting_on", None)
             lp.write()
             return False
+    if count == "landing_conflicts":
+        # Settled and reviewed, it is an approval like any other, and no suite found it red. Sent
+        # back to the line, 45 such changes waited 249 hours for one (27 Dec 2026 to 2 Jan 2027).
+        raise _Reintegrate("its conflict is settled and passed review")
     return rejoin_line(lp, upstream, "landing fixes passed review")
 
 
