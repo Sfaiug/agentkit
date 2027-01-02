@@ -1474,7 +1474,8 @@ def _saved_line_pass(lp, tip, suite, own):
     if not suite:
         return []
     if not (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
-            and _added_tests(lp, tip, tested) is not None):
+            and _added_tests(lp, tip, tested) is not None
+            and prompts.commit_sha(tested) and _same_script(lp, suite, tested)):
         return None
     # Any attempt since time 0 counts: one that failed and left no receipt is unknown, not absent.
     if not ("chosen_times" in lp.state or verification_selection.before_choice(lp.run_dir, reviewed, 0)
@@ -1546,6 +1547,26 @@ def _changes(lp, since, tree, env, *how):
     fields = gitcall.git_bytes(lp.wt, "diff-tree", "-r", "-z", "--raw", "--no-renames", *how, since,
                                tree, "--", env=env).split("\0")[:-1]
     return {path: entry.split()[1] for entry, path in zip(fields[::2], fields[1::2], strict=True)}
+
+
+def _names_any(command, paths):
+    """Whether one of `paths` stands in `command` as a path of its own, quoting and `./` aside.
+
+    Nothing here reads the shell: a file the command only mentions counts too, for one whole check."""
+    bare = str.maketrans("", "", "'\"\\")
+    command = re.sub(r"(?<![\w.])\./+|(?<=/)/+", "", command.translate(bare))
+    # `kit` counts in `kit/run.sh`, as a link or submodule holds what runs; run.sh does in `${X:-run.sh}`.
+    return any(re.search(rf"(?<![\w./])(?<!\w-){re.escape(path)}(?![\w.-])", command)
+               for path in (path.translate(bare) for path in paths) if path in command)
+
+
+def _same_script(lp, suite, *since):
+    """Whether the files `suite` names are as they were at each of `since`.
+
+    A script can pass the tests it is handed yet fail as a whole. So a whole pass holds for the script it
+    ran, and chosen tests only where neither the change nor its target edited that script."""
+    tree, env = _exact_tree(lp)
+    return not any(_names_any(suite, _changes(lp, old, tree, env)) for old in since)
 
 
 def _added_tests(lp, tip, tested, *, chosen=False):
@@ -1700,7 +1721,8 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
             if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
                               and verification_result.suite_passed(
                                   line, history.suite_repository(lp.state.get("repo")), suite)
-                              and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None):
+                              and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None
+                              and _same_script(lp, suite, tip, reviewed)):
                 return False, ""
         # Only the line runs task # once checks.
         return (all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))
