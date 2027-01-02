@@ -1437,8 +1437,7 @@ def _line_checks(lp, turn, verdict, tip):
 
 
 def _saved_line_pass(lp, tip, suite, own):
-    passed = lp.state.get("line_pass")
-    checks = lp.state.get("line_checks")
+    passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
     if not passed or passed != _approval(lp.state):
         return False
     tested = lp.state.get("line_tree")
@@ -1446,8 +1445,12 @@ def _saved_line_pass(lp, tip, suite, own):
         # A rebase can change what the replacement runs without changing its command.
         return (tested == lp.state["review"]["tree_sha"] and isinstance(checks, list)
                 and all(cmd in checks for cmd in (suite, own) if cmd))
-    return not suite or (isinstance(checks, list) and suite in checks
-                         and _added_tests(lp, tip, tested) is not None)
+    reviewed = lp.state["review"].get("reviewed_head_sha")
+    return not suite or (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
+                         and _added_tests(lp, tip, tested) is not None
+                         and (not ("chosen_times" in lp.state or history.check_passed(lp.run_dir, "chosen", reviewed)
+                                   or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json")))
+                              or _moved_tests(lp, tip, reviewed, None, tested) == []))
 
 
 def _prior_times(lp, reviewed, env):
@@ -1463,9 +1466,19 @@ def _prior_times(lp, reviewed, env):
     return round_tests._short_suite(raw, suite_times.read(raw), changed=changed)
 
 
+def _tree_entries(lp, tree, env, paths):
+    """{path: mode and type} of `paths` in `tree`, a directory named with its slash listed."""
+    from . import verification_delta, verification_history
+    listed = verification_delta._git(lp.wt, gitcall.call_env(env), "--literal-pathspecs", "ls-tree",
+                                     "-z", "--full-tree", tree, "--", *paths)
+    if listed is None:
+        raise ValueError("unreadable test files")
+    return {path: entry for path, (entry, _) in verification_history._entries(listed, tree).items()}
+
+
 def _untimed_peers(lp, reviewed, tree, env):
     """Conventional siblings a short timing record cannot account for on the integrated tree."""
-    from . import round_tests, verification_delta, verification_history
+    from . import round_tests, verification_history
 
     if "chosen_times" in lp.state:
         saved = lp.state["chosen_times"]
@@ -1479,13 +1492,8 @@ def _untimed_peers(lp, reviewed, tree, env):
         return set()
 
     group = round_tests._test_group
-    directories = {(group(path)[0] or ".") + "/" for path in timed}
-    listed = verification_delta._git(lp.wt, gitcall.call_env(env), "--literal-pathspecs", "ls-tree",
-                                     "-z", "--full-tree", tree, "--", *directories)
-    if listed is None:
-        raise ValueError("unreadable test directories")
-    regular = {path for path, (entry, _) in verification_history._entries(listed, tree).items()
-               if entry in verification_history._REGULAR}
+    entries = _tree_entries(lp, tree, env, {(group(path)[0] or ".") + "/" for path in timed})
+    regular = {path for path, entry in entries.items() if entry in verification_history._REGULAR}
     # A case can identify a group, but only a file timing accounts for a whole sibling.
     groups = {}
     for path in timed.keys() & regular:
@@ -1494,22 +1502,28 @@ def _untimed_peers(lp, reviewed, tree, env):
             and peers != {path} and prompts.test_named(path)}
 
 
+def _exact_tree(lp):
+    """HEAD's tree and the environment that reads it as Git stored it, without replacements."""
+    env = {**gitcall.base_env(lp.wt), **gitcall.EXACT_PATHS, **gitcall.LOCAL_OBJECTS,
+           "GIT_NO_REPLACE_OBJECTS": "1"}
+    return gitcall.commit_identity(lp.wt, env=env)["tree_sha"], env
+
+
+def _changes(lp, since, tree, env, *how):
+    """{path: its mode in `tree`} of what differs there from `since`."""
+    fields = gitcall.git_bytes(lp.wt, "diff-tree", "-r", "-z", "--raw", "--no-renames", *how, since,
+                               tree, "--", env=env).split("\0")[:-1]
+    return {path: entry.split()[1] for entry, path in zip(fields[::2], fields[1::2], strict=True)}
+
+
 def _added_tests(lp, tip, tested, *, chosen=False):
     """The added tests (and for a selection, untimed peers), None unless unchanged since `tested`.
 
     A rebase can bring the target's edits into a moved test after its checks passed, and a link
     says nothing of the file behind it."""
-    env = {**gitcall.base_env(lp.wt), **gitcall.EXACT_PATHS, **gitcall.LOCAL_OBJECTS,
-           "GIT_NO_REPLACE_OBJECTS": "1"}
-    tree = gitcall.commit_identity(lp.wt, env=env)["tree_sha"]
-
-    def changes(since, *how):
-        return gitcall.git_bytes(lp.wt, "diff-tree", "-r", "-z", "--no-renames", *how, since, tree, "--",
-                                 env=env).split("\0")[:-1]
-
+    tree, env = _exact_tree(lp)
     # A move can break a test or make it discoverable, as can replacing a link with a file.
-    fields = changes(tip, "--raw", "--diff-filter=AT")
-    added = {path: entry.split()[1] for entry, path in zip(fields[::2], fields[1::2], strict=True)
+    added = {path: mode for path, mode in _changes(lp, tip, tree, env, "--diff-filter=AT").items()
              if prompts.test_named(path)}
     if not all(mode in ("100644", "100755") for mode in added.values()):
         return None
@@ -1517,22 +1531,79 @@ def _added_tests(lp, tip, tested, *, chosen=False):
     if chosen:
         required.update(_untimed_peers(lp, tested, tree, env))
     # Any name but a full object ID, such as HEAD, can mean another tree now than it did then.
-    if required and not (prompts.commit_sha(tested) and required.isdisjoint(changes(tested, "--name-only"))):
+    if required and not (prompts.commit_sha(tested)
+                         and required.isdisjoint(_changes(lp, tested, tree, env))):
         return None
     return required
 
 
-def _chose_added_tests(lp, tip, reviewed, suite):
-    """Whether the review ran each added test and each untimed peer it owes whole."""
-    required = _added_tests(lp, tip, reviewed, chosen=True)
-    if not required:
-        return required is not None
-    from . import verification_selection
-    return required <= verification_selection.whole_files(lp.run_dir, reviewed, suite)
+def _moved_tests(lp, tip, reviewed, suite, since=...):
+    """Runner names of chosen test files changed since `since` (default `reviewed`), or None if unproven."""
+    from . import verification_history, verification_selection
+    required = _added_tests(lp, tip, reviewed, chosen=True) if since is ... else set()
+    if required is None or not prompts.commit_sha(since := reviewed if since is ... else since):
+        return None
+    tree, env = _exact_tree(lp)
+    changed = _changes(lp, since, tree, env)
+    if required or changed:
+        chosen = verification_selection.whole_files(lp.run_dir, reviewed, suite)
+        if not chosen or not required <= set(chosen.values()):
+            return None
+    if not changed:
+        return []
+    # Behind a case, a link or an old path, any change could be the test's: no reading of its name tells.
+    # That holds on either side: a file in a link's place is not the test the review ran.
+    paths = set(chosen.values())
+    if None in paths or any(not all(entries.get(path) in verification_history._REGULAR for path in paths)
+                            for side in (since, tree) for entries in (_tree_entries(lp, side, env, paths),)):
+        return None
+    return sorted(name for name, path in chosen.items() if path in changed)
 
 
-def _merges_ahead(lp, tip, line, *, checked=False):
-    """Whether the review's checks let it merge ahead of the suite on `tip`.
+def _moved_tests_pass(lp, tip, suite, tests, *, run):
+    """Whether `tests` passed on `tip`, in its one pre-lock go (`run`). Recorded before starting so a
+    failure or cut-off leaves the candidate to the whole suite; keyed by `tip` and `tree` (amended delivery
+    changes HEAD, while a new tip changes history even with identical files)."""
+    head, tree = (lp.state["review"][key] for key in ("head_sha", "tree_sha"))
+    goes, here, wait = lp.state.get("moved_tests", {}), f"{tip} {tree}", lp.state.get("waiting_on") or {}
+    # A change let in by a go stays bound to it, even where a newer tip took the test's edit back.
+    if not tests and goes.keys().isdisjoint((here, f"{wait.get('tip')} {wait.get('land')}")):
+        return True
+    if run and tests and here not in goes:
+        from . import gate, suite_times
+        goes = lp.state["moved_tests"] = {**goes, here: []}
+        lp.write()
+        seen, missing, flaky = [], [], []
+        with roundloop._ahead(lp), roundloop.replay_checkout(lp, base=head) as checkout:
+            scratch = landing._scratch_env(checkout)
+            refs = gitcall.git_bytes(checkout, "show-ref", "--head", env=scratch)
+            if refs.partition("\n")[0] == f"{head} HEAD":
+                # `night` also turns a green exit red where the runner named any test as failed.
+                ok, _ = gate.run_done_when(
+                    [suite], checkout, lp.run_dir / f"moved-tests-{head[:12]}.log", set(), lp.done_when_limit,
+                    lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
+                    checked=(lp.run_dir, lp.rnd, "chosen-moved", head), shard="1/1", only=tests,
+                    seen=seen, missing=missing, flaky=flaky, night=True, retry_commands=False)
+                # A test can read files, the index or HEAD. The go could write the checkout's `.git`, so
+                # the run's own compares the first two, and HEAD and refs stand only where none changed.
+                exact, env = _exact_tree(lp)
+                env.update(GIT_WORK_TREE=str(checkout), GIT_INDEX_FILE=str(checkout / ".git/index"))
+                if (ok and not missing and not flaky and suite_times.selected_ran(tests, seen)
+                        and exact == tree and landing._clean_checkout(checkout, env)
+                        and gitcall.git_bytes(checkout, "show-ref", "--head", env=scratch) == refs):
+                    goes[here] = [head, *tests]
+                    lp.write()
+    tested, *ran = goes.get(here) or [None]
+    passed = ran == tests and history.check_passed(lp.run_dir, "chosen-moved", tested, command=suite)
+    if run:
+        lp.log(f"--- merge: chosen tests the target changed ({' '.join(tests)}) on "
+               f"{head[:12]}: {'passed' if passed else 'unproven; the whole suite decides'}")
+    return passed
+
+
+def _merges_ahead(lp, tip, line, *, checked=False, run=False):
+    """Whether the review's checks let it merge ahead of the suite on `tip`. With `run`, the chosen
+    tests the target changed since run first (`_moved_tests_pass`).
 
     The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
     real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
@@ -1558,6 +1629,7 @@ def _merges_ahead(lp, tip, line, *, checked=False):
             return False, ""
         suite = tests(tip)
         own = tests(lp.state["review"]["tree_sha"])
+        moved = None
         if checked:
             # Before integration the tip alone may have changed its suite. If the
             # branch changed it, rejoin_line keeps its place for the new tree.
@@ -1573,10 +1645,11 @@ def _merges_ahead(lp, tip, line, *, checked=False):
             if suite and not (history.check_passed(lp.run_dir, "chosen", reviewed, command=suite)
                               and verification_result.suite_passed(
                                   line, history.suite_repository(lp.state.get("repo")), suite)
-                              and _chose_added_tests(lp, tip, reviewed, suite)):
+                              and (moved := _moved_tests(lp, tip, reviewed, suite)) is not None):
                 return False, ""
         # Only the line runs task # once checks.
-        return all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)), ""
+        return (all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip))
+                and (checked or _moved_tests_pass(lp, tip, suite, moved or [], run=run))), ""
     except (config.Error, OSError, ValueError):
         return False, ""
 
@@ -1659,7 +1732,7 @@ def _join(lp, upstream, tip):
         lp.state["delivery_fetch_digest"] = fetch_digest
     tip = lp.state.get("target_sha") or upstream
     wait = {"line": line, "joined": time.time()}
-    ahead, reason = _merges_ahead(lp, tip, line)
+    ahead, reason = _merges_ahead(lp, tip, line, run=True)
     if ahead:
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
     else:
@@ -1951,7 +2024,8 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
                 # set_base has already saved the new target, even on a retry after a crash.
-                if wait.get("behind") and (resuming or wait.get("tip", tip) != tip or lp.state.get("line_pass")):
+                if wait.get("behind") and (resuming or wait.get("tip", tip) != tip
+                                           or lp.state.get("line_pass") or lp.state.get("moved_tests")):
                     ahead, reason = _merges_ahead(lp, tip, turn.name)
                     if not ahead:
                         wait.pop("behind")
