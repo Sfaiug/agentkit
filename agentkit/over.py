@@ -2,6 +2,8 @@
 terminal.frame draws it under the rule of any screen, terminal.top counts it, so no page has a line
 for it, and menu.matrix_key hands it its keys and clicks.  A press on it is raised (`Pressed`)."""
 
+import time
+
 from . import terminal
 
 KEEPS = 10      # the lines a page keeps under it, which hold a question asked on one whole
@@ -27,7 +29,8 @@ class Over:
             cfg, moves, most = self.cfg(), [], key[1] - 7 - KEEPS     # 5 a frame's, 2 its keys
             lines, spots = menu.config_meters(cfg, None if key[3] else self.at, moves)
             if len(lines) > most:
-                lines, spots, moves = menu.usage_summary(cfg, terminal.layout_width()), {}, []
+                lines, spots, moves = menu.usage_summary(
+                    cfg, terminal.layout_width(), rows=menu.grid_rows(cfg, time.time())), {}, []
                 lines = [*lines, ""] if lines and len(lines) < most else []
             spots = {line - len(lines): place for line, place in spots.items()}
             if all(cell[3] != self.at for _, cells in spots.values() for cell in cells):

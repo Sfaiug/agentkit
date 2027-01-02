@@ -34,7 +34,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from tests.fixtures import meters
 from tests.fixtures.draws import draws
-from agentkit import menu, terminal
+from agentkit import menu, over, terminal
 
 # The child: the real screen, key reader and saver; fakes for the catalog, versions and steps.
 CHILD = r"""
@@ -713,6 +713,18 @@ class Matrix(unittest.TestCase):
             self.assertEqual(sum("60% · " in line for line in lines), usage, lines)
             screen.leave()
         self.assertIn("Claude Code", lines)               # the harness over the highlight
+        # An unread login is left out of the short screen's words, as on the ak screen.
+        cfg = {"providers": {"anthropic": {"mode": "subscription", "accounts": ["default", "b", "c"]},
+                             "openai": {"mode": "subscription"}, "google": {"mode": "subscription"}}}
+        grid = menu.usage_rows(cfg)[:-1]
+        with mock.patch.object(terminal, "width", return_value=40), \
+                mock.patch.object(terminal, "height", return_value=20), \
+                mock.patch.object(menu, "grid_rows", return_value=grid), \
+                mock.patch.object(menu, "config_meters", return_value=(["m"] * 5, {})), \
+                mock.patch.object(menu, "usage_cells", side_effect=lambda c, rows=None, **_: [
+                    (n, label, 60, "60% left") for n, (_, label, *_) in enumerate(rows or menu.usage_rows(c))]):
+            self.assertEqual(over.Over(lambda: cfg).drawn()[0],
+                             [*menu.usage_summary(cfg, 40, rows=grid), ""])
 
     def test_a_short_page_counts_what_it_hides_under_its_model_s_name(self):
         # a worker token 8 days from its end, whose note stands under the page
