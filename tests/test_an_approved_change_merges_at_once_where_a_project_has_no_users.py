@@ -573,7 +573,7 @@ class Join(JoinBench):
                     self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
                     self.assertEqual(go.call_count, ran)
 
-    def test_a_saved_full_pass_after_a_failed_selection_needs_all_it_chose_to_pass_again(self):
+    def test_a_saved_full_pass_after_a_failed_selection_needs_all_it_chose_to_pass_again_risky_or_not(self):
         new = "t/test_price.sh"
         lp = self.chose_limit("101", users="real", **{new: "true\n"})
         (self.owner / "t/limit.sh").write_text('test "$(cat price)" -ge "$(cat floor)"\n')
@@ -603,7 +603,7 @@ class Join(JoinBench):
             os.utime(self.receipt, ns=(at, at))
         for floor, act, ran, lands in (
                 ("99", lambda: None, chose, True), ("102", lambda: None, chose, False),
-                ("98", lambda: lp.state["review"].update(risk={"kind": "access", "why": "paid access"}), None, False),
+                ("98", lambda: lp.state["review"].update(risk={"kind": "access", "why": "paid access"}), chose, True),
                 ("97", lambda: named(new, "t/ok.sh"), [new, "t/ok.sh"], True),
                 ("96", lambda: named("t/limit.sh", "t/ok.sh"), None, False),    # without the test it adds
                 ("95", lambda: named(new, "t/link.sh"), None, False),           # a link when reviewed
