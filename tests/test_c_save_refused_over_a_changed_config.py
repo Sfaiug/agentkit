@@ -89,13 +89,13 @@ class SaveRefusedOverAChangedConfig(Sandbox):
     def test_a_remove_on_subscriptions_opened_from_a_meter_writes_nothing_over_a_change(self):
         added, said = [], []
 
-        def remove():               # another process's save, then Enter on `− remove`
+        def remove():               # another process's save, then Enter on `yes`, `remove` asking
             added.append(config.add_model(config.load(), dict(ADDED), "Acme 1"))
             return Key("enter")
         # the ak screen's second meter: its row on Subscriptions
-        with patch.object(terminal, "confirm", return_value=True):
-            self.keyed(lambda: Key("right"), remove, opens=lambda: said.append(
-                menu.config_subscriptions(self.cfg, Keyboard(), ("openai", "default"))))
+        self.keyed(*(lambda key=key: Key(key) for key in ("right", "enter", "left")), remove,
+                   opens=lambda: said.append(menu.config_subscriptions(
+                       self.cfg, Keyboard(), ("openai", "default"))))
         self.assertEqual(said, [menu.CHANGED])
         cfg = config.load()
         self.assertEqual(cfg["models"][added[0]]["model"], ADDED["model"])

@@ -8,7 +8,7 @@ open; Keep gives the row all its highlight back, glowing as it comes (motion.LAN
 10 Nov 2026: "I want absolute consistency!!!"
 
 Each screen that asks on a clock of its own -- the ak screen's `stop`,
-removing a subscription and a seat's models moving its orchestrator (MOVE_ASK) -- runs in
+and a seat's models moving its orchestrator (MOVE_ASK) -- runs in
 this process as tests/test_a_card_comes_up.py runs them, on a true-colour terminal that sets no
 background, in the black theme, and a clock moving only as its waits run
 (tests/test_breathing.py): what each wait had written before it is played onto a grid of cells,
@@ -166,12 +166,6 @@ class CardsHighlight(test_breathing.MainScreen):
         ((row, cells),) = [(row, before.backs(row)) for row in before.rows if before.backs(row)]
         return before, row, cells
 
-    def remove(self, *script):
-        """`− remove` under Claude II: `script` on its card, the page's own."""
-        cfg = {"providers": {"anthropic": {"accounts": ["default", "b2"]}}}
-        return self.answered(script, lambda: menu.config_remove_provider(
-            cfg, ("anthropic", "b2", "Claude II")))
-
     def left(self, shown, up, when):
         """What the screen had lit as its card came up, at wait `up`, as it is at `when`: {row:
         {column: the colour a highlight that left then has by now}} (motion.LEAVES), each row's
@@ -220,16 +214,14 @@ class CardsHighlight(test_breathing.MainScreen):
 
     def test_each_card_has_the_highlight_and_keep_gives_it_back_to_the_row(self):
         model = config.model_name(self.cfg, next(iter(self.cfg["models"])))    # its first row
-        for case, (run, answer, row, fades) in {
-                "the ak screen": (self.ak, "Stop", ["1", "fix-api"], True),
-                "config": (self.move, "Restart", model.split(), True),
-                "a subscription": (self.remove, "Remove", None, False)}.items():    # the page's own
+        for case, (run, answer, row) in {
+                "the ak screen": (self.ak, "Stop", ["1", "fix-api"]),
+                "config": (self.move, "Restart", model.split())}.items():
             with self.subTest(case):
                 shown = run(*LANDED, Key("enter"), *LANDED * 2)
-                up, read = self.asks(shown, answer, fades)
-                self.assertEqual(bool(up), bool(row))
-                if row:             # asked over a screen, which Keep keeps
-                    self.kept(shown, read, row)
+                up, read = self.asks(shown, answer, True)
+                self.assertTrue(up)         # asked over a screen, which Keep keeps
+                self.kept(shown, read, row)
 
     def test_the_pointer_moved_onto_an_answer_leaves_the_fade_as_it_goes(self):
         for case, (run, answer) in {"config": (self.move, "Restart")}.items():

@@ -1,11 +1,11 @@
-"""A click sent while a Remove card fades out acts on nothing after it: the screen drawn after the
+"""A click sent while a removed row fades out acts on nothing after it: the screen drawn after the
 fade would read it at rows that moved under it.  The owner, 10 Nov 2026: "Make sure every screen
 feels and is operated in the same sort of way."
 
 On past sessions, `x` on the first and a click on `yes`, then, the clock held inside the
 row's fade, a click where a session's row stands once the list is back: past the fade the list
 is back without the first, and Esc, read after that click had it been kept, leaves it, no session
-reopened.  On `Subscriptions`, `Remove` picked and a click on `✓ Keep`'s cell inside the fade:
+reopened.  On `Subscriptions`, `yes` picked and a click on `no`'s cell inside the fade:
 past it the page is `Subscriptions`, and Up, read after that click had it been kept, moves its
 highlight there.
 
@@ -70,12 +70,12 @@ class AClickWhileACardFadesActsOnNothing(unittest.TestCase):
         left = self.term.wait(lambda screen: "esc leave" in screen or "reopened conv-" in screen)
         self.assertIn("esc leave", left)
 
-    def test_on_subscriptions_a_click_on_keep_opens_nothing(self):
+    def test_on_subscriptions_a_click_on_no_opens_nothing(self):
         before = self.removing({"COLORTERM": "truecolor"})
-        keep = next(n for n, line in enumerate(before) if "✓ Keep" in plain(line))
-        self.click_while_fading(ASKED, plain(before[keep]).index("✓") + 1, keep + 1)
+        row = next(n for n, line in enumerate(before) if ASKED in plain(line))
+        self.click_while_fading(ASKED, plain(before[row]).index("no") + 1, row + 1)
         self.at(GONE)
-        self.term.wait(lambda screen: "+ add a subscription" in screen or "⏎ add" in screen)
+        self.term.wait(lambda screen: row_at(screen, "Claude") is not None)     # the page anew
         self.at(GONE + 1.0)             # past the Subscriptions page's rise back up
         shown = self.term.wait(lambda screen: self.gone(screen)
                                or "add a subscription" in title(screen))
