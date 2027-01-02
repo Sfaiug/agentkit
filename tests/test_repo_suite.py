@@ -844,6 +844,10 @@ if not os.getenv("AK_ONLY"):
             "app.js": "0\n",
             "docker/entry.sh": "# shell\n",
             "Dockerfile": "FROM python:3.11\n",
+            "docker-compose.yml": "services: {}\n",
+            ".env.example": "PORT=8000\n",
+            "deploy/systemd/acme.env.example": "PORT=8000\n",
+            "deploy/nginx/acme.conf": "server {}\n",
             "units/fee.service": "",
         }
         for path, body in files.items():

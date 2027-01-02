@@ -919,7 +919,8 @@ _PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
 _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
                      ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
 _DRIVER_ASSETS = (".service", ".timer", ".sh", ".version", ".toml", ".json")
-_CONFTEST_ASSETS = (".service", ".timer", ".sh", ".version")
+_CONFTEST_ASSETS = (".service", ".timer", ".sh", ".version", ".env.example", ".conf", ".plist",
+                    ".ttf", ".otf", ".woff", ".woff2")
 _DEPLOY_FILES = ("Dockerfile", ".dockerignore", "docker-compose.yml", "docker-compose.yaml",
                  "compose.yml", "compose.yaml")
 # `./...` passes over testdata, vendor and names that start with a dot or an underscore.
