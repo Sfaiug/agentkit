@@ -1121,6 +1121,14 @@ class Pending(unittest.TestCase):
                                 ({"tests": "120000"}, ["python3"]), ({"init": "120000"}, ["python3"])):
             self.assertEqual(owed(root, **modes), expected, modes)
 
+        smoke = "@pytest -qx test_smoke.py ./other.py -s"
+        pytests = f"{smoke}\n\tpython3.11 -B -m pytest ./test_smoke.py::Charge::test_fee -vv"
+        self.assertEqual(owed(pytests), [])
+        self.assertEqual(owed(f"{pytests}\n\t{root}"), ["python3"])
+        self.assertEqual(owed(f"{root}\n\t{pytests}\n\t{explicit}"), [])
+        for args in ("-q", ".", "tests/", "test_smoke.py ./tests/test_price.py", "-p plugin.py", "-qt smoke.py"):
+            self.assertEqual(owed(f"{root}\n\t{smoke}\n\tpytest {args}"), [], args)
+
         tests, init = self.repo / "tests", self.repo / "tests/__init__.py"
 
         def pinned():
@@ -1211,6 +1219,32 @@ class Pending(unittest.TestCase):
             (tests / late).unlink()
         shutil.rmtree(tests)
         self.assertNotEqual(subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True).returncode, 0)
+
+    def test_narrowing_pytest_to_a_root_file_restores_unittest_discovery_on_that_commit(self):
+        (self.repo / "test_smoke.py").write_text(CASE)
+        price = self.repo / "tests/test_price.py"
+        price.parent.mkdir()
+        price.write_text(CASE)
+        makefile = self.repo / "Makefile"
+        recipe = "test:\n\tpython3 -B -m unittest discover\n\t@python3 -B -m pytest -q"
+        makefile.write_text(recipe + "\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "all tests")
+        broad = self.git("rev-parse", "HEAD")
+        makefile.write_text(recipe + " ./test_smoke.py::Charge::test_fee\n")
+        self.git("commit", "-qam", "only smoke")
+        head = self.git("rev-parse", "HEAD")
+        command = suite_entry.MAKE_TEST + " && " + suite_entry.UNITTEST + " no-package"
+        for ref, expected in ((broad, suite_entry.MAKE_TEST), (head, command)):
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=ref), expected)
+            self.assertEqual(verification_history.subject(self.repo, ref)[2], expected)
+
+        if not subprocess.run(["python3", "-B", "-c", "import pytest"], capture_output=True).returncode:
+            for source, passes in ((CASE, True), (CASE.replace("4, 4", "4, 5"), False)):
+                price.write_text(source)
+                ended = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True,
+                                       env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""})
+                self.assertEqual(ended.returncode == 0, passes, ended.stderr)
 
     def test_standalone_node_needs_one_clear_collection(self):
         test = b"const test = require('node:test'); test('price', () => {});"
