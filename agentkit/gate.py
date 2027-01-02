@@ -5087,12 +5087,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     yield callbacks
 
             def attempt(shard, only=None, first=False, there=None, turn=None, why=None,
-                        speculative=False):
+                        speculative=False, wavers=True):
                 """The piece of `shard`, or with `only` just those of its tests, as one share,
                 on the helper's `there` or on this host's `turn` (one taken when None), here for
                 `why` where its place gave one; a `first` go stopped for silence goes again, and
                 any go silence stops names as its failed tests what it had not ended
-                (`unfinished`)."""
+                (`unfinished`).  Without `wavers`, passing `only` shows none of them flaky."""
                 nonlocal starts, helper_starts, doubtful, can_account
                 run_record.stop_check(run_dir)
                 with writing:
@@ -5316,7 +5316,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 failed_alone.update(tests)
                             passed_alone.update(passes)
                             if flaky is not None:
-                                flaky.extend(test for test in [*only, *failed_alone, *reported]
+                                flaky.extend(test for test in [*(only if wavers else ()), *failed_alone, *reported]
                                              if test not in flaky and _in_tests(test, passed_alone))
                     if discard:
                         return None
@@ -5939,7 +5939,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     alone: the tests no go passed and all in those red tests' files, without the files of
                     confirmed reds.  [] where that cannot be told, or would cost more than a piece, as it can
                     after a runner that stops at its first failure."""
-                    failed = [named.get(index, results[index])[3] for index in which]
+                    failed = [repeated.get(index, named.get(index, results[index]))[3] for index in which]
                     if owed is None or not all(failed) or steady(sum(failed, [])):
                         return []
                     passed, costs = {}, owed()
@@ -6035,13 +6035,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # before it, and the next check deals those anew: of 106 pieces gone whole again
                         # 99 passed and five failed by other flakes, and in five days they held one line's
                         # changes for 7.7 hours (25 Dec 2026 to 2 Jan 2027).
-                        shards, known_flakes = [f"{index + 1}/{count}" for index in whole], list(flaky or ())
+                        shards = [f"{index + 1}/{count}" for index in whole]
                         if log is not None:
                             log(f"AK_SHARD={', '.join(shards)} failed only by tests that passed run alone: "
                                 f"what no piece passed runs once more in its place, {len(rest)} of its tests")
-                        code, _, killed, _, ran = attempt(shards[0], rest, turn=True)
-                        if flaky is not None:    # most of these failed nowhere
-                            flaky[:] = [test for test in flaky if test in known_flakes or test not in rest]
+                        code, _, killed, _, ran = attempt(shards[0], rest, turn=True, wavers=False)
                         if not code and not killed and set(rest) <= set(ran):
                             for index, shard in zip(whole, shards):
                                 omitted[shard] = (
