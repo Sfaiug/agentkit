@@ -84,7 +84,7 @@ def _before(file):
         kept = json.loads(Path(file).read_bytes())["before"]
         took = [weeks for logins in kept.values() for weeks in logins.values()]
         if all(type(weeks) is list and len(weeks) == 4 and all(
-                points is None or type(points) in (int, float) and 0 <= points <= 100
+                points is None or type(points) in (int, float) and 0 <= points < 10_000
                 for points in weeks) for weeks in took) and any(
                 points is not None for weeks in took for points in weeks):
             return kept

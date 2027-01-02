@@ -13,6 +13,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from fractions import Fraction
 import functools
+from itertools import islice
 from pathlib import Path
 import sqlite3
 
@@ -84,7 +85,7 @@ def days(cfg, since, until, *, meters=None):
     for login, readings in logins.items():
         kept = sorted(ran.get(login, []), key=lambda row: row[0])
         times = [at for at, *_ in kept]
-        for (began, plan, _), (at, then, rise) in zip(readings, readings[1:]):
+        for (began, plan, *_), (at, then, rise, *_) in zip(readings, readings[1:]):
             if plan is None or plan != then or rise is None:
                 continue
             step = kept[bisect_right(times, began):bisect_right(times, at)]
@@ -100,33 +101,40 @@ def days(cfg, since, until, *, meters=None):
 
 
 def before(cfg, until, weeks=4):
-    """{provider: {account: [used or None, ...]}}: the most any weekly meter of each login, no
-    model's own cap (`usage._own_cap`), read in each of the `weeks` spans of seven days before the
-    week it is in at `until`, oldest first: None where no probe read one, and no login without any.
+    """{provider: {account: [points or None, ...]}}: the most any weekly meter of each login, no
+    model's own cap (`usage._own_cap`), took (`_readings`), over 100 where its week began anew
+    early, in each of the `weeks` spans of seven days before the week it is in at `until`, oldest
+    first: None where no probe read one, and no login without any.
     Its week is the one named by the last probe of anything used in the `weeks` + 1 before `until`,
-    as many whole weeks later as have passed since that ended; with none it begins at `until`.  A
-    probe at or past the reset it names, an echo of a week that has ended, is none."""
-    logins, found = {}, {}
+    as many whole weeks later as have passed since that ended; with none it begins at `until`."""
+    since = until - (weeks + 1) * WEEK
+    meters, logins, found = defaultdict(dict), defaultdict(list), {}
     try:
         with closing(history._connect(readonly=True)) as db:
-            for provider, account, meter, at, reset, used in db.execute(
-                    "SELECT provider, account, meter, at, resets_at, used FROM meter_readings "
-                    f"WHERE {_countable(db)} AND window_secs = ?",
-                    (until - (weeks + 1) * WEEK, until, WEEK)):
-                if not (((reset := _reset(reset)) and at >= reset)
-                        or usage._own_cap(cfg, provider, {"name": meter})):
-                    logins.setdefault((provider, account), []).append((at, reset, used))
+            # of seven days alone: a plan before may have read five hours under the same name
+            for provider, account, meter in db.execute(
+                    "SELECT DISTINCT provider, account, meter FROM meter_readings "
+                    f"WHERE {_countable(db)} AND window_secs = ?", (since, until, WEEK)):
+                if not usage._own_cap(cfg, provider, {"name": meter}):
+                    meters[meter][provider, account] = meter, WEEK
+            for weekly in meters.values():
+                for login, readings in _readings(db, weekly, since, until).items():
+                    logins[login].append(readings)
     except (OSError, sqlite3.Error):
         return {}
-    for (provider, account), probes in logins.items():
-        _, ends = max(((at, reset) for at, reset, used in probes if used and reset),
+    for (provider, account), read in logins.items():
+        _, ends = max(((at, due) for readings in read for at, *_, due in readings if due),
                       default=(None, until))
         began = ends - WEEK if ends > until else until - (until - ends) % WEEK
         took = [None] * weeks
-        for at, _, used in probes:
-            span = int((at - began) // WEEK)        # -1 the last before its week, 0 the week itself
-            if -weeks <= span < 0:
-                took[span] = max(took[span] or 0, used)
+        for readings in read:
+            sums = {}
+            for at, *_, points, _ in readings:
+                span = int((at - began) // WEEK)    # -1 the last before its week, 0 the week itself
+                sums[span] = sums.get(span, 0) + points
+            for span, points in sums.items():
+                if -weeks <= span < 0:
+                    took[span] = max(took[span] or 0, points)
         if took != [None] * weeks:
             found.setdefault(provider, {})[account] = took
     return found
@@ -336,52 +344,68 @@ def _reset(value):
 
 
 def _readings(db, meters, since, until):
-    """{(provider, account): [(at, plan, rise)] in order} of each login's countable readings
+    """{(provider, account): [(at, plan, rise, took, due)] in order} of each login's readings
     (`_countable`) of its shared week in [since, until] (`meters`, `of_week`).  A reading whose
     usable `resets_at` (`_reset`) had passed as it was read, or is over two hours (`RESET_SHIFT`)
-    before its week's and names no other plan than it, is a late echo of an earlier week and
-    dropped as no reading at all; one with no usable `resets_at` changes no week by it.  A new
-    week begins at the first reading, at one naming another plan than the last one named, though
-    it resets sooner (a plan that came back on 29 Dec 2026 ended its week a day before the one it
-    had left, and five days of it read as echoes), at one whose usable `resets_at` is over two
-    hours later than the week's, or at one reading over `RESET_DROP` points under the week's high,
-    with `rise` None and the week's high set to it; every other reading's `rise` is what it passes
-    the week's high before it, 0 where it does not.  Where none of the kept readings names a plan,
-    as those kept before `usage._keep` took a reading's own, each is of the plan its login is on
-    now (`usage.plan`)."""
+    before its week's and names no other plan, is a late echo and dropped as no reading at all,
+    unless the login stays on that sooner week (`_stays`); one with no usable `resets_at` changes
+    no week by it.  A new week begins at the first reading, at one naming another plan than the last
+    one named, though it resets sooner (a plan that came back on 29 Dec 2026 ended its week a day
+    before the one it had left, and five days of it read as echoes), at one whose usable `resets_at`
+    is over two hours off the week's, or at one reading over `RESET_DROP` points under the week's
+    high, with `rise` None and the week's high set to it; every other reading's `rise` is what it
+    passes the week's high before it, 0 where it does not.  Where none of the kept readings names a
+    plan, as those kept before `usage._keep` took a reading's own, each is of the plan its login is
+    on now (`usage.plan`).  `took` is the `rise` and, at a week's first, all it reads, but 0 where
+    that week was under way before the last reading, as another plan's or login's is (two logins
+    swapped places on 8 Dec 2026); `due` is when its week ends, None while nothing of it is used."""
     rows = db.execute(
         "SELECT provider, account, meter, window_secs, at, used, plan, resets_at "
         f"FROM meter_readings WHERE {_countable(db)} ORDER BY at, rowid",
         (since, until)).fetchall()
-    logins, weeks = {}, {}      # weeks: {(provider, account): [high, week_reset, plan]}
+    own, logins = defaultdict(list), {}
     for provider, account, meter, spans, at, used, plan, resets_at in rows:
-        login, plan = (provider, account), usage._text(plan)
-        if not of_week(meters.get(login), meter, spans):
-            continue
-        reset, week = _reset(resets_at), weeks.get(login)
-        if reset is not None and reset <= at:
-            continue            # an echo of a week that has ended: no reading at all
-        if week is None or None not in (plan, week[2]) and plan != week[2]:
-            week, rise = [used, reset, plan], None
-            weeks[login] = week
-        elif week[1] is not None and reset is not None and week[1] - reset > RESET_SHIFT:
-            continue            # late echo of an earlier week: no reading at all
-        elif ((week[1] is not None and reset is not None and reset - week[1] > RESET_SHIFT)
-              or week[0] - used > RESET_DROP):
-            week[:2], rise = [used, reset], None
-        else:
-            if week[1] is None and reset is not None:
-                week[1] = reset
-            rise = used - week[0] if used > week[0] else 0
-            if used > week[0]:
-                week[0] = used
-        week[2] = week[2] or plan
-        logins.setdefault(login, []).append((at, plan, rise))
+        reset = _reset(resets_at)
+        # one at or past its reset is an echo of a week that has ended: no reading at all
+        if of_week(meters.get((provider, account)), meter, spans) and not (reset and reset <= at):
+            own[provider, account].append((at, used, usage._text(plan), reset))
+    for login, read in own.items():
+        week, found = None, logins.setdefault(login, [])    # week: [high, reset, plan, last read]
+        for n, (at, used, plan, reset) in enumerate(read):
+            other = week and None not in (plan, week[2]) and plan != week[2]
+            moved = reset - week[1] if week and None not in (reset, week[1]) else 0
+            if moved < -RESET_SHIFT and not other and not _stays(read, n, week):
+                continue            # late echo of an earlier week: no reading at all
+            if week is None or other or abs(moved) > RESET_SHIFT or week[0] - used > RESET_DROP:
+                began = (reset - WEEK > week[3] - RESET_SHIFT if abs(moved) > RESET_SHIFT
+                         else not other)
+                rise, took = None, used if began else 0
+                week = [used, reset, None if other else week and week[2], at]
+            else:
+                rise = took = max(0, used - week[0])
+                week[0], week[1] = max(used, week[0]), week[1] or reset
+            week[2:] = week[2] or plan, at
+            found.append((at, plan, rise, took, used and reset or None))
     for login, found in logins.items():
-        if not any(plan for _, plan, _ in found):
+        if not any(plan for _, plan, *_ in found):
             now = usage.plan(*login)
-            logins[login] = [(at, now, rise) for at, _, rise in found]
+            logins[login] = [(at, now, *rest) for at, _, *rest in found]
     return logins
+
+
+def _stays(read, n, week):
+    """Whether the login of `read` stays on the week of its `n`th reading, sooner than `week`: it
+    is read again over two hours later, with no reading of another week or plan between.  An echo
+    is followed by the later week again, however long no probe read before it, or by another plan."""
+    began, _, plan, ends = read[n]
+    plan = plan or week[2]
+    for at, _, then, reset in islice(read, n + 1, None):
+        if None not in (plan, then) and then != plan or reset and (
+                abs(reset - ends) > RESET_SHIFT or week[1] - reset <= RESET_SHIFT):
+            return False
+        if reset and at - began > RESET_SHIFT:
+            return True
+    return False
 
 
 def _seat(ours, event, tokens, counts):
