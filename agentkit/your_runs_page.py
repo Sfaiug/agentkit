@@ -7,7 +7,7 @@ is shown. If it's not clear, then we're doing something wrong"."""
 import copy
 from functools import cache
 
-from . import config, kept_count, ledger, menu, money, own, terminal, usage
+from . import config, kept_count, ledger, look, menu, money, own, terminal, usage
 
 TITLE = f"config · your runs, last {ledger.WINDOW // 86400} days"
 WORDS = {"orchestrator": "orchestrates", "executor": "builds", "reviewer": "reviews"}
@@ -65,6 +65,7 @@ def _split(rows, cfg, older):
             [row for row in rows if row["in_use"] and row["all"] < own.FEW], line * bool(folds))
 
 
+@look.one_look()        # a row's name asks the harnesses' manifests: read once a draw
 def laid(mine, cfg, paid, width, lit=None, together=False, every=None, older=False,
          pairs=None, about=None):
     """The team's lines and tables with their row positions (`_tables`), reserving enough

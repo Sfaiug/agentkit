@@ -2,13 +2,13 @@
 
 from contextlib import ExitStack, closing
 from fractions import Fraction
-import fcntl, json, os, sqlite3, subprocess, sys, unittest
+import fcntl, json, os, sqlite3, subprocess, sys, threading, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
-from agentkit import config, history, kept_count, ledger, live_sync, matrix, menu, money, own, terminal, warm  # noqa: E402
+from agentkit import config, history, kept_count, ledger, live_sync, matrix, menu, money, own, rates, terminal, warm  # noqa: E402
 
 
 def sample_count(cfg, tasks=20, points=Fraction(100, 3)):
@@ -31,6 +31,25 @@ class KeptCountAndOpen(Sandbox):
             frame = stack.enter_context(patch.object(terminal, "frame", return_value={}))
             menu.your_runs_page.show(self.cfg)
             return frame.call_args.args[1]
+
+    def test_the_page_opens_on_a_dozen_sums_of_each_task(self):
+        """The sums are most of what it waits for to open: made anew for every partner of every row,
+        they took it past 150 ms on a month of runs."""
+        kept_count.write(*sample_count(self.cfg)[1:])
+        with patch.object(rates.Usage, "add", autospec=True, side_effect=rates.Usage.add) as added:
+            self.assertIn(" with each ", "\n".join(self.open_page()))
+        self.assertLessEqual(added.call_count, 13)
+
+    def test_an_orchestrator_with_its_only_builder_counts_the_tasks_of_its_own_row(self):
+        """A reviewer no run recorded the model of (None) is in neither, one never assigned in both."""
+        _, _, (team,), _ = sample_count(self.cfg)
+        nobody = {**dict.fromkeys(team["reviewer"]), "reviewed": False}
+        teams = [team, {**team, "reviewer": None, "tasks": 5, "live": 0}, {**team, "reviewer": nobody, "tasks": 3, "live": 0}]
+        unmarked = {role: {} for role in ledger.ROLES}
+        (row,) = own.by_role(teams, unmarked, {}, self.cfg)["orchestrator"]
+        for marks in (unmarked, {**unmarked, "reviewer": {("codex", "bolt", None, "high"): True}}):     # who read none
+            (pair,) = own.partners(teams, marks, self.cfg)["orchestrator", own.mark_of(row)].values()
+            self.assertEqual([(of["tasks"], of["live"]) for of in (row, pair)], [(23, 20)] * 2)
 
     def test_a_page_too_narrow_for_the_money_has_no_note_on_it(self):
         _, _, (team,), worked = sample_count(self.cfg, points=10 ** 9)
@@ -147,6 +166,34 @@ class KeptCountAndOpen(Sandbox):
             self.assertEqual(kept_count.used_before(), {}, damaged)
         kept_count.path().unlink()
         self.assertEqual(kept_count.used_before(), {})
+
+    def test_the_main_menu_reads_both_counts_so_no_page_waits_for_them(self):
+        """Settings took up to 160 ms to open on a busy host, most of it to read its count."""
+        files, read_bytes, read = {kept_count.FILE, kept_count.SAME_WORK}, Path.read_bytes, []
+        kept_count.write(*sample_count(self.cfg)[1:])
+        kept_count.write_same_work([], 1)
+
+        def reads(file):
+            read.append((file.name, threading.current_thread() is threading.main_thread()))
+            return read_bytes(file)
+
+        live = menu.Live(self.cfg)
+        self.addCleanup(live.close)
+        with patch.object(menu.orch, "listing", return_value=[]), patch.object(Path, "read_bytes", reads), \
+                patch.object(menu.orch, "tmux_out", return_value=(0, "")), patch.object(kept_count.parsed, "FRESH", 0):
+            live.watch([[], None])
+            for _ in range(3000):
+                if {(name, False) for name in files} <= {*read}:
+                    break
+                time.sleep(0.01)
+            self.assertIn("20 tasks", "\n".join(self.open_page()))
+            with patch.object(terminal, "read_key", return_value=terminal.Key("esc")), \
+                    patch.object(terminal, "taken", return_value=True), \
+                    patch.object(terminal, "frame", return_value={}):
+                menu.settings_page.show(self.cfg)
+            live.close()
+        self.assertEqual({name for name, drawing in read if name in files and drawing}, set())
+        self.assertEqual({name for name, drawing in read if name in files}, files)
 
     def test_how_long_a_test_takes_each_machine_is_read_by_itself(self):
         with patch.object(matrix, "counted", return_value=(None, {}, {}, [], {}, [])), \

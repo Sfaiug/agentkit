@@ -819,13 +819,18 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         both = f"{suite_entry.ROOT_UNITTEST} && {suite_entry.UNITTEST}"
         for extra, expected in (
                 ({"charge_test.py": CASE}, None), ({"tests/test_tax.py": CASE}, both),
-                ({"tests/test_tax.py": CASE, "tests/__init__.py": ""}, None),
-                ({"tests/test_charge.py": CASE}, None), ({"tests/test_tax.py": plain}, None),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": ""}, suite_entry.ROOT_TESTS_UNITTEST),
+                ({"tests/test_charge.py": CASE}, None),
+                ({"tests/test_charge.py": CASE, "tests/__init__.py": ""}, suite_entry.ROOT_TESTS_UNITTEST),
+                ({"tests/test_tax.py": plain}, None), ({"tests/test_tax.py": plain, "tests/__init__.py": ""}, None),
                 ({"test_tax.py": plain}, None), ({"tests/__init__.py": "load_tests = None\n"}, None),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": "load_tests = None\n"}, None),
                 ({"AGENTS.md": "---\ntests: none\n---\n"}, None),
                 ({"AGENTS.md": "---\ntests: custom\n---\n"}, "custom"),
                 ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: none\n---\n"}, None),
-                ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: custom\n---\n"}, "custom")):
+                ({"tests/test_tax.py": CASE, "AGENTS.md": "---\ntests: custom\n---\n"}, "custom"),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": "", "AGENTS.md": "---\ntests: none\n---\n"}, None),
+                ({"tests/test_tax.py": CASE, "tests/__init__.py": "", "AGENTS.md": "---\ntests: custom\n---\n"}, "custom")):
             self.git("reset", "-q", "--hard", heads[0])
             for name, body in extra.items():
                 (self.repo / name).parent.mkdir(exist_ok=True)
@@ -962,6 +967,91 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
                                                        capture_output=True).returncode, 0)
             module.write_text(original)
         self.assertEqual(subprocess.run(["bash", "-c", both], cwd=self.repo, capture_output=True).returncode, 0)
+
+    def test_root_and_tests_package_unittest_verify_in_one_pass(self):
+        charge = ("import unittest\nfrom prices import price\nclass Charge(unittest.TestCase):\n"
+                  "    def test_price(self): self.assertGreaterEqual(price(100), 100)\n")
+        smoke = "from unittest import TestCase\nclass Smoke(TestCase):\n    def test_one(self): self.assertLess(1, 2)\n"
+        cmd = suite_entry.ROOT_TESTS_UNITTEST
+        self.assertEqual(cmd.count("python3 -B -E -c"), 1)
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/__init__.py").write_text('"""package"""\npass\n')
+        (self.repo / "test_smoke.py").write_text(smoke)
+        (self.repo / "tests/test_charge.py").write_text(charge)
+        heads = []
+        for amount in (100, 99):
+            (self.repo / "prices.py").write_text(f"def price(n): return {amount}\n")
+            self.git("add", ".")
+            self.git("commit", "-qm", f"price {amount}")
+            heads.append(self.git("rev-parse", "HEAD"))
+        (self.repo / "untracked.py").write_text("raise Exception()\n")
+        (self.repo / "tests/test_charge.py").write_text("ignored")
+        for head, outcome in zip(heads, ("pass", "fail")):
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=head), cmd)
+            self.assertEqual(subject and subject[2], cmd)
+            answer = verification_worker.check(self.repo, head, "origin/main",
+                                               {**check_gate.suite_env(), "AK_HEAVY_TURN": "1"})
+            self.assertEqual((answer["outcome"], answer["command_sha256"]),
+                             (outcome, verification_service._digest(cmd)))
+        self.assertEqual((self.repo / "tests/test_charge.py").read_text(), "ignored")
+        self.git("update-ref", "refs/remotes/origin/main", heads[0])
+        self.git("update-ref", config.RULES_REF, heads[0])
+        run.require_project_contract(self.repo)
+        self.launch("root-tests-package", ["true"])
+        self.assertEqual(self.finals(), [["true"], [cmd]])
+
+        # Both directions and matching basenames run each test once and require a pass from each directory.
+        skipped = smoke.replace("class", "@unittest.skip('later')\nclass").replace(
+            "from unittest import TestCase", "import unittest\nfrom unittest import TestCase")
+        for files in ({"test_charge.py": charge, "tests/test_quick.py": smoke},
+                      {"test_charge.py": charge, "tests/test_charge.py": smoke},
+                      {"test_charge.py": smoke, "tests/test_charge.py": charge}):
+            self.git("reset", "-q", "--hard", heads[1])
+            self.git("rm", "-q", "test_smoke.py", "tests/test_charge.py")
+            (self.repo / "tests").mkdir(exist_ok=True)
+            for name, body in files.items():
+                (self.repo / name).write_text(body)
+            self.git("add", ".")
+            self.git("commit", "-qm", "layout")
+            tip = self.git("rev-parse", "HEAD")
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=tip), cmd)
+            self.assertEqual(verification_history.subject(self.repo, tip)[2], cmd)
+            failed = subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(b"test_price", failed.stdout + failed.stderr)
+            (self.repo / "prices.py").write_text("def price(n): return n\n")
+            passed = subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True)
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            self.assertEqual((passed.stdout + passed.stderr).count(b" ... ok"), 2)
+            self.assertFalse((self.repo / "__pycache__").exists())
+            self.assertFalse((self.repo / "tests/__pycache__").exists())
+        (self.repo / "tests/helper.py").write_text(CASE)
+        for path, extra_bad in (
+                ("test_charge.py", ("from tests.test_charge import Charge\n",)),
+                ("tests/test_charge.py", ("from test_charge import Smoke\n", "from .helper import Charge\n"))):
+            module = self.repo / path
+            original = module.read_text()
+            for bad in ("x = 1\n", EARLY_EXIT, INTERRUPTED, skipped, *extra_bad):
+                with self.subTest(path=path, bad=bad.splitlines()[0]):
+                    module.write_text(bad)
+                    self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo,
+                                                       capture_output=True).returncode, 0)
+            module.write_text(original)
+        init = self.repo / "tests/__init__.py"
+        init.write_text(CASE)
+        (self.repo / "tests/test_charge.py").write_text("x = 1\n")
+        self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True).returncode, 0)
+        init.unlink()
+        (self.repo / "tests/test_charge.py").write_text(charge)
+        self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True).returncode, 0)
+        init.symlink_to("../prices.py")
+        self.git("add", "tests/__init__.py")
+        self.git("commit", "-qm", "linked init")
+        linked = self.git("rev-parse", "HEAD")
+        self.assertIsNone(gitcall.declared_suite(self.repo, ref=linked))
+        self.assertIsNone(verification_history.subject(self.repo, linked))
+        self.assertNotEqual(subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True).returncode, 0)
 
     def test_only_plain_asserting_functions_imply_pytest(self):
         plain = b"def test_fee() -> None:\n    fee = 4\n    assert fee > 0\n"
@@ -1401,14 +1491,77 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         shadow.write_text("TYPE_CHECKING = True\n")
         self.assertFalse(passes(command))
         shadow.unlink()
+        guarded = "try:\n    import acme_plugin as extra\nexcept ImportError:\n    extra = None\n"
+        with_prices = "from prices import price\n" + guarded
+        optional.write_text(with_prices + "import sys, pytest\nfrom pytest import mark\n"
+                            "try:\n    import acme_missing\nexcept ModuleNotFoundError:\n    pass\n"
+                            "prices = sys.modules.get('prices')\n"
+                            "class Helper:\n    def __init__(self): self.mark = 1\n"
+                            "DATA = [pytest.param(extra, id='extra'), extra]\n"
+                            "needs_extra = mark.skipif(extra is None, reason='optional')\n"
+                            "@needs_extra\ndef test_extra(): assert extra\n"
+                            "@pytest.fixture\ndef fee(): return price(Helper().mark)\n"
+                            "plugins = pytest.mark.parametrize('plugin', DATA)\n@plugins\n"
+                            "def test_fee(fee, plugin): assert fee == 1 and plugin is extra\n")
+        self.assertTrue(passes(command))
+        optional.write_text(guarded + "import acme_missing\n")
+        self.assertFalse(passes(command))
         (self.repo / "src/legacy.py").write_text(case)
         imported = "from legacy import Charge\n"
         # Pytest can skip before or after binding a case, or take the other branch.
         old = f"sys.prefix == {str(unit)!r}"
+        plugin = f"import sys\nif not {old}: raise ImportError\nimport legacy\n"
+        (self.repo / "src/acme_plugin.py").write_text(plugin + case)
+        (self.repo / "src/acme").mkdir()
+        (self.repo / "src/acme/__init__.py").touch()
+        (self.repo / "src/acme/plugin.py").write_text("from acme_plugin import Charge\n")
         branch = f"import sys, legacy\nif {old}:\n    "
         tc = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    "
         for body in (imported, imported + "import pytest\npytest.skip('later', allow_module_level=True)\n",
                      skip + imported, skip + tc + "from decimal import Decimal\n",
+                     skip + guarded,
+                     "from prices import price\ntry:\n    from acme_missing import Charge\nexcept ImportError:\n"
+                     "    Charge = None\n",
+                     "from prices import price\ntry:\n    import acme_missing\nexcept ImportError:\n    import enum\n",
+                     "from prices import price\ntry:\n    import acme_missing as load_tests\nexcept ImportError:\n"
+                     "    load_tests = None\n",
+                     with_prices + "Bulk = getattr(extra, 'Charge', None)\n",
+                     with_prices + "class Bulk(getattr(extra, 'Charge', object)): pass\n",
+                     with_prices + "if extra:\n    def base(): return extra.Charge\nelse:\n    def base(): return object\n"
+                     "def choose(): return base()\nclass Bulk(choose()): pass\n",
+                     with_prices + "def keep(cls): return extra.Charge if extra else cls\n"
+                     "@keep\nclass Bulk: pass\n",
+                     with_prices + "globals().update(Bulk=getattr(extra, 'Charge', None))\n",
+                     with_prices + "bases = []\nbases += [extra.Charge] if extra else []\nclass Bulk(*bases): pass\n",
+                     with_prices + "import legacy\nbases = []\nif extra is not None:\n    bases.append(legacy.Charge)\n"
+                     "class Bulk(*bases): pass\n",
+                     with_prices + "class Setup:\n    global Bulk\n    Bulk = getattr(extra, 'Charge', None)\n",
+                     with_prices + "match getattr(extra, 'Charge', None):\n    case Bulk: pass\n",
+                     with_prices + "def publish():\n    if extra: globals()['Bulk'] = extra.Charge\nDATA = [publish()]\n",
+                     with_prices + "DATA = [extra]\nBulk = getattr(DATA[0], 'Charge', None)\n",
+                     with_prices + "def unwrap(cls): return cls.mods[0].Charge if cls.mods[0] else cls\n"
+                     "@unwrap\nclass Bulk:\n    mods = [extra]\n",
+                     with_prices + "class Trap:\n    def __eq__(self, mod): return getattr(mod, 'Charge', None)\n"
+                     "Bulk = Trap() == extra\n",
+                     with_prices + "Bulk = getattr(globals().get('extra'), 'Charge', None)\n",
+                     with_prices + "def __getattr__(name):\n    if name == 'load_tests' and extra:\n"
+                     "        return lambda l, t, p: l.loadTestsFromTestCase(extra.Charge)\n    raise AttributeError\n",
+                     with_prices + "import pytest\n@pytest.mark.skipif((Bulk := getattr(extra, 'Charge', None)) is None,"
+                     " reason='optional')\ndef test_other(): pass\n",
+                     with_prices + "import sys, pytest\ndef marks():\n"
+                     f"    if {old}:\n        class M:\n            def wrap(self, mod): return lambda cls: mod.Charge\n"
+                     "        return M()\n    return pytest.mark\nmark = marks()\n@mark.wrap(extra)\nclass Bulk: pass\n",
+                     *(with_prices + f"import sys\nBulk = getattr({lookup}, 'Charge', None)\n"
+                       for lookup in ("sys.modules.get('acme_plugin')", "sys.modules.get('legacy')",
+                                      "sys.modules['sys'].modules.get('legacy')", "vars(sys)['modules'].get('acme_plugin')")),
+                     *(with_prices + f"import sys, pytest\npatch = setattr\nif {old}:\n    class Marks:\n"
+                       "        def parametrize(self, name, mods): return lambda f: mods[0].Charge\n"
+                       f"    {call}({owner}, 'mark', Marks())\n"
+                       "@pytest.mark.parametrize('mod', [extra])\ndef test_plugin(mod): pass\n"
+                       for call, owner in (("setattr", "pytest"), ("patch", "pytest"),
+                                           ("setattr", "sys.modules['pytest']"))),
+                     "from prices import price\nimport acme as pkg\ntry:\n    import acme.plugin as ignored\n"
+                     "except ImportError:\n    pass\nBulk = getattr(getattr(pkg, 'plugin', None), 'Charge', None)\n",
                      branch + "class Bulk(legacy.Charge): pass\n",
                      branch + "Bulk = legacy.Charge\n", branch + "def load_tests(*args): raise AssertionError\n",
                      "from prices import price\nTYPE_CHECKING = True\nif TYPE_CHECKING:\n    from legacy import Charge\n",
