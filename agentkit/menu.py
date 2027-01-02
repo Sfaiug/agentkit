@@ -7495,33 +7495,29 @@ AUDIT_NOTE = "Once a week ak opens a seat named audit with the week's largest lo
 
 def _list_tags(peers, budget, plain):
     """Distinct tags for same-named model ids `peers`, each at most `budget` cells."""
-    tags = [plain(key) for key in peers]
-    if all(terminal.cells(tag) <= budget for tag in tags):
-        return dict(zip(peers, tags))
-    parts = [re.split(r"[/-]+", tag) for tag in tags]
-    common = set.intersection(*map(set, parts))
-    short = [" ".join(part for part in row if part not in common) for row in parts]
-    tags = short if len(set(short)) == len(peers) else tags
-    if any(terminal.cells(tag) > budget for tag in tags) and (pre := os.path.commonprefix(tags)):
-        tags = [tag[len(pre):] for tag in tags]
-    mark = "…" if terminal.utf8() else "."
-
-    def fit(index, tag):
-        if terminal.cells(tag) <= budget:
-            return tag
-        if max((len(os.path.commonprefix([tag, o])) for n, o in enumerate(tags) if n != index),
-               default=0) < max(1, budget - 1):
-            return terminal.cut(tag, budget)
-        while tag and terminal.cells(mark + tag) > budget:
-            tag = tag[1:]
-        return mark + tag
-    return {key: fit(n, tag) for n, (key, tag) in enumerate(zip(peers, tags))}
+    raw = [plain(key) for key in peers]
+    if all(terminal.cells(tag) <= budget for tag in raw):
+        return dict(zip(peers, raw))
+    shown, clashes = list(raw), [range(len(peers))]
+    for _ in range(len(peers) + 1):
+        for group in clashes:
+            parts = [re.split(r"[/_-]+", raw[i]) for i in group]
+            short = [" ".join(p for p in row if p not in set.intersection(*map(set, parts))) for row in parts]
+            tags = short if len(set(short)) == len(group) else [raw[i] for i in group]
+            if any(terminal.cells(t) > budget for t in tags) and (pre := os.path.commonprefix(tags)):
+                tags = [t[len(pre):] for t in tags]
+            cut = [terminal.cut(t, budget) for t in tags]
+            clash = any(o in {s for i, s in enumerate(shown) if i not in group} for o in cut)
+            for i, tag, out in zip(group, tags, cut):
+                tail = terminal.cut(tag, max(1, budget - 2)) if clash and tag else ""
+                shown[i] = terminal.cut(raw[i], budget - terminal.cells(tail)) + tail if clash else out
+        if not (clashes := [g for t in dict.fromkeys(shown) if len(g := [i for i, s in enumerate(shown) if s == t]) > 1]):
+            break
+    return dict(zip(peers, shown))
 
 
 def model_lists(cfg, keyboard):
-    """`listed(harness, got)`, that harness's models on `c` and what a press on a row of theirs
-    does, saying why not or "", and `harnesses(stood)`, those that stand there
-    (config.model_harnesses), one with no model behind those it `stood` behind.  A list holds
+    """`listed(harness, got)` and `harnesses(stood)` for `c`'s harnesses (config.model_harnesses),
     `■` each model the config runs there and `□` only the newest release of each line its
     catalog offers (_offered), or for a harness that logs in to providers
     (config.provider_hosts) each newest it runs now, then each of the config's providers it lists
@@ -7531,15 +7527,8 @@ def model_lists(cfg, keyboard):
     its harness's first model's effort, else `high`, as near as it goes (_nearest), under that
     model's provider, else one shipped to run there, or the one it is listed under, taken in
     as `add a subscription` takes it (config.take_in).  Space on a provider logs in to it on
-    `keyboard`'s terminal, and its models are listed.  Saved at once.  `got` is all a list is
-    of: its catalog, and its providers, None before it has said (the config's)."""
-    tables, stands = copy.deepcopy(cfg["providers"]), {}
-    gone = {}             # (harness, model id): [(name, entry)] each taken out here
-    # harness: {id: name} each model it ran as its list was read here, or taken out here:
-    # one its catalog does not list keeps a row of its own while the page is open, taken out
-    # here or not, and one taken in or out here that a login leaves out of the listing read
-    # again
-    ran = {}
+    `keyboard`'s terminal, and its models are listed.  Saved at once."""
+    tables, stands, gone, ran = copy.deepcopy(cfg["providers"]), {}, {}, {}  # gone: {(h, id): [(n, e)]}
 
     def harnesses(stood=()):
         nonlocal stands
@@ -7553,9 +7542,7 @@ def model_lists(cfg, keyboard):
     def on(harness, model=None):      # the names the config runs on that harness, `model`'s
         return [name for name in config.offered(cfg) if cfg["models"][name]["harness"] == harness
                 and model in (None, cfg["models"][name]["model"])]
-
-    def row_name(harness, model):     # the name(s) `model`'s row(s) show on `c` while it runs
-        return ", ".join(dict.fromkeys(config.model_name(cfg, name) for name in on(harness, model)))
+    row_name = lambda h, m: ", ".join(dict.fromkeys(config.model_name(cfg, n) for n in on(h, m)))
 
     def tick(harness, model, row=None):     # `row`: the provider it is listed under
         key, names, before = (harness, model["id"]), on(harness, model["id"]), copy.deepcopy(cfg)
@@ -7595,9 +7582,8 @@ def model_lists(cfg, keyboard):
         return _saved(cfg, cfg, before)
 
     def listing(harness, got):      # (model, provider it is under) each, (None, one to log in)
-        ran.setdefault(harness, {}).update(
-            (model, row_name(harness, model)) for model in dict.fromkeys(
-                cfg["models"][name]["model"] for name in on(harness)))
+        ran.setdefault(harness, {}).update((m, row_name(harness, m)) for m in dict.fromkeys(
+            cfg["models"][name]["model"] for name in on(harness)))
         try:
             if harness not in config.provider_hosts():
                 rows = [(model, None) for model in _offered(
@@ -7638,13 +7624,10 @@ def model_lists(cfg, keyboard):
                  for model, row in listing(harness, got)
                  if not model or on(harness, model["id"]) or not model.get("older")}
         plain = lambda s: s if terminal.utf8() else s.encode("ascii", "backslashreplace").decode()
-        room, groups, tags = max(0, terminal.layout_width() - 5), {}, {}
-        for (_, key), (model, _) in found.items():
-            model and groups.setdefault(model["label"], []).append(key)
-        for label, peers in groups.items():
-            if len(peers) > 1:
-                tags |= _list_tags(peers, max(1, room - 2 - min(terminal.cells(plain(label)), 5)),
-                                   plain)
+        room, tags = max(0, terminal.layout_width() - 5), {}
+        for label in dict.fromkeys(m["label"] for m, _ in found.values() if m):
+            if len(peers := [k for (_, k), (m, _) in found.items() if m and m["label"] == label]) > 1:
+                tags |= _list_tags(peers, max(1, room - 2 - min(terminal.cells(plain(label)), 5)), plain)
         rows, marks = [], effort_row.MARKS[not terminal.utf8()]
         for (kind, key), (model, row) in found.items():
             name, kept = (model["label"], bool(on(harness, key))) if model else (row[1], False)

@@ -73,23 +73,28 @@ class DropsItsModels(unittest.TestCase):
         kept = {"own": {"model": "default", "label": "Its own model"}}      # by an older ak
         self.assertEqual(config.model_name({"models": kept}, "own"), "own")
         cfg, data = config.shipped(), (config.catalog_table("codex"), None)
-        for name, effort in (("quick", "low"), ("deep", "high")):
-            cfg["models"][name] = dict(harness="codex", provider="openai", model="default", effort=effort)
-        listed = menu.model_lists(cfg, None)[0]
-        rows, press = listed("codex", data)
+        cfg["models"] |= {n: dict(harness="codex", provider="openai", model="default", effort=e)
+                          for n, e in (("quick", "low"), ("deep", "high"))}
+        rows, press = (listed := menu.model_lists(cfg, None)[0])("codex", data)
         self.assertEqual([t for k, _, t, on in rows if k == ("listed", "default") and on], ["quick, deep"])
         with patch.object(menu, "_saved", return_value=""):
             self.assertEqual(press(("listed", "default")), "")
-        self.assertEqual([t for k, _, t, on in listed("codex", data)[0]
-                          if k == ("listed", "default") and not on], ["Codex's own model"])
-        catalog = [dict(id=f"anthropic/claude-sonnet-4-5-{d}", label=f"Sonnet {d}", efforts=["high"])
-                   for d in ("20250929", "20251121")]
-        for m in catalog:
-            cfg["models"][m["id"][-8:]] = dict(harness="opencode", model=m["id"], provider="anthropic", effort="high")
+        self.assertEqual([t for k, _, t, on in listed("codex", data)[0] if k[1] == "default" and not on],
+                         ["Codex's own model"])
+        ids = ["acme-cloud-router-us/anthropic/claude-sonnet-4-5-20250929",
+               "acme-cloud-router-eu/anthropic/claude-sonnet-4-5-20250929",
+               "acme-cloud-router-eu/anthropic/claude-sonnet-4-5-20251121", "beta/claude-sonnet-4-5"]
+        cfg["models"] |= {f"m{i}": dict(harness="opencode", model=k, provider="anthropic", effort="high")
+                          for i, k in enumerate(ids[:3])}
+        got = ([dict(id=k, label=f"S {i}" if i < 3 else "Sonnet 4.5", efforts=["high"]) for i, k in enumerate(ids)],
+               [(k.split("/")[0], k.split("/")[0], "payg", "") for k in ids])
         with patch.object(terminal, "layout_width", return_value=32):
-            rows = menu.model_lists(cfg, None)[0]("opencode", (catalog, [("anthropic", "Anthropic", "subscription", "")]))[0]
-        self.assertEqual([t for k, _, t, _ in rows if k[1].startswith("anthropic/")],
-                         ["Sonnet 4.5  20250929", "Sonnet 4.5  20251121"])
+            self.assertEqual([t for k, _, t, _ in menu.model_lists(cfg, None)[0]("opencode", got)[0] if k[1] in ids],
+                             ["Sonnet 4.5  us 20250929", "Sonnet 4.5  eu 20250929",
+                              "Sonnet 4.5  eu 20251121", "Sonnet 4.5  beta"])
+        self.assertEqual(list(menu._list_tags(
+            [f"{p}/claude-sonnet-4-5" for p in ("acme-cloud-router", "acme-cloud-router-eu", "eu")],
+            14, str).values()), ["acme-cloud-ro…", "acme-cloud-…eu", "eu"])
 
     def test_a_seat_s_page_keeps_the_names_as_headings(self):
         seat = Screen(self)
