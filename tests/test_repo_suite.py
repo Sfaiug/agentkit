@@ -1401,14 +1401,77 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
         shadow.write_text("TYPE_CHECKING = True\n")
         self.assertFalse(passes(command))
         shadow.unlink()
+        guarded = "try:\n    import acme_plugin as extra\nexcept ImportError:\n    extra = None\n"
+        with_prices = "from prices import price\n" + guarded
+        optional.write_text(with_prices + "import sys, pytest\nfrom pytest import mark\n"
+                            "try:\n    import acme_missing\nexcept ModuleNotFoundError:\n    pass\n"
+                            "prices = sys.modules.get('prices')\n"
+                            "class Helper:\n    def __init__(self): self.mark = 1\n"
+                            "DATA = [pytest.param(extra, id='extra'), extra]\n"
+                            "needs_extra = mark.skipif(extra is None, reason='optional')\n"
+                            "@needs_extra\ndef test_extra(): assert extra\n"
+                            "@pytest.fixture\ndef fee(): return price(Helper().mark)\n"
+                            "plugins = pytest.mark.parametrize('plugin', DATA)\n@plugins\n"
+                            "def test_fee(fee, plugin): assert fee == 1 and plugin is extra\n")
+        self.assertTrue(passes(command))
+        optional.write_text(guarded + "import acme_missing\n")
+        self.assertFalse(passes(command))
         (self.repo / "src/legacy.py").write_text(case)
         imported = "from legacy import Charge\n"
         # Pytest can skip before or after binding a case, or take the other branch.
         old = f"sys.prefix == {str(unit)!r}"
+        plugin = f"import sys\nif not {old}: raise ImportError\nimport legacy\n"
+        (self.repo / "src/acme_plugin.py").write_text(plugin + case)
+        (self.repo / "src/acme").mkdir()
+        (self.repo / "src/acme/__init__.py").touch()
+        (self.repo / "src/acme/plugin.py").write_text("from acme_plugin import Charge\n")
         branch = f"import sys, legacy\nif {old}:\n    "
         tc = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    "
         for body in (imported, imported + "import pytest\npytest.skip('later', allow_module_level=True)\n",
                      skip + imported, skip + tc + "from decimal import Decimal\n",
+                     skip + guarded,
+                     "from prices import price\ntry:\n    from acme_missing import Charge\nexcept ImportError:\n"
+                     "    Charge = None\n",
+                     "from prices import price\ntry:\n    import acme_missing\nexcept ImportError:\n    import enum\n",
+                     "from prices import price\ntry:\n    import acme_missing as load_tests\nexcept ImportError:\n"
+                     "    load_tests = None\n",
+                     with_prices + "Bulk = getattr(extra, 'Charge', None)\n",
+                     with_prices + "class Bulk(getattr(extra, 'Charge', object)): pass\n",
+                     with_prices + "if extra:\n    def base(): return extra.Charge\nelse:\n    def base(): return object\n"
+                     "def choose(): return base()\nclass Bulk(choose()): pass\n",
+                     with_prices + "def keep(cls): return extra.Charge if extra else cls\n"
+                     "@keep\nclass Bulk: pass\n",
+                     with_prices + "globals().update(Bulk=getattr(extra, 'Charge', None))\n",
+                     with_prices + "bases = []\nbases += [extra.Charge] if extra else []\nclass Bulk(*bases): pass\n",
+                     with_prices + "import legacy\nbases = []\nif extra is not None:\n    bases.append(legacy.Charge)\n"
+                     "class Bulk(*bases): pass\n",
+                     with_prices + "class Setup:\n    global Bulk\n    Bulk = getattr(extra, 'Charge', None)\n",
+                     with_prices + "match getattr(extra, 'Charge', None):\n    case Bulk: pass\n",
+                     with_prices + "def publish():\n    if extra: globals()['Bulk'] = extra.Charge\nDATA = [publish()]\n",
+                     with_prices + "DATA = [extra]\nBulk = getattr(DATA[0], 'Charge', None)\n",
+                     with_prices + "def unwrap(cls): return cls.mods[0].Charge if cls.mods[0] else cls\n"
+                     "@unwrap\nclass Bulk:\n    mods = [extra]\n",
+                     with_prices + "class Trap:\n    def __eq__(self, mod): return getattr(mod, 'Charge', None)\n"
+                     "Bulk = Trap() == extra\n",
+                     with_prices + "Bulk = getattr(globals().get('extra'), 'Charge', None)\n",
+                     with_prices + "def __getattr__(name):\n    if name == 'load_tests' and extra:\n"
+                     "        return lambda l, t, p: l.loadTestsFromTestCase(extra.Charge)\n    raise AttributeError\n",
+                     with_prices + "import pytest\n@pytest.mark.skipif((Bulk := getattr(extra, 'Charge', None)) is None,"
+                     " reason='optional')\ndef test_other(): pass\n",
+                     with_prices + "import sys, pytest\ndef marks():\n"
+                     f"    if {old}:\n        class M:\n            def wrap(self, mod): return lambda cls: mod.Charge\n"
+                     "        return M()\n    return pytest.mark\nmark = marks()\n@mark.wrap(extra)\nclass Bulk: pass\n",
+                     *(with_prices + f"import sys\nBulk = getattr({lookup}, 'Charge', None)\n"
+                       for lookup in ("sys.modules.get('acme_plugin')", "sys.modules.get('legacy')",
+                                      "sys.modules['sys'].modules.get('legacy')", "vars(sys)['modules'].get('acme_plugin')")),
+                     *(with_prices + f"import sys, pytest\npatch = setattr\nif {old}:\n    class Marks:\n"
+                       "        def parametrize(self, name, mods): return lambda f: mods[0].Charge\n"
+                       f"    {call}({owner}, 'mark', Marks())\n"
+                       "@pytest.mark.parametrize('mod', [extra])\ndef test_plugin(mod): pass\n"
+                       for call, owner in (("setattr", "pytest"), ("patch", "pytest"),
+                                           ("setattr", "sys.modules['pytest']"))),
+                     "from prices import price\nimport acme as pkg\ntry:\n    import acme.plugin as ignored\n"
+                     "except ImportError:\n    pass\nBulk = getattr(getattr(pkg, 'plugin', None), 'Charge', None)\n",
                      branch + "class Bulk(legacy.Charge): pass\n",
                      branch + "Bulk = legacy.Charge\n", branch + "def load_tests(*args): raise AssertionError\n",
                      "from prices import price\nTYPE_CHECKING = True\nif TYPE_CHECKING:\n    from legacy import Charge\n",
