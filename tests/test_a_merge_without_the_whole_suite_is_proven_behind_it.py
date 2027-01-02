@@ -276,9 +276,12 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             now.return_value += 1
             behind.owe(self.turn, self.base, "again")
             proven, still, moved, again = behind.owed(self.turn)
-            behind.failed(self.turn, attempted)
-            self.assertEqual(behind.owed(self.turn),
-                             [proven, dict(still, failed_at=now.return_value), moved, again])
+            names = [f"tests/test_{n}.py" for n in range(12)]
+            for tests, kept in ((["x" * behind._LIMIT, *names],
+                                 {"tests": names[:10], "more": 3}), ((), {})):
+                behind.failed(self.turn, attempted, tests)
+                self.assertEqual(behind.owed(self.turn),
+                                 [proven, dict(still, failed_at=now.return_value, **kept), moved, again])
 
     def test_a_retry_date_is_optional_but_a_stop_still_reaches_the_lander(self):
         self.merge("fix-a", **{"broken.txt": "broken\n"})
@@ -380,7 +383,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                              [(gate.SUITE_BUSY,), (0,)])
         self.assertEqual((self.observed()[0], self.owed()), ("pass", []))
 
-    def overlapping_repair(self, *, other="true\n", fixed="true\n", owed=True, early=False, suite=SPLIT):
+    def overlapping_repair(self, *, other="true\n", fixed="true\n", owed=True, early=False, suite=SPLIT,
+                           named=("test_tax.sh",)):
+        named = list(named)
         history.start_run("fix-a", started_at=1)
         self.merge("fix-a", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {suite}\n---\n"})
         first = self.base
@@ -428,7 +433,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                              [(first, "fail"), (second, "fail")])
         self.assertEqual(self.owed(), ["fix-a", "fix-b"] + ([repair.name] if owed else []))
         self.assertEqual([(m["run"], m["tests"]) for m in behind.owed(self.turn) if "failed_at" in m],
-                         [("fix-a", ["test_tax.sh"]), ("fix-b", ["test_tax.sh"])])
+                         [("fix-a", named), ("fix-b", named)])
         self.assertIsNone(land.passed(self.turn, run.git(self.repo, "rev-parse", "HEAD^{tree}")))
         return [(kw["only"], kw["checked"][3]) for _, _, kw in self.checks if kw["only"]]
 
@@ -491,7 +496,13 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assert_repair_without_probe(suite=suite)
 
     def test_a_second_confirmed_piece_keeps_the_repair_without_a_probe(self):
-        self.assert_repair_without_probe(other="exit 1\n")
+        self.assert_repair_without_probe(other="exit 1\n", named=("test_other.sh", "test_tax.sh"))
+
+    def test_a_suite_that_runs_whole_leaves_the_tests_it_named_too(self):
+        suite = 'echo test_tax.sh >> "$AK_FAILED"; exit 1'
+        self.merge("fix-a", **{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        land.check_line(self.turn)
+        self.assertEqual([merge["tests"] for merge in behind.owed(self.turn)], [["test_tax.sh"]])
 
     def test_two_confirmed_pieces_spare_only_the_whole_replays_after_passes_alone(self):
         suite = NAMING.replace("2/*) tests=$(ls test_*.sh)",
@@ -1256,7 +1267,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
               patch.object(time, "time", return_value=time.time() + 4300) as now):
             land.check_line(self.turn)
             self.assertEqual(behind.owed(self.turn)[:-1],
-                             [dict(row, failed_at=now.return_value, tests=["test_tax.sh"]) for row in original])
+                             [dict(row, failed_at=now.return_value, tests=["test_tax.sh"], more=0) for row in original])
             self.assertEqual(menu.task_projection(record.read_state(late), run_dir=late).reason,
                              "waiting for suite")
             self.assertEqual({t.reason for t in menu.own_tasks(members[1:])}, {"waiting for suite retry"})

@@ -25,7 +25,8 @@ def owe(turn, commit, run):
 
 def owed(turn):
     """The merges the line owes, oldest first: each its `commit`, `run` and since when (`at`),
-    `failed_at`, with the `tests` named then, for display only and `proven` where only the run is still needed (`prove`)."""
+    `failed_at`, with the `tests` named then and how many `more`, for display only and `proven`
+    where only the run is still needed (`prove`)."""
     try:
         return json.loads(turn.with_suffix(".behind").read_text())
     except FileNotFoundError:
@@ -50,8 +51,11 @@ def settle(turn, runs):
         return any(not merge.get("proven") for merge in kept)
 
 
-def failed(turn, attempted, tests=None):
+def failed(turn, attempted, tests=()):
     """Date the retry wait only on receipts still here from this check, with the `tests` it named."""
+    # Every receipt repeats them: a few, none of them long, keep the file within `_LIMIT`.
+    kept = [test for test in tests if len(json.dumps(test)) <= 300][:10]
+    named = {"tests": kept, "more": len(tests) - len(kept)} if kept else {}
     now = time.time()
     checked = {(row["run"], row["commit"], row["at"]) for row in attempted}
     with _locked(turn, wait=False) as path:
@@ -60,8 +64,9 @@ def failed(turn, attempted, tests=None):
         for row in rows:
             if (row.get("proven", False) is False and _timestamp(row["at"]) and row["at"] <= now
                     and (row["run"], row["commit"], row["at"]) in checked):
-                row.pop("tests", None)
-                row.update(failed_at=now, **({"tests": tests} if tests else {}))
+                for old in ("tests", "more"):
+                    row.pop(old, None)
+                row.update(failed_at=now, **named)
                 changed = True
         if changed and len(data := json.dumps(rows, allow_nan=False)) <= _LIMIT:
             config.replace_config(path, data)

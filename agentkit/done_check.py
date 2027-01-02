@@ -938,8 +938,8 @@ def suite_since(run, state):
     last = max((merge for merge in owed if record.finite_number(at := merge.get("failed_at"))
                 and merge["at"] <= at <= time.time()), key=lambda merge: merge["failed_at"], default={})
     said = f", last failed {stamp(last['failed_at'])}" if last else ""
-    if isinstance(tests := last.get("tests"), list):
-        said += f" in {json.dumps(tests[:10])}" + (f" and {len(tests) - 10} more" if tests[10:] else "")
+    if tests := last.get("tests"):
+        said += f" in {json.dumps(tests)}" + (f" and {more} more" if (more := last.get("more")) else "")
     return f"whole_suite: not passed since the merge{said}\n" if owed else ""
 
 
