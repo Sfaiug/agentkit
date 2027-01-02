@@ -1027,10 +1027,14 @@ class _BranchMoved(ValueError):
     """The checkout went, but its branch now holds another commit."""
 
 
-def _junk_entry(name, is_dir):
-    return any(is_dir and fnmatch.fnmatch(name + "/", pattern) if pattern.endswith("/")
-               else not is_dir and fnmatch.fnmatch(name, pattern)
-               for pattern in gitcall.JUNK)
+def _junk_path(path):
+    if path.endswith("/"):
+        return False
+    parts = path.split("/")
+    return any(
+        any(fnmatch.fnmatch(part + "/", pattern) for part in parts[:-1])
+        if pattern.endswith("/") else fnmatch.fnmatch(parts[-1], pattern)
+        for pattern in gitcall.JUNK)
 
 
 def _expected_commit(state, repo, env):
@@ -1047,7 +1051,6 @@ def _expected_commit(state, repo, env):
 
 def _clean_after_cleanup(state, wt, locked):
     """Prove `wt` still matches its settled commit with no new local output after `cleanup:`."""
-    from . import gc
     if not os.path.samestat(locked, wt.lstat()):
         raise ValueError("it was replaced during cleanup")
     repo, branch = state.get("repo"), run_record.text(state, "branch")
@@ -1068,42 +1071,27 @@ def _clean_after_cleanup(state, wt, locked):
         raise ValueError(f"the checkout is off {ref} after cleanup")
     if not gitcall.common_dir(wt, wt_env).samefile(gitcall.common_dir(repo, repo_env)):
         raise ValueError(f"the branch in {repo} does not match the checkout")
-    if inner := gc.inner_repository(wt, gitcall.git_dir(wt, wt_env)):
-        raise ValueError(inner)
     head = gitcall.git(wt, "rev-parse", "--verify", "HEAD", env=wt_env)
     if gitcall.git(repo, "rev-parse", "--verify", ref, env=repo_env) != head:
         raise ValueError(f"the branch in {repo} does not hold the checkout's commit")
     if head != _expected_commit(state, repo, repo_env):
         raise ValueError("cleanup left commits on the branch")
-    if (gitcall._diff_paths(wt, "--cached", head, env=wt_env, check=True)
-            or gitcall._diff_paths(wt, env=wt_env, check=True)
+    artifacts = state.get("artifacts", ())
+    gitcall.refuse_undone_deletions(wt, artifacts, wt_env, rev=head)
+    gitcall.refuse_mixed_staged(wt, artifacts, wt_env, rev=head)
+    # Deletions of committed files carry no new work (`_restore_cleaned` treats them the same way).
+    if (gitcall._diff_paths(wt, "--cached", "--diff-filter=d", head, env=wt_env, check=True)
+            or gitcall._diff_paths(wt, "--diff-filter=d", env=wt_env, check=True)
             or gitcall.hidden_edits(wt, wt_env, lambda path: os.path.lexists(Path(wt, path)))):
         raise ValueError("cleanup left changes in the checkout")
-    tracked = set(filter(None, gitcall._listing(
-        wt, "ls-files", "-z", check=True, env=wt_env).split("\0")))
-    parents = {parent.as_posix() for name in tracked
-               for parent in Path(name).parents if parent != Path(".")}
-    stack = [""]
-    while stack:
-        rel = stack.pop()
-        with os.scandir(wt / rel if rel else wt) as entries:
-            for entry in entries:
-                if not rel and entry.name == ".git":
-                    continue
-                path = f"{rel}/{entry.name}" if rel else entry.name
-                is_dir = entry.is_dir(follow_symlinks=False)
-                if is_dir and path in parents:
-                    stack.append(path)
-                    continue
-                if not entry.is_symlink() and _junk_entry(entry.name, is_dir):
-                    continue
-                if path in tracked:
-                    if not is_dir:
-                        continue
-                    with os.scandir(entry.path) as sub:
-                        if next(sub, None) is None:
-                            continue
-                raise ValueError(f"cleanup left {gitcall.shown(path)} in the checkout")
+    others = list(filter(None, gitcall._listing(
+        wt, "ls-files", "--others", "--exclude-standard", "-z", check=True, env=wt_env).split("\0")))
+    excluded = gitcall.artifact_paths(artifacts, others)
+    for path in others:
+        if path in excluded or (not path.endswith("/")
+                                and (_junk_path(path) or gitcall.leftover_junk(wt, path))):
+            continue
+        raise ValueError(f"cleanup left {gitcall.shown(path)} in the checkout")
     return head
 
 

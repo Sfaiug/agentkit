@@ -615,13 +615,13 @@ class GcSweep(Sandbox):
                     self.assertEqual(self.git(self.repo, "show", f"{branch}:export.txt"), "recovered")
                     self.assertEqual(runs.read_text().splitlines(), [str(wt)])
 
-    def test_settle_keeps_modified_ignored_committed_or_uncertain_cleanup_output(self):
-        (self.repo / ".gitignore").write_text("*.dump\n")
-        self.git(self.repo, "add", ".gitignore")
-        self.git(self.repo, "commit", "-qm", "ignore dumps")
+    def test_settle_keeps_modified_submodule_committed_or_uncertain_cleanup_output(self):
+        sub = ("-c", "protocol.file.allow=always", "submodule")
+        self.git(self.repo, *sub, "add", "-q", str(self.other), "lib")
+        self.git(self.repo, "commit", "-qm", "track submodule")
         cases = (
             ("modified", "pass", True, "printf changed > tracked", "tracked", "changed"),
-            ("ignored", "not_needed", False, "printf dump > out.dump", "out.dump", "dump"),
+            ("submodule", "not_needed", False, "printf sub > lib/export.txt", "lib/export.txt", "sub"),
             ("committed", "pass", True,
              'printf saved > export.txt && git add export.txt && git commit -qm saved',
              "export.txt", "saved"),
@@ -630,6 +630,8 @@ class GcSweep(Sandbox):
             with self.subTest(case=name):
                 self._declare_cleanup(cmd)
                 directory, wt, branch = self.receipt(name, self.repo, state=state, merged=merged)
+                if name == "submodule":
+                    self.git(wt, *sub, "update", "-q", "--init")
                 worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
                 worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
                 self.assertTrue((directory / "cleanup.log").is_file())
@@ -657,24 +659,47 @@ class GcSweep(Sandbox):
 
     def test_settle_clean_completion_and_disposable_cleanup_still_remove(self):
         runs = self.root / "clean-runs"
-        self._declare_cleanup(f'echo "$PWD" >> "{runs}"; rm -rf __pycache__ scratch.tmp')
-        self.git(self.repo, "gc", "-q")
-        head = self.git(self.repo, "rev-parse", "HEAD")
-        for name, state, merged, extra, leave_junk in (
-                ("clean-pass", "pass", True, {}, False),
-                ("clean-not-needed", "not_needed", False,
-                 {"verdict": None, "not_needed": "already done", "delivery_sha": None,
-                  "base_sha": head}, False),
-                ("disposable-pass", "pass", True, {}, True)):
+        sub = ("-c", "protocol.file.allow=always", "submodule")
+        (self.repo / ".gitignore").write_text("ignored/\n")
+        (self.repo / "dist").mkdir()
+        (self.repo / "dist" / "app.js").write_text("built")
+        self.git(self.repo, "add", ".gitignore", "dist")
+        self.git(self.repo, *sub, "add", "-q", str(self.other), "lib")
+        self.git(self.repo, "commit", "-qm", "fixture")
+        declared = None
+        for name, state, merged, cmd, extra, setup in (
+                ("clean-pass", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf __pycache__ scratch.tmp',
+                 {}, "disposable"),
+                ("clean-not-needed", "not_needed", False, f'echo "$PWD" >> "{runs}"; true',
+                 {"verdict": None, "not_needed": "already done", "delivery_sha": None}, "base"),
+                ("ignored-build", "pass", True, f'echo "$PWD" >> "{runs}"; true', {}, "ignored"),
+                ("with-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; true', {}, "submodule"),
+                ("emptied-folder", "pass", True, f'echo "$PWD" >> "{runs}"; rm -f build/*', {}, "build"),
+                ("deleted-committed", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf build dist',
+                 {}, "build")):
             with self.subTest(case=name):
                 runs.unlink(missing_ok=True)
+                if cmd != declared:
+                    self._declare_cleanup(cmd)
+                    declared = cmd
+                self.git(self.repo, "gc", "-q")
+                if setup == "base":
+                    extra = {**extra, "base_sha": self.git(self.repo, "rev-parse", "HEAD")}
                 directory, wt, branch = self.receipt(name, self.repo, state=state,
                                                      merged=merged, **extra)
-                (wt / "__pycache__").mkdir()
-                (wt / "__pycache__" / "mod.pyc").write_bytes(b"pyc")
-                (wt / "scratch.tmp").write_text("temp\n")
-                if leave_junk:
+                if setup == "disposable":
+                    (wt / "__pycache__").mkdir()
+                    (wt / "__pycache__" / "mod.pyc").write_bytes(b"pyc")
+                    (wt / "scratch.tmp").write_text("temp\n")
                     (wt / "other.pyc").write_bytes(b"pyc")
+                elif setup == "ignored":
+                    (wt / "ignored").mkdir()
+                    (wt / "ignored" / "out.o").write_text("made by the run")
+                elif setup == "submodule":
+                    self.git(wt, *sub, "update", "-q", "--init")
+                elif setup == "build":
+                    (wt / "build").mkdir()
+                    (wt / "build" / "out.o").write_text("disposable")
                 worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
                 self.assertTrue((directory / "cleanup.log").is_file())
                 self.assertEqual(runs.read_text().splitlines(), [str(wt)])
