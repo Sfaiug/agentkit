@@ -424,8 +424,7 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
         opening = result_opening(run_dir, state, cfg, way)
         if gone and relaunch:
             parts += [f"relaunch: {relaunch}", ""]
-        elif way and way.removeprefix("continue: ") not in opening.partition("\nNext: ")[2]:
-            # a parked merge's opening has no Next, and its reason may quote another run's resume
+        elif way and "\nNext: " not in opening:     # a parked merge's
             parts += [way, ""]
         save_result(run_dir, opening + "\n" + "\n".join(parts))
 
@@ -1751,8 +1750,9 @@ def decision_reason(run_dir, state, why):
 def decision(run_dir, state, word, why, move, save=True, report=False, current=""):
     """`run <id> <WORD> (<round> of <budget>): <why> Next: <move>. Result: <path>` within DECISION_MOST and
     a typed line's bound (`watch.too_long`): `why` in whole sentences, the move's detail dropped first, then
-    UNSAID for `why`, else refused as `seat_notice` refuses.  A line cut short saves its whole, an older
-    result maybe lacking it; without `save` the caller handles persistence. `report` returns its uncut opening.
+    UNSAID for `why`, the other way round where that detail is a command, else refused as `seat_notice`
+    refuses.  A line cut short saves its whole, an older result maybe lacking it; without `save` the caller
+    handles persistence. `report` returns its uncut opening.
     A changing next step (`current`) lives only in that opening, never in an appended notice."""
     rounds = ("(no review)" if run_record.no_review(state) else
               f"({run_record.round_shown(state)} of {state.get('rounds') or 0})")
@@ -1768,7 +1768,8 @@ def decision(run_dir, state, word, why, move, save=True, report=False, current="
     head = f"run {run_dir.name} {word} {rounds}:"
     end = f". Result: {config.tilde(run_dir / 'result.md')}"
     whole = f"{head} {terminal.sentences(why, len(why) + 1)} Next: {''.join(move)}{end}"
-    for step, said in (("".join(move), why), (move[0], why), (move[0], UNSAID)):
+    named, full = move[0] == RESULT_NAMES, "".join(move)    # by a command, which the result may not hold
+    for step, said in ((full, why), (full, UNSAID) if named else (move[0], why), (move[0], UNSAID)):
         tail = f"Next: {step}{end}"
         said = terminal.sentences(said, most - len(head) - len(tail) - 2)
         line = f"{head} {said} {tail}"
@@ -1793,10 +1794,13 @@ def decision_line(state, run_dir, outcome=None, save=True, report=False, way=...
     if way is ...:
         way = _way_on(state, run_dir)
     move = next_move(state, way)
-    # A sibling can spend rounds. On refresh even a split can supersede an old resume footer.
+    # Another attempt can spend the reviews left, and a cleanup take the checkout: the result names no resume
+    # and no branch, only the look that knows by then. On refresh even a split can supersede an old resume.
     current = ""
-    if _at_budget(state) and (way or not report):
-        current = f"{move[0]}\n{way}" if way else "".join(move)
+    if way:
+        current = f"resume it as `ak run status {run_dir.name}` says, else {next_move(state, '')[0]}"
+    elif _at_budget(state) and not report:
+        current = "".join(move)
     return decision(run_dir, state, word, handback_reason(state, outcome, whole=True), move, save, report, current)
 
 

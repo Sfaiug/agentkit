@@ -206,12 +206,24 @@ class Cleanup(Sandbox):
         directory, wt, _ = self.receipt("failed", state="fail", verdict="FAIL", rounds=1, round_summaries=[
             {"round": 1, "verdict": "FAIL", "done_when": True, "finding_count": 1, "files": {}, "summary": ""}])
         result = directory / "result.md"
-        handback.save_result(directory, opening=handback.result_opening(directory, run_record.read_state(directory)))
-        self.assertIn("ak run resume failed", result.read_text())
+        handback.save_result(directory, opening="# FAIL (1 of 1)\nNext: read on\ncontinue: ak run resume failed --rounds 3")    # an older ak's
         with redirect_stdout(io.StringIO()):
             self.assertEqual(stop.cmd_clean(["failed"]), 0)
         self.assertFalse(wt.exists())
         self.assertNotIn("ak run resume", result.read_text())
+
+    def test_a_failed_runs_result_still_holds_once_its_checkout_is_gone(self):
+        directory, wt, _ = self.receipt(
+            "failed", state="fail", verdict="FAIL", rounds=1, executor="opus", reviewer="astra", base_sha=self.head, round_summaries=[
+                {"round": 1, "verdict": "FAIL", "done_when": True, "finding_count": 1, "files": {}, "summary": ""}])
+        state = run_record.read_state(directory)
+        handback.write_result(directory, state, [])
+        result = (directory / "result.md").read_text()
+        self.assertIn("\nNext: resume it as `ak run status failed` says, else ", result)
+        self.assertNotIn("ak run resume", result)
+        self.assertIn("ak run resume failed", transitions.continue_line(state))
+        shutil.rmtree(wt)
+        self.assertEqual(transitions.continue_line(state), "")
 
     def test_a_clean_leaves_a_pass_as_it_opened_and_writes_no_result_of_its_own(self):
         remove = worktrees.stop_checkout

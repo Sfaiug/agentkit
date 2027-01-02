@@ -120,8 +120,10 @@ class TwoRoundBudget(unittest.TestCase):
         self.assertIn("rounds: 2 of 2", self.result)
         self.assertIn(LINE, self.result)
 
-    def test_the_result_says_how_to_carry_it_on_up_to_three_rounds(self):
-        self.assertIn(f"continue: ak run resume {self.run_dir.name} --rounds 3", self.result)
+    def test_the_look_its_result_names_says_how_to_carry_it_on_up_to_three_rounds(self):
+        name = self.run_dir.name
+        self.assertIn(f"Next: resume it as `ak run status {name}` says, else split the task", self.result)
+        self.assertIn(f"continue: ak run resume {name} --rounds 3", self.home.ak("run", "status", name).out)
 
 
 if __name__ == "__main__":
