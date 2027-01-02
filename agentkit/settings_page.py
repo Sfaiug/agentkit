@@ -288,7 +288,10 @@ def show(cfg):
         held = {**config.host_policy(cfg), PAUSE: cfg.get(PAUSE) is True}     # mistyped is off
         width, page = terminal.layout_width(), ("row", key, PAGE)
         paid = money.currency(cfg)
-        tables = _tables(cfg, held, kept_count.same_work())
+        kept = kept_count.same_work()
+        # what this draw is without, drawn as it lands
+        going = next((on for on in (kept_count.reading, build.is_alive) if on()), None)
+        tables = _tables(cfg, held, kept)
         sign = menu.usage.SIGNS[paid] if terminal.utf8() else paid
         drawn = {one: (_beside if one == ITSELF else _table)(one, tables, held, width, sign)
                  for one in ORDER}
@@ -303,9 +306,8 @@ def show(cfg):
             body.append(terminal.highlight(line) if lit == row else line)
         told = [(notifications_page.value(), "muted")]
         line, spots = menu.page_body([(page, PAGE, told)], lit)
-        going = build.is_alive if build.is_alive() else None
         # what a press says stands in the build's place until the next key, as on Models
-        foot = menu.note_lines(note or ("Version" if going else f"Version {build.answer() or '?'}"))
+        foot = menu.note_lines(note or ("Version" if build.is_alive() else f"Version {build.answer() or '?'}"))
         under = line if note else [*line, *foot]
         # on the same lines under every table, as far as a page no longer than its screen goes
         tall = max(sum(map(len, each)) for each in drawn.values()) - sum(map(len, drawn[key])) + 1

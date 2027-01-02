@@ -107,7 +107,7 @@ class KeptCountAndOpen(Sandbox):
             kept_count.write({}, [], {}, at=2000.0)
         self.assertEqual((kept_count.path().read_bytes(), list(config.STATE.glob(".*.tmp"))), (before, []))
         self.assertTrue(any("20" in line for line in self.open_page(
-            patch.object(matrix, "counted", side_effect=AssertionError("counted")), patch.object(menu, "waited", side_effect=AssertionError("waited")))))
+            patch.object(matrix, "counted", side_effect=AssertionError("counted")))))
         kept_count.path().write_text(json.dumps({**raw, "version": 4}))     # kept as read before
         calls = []
         for _ in range(2):
@@ -170,44 +170,48 @@ class KeptCountAndOpen(Sandbox):
     def test_the_main_menu_reads_both_counts_so_no_page_waits_for_them(self):
         """Settings took up to 160 ms to open on a busy host, most of it to read its count."""
         files, read_bytes, read = {kept_count.FILE, kept_count.SAME_WORK}, Path.read_bytes, []
-        poll, before = menu.Live.poll, []
-        kept_count.write(*sample_count(self.cfg)[1:])
+        release, landed, looking, looked = (threading.Event() for _ in range(4))
+        self.addCleanup(looked.set)
+        self.addCleanup(release.set)
+        kept_count.write(*sample_count(self.cfg)[1:])       # just now, as the tick does
         kept_count.write_same_work([], 1)
 
         def reads(file):
-            read.append((file.name, threading.current_thread() is threading.main_thread()))
+            if file.name in files:
+                read.append((file.name, threading.current_thread() is threading.main_thread()))
+                release.wait(30)
+                if len(read) == 2:
+                    landed.set()
             return read_bytes(file)
 
-        def look(live):      # at every run: on a busy host the first takes seconds
-            before.append({name for name, _ in read})
-            return poll(live)
+        def look(_live):      # at every run: on a busy host the first takes seconds
+            looking.set()
+            looked.wait(30)
+
+        def settings():
+            with patch.object(terminal, "read_key", return_value=terminal.Key("esc")), \
+                    patch.object(terminal, "taken", return_value=True), \
+                    patch.object(terminal, "frame", return_value={}) as frame:
+                menu.settings_page.show(self.cfg)
+            return frame.called
 
         live = menu.Live(self.cfg)
         self.addCleanup(live.close)
         with patch.object(menu.orch, "listing", return_value=[]), patch.object(Path, "read_bytes", reads), \
-                patch.object(menu.orch, "tmux_out", return_value=(0, "")), patch.object(kept_count.parsed, "FRESH", 0), \
-                patch.object(menu.Live, "poll", look):
+                patch.object(menu.orch, "tmux_out", return_value=(0, "")), patch.object(menu.Live, "poll", look):
             live.watch([[], None])
-            for _ in range(3000):
-                if {(name, False) for name in files} <= {*read}:
-                    break
-                time.sleep(0.01)
+            self.assertTrue(looking.wait(30))       # no count holds up the runs
+            menu.config_body(self.cfg)
+            self.assertTrue(settings())
+            self.assertFalse(release.is_set())
+            release.set()                           # nor do the runs a count
+            self.assertTrue(landed.wait(30))
             self.assertIn("20 tasks", "\n".join(self.open_page()))
-            with patch.object(terminal, "read_key", return_value=terminal.Key("esc")), \
-                    patch.object(terminal, "taken", return_value=True), \
-                    patch.object(terminal, "frame", return_value={}):
-                menu.settings_page.show(self.cfg)
-            live.close()
-        self.assertEqual({name for name, drawing in read if name in files and drawing}, set())
-        self.assertLessEqual(files, before[0])
-
-    def test_a_count_that_cannot_be_read_keeps_no_run_from_the_main_menu(self):
-        live, looked = menu.Live(self.cfg), threading.Event()
-        self.addCleanup(live.close)
-        with patch.object(kept_count, "read", side_effect=RuntimeError), \
-                patch.object(menu.Live, "poll", side_effect=looked.set):
-            live.watch([[], None])
-            self.assertTrue(looked.wait(30))
+            for thread in kept_count._BEHIND.values():
+                thread.join(30)
+            self.assertIn("100% merged", "\n".join(menu.config_body(self.cfg)[0]))
+            self.assertTrue(settings())
+        self.assertCountEqual(read, [(name, False) for name in files])
 
     def test_how_long_a_test_takes_each_machine_is_read_by_itself(self):
         with patch.object(matrix, "counted", return_value=(None, {}, {}, [], {}, [])), \

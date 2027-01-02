@@ -230,7 +230,7 @@ def value(cfg):
     cannot be read the last figures stay."""
     global _value
     stamp, count, held, said = _value
-    newer, cur = kept_count.read(since=stamp)
+    newer, cur = kept_count.read(since=stamp, wait=False)
     # unreadable: drop the cached count so a config change keeps `said` until a count reads again
     count = newer or (count if cur is not None and cur == stamp else None)
     if count and (newer or held != cfg):
@@ -269,11 +269,12 @@ def _show(cfg, hub):
     title, turned, mine, older = TITLE, {}, None, False
     here, about, top, size, step, prior = None, None, 0, None, 0, None
     clock = menu.motion.Clock(page=True)
-    got, stamp = kept_count.read()
-    if got is None:
-        snapshot = copy.deepcopy(cfg)   # Esc can hand cfg back to c before the reader starts
-        got, stamp = menu.waited(lambda: kept_count.build(snapshot), title,
-                                 doing=menu.RUNS_DID, handoff=True)
+    snapshot = copy.deepcopy(cfg)   # Esc can hand cfg back to c before the reader starts
+
+    def count():
+        kept = kept_count.read()
+        return kept if kept[0] is not None else kept_count.build(snapshot)
+    got, stamp = menu.waited(count, title, doing=menu.RUNS_DID, handoff=True)
     while True:
         hub.drain()
         was, cfg = cfg, menu._reread(cfg)

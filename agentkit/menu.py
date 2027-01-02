@@ -868,18 +868,15 @@ class Live:
             self.asked.wait(wait)
             wait = LOOK_EVERY
             self.watching.wait()
+            # What `c` and its pages open on, read behind this an hour's count at a time: the first
+            # look at thousands of runs takes seconds.
+            kept_count.read(wait=False), kept_count.same_work()
             if self.done.is_set():
                 return
             if not self.watching.is_set():
                 continue                 # away since the wait: what it would read, nobody draws
             try:
-                try:
-                    # What `c` and its pages open on, read here once an hour: parsed as the page is
-                    # drawn, it took Settings up to 160 ms on a busy host.  Before the runs, as the
-                    # first look at thousands of them takes seconds.
-                    kept_count.read(), kept_count.same_work()
-                finally:
-                    self.poll()
+                self.poll()
             except Exception:
                 # This thread is the only one reading the menu's rows, so a round that raises is
                 # dropped, not let end it, and what it could not read stays drawn as last read; a

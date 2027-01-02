@@ -3,12 +3,12 @@ lock, and beside it a file of what launches took at each value of a setting (`sa
 The tick keeps it detached at low priority (`schedule`, `refresh`); pages only read it (`read`),
 counting once themselves (`build`) when none can be read."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import suppress
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-import fcntl, gc, json, os, subprocess, sys, tempfile, time
+import fcntl, gc, json, os, subprocess, sys, tempfile, threading, time
 
 from . import config, history, ledger, owner, parsed, rates
 
@@ -17,7 +17,7 @@ AGE, VERSION, NICE, _UNSET = 3600, 7, 19, object()
 HOURS = ("build", "review")
 MOST = 10 ** 18         # more than runs take of anything: a larger number is no count
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
-_stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_size)
+_stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
 _finite = lambda v: type(v) in (int, float) and abs(v) <= sys.float_info.max
 _fresh = lambda at, now: _finite(at) and now - AGE < at <= now
 _num = lambda v: None if v is None else round(float(v), 9)
@@ -64,14 +64,57 @@ def _counted(file):
         return _unpack(json.loads(Path(file).read_bytes()))
 
 
-def read(since=_UNSET, *, with_at=False):
+_HELD, _BEHIND, _READING = {}, {}, defaultdict(threading.Lock)     # by (file, parse)
+
+
+def _held(*key):
+    """`(stamp, parse(file))`, made once a count for every thread, one that asks meanwhile waiting
+    for it; None for what cannot be read.  Unlike `parsed`, one just written is kept too: `_put`
+    replaces the file whole."""
+    file, parse = key
+    with _READING[key]:
+        stamp = _stat(os.stat(file))
+        if key not in _HELD or _HELD[key][0] != stamp:
+            try:
+                made = parse(file)
+            except Exception:
+                made = None     # until the file changes: tried at every draw, it would never rest
+            _HELD[key] = stamp, made
+        return _HELD[key]
+
+
+def _at_hand(*key):
+    """`_held` for who draws: as last read, at once, `(None, None)` before that, and a file changed
+    since is read behind it (`reading`)."""
+    had = _HELD.get(key, (None, None))
+    if _stat(os.stat(key[0])) != had[0] and not (key in _BEHIND and _BEHIND[key].is_alive()):
+        def behind():
+            with suppress(OSError):     # gone since
+                _held(*key)
+        thread = threading.Thread(target=behind, daemon=True)
+        with suppress(RuntimeError):    # no thread to be had: the next draw asks again
+            thread.start()
+            _BEHIND[key] = thread
+    return had
+
+
+def reading():
+    """Whether a count is being read behind a page, which then draws again once it is not."""
+    return any(thread.is_alive() for thread in [*_BEHIND.values()])
+
+
+def read(since=_UNSET, *, with_at=False, wait=True):
     """`((plans, own_teams, worked), stamp)` when readable and changed since `since`, else
-    `(None, stamp)`; kept by stat (`parsed`), so whoever is given it changes nothing in it."""
+    `(None, stamp)`; not `wait`, as last read (`_at_hand`).  Kept (`_held`), so whoever is given
+    it changes nothing in it."""
     try:
-        stamp = _stat(os.stat(path()))
-        got = None if stamp == since else parsed.read(path(), _counted)
+        if _stat(os.stat(path())) == since:
+            return None, since
+        stamp, got = (_held if wait else _at_hand)(path(), _counted)
     except OSError:
         return None, None
+    if stamp == since:
+        return None, stamp
     return got and (got if with_at else got[1]), stamp
 
 
@@ -123,9 +166,9 @@ def write_same_work(teams, at_once):
 
 
 def same_work():
-    """`(teams, at_once)` as `same_work.counted` wrote them, kept by stat (`parsed`), else None."""
+    """`(teams, at_once)` as `same_work.counted` wrote them, as last read (`_at_hand`), else None."""
     try:
-        return parsed.read(config.STATE / SAME_WORK, _same_work)
+        return _at_hand(config.STATE / SAME_WORK, _same_work)[1]
     except OSError:
         return None
 
