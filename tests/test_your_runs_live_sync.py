@@ -28,10 +28,9 @@ class YourRunsLiveSync(Sandbox):
         self.ours.setblocking(False)
         self.addCleanup(self.theirs.close)
         self.frames, self.wakes, self.counts = [], [], []
-        self.teams = [{**sample_count(self.cfg)[2][0], **dict.fromkeys(     # 20 tasks by each alone
-            ("orchestrator", "executor", "reviewer"),
-            {**{key: self.cfg["models"][name][key] for key in ("harness", "model")},
-             "name": name, "effort": "xhigh", "reviewed": True})} for name in ("fable", "opus", "astra")]
+        self.teams = [{**sample_count(self.cfg)[2][0], **dict.fromkeys(("orchestrator", "executor", "reviewer"), {
+            **{k: self.cfg["models"][n][k] for k in ("harness", "model")}, "name": n, "effort": "xhigh", "reviewed": True})}
+            for n in ("fable", "opus", "astra")]
 
     def counted(self, _cfg, with_own=False):
         self.counts.append(self.teams)
@@ -82,13 +81,11 @@ class YourRunsLiveSync(Sandbox):
         self.opened(*[lambda: DOWN] * 4, lambda: SPACE,
                     self.woken(lambda: path.write_text("[")),
                     self.woken(lambda: path.write_text(marked)))
-        fable, opus, astra = "Fable 5.1", "Opus 5.5", "6 Astra"
-        self.assertEqual([[re.findall("(?:> )?[■□] .*?(?= xhigh)", self.table(frame, heading))
-                           for heading in ("builds", "reviews")] for frame in self.frames[-2:]], [
-            [[f"■ {opus}", f"> □ {astra}", f"□ {fable}"],
-             [f"■ {opus}", f"■ {astra}", f"□ {fable}"]],
-            [[f"■ {fable}", f"■ {opus}", f"> □ {astra}"],
-             [f"■ {fable}", f"■ {opus}", f"■ {astra}"]]])
+        fable, opus, astra = "Fable 5.1 xhigh", "Opus 5.5 xhigh", "6 Astra xhigh"
+        rows = lambda f, h: re.findall(r"(?:> )?[●○■□] .*? xhigh \d+", self.table(f, h))
+        self.assertEqual([[rows(f, h) for h in ("builds", "reviews")] for f in self.frames[-2:]], [
+            [[f"■ {opus} 20", f"> □ {astra} 20", f"□ {fable} 0"], [f"■ {opus} 20", f"■ {astra} 0", f"□ {fable} 0"]],
+            [[f"■ {fable} 20", f"■ {opus} 20", f"> □ {astra} 20"], [f"■ {fable} 20", f"■ {opus} 20", f"■ {astra} 0"]]])
         self.assertEqual(path.read_text(), marked)
         self.assertIs(self.wakes[0], self.ours)
         self.assertEqual(len(self.counts), 1)
@@ -101,9 +98,9 @@ class YourRunsLiveSync(Sandbox):
             path.write_text(f"{text}\n[defaults.role_choices]\norchestrator = {{ {', '.join(pool)} }}\n")
         held(pool)
         self.opened(self.woken(lambda: held(pool[::-1])))
-        self.assertEqual([re.findall("(?:> )?● .*?(?= xhigh)", self.table(frame, "orchestrates"))
-                          for frame in self.frames],
-                         [["> ● Opus 5.5", "● 6 Astra"], ["● 6 Astra", "> ● Opus 5.5"]])
+        self.assertEqual([re.findall(r"(?:> )?[●○] .*? xhigh \d+", self.table(f, "orchestrates")) for f in self.frames], [
+            ["> ● Opus 5.5 xhigh 20", "● 6 Astra xhigh 20", "○ Fable 5.1 xhigh 0"],
+            ["● 6 Astra xhigh 20", "> ● Opus 5.5 xhigh 20", "○ Fable 5.1 xhigh 0"]])
 
     def test_unmarking_the_builder_hides_the_usage_note_without_moving_the_tables(self):
         kept_count.write(*sample_count(self.cfg)[1:])
@@ -126,8 +123,7 @@ class YourRunsLiveSync(Sandbox):
         self.assertEqual((len(self.counts), hasattr(menu, "runs_mark")), (0, False))
         self.assertIn("$3.00", self.table(self.frames[4], "builds"))
         for frame in self.frames[-2:]:
-            self.assertTrue(all(w in self.table(frame, "builds") for w in ("25", "$2.40")))
-            self.assertIn("> □ Opus 5.5 xhigh", self.table(frame, "builds"))
+            self.assertTrue(all(w in self.table(frame, "builds") for w in ("25", "$2.40", "> □ Opus 5.5 xhigh")))
 
 
 if __name__ == "__main__":

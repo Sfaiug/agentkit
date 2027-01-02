@@ -59,17 +59,14 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         turn.mkdir()
         receipt = turn / "harness"
         os.mkfifo(receipt) if held else receipt.write_text("claude\n")
-        team = {"orchestrator": "opus", "orchestrator_effort": "xhigh", "executor": "opus",
-                "executor_effort": "xhigh", "reviewer": "astra"}
-        history(home, [run(f"fix-{n}", n / 24, **team) for n in range(20)],
-                [(f"fix-{n}", 1, "xhigh") for n in range(20)])
+        team = dict(orchestrator="opus", orchestrator_effort="xhigh", executor="opus", executor_effort="xhigh", reviewer="astra")
+        history(home, [run(f"fix-{n}", n / 24, **team) for n in range(20)], [(f"fix-{n}", 1, "xhigh") for n in range(20)])
         with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
             db.execute("ALTER TABLE runs ADD counted_turns TEXT")
             db.execute("CREATE TABLE turn_usage (run_id TEXT, role TEXT, turn TEXT, account TEXT, "
                        "model TEXT, began REAL, at REAL, input INTEGER, cache_write INTEGER, "
                        "cache_read INTEGER, output INTEGER)")
-            db.execute("INSERT INTO runs (run_id, kind, finished_at, counted_turns) "
-                       "VALUES (?, ?, ?, ?)",
+            db.execute("INSERT INTO runs (run_id, kind, finished_at, counted_turns) VALUES (?, ?, ?, ?)",
                        ("fix-api-open", "task", None, json.dumps([str(turn)])))
             db.execute("INSERT INTO turn_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        ("fix-api-open", "executor", str(turn), "default", "opus",

@@ -228,9 +228,8 @@ class ModelsOwnTables(unittest.TestCase):
         with home_of(TEAMS[2:3]) as home:
             akconfig.write(home, MODELS, orchestrator="nova", workers=["bolt"], reviewers=["crux"])
             shown = self.own(WIDE, home)
-        self.assertEqual([" ".join(line.split()) for line in shown if line][::2], [
-            "Your team no tasks yet", *(f"under 20 tasks {one}" for one in (
-                f"{NOVA} high", "Bolt 3 max", "Crux 2[ medium"))])
+        self.assertEqual([" ".join(line.split()) for line in shown if line][::2],
+                         ["Your team no tasks yet", *(f"under 20 tasks {o}" for o in (f"{NOVA} high", "Bolt 3 max", "Crux 2[ medium"))])
 
     def test_no_marked_reviewer_counts_tasks_with_and_without_review(self):
         alone = {"reviewer": None, "rounds_used": 0, "reviewer_seconds": 0}
@@ -243,8 +242,7 @@ class ModelsOwnTables(unittest.TestCase):
             path.write_text(path.read_text().replace("[defaults]\n",
                                                      "[defaults]\nreviewers = []\n"))
             shown = self.own(WIDE, home)
-        self.assertEqual([re.split("(?<= 20) ", " ".join(line.split()))[0] for line in shown if line][
-            :6:2], ["Your team 20", f"● {NOVA} high 20", "■ Bolt 3 max 20"])
+        self.assertEqual([re.split("(?<= 20) ", " ".join(l.split()))[0] for l in shown if l][:6:2], ["Your team 20", f"● {NOVA} high 20", "■ Bolt 3 max 20"])
 
     def test_a_builder_s_two_priced_plans_read_their_money_summed(self):
         # bolt: (12 points * $200 + 4 * $500) / 20 tasks / 100 * 12 / 52, and 16 / 20 points

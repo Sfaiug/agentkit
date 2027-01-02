@@ -183,33 +183,28 @@ class OlderModels(unittest.TestCase):
     each and are on `c` no longer; echo is marked to build, gale to review, and neither ever did."""
     def setUp(self):
         built = OWN_TEAMS[2][3]
-        self.home = home_of([
-            OWN_TEAMS[0],
-            *((name, 20, 10, {**built, "executor": name}) for name in ("dale", "hale")),
-            ("dale-low", 20, 10, {**built, "executor": "dale", "executor_effort": "low"}),
-            ("low", 20, 5, {"orchestrator_effort": "low", "reviewer": "echo"})])
+        self.home = home_of([OWN_TEAMS[0], *((n, 20, 10, {**built, "executor": n}) for n in ("dale", "hale")),
+                             ("dale-low", 20, 10, {**built, "executor": "dale", "executor_effort": "low"}),
+                             ("low", 20, 5, {"orchestrator_effort": "low", "reviewer": "echo"})])
         self.addCleanup(self.home.close)
-        akconfig.write(self.home, KEPT, orchestrator="nova", workers=["bolt", "echo"],
-                       reviewers=["crux", "gale"])
+        akconfig.write(self.home, KEPT, orchestrator="nova", workers=["bolt", "echo"], reviewers=["crux", "gale"])
 
     def under(self, width):
         """What `ak models` says under the rows that build."""
-        shown = self.home.ak("models", env={**ENV, "COLUMNS": str(width)}).out.splitlines()
-        self.assertNotRegex("\n".join(shown), "hale|dale")
-        return "\n".join(shown).partition("■ Bolt")[2].partition("\n  reviews")[0].splitlines()[1:]
+        shown = self.home.ak("models", env={**ENV, "COLUMNS": str(width)}).out
+        self.assertNotRegex(shown, "hale|dale")
+        return shown.partition("■ Bolt")[2].partition("\n  reviews")[0].splitlines()[1:]
 
     def test_the_older_and_those_of_few_tasks_stand_in_one_line_where_they_fit(self):
         few = "under 20 tasks  echo high"
-        self.assertEqual(self.under(64), [f"    + 2 older   {few}"])
-        self.assertEqual(self.under(40), ["    + 2 older", f"    {few}"])
+        self.assertEqual((self.under(64), self.under(40)), ([f"    + 2 older   {few}"], ["    + 2 older", f"    {few}"]))
 
     def test_those_of_few_tasks_are_told_apart_by_release_and_say_none_beside_an_effort(self):
         nova = {day: {"harness": "codex", "model": f"nova-3-202612{day}"} for day in ("01", "02")}
         akconfig.write(self.home, {**KEPT, **nova, "mimo": {"harness": "opencode", "model": "mimo-2"}},
                        orchestrator="nova", workers=["bolt", *nova, "mimo"], reviewers=["crux"],
                        extra='[defaults.role_choices.executor]\nmimo = ["none", "high"]')
-        self.assertEqual(self.under(100), [
-            "    + 2 older   under 20 tasks  Nova 3 high   Nova 3 high   Mimo 2 none, high"])
+        self.assertEqual(self.under(100), ["    + 2 older   under 20 tasks  Nova 3 high   Nova 3 high   Mimo 2 none, high"])
 
     def test_the_light_on_a_meter_takes_no_line_of_the_page(self):
         self.home.metered("anthropic", "openai")
@@ -225,28 +220,19 @@ class OlderModels(unittest.TestCase):
         term.open("Your runs")
         folded, shown = (lambda s: "+ 2 older " in s and "hale" not in s,
                          lambda s: "− older " in s and "□ hale" in s and s.count("□ dale") == 2)
-        click = lambda text: next(
-            "".join(f"\x1b[<0;{line.index(text) + 1};{n}{end}" for end in "Mm")
-            for n, line in enumerate(lines(term.screen()), 1) if text in line)
+        click = lambda text: next("".join(f"\x1b[<0;{line.index(text) + 1};{n}{end}" for end in "Mm")
+                                  for n, line in enumerate(lines(term.screen()), 1) if text in line)
         term.wait(folded)
-        for press, want in (("+", shown), ("+", folded), ("+ 2 older", shown),
-                            ("− older", folded), ("+ older models", shown)):
+        for press, want in (("+", shown), ("+", folded), ("+ 2 older", shown), ("− older", folded), ("+ older models", shown),
+                            ("hale", lambda s: "■ hale" in s and "□ dale" in s and "Marked together" in s),
+                            ("+", lambda s: "■ hale" in s and "dale" not in s and "+ 1 older " in s),
+                            ("hale", lambda s: folded(s) and "\n›   + 2 older " in s and "␣" not in s)):
             term.type(press if press == "+" else click(press))
             term.wait(want)
-        # marked, one stays as the other folds; unmarked then it folds too, the light on their line
-        term.type(click("hale"))
-        term.wait(lambda s: "■ hale" in s and "□ dale" in s and "Marked together" in s)
-        term.type("+")
-        term.wait(lambda s: "■ hale" in s and "dale" not in s and "+ 1 older " in s)
-        term.type(click("hale"))
-        term.wait(lambda s: folded(s) and "\n›   + 2 older " in s and "␣" not in s)
-        term.keys("Enter")
-        term.wait(shown)
-        term.keys(*["Down"] * 9)
-        term.wait("›   under 20 tasks  gale high")      # into which nothing folds
-        term.keys("Enter", "Up")
-        self.assertTrue(shown(term.wait("› □ echo")))
-        self.assertEqual(config.read_bytes(), written)
+        for keys, want in ((("Enter",), shown), (["Down"] * 9, "›   under 20 tasks  gale high"), (("Enter", "Up"), "› □ echo")):
+            term.keys(*keys)
+            last = term.wait(want)
+        self.assertTrue(shown(last) and config.read_bytes() == written)
 
 
 class EndsWithItsTables(owned.WeekMeters):

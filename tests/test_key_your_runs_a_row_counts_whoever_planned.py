@@ -64,10 +64,8 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
             counted(term, "Your team: 28 of 44", "○24 ●20 ■44 ■44", "Down", "Space")
 
     def test_unreviewed_assigned_effort_and_seatless_task_stay_accounted_for(self):
-        # 20 reviewed tasks under nova, 19 blocked before review under sage with assigned
-        # reviewer_effort="medium" (matching marked crux medium), and 20 seatless tasks
-        # (orchestrator None). Your team and Bolt count all 59, Crux medium the 40 reviewed,
-        # and neither sage's 19 nor crux's at no effort recorded have a row.
+        # 20 reviewed under nova, 19 unreviewed under sage (assigned crux medium), 20 seatless:
+        # team and Bolt count 59, Crux medium 40; sage's 19 and crux at no effort have no row.
         teams = [
             ("nova", 20, 20, {}),
             ("unreviewed", 19, 0, {"orchestrator": "sage", "reviewer_effort": "medium",
@@ -77,8 +75,7 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
             ("seatless", 20, 20, {"orchestrator": None, "orchestrator_effort": None}),
         ]
         with home_with(teams) as home:
-            _, shown = self.open_your_runs(home)
-            body = body_lines(shown)
+            body = body_lines(self.open_your_runs(home)[1])
             self.assertTrue(body[0].startswith("  Your team   59 tasks    68% merged"), body[0])
             rows = {" ".join(m[1].split()): int(m[2])
                     for line in body if (m := re.match(r"  ([●○■□] .*?)  +(\d+)(?:  |$)", line))}

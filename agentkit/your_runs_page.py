@@ -220,8 +220,8 @@ def _show(cfg, hub):
                  for n in shown + [OLDER] * bool(few or fold)}
         rows = list(spots.values())
         folds = [("row", role, OLDER) for role, (*_, fold) in parts.items() if fold]
-        # a row that folds leaves the light on the line it went into
-        here = next((at for at in (here, here and (*here[:2], OLDER), *rows) if at in rows), None)
+        if here not in rows:        # a row that folds leaves the light on the line it went into
+            here, top = next((at for at in (here and (*here[:2], OLDER), *rows) if at in rows), None), 0
         lit = None if terminal.away() else next((at for at in spots if spots[at] == here), None)
         # These lines count whoever planned, so another orchestrator changes no word either.
         together = any(marked[role] != opened[role] for role in own.PAIR)
@@ -255,7 +255,7 @@ def _show(cfg, hub):
             return
         step = terminal.step(terminal.Key(act, act))
         if act == "+" and folds or act == "enter" and here in folds:
-            older = not older
+            older, top = not older, 0 if here and here[2] == OLDER else top
         elif act in ("space", "enter") and here and here[2] != OLDER:
             _, role, one = here
             after = own.flip(marked, role, one)

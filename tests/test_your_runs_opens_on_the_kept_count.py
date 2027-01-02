@@ -36,29 +36,23 @@ class KeptCountAndOpen(Sandbox):
         _, _, (team,), worked = sample_count(self.cfg, points=10 ** 9)
         now, marked = menu.team_over(self.cfg, self.cfg["defaults"])
         marked["executor"] = {("codex", "bolt", None, "high"): True}    # so the team's line has none
-        mine = own.by_role([{**team, "live": 0}], marked, worked, self.cfg, now)
-        for width, noted in ((100, True), (40, False)):
-            shown = menu.your_runs_page.laid(mine, self.cfg, money.month(self.cfg, {}), width)[0]
-            self.assertEqual("no price" in "\n".join(shown), noted)
-        unoffered = {**self.cfg, "providers": {**self.cfg["providers"], "anthropic": "bad"}}
-        folded = "\n".join(menu.your_runs_page.laid(mine, unoffered, money.month(self.cfg, {}), 100)[0])
-        self.assertTrue("+ 1 older" in folded and "no price" not in folded)
+        mine, paid = own.by_role([{**team, "live": 0}], marked, worked, self.cfg, now), money.month(self.cfg, {})
+        laid = lambda cfg, w: "\n".join(menu.your_runs_page.laid(mine, cfg, paid, w)[0])
+        folded = laid({**self.cfg, "providers": {**self.cfg["providers"], "anthropic": "bad"}}, 100)
+        self.assertEqual([*("no price" in laid(self.cfg, w) for w in (100, 40)), "+ 1 older" in folded and "no price" not in folded], [True, False, True])
 
-    def test_arrows_page_through_a_wrapped_footer_taller_than_the_screen(self):
-        names = ("amber", "bronze", "coral", "dune", "ember")
-        cfg = {"models": {n: {"harness": "codex", "model": n, "provider": "acme", "effort": "high",
-                              "label": n.title()} for n in names}, "providers": {"acme": {}},
-               "defaults": {"workers": [], "orchestrator": names[0],
-                            "role_choices": {"orchestrator": {n: ["low", "medium", "high", "xhigh"] for n in names}}}}
-        frames, keys = [], map(terminal.Key, [*["down"] * 10, *["up"] * 10, "esc"])
-        with patch.dict(os.environ, {"COLUMNS": "40", "LINES": "8", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}), \
-                patch.object(menu, "_reread", return_value=cfg), \
-                patch.object(kept_count, "read", return_value=(({}, [], {}), 1)), \
-                patch.object(warm, "subscribe", return_value=None), \
-                patch.object(terminal, "read_key", side_effect=keys), \
+    def test_arrows_and_folding_keep_a_wrapped_footer_on_screen(self):
+        names, who = ("amber", "bronze", "coral", "dune", "ember"), lambda n: {"harness": "codex", "model": n, "name": n, "effort": "high", "reviewed": True}
+        cfg = {"models": {n: {"harness": "codex", "model": n, "provider": "acme", "effort": "high", "label": n.title()} for n in names}, "providers": {"acme": {}},
+               "defaults": {"workers": ["amber"], "reviewers": ["bronze"], "orchestrator": names[0], "role_choices": {"orchestrator": {n: ["low", "medium", "high", "xhigh"] for n in names}}}}
+        teams = [{**ledger._team({"orchestrator": who(n), "executor": who("amber"), "reviewer": who("bronze")}), "tasks": 20, "live": 20} for n in ("o1", "o2")]
+        frames, plus = [], terminal.Key("char", "+")
+        with patch.dict(os.environ, {"COLUMNS": "40", "LINES": "8", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "NO_COLOR": "1"}), \
+                patch.object(menu, "_reread", return_value=cfg), patch.object(kept_count, "read", side_effect=[(({}, teams, {}), 1), *[(None, 1)] * 30]), \
+                patch.object(warm, "subscribe", return_value=None), patch.object(terminal, "read_key", side_effect=[plus, terminal.Key("up"), plus, *map(terminal.Key, ["down"] * 10 + ["up"] * 10 + ["esc"])]), \
                 patch.object(terminal, "frame", side_effect=lambda _t, body, *a, **kw: frames.append("\n".join(body)) or {}):
             menu.your_runs_page.show(cfg)
-        self.assertTrue(all(any(n.title() in frame for frame in frames) for n in names))
+        self.assertTrue("›   + 2 older" in frames[3] and all(any(n.title() in frame for frame in frames[3:]) for n in names))
 
     def test_kept_count_round_trip_schedule_lock_failure_priority_and_open(self):
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))
