@@ -11,6 +11,7 @@ while drawing.
 """
 
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -65,7 +66,9 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         # A new title can still have the preceding config body beneath it.
         screen = self.term.wait(lambda screen: "config · machines" in screen
                                 and "+ add a machine" in screen and "esc back" in screen)
-        lines = [" ".join(line.replace("›", "").split()) for line in screen.splitlines()]
+        # the first row is lit, and its `rename` with it
+        lines = [" ".join(re.sub(r"^›(.* )\[rename] *$", r"\1", line).split())
+                 for line in screen.splitlines()]
         first = next(at for at, line in enumerate(lines) if line.startswith("this one "))
         last = next(at for at, line in enumerate(lines) if line.startswith("+ add a machine"))
         return [line for line in lines[first:last + 1] if line]

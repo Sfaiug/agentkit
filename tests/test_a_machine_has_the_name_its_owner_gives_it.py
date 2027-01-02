@@ -64,6 +64,20 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
                          ("", "mac mini", ""))
         self.assertEqual(("machine_names" in config.load(), machines.label(BOX)), (False, "acme-box"))
 
+    def test_a_row_names_and_removes_only_the_machine_it_was_drawn_from(self):
+        self.assertEqual(machines.rename(BOX, "Studio"), "")
+        drawn = next(machine for machine in machines.known() if machine.name == BOX)
+        self.rec.write_text(json.dumps({BOX: _reading("acme-other")}))      # its address is another's
+        before, cfg, why = self.cfg.read_bytes(), config.load(), f"{BOX} is another machine now"
+        self.assertEqual((machines.rename(BOX, "Mini", drawn), machines.unlist(cfg, drawn)), (why, why))
+        self.assertEqual((self.cfg.read_bytes(), cfg), (before, config.load()))
+        self.rec.write_text("{}")       # one not read since is still it
+        self.assertEqual(machines.rename(BOX, "Mini", drawn), "")
+        cfg = config.load()
+        self.assertEqual(cfg["machine_names"], {"acme-mini": "Mini"})
+        self.assertEqual((machines.unlist(cfg, drawn), cfg["machines"], "machine_names" in cfg),
+                         ("", {OTHER: {}}, False))
+
     def test_refusals_in_rename_and_config_load_independence_from_probe_record(self):
         self.assertEqual((machines.rename(BOX, "x" * 24), machines.rename(BOX, "Mac mini")), ("", ""))
         before = self.cfg.read_bytes()
@@ -251,6 +265,10 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
                           machines.rename("acme-mini", "Backup Box")), ("", ""))
         self.assertEqual((machines.label("old-home"), machines.label(runner)),
                          ("Home Box", "Backup Box"))
+        cfg = {"machines": {"old-home": {}}, "machine_names": {"acme-home": "Home Box"}}
+        drawn = machines.Machine("old-home", [], _reading("acme-home")["said"])
+        self.assertEqual(machines.unlist(cfg, drawn), "")       # an address of the home's own
+        self.assertEqual(cfg, {"machine_names": {"acme-home": "Home Box"}})
 
         # Without a matching stand-in, a removed different machine never steals a listed label:
         # a non-bare alias uses its full address; a bare alias prefers its distinct host, else a

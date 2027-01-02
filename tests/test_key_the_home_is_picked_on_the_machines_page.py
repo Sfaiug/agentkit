@@ -85,7 +85,9 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
 
     def test_the_stand_in_s_row_makes_it_the_home_and_takes_that_back(self):
         self.told("acme-vm", "yes")
-        self.opened(1, "acme-box", f"[{PICK}]")
+        self.opened(1, "acme-box", PICK)
+        self.term.keys("Right")
+        self.shows("acme-box", f"[{PICK}]")
         self.term.keys("Enter")
         self.shows("acme-box", f"[{PICKED}]")
         self.assertEqual(self.home_lines(), [('home = "acme-vm"', True)])

@@ -41,9 +41,9 @@ def laid(columns, going, rows, width, lit=None, by_row=None, selected=None, was=
     nobody's, as a sum is.  `by_row` maps rows to their words, (text, identity) pairs.  Each row
     ends in those that fit beside its name, over other cells, keeping what stood on `was` (the
     previous places) while word `selected` of row `lit` is among them.  With `own`, columns, the
-    first words of the lit row are those cells themselves, the rest right of them alone.  One with
-    no identity only explains.  With `runs`, the second cell runs over empty cells after it, cut
-    with `…`, and names shrink to 7 once all of `going` is gone."""
+    first words of the lit row are those cells themselves, the rest right of them alone.  A word
+    with no identity only explains.  With `runs`, the second cell runs over empty cells after it,
+    cut with `…`, and names shrink to 7 once all of `going` is gone."""
     texts = {row: cells[1] for row, cells in rows if runs and not cells[2]}
     kept, rows = list(range(len(columns))), [(None, columns), *(
         (row, (cells[0], "", *cells[2:]) if row in texts else cells) for row, cells in rows)]
