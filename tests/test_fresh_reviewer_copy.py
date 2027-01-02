@@ -441,6 +441,50 @@ class FreshReviewerCopy(unittest.TestCase):
             self.assertEqual(os.path.lexists(receipt), before is not None)
             receipt.unlink(missing_ok=True)
 
+    def test_waiting_for_copy_space_leaves_special_run_records_alone(self):
+        record.save_state(self.root, dict(state="running", pid=os.getpid(), summary="in progress"))
+        receipt = self.root / "run.json"
+        stored = receipt.rename(self.root / "stored.json")
+        before = stored.read_bytes()
+        receipt.symlink_to(stored)
+        waits = []
+
+        def free(delay):
+            waits.append(delay)
+            self.room(12)
+
+        self.room(4)
+        with self.copy(6, free):
+            self.assertTrue(receipt.is_symlink())
+            self.assertTrue(receipt.samefile(stored))
+            self.assertEqual(stored.read_bytes(), before)
+            self.assertEqual(self.reserved(), 6 * 1024**2)
+        self.assertEqual(len(waits), 1)
+
+        receipt.unlink()
+        os.mkfifo(receipt)
+        for held_writer in (False, True):
+            with self.subTest(held_writer=held_writer):
+                fd = os.open(receipt, os.O_RDWR) if held_writer else None
+                try:
+                    self.room(4)
+                    with self.copy(6, free):
+                        self.assertTrue(stat.S_ISFIFO(receipt.lstat().st_mode))
+                finally:
+                    if fd is not None:
+                        os.close(fd)
+        self.assertEqual(len(waits), 3)
+
+        # A restored symlink to a stopped receipt stops the wait and stays a link.
+        receipt.unlink()
+        stored.write_text(json.dumps(dict(state="stopped", run_id=self.root.name, verdict="STOPPED")))
+        receipt.symlink_to(stored)
+        self.room(4)
+        with self.assertRaises(record.StopRequested):
+            with self.copy(6, free):
+                self.fail("stopped copy started")
+        self.assertTrue(receipt.is_symlink() and receipt.samefile(stored))
+
     def test_a_copy_that_ends_during_a_decision_is_still_counted(self):
         self.room(10)
         first, disk_use = self.copy(6), host.disk_use

@@ -523,7 +523,11 @@ def stop_job(job_dir, keep, *, why, owner_check=False, only_if=None, say=print):
             # left as it is, as `cmd_stop` leaves one: a stop written over it loses what it held
             say(f"{run_dir.name}: cannot read {run_dir / 'run.json'}; left as it is")
         elif stoppable(state):
-            state = end(run_dir, keep=keep, why=why, owner_check=owner_check)
+            try:
+                state = end(run_dir, keep=keep, why=why, owner_check=owner_check)
+            except run_record.Unreadable:
+                say(f"{run_dir.name}: cannot read {run_dir / 'run.json'}; left as it is")
+                continue
             if state:
                 say(stop_line(run_dir.name, state))
     say(f"{job_dir.name} is already stopped" if stopped else f"stopped {job_dir.name}")
@@ -563,7 +567,10 @@ def cmd_stop(argv):
         raise config.Error(f"{run_id} is already {state.get('state')}; "
                            "only unfinished work can be stopped")
     log = run.note_in(run_dir / "log.txt")
-    state = end(run_dir, keep=keep, why="stopped by the user", log=log, owner_check=True)
+    try:
+        state = end(run_dir, keep=keep, why="stopped by the user", log=log, owner_check=True)
+    except run_record.Unreadable:
+        raise config.Error(f"{run_id}: cannot read {run_dir / 'run.json'}") from None
     if state is None:
         raise config.Error(f"{run_id} is already {(run_record.read_state(run_dir) or {}).get('state')}; "
                            "only unfinished work can be stopped")
