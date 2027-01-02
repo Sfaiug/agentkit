@@ -120,7 +120,7 @@ class FindingRows(unittest.TestCase):
     def test_a_finding_ak_cannot_check_is_refused_and_nothing_is_recorded(self):
         cases = {**{case: ("finding", *argv, said) for case, (argv, said) in REFUSED.items()},
                  "a dispute": ("dispute", "parser.py:2", "no", "--run", "true",
-                               "dispute is only for fixer turns")}
+                               "dispute is only for executor or fixer turns")}
         for case, (*argv, said) in cases.items():
             with self.subTest(case):
                 turn = self.turn()

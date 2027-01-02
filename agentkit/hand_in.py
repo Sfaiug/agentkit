@@ -291,7 +291,7 @@ def read(path, *, strict=False):
         records = rows[1:]
         role = rows[0].get("role", "reviewer")
         allowed = (("finding", "follow-up", *ANSWERS, "done") if role.startswith("reviewer")
-                   else ("dispute", *CLOSING) if role.startswith("fixer") else CLOSING)
+                   else ("dispute", *CLOSING))
         if any(row.get("kind") not in allowed for row in records):
             return bad
         for row in records:
@@ -463,8 +463,8 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         return {"kind": argv[0], "why": argv[1].strip()}
     if argv and argv[0] in ("finding", "follow-up") and not reviewing:
         raise config.Error("finding and follow-up are only for review turns")
-    if argv and argv[0] == "dispute" and not role.startswith("fixer"):
-        raise config.Error("dispute is only for fixer turns")
+    if argv and argv[0] == "dispute" and reviewing:
+        raise config.Error("dispute is only for executor or fixer turns")
     if argv and argv[0] == "done" and real_users and role in ("reviewer", "reviewer-pr"):
         if len(argv) == 3 and argv[1] in RISK_KINDS and argv[2].strip():
             return {"kind": "done", "risk": argv[1], "why": argv[2].strip()}

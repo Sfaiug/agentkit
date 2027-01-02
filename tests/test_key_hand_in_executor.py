@@ -1,7 +1,7 @@
 """A turn closes once, by the words its role may use: done, blocked or not-needed for work.
 
 An executor or fixer ends with `ak hand-in done`, `blocked "why"` or `not-needed "why"`; a
-review turn ends only with done, and only it hands in findings and follow-ups; only a fixer
+review turn ends only with done, and only it hands in findings and follow-ups; it never
 disputes.  The first closing record is the turn's verdict, so every record after it is
 refused, and each refusal exits 2 with one line saying what is allowed.  The loop reads these
 rows to decide a round, so a wrong role's word must never land in hand-in.jsonl.  Black-box:
@@ -21,7 +21,8 @@ from fixtures.akbin import Home
 
 ONLY_REVIEW = "ak hand-in: finding and follow-up are only for review turns\n"
 ONLY_WORK = "ak hand-in: blocked and not-needed are only for executor or fixer turns\n"
-ONLY_FIXER = "ak hand-in: dispute is only for fixer turns\n"
+ONLY_FIXER = "ak hand-in: dispute is only for executor or fixer turns\n"
+NONE_HANDED = "ak hand-in: dispute must name a blocking finding handed to this turn (choices: none)\n"
 ONE_WHY = 'ak hand-in: use blocked or not-needed with one nonempty "why"\n'
 CLOSED = ("ak hand-in: this turn is already closed; hand in records before done, blocked or "
           "not-needed\n")
@@ -68,7 +69,7 @@ class HandInByRole(unittest.TestCase):
             "executor", ["follow-up", *FINDING[1:]], DISPUTE, ["blocked", ""],
             ["blocked", "  "], ["not-needed", "already", "fixed"], ["blocked"],
             ["not-needed", "already fixed upstream"], ["done"], ["blocked", "too late"])
-        self.assertEqual(said, [(2, ONLY_REVIEW), (2, ONLY_FIXER), (2, ONE_WHY), (2, ONE_WHY),
+        self.assertEqual(said, [(2, ONLY_REVIEW), (2, NONE_HANDED), (2, ONE_WHY), (2, ONE_WHY),
                                 (2, ONE_WHY), (2, ONE_WHY), (0, ""), (2, CLOSED), (2, CLOSED)])
         self.assertEqual(rows, [{"kind": "not-needed", "why": "already fixed upstream"}])
 
