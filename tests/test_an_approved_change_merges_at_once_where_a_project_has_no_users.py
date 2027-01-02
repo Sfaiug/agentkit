@@ -538,7 +538,7 @@ class Join(JoinBench):
             go.assert_called_once()
             lp.state.pop("line_pass", None)
 
-    def test_a_saved_full_pass_covers_a_selected_test_only_until_it_changes(self):
+    def test_a_saved_full_pass_stands_once_the_chosen_tests_the_target_changed_pass_again(self):
         lp = self.chose_limit("99", users="real", billing="99")
         self.parked(lp)
         tree = lp.state["review"]["tree_sha"]
@@ -549,16 +549,22 @@ class Join(JoinBench):
             (self.owner / "other").write_text("unrelated\n")
             self.advance()
             self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
-            self.limit(100, push=True)
-            for act in (lambda: None, lambda: lp.state["review"].pop("reviewed_head_sha"),
-                        lambda: ((self.owner / "AGENTS.md").write_text(contract("sh ./release.py", users="real")), self.advance()),
-                        lambda: self.drop_checks("chosen"),
-                        lambda: (self.receipt.unlink(), lp.state.update(chosen_times={lp.state["review"]["reviewed_head_sha"]: {}}))):
+            go.assert_not_called()
+            for least, act, ran, lands in (
+                    (97, lambda: None, 1, True), (100, lambda: None, 1, False),
+                    (95, lambda: lp.state["review"].pop("reviewed_head_sha"), 0, False),
+                    (94, lambda: (self.owner / "AGENTS.md").write_text(contract("sh ./release.py", users="real")), 1, True),
+                    # Without its whole record nobody knows what the review ran: the suite decides.
+                    (93, lambda: self.drop_checks("chosen"), 0, False),
+                    (92, lambda: (self.receipt.unlink(), lp.state.update(chosen_times={lp.state["review"]["reviewed_head_sha"]: {}})), 0, False)):
                 lp.state = json.loads(saved)
                 run.git(lp.wt, "reset", "--hard", head)
                 act()
-                self.parked(lp)
-        go.assert_not_called()
+                self.limit(least, push=True)
+                go.reset_mock()
+                with self.subTest(least):
+                    self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
+                    self.assertEqual(go.call_count, ran)
 
     def test_a_changed_chosen_test_needs_a_report_that_agrees(self):
         lp = self.chose_limit("101")
