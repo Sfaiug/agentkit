@@ -23,7 +23,7 @@ import test_lander_red_main as red_main
 from fixtures.landing import proven
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (activity, bar_tasks, behind, config, deliver, gate, gitcall, handback, helper, history, host,
+from agentkit import (activity, bar_tasks, behind, config, deliver, done_check, gate, gitcall, handback, helper, history, host,
                       land, landing_history, menu, open_runs, orch, parsed, record, run, status, statusbar,
                       suite_times, terminal, turns, verification_result, watch, worker)
 
@@ -488,6 +488,12 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                              [(first, "fail"), (second, "fail")])
         self.assertEqual(self.owed(), ["fix-a", "fix-b"] + ([repair.name] if owed else []))
         self.assertEqual([m["run"] for m in behind.owed(self.turn) if "failed_at" in m], ["fix-a", "fix-b"])
+        named = json.dumps(["test_other.sh"] * (other == "exit 1\n") + ["test_tax.sh"])
+        for name in ("fix-a", "fix-b"):
+            state = record.read_state(config.RUNS / name)
+            self.assertTrue(done_check.suite_since(name, state).endswith(f" in {named}\n"))
+            with patch.object(history, "suite_reds", return_value=list("abcdefghijkl")):
+                self.assertTrue(done_check.suite_since(name, state).endswith('"i", "j"] and 2 more\n'))
         self.assertIsNone(land.passed(self.turn, run.git(self.repo, "rev-parse", "HEAD^{tree}")))
         return [(kw["only"], kw["checked"][3]) for _, _, kw in self.checks if kw["only"]]
 

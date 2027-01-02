@@ -1450,6 +1450,21 @@ def recent_test_reds(repo, since, until, current=None):
         return None
 
 
+def suite_reds(line, run):
+    """The tests the last finished whole suite of `line`'s target that covered `run`'s merge
+    (`land._prove_tip`) left failing; none where it named none or history cannot say."""
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            return [test for test, in db.execute(
+                "SELECT DISTINCT t.test FROM test_reds t JOIN (SELECT run_id, head_sha FROM landing_decisions "
+                "WHERE line=? AND decision='behind' AND finished_at IS NOT NULL "
+                "AND EXISTS (SELECT 1 FROM json_each(members) WHERE value=?) "
+                "ORDER BY rowid DESC LIMIT 1) d ON t.run_id=d.run_id AND t.tree=d.head_sha "
+                "WHERE t.kind='tip' AND t.flaky=0 ORDER BY t.test", (line, run))]
+    except (OSError, sqlite3.Error):
+        return []
+
+
 def test_audit(repo):
     """Per-file outcomes, the median seconds of a piece of the latest landing check that ran the
     suite whole, and the span in days of retained repo rows. Whole is every one of its more than one
