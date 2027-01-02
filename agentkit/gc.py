@@ -1788,10 +1788,10 @@ def _unmerged_pass_due(directory, state, now):
             and retention.expired(state.get("finished_at"), now, GC_AGE))
 
 
-def _retry_kept_old_run(directory, state, now, paths, left, *, automatic):
-    """Retry saving a kept checkout during automatic old-run expiry when no dedicated worktree
+def _retry_kept_old_run(directory, state, now, paths, left):
+    """Retry saving a kept checkout during old-run expiry when no dedicated worktree
     retry pass (`ended-worktree` or `unmerged-worktree`) covers it."""
-    if not automatic or worktrees.merged_delivery(state):
+    if worktrees.merged_delivery(state):
         return False
     tree = own_tree(state)
     if tree is None or str(tree) in left or not clearable(tree):
@@ -1865,13 +1865,12 @@ def gc_candidates(now=None, *, automatic=False, kept=None):
                 and not record.writing(directory) and not scratch_lives(directory)
                 and retention.safe(directory)):
             try:
-                retry_kept = _retry_kept_old_run(directory, state, now, paths, left,
-                                                 automatic=automatic)
+                retry_kept = _retry_kept_old_run(directory, state, now, paths, left)
                 scope = old_run_scope(directory, state, paths, held, retry_kept=retry_kept)
             except OSError:
                 continue
             if scope:
-                if automatic and not _expired_checkout_eligible(directory, state):
+                if not _expired_checkout_eligible(directory, state):
                     continue
                 undated = not interrupted and run_timestamp(state) is None
                 try:
@@ -2724,38 +2723,34 @@ def gc(report, automatic=False):
                                     continue
                                 left = leftovers()
                                 retry_kept = _retry_kept_old_run(
-                                    directory, state, now, paths, left, automatic=automatic)
+                                    directory, state, now, paths, left)
                                 scope = old_run_scope(directory, state, paths, held,
                                                       retry_kept=retry_kept)
                                 if not scope:
                                     continue
-                                # Automatic expiry leaves unmerged local branches alone so saved
-                                # drafts survive; merged deliveries only drop theirs when this
-                                # pass actually took the checkout under lock.
-                                keep_branch = automatic and not worktrees.merged_delivery(state)
+                                # Expiry leaves unmerged local branches alone so saved drafts
+                                # survive; merged deliveries only drop theirs when this pass
+                                # actually took the checkout under lock.
+                                keep_branch = not worktrees.merged_delivery(state)
                                 tree = own_tree(state)
                                 if scope == "missing" or (
-                                        automatic and scope == "whole" and tree is not None
+                                        scope == "whole" and tree is not None
                                         and str(tree) in left and _present_state(tree) is False):
                                     if worktrees.stop_checkout(
                                             state, report, keep_branch=keep_branch,
                                             run_dir=directory, missing_only=True,
-                                            automatic=automatic) is None:
+                                            automatic=True) is None:
                                         continue
                                 elif scope == "whole":
-                                    if automatic and not _expired_checkout_eligible(directory, state):
+                                    if not _expired_checkout_eligible(directory, state):
                                         continue
                                     # The record naming this checkout and branch is going.
                                     # Never retry a tree already reported as left behind.
                                     remote_tree = old_run_tree(state, left)
-                                    if tree is not None and str(tree) in left:
-                                        if not automatic and not keep_branch:
-                                            worktrees.drop_local_branch(state.get("repo"), state.get("branch"),
-                                                                        report)
-                                    else:
+                                    if tree is None or str(tree) not in left:
                                         dropped = drop_tree(state, tree, report, keep_branch=keep_branch,
                                                             with_run=True, run_dir=directory,
-                                                            automatic=automatic)
+                                                            automatic=True)
                                         if dropped is None or (keep_branch and not dropped
                                                                and kept_checkout(state)):
                                             continue
@@ -3023,7 +3018,7 @@ def cmd_gc(argv):
         for item in plan:
             # A record can change or vanish between selecting a run and visiting wt.
             kept.pop(item.get("run"), None)
-            if automatic and item.get("retry_save"):
+            if item.get("retry_save") and (automatic or item["kind"] == "old-run"):
                 incomplete_plan = True
                 gitcall.tell(f"gc: would retry saving {item['kind']} {item['path']} "
                              "and remove it only if the save succeeds")
