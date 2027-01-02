@@ -6796,12 +6796,16 @@ def _without(cfg, provider, account):
 
 
 def what_goes(cfg, provider, account):
-    """What `yes` to `remove it?` takes, the line under the table meanwhile, whole at 40 columns;
-    "" where the login has to stay."""
-    if _without(cfg, provider, account)[1]:
-        return ""
-    return ("signs it out on this machine" if len(config.accounts(cfg, provider)) > 1 else
-            "signs it out and takes its models too")
+    """Why the login has to stay, or "" and what `yes` takes.  Keep the models themselves:
+    another window can add one without changing the line under the table."""
+    after, why = _without(cfg, provider, account)
+    if why:
+        return why, ()
+    harness = logins.harness(cfg, provider)
+    if provider in after["providers"]:
+        return "", ("signs it out on this machine", harness)
+    models = {name: entry for name, entry in cfg["models"].items() if name not in after["models"]}
+    return "", ("signs it out and takes its models too", harness, cfg["providers"][provider], models)
 
 
 @terminal.clicks_its_own
@@ -6942,7 +6946,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
     opened, on, top, said, seen, places, flash = None, None, 0, "", None, None, None
     fresh = None                      # the login just added, until its question is answered
-    goes = ""                         # what `yes` takes, as its row said it when it asked
+    goes = ()                         # what `yes` takes, as its row said it when it asked
     clock, placed = motion.Clock(page=True), {}
     widest = terminal.keys("+ add", "esc back", enter="change the price")
     while True:
@@ -6962,7 +6966,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # what its row asks about first, till the light leaves it, a tab's or a meter's then, or
         # another window's save makes `yes` take more or less than was said
         asks = on[1] if opened and on and on[0] in ("yes", "no") and opened[0] == whose else None
-        if asks and (terminal.away() or what_goes(cfg, *whose) != goes
+        if asks and (terminal.away() or cfg is not was and what_goes(cfg, *whose)[1] != goes
                      or page_room((), widest) < 0):     # it would scroll from under a click
             asks, on = None, asks
         terminal.keep_lit(asks)         # the pointer off every row leaves it asked
@@ -7048,7 +7052,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             opened = line
             if asks := asks in acts and asks:       # its price, read since, asks first
                 acts = {("asks", None): None, ("yes", asks): acts[asks], ("no", asks): None}
-                told[lit - 1] = told_lines([(goes, "muted")], width - 2)
+                told[lit - 1] = told_lines([(goes[0], "muted")], width - 2)
             on = on if on in acts else None
             if lit:
                 visible[at] = acts
@@ -7116,13 +7120,16 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              "change the " * (priced and on[0] == "price") + act_word(on)
                              if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
-        # shows, gliding there. The keys take the frame's spare line where they wrap: no row moves.
+        # shows, gliding there. Reserve one line if the keys can wrap, the frame's spare line
+        # holding the second. When Add wraps, its keys always fit on the spare line alone.
         picks = here == tables.OPEN and on in acts      # each choice a row, `on` the one lit
+        wraps = len(spots) == 1 and len(terminal.key_line(widest)) > 1
         try:
             act, moved, clicked, top = matrix_key(
                 "config · subscriptions", body, places, [*ids[:-1], *choices] if picks else ids,
                 on if picks else here, top, said, keys, timeout=STIR, marks=0,
-                room_keys="", clock=clock, moves=moves, wake=hub.fd, placed=placed,
+                room_keys="esc back" if wraps else "", clock=clock, moves=moves, wake=hub.fd,
+                placed=placed,
                 flash=(here, choices.index(on)) if flash and on in acts else None)
         except over.Pressed as pressed:
             (what, login), = pressed.args
@@ -7166,7 +7173,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             step = 1 if act == "right" else -1      # None, the login itself, first
             on = terminal.moved(on, choices[1:] if asks else [None, *choices], (), step)
         elif pressed and on[0] == "remove":
-            said, goes = _without(cfg, *whose)[1], what_goes(cfg, *whose)
+            said, goes = what_goes(cfg, *whose)
             on = on if said else ("no", on)     # it has to stay: nothing to ask
         elif pressed:
             if asks:

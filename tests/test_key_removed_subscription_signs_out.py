@@ -123,9 +123,9 @@ class AsksInItsRow(Subscriptions):
         at = f"{line.index(text) + 1};{row}"
         self.term.type(f"\x1b[<0;{at}M\x1b[<0;{at}m")
 
-    def saved(self, *accounts):
-        akconfig.write(self.home, {"astra": "codex", "fable": "claude"}, providers={"anthropic": {
-            "mode": "subscription", "accounts": [*accounts]}})
+    def saved(self, *accounts, **models):
+        akconfig.write(self.home, {"astra": "codex", "fable": "claude", **models},
+                       providers={"anthropic": {"mode": "subscription", "accounts": [*accounts]}})
 
     def test_remove_asks_there_and_only_yes_takes_the_login(self):
         self.to("Claude II")
@@ -157,9 +157,10 @@ class AsksInItsRow(Subscriptions):
         self.click("+ add a subscription")                  # opens it, and answers nothing
         self.term.wait("› Add  [Claude]")
         self.term.keys("Escape", "Up", "Up", "Up")
-        self.asks()
-        self.term.resize(40, 40)
-        self.lit(then="remove it? yes [no]")                # whole, over the row's other cells
+        self.term.resize(40, 10)
+        rest, asked = self.asks()                           # whole, over the row's other cells
+        self.assertEqual([next(i for i, line in enumerate(page) if "↑↓←→" in line)
+                          for page in (rest, asked)], [7, 7])     # only `remove` wraps
         self.term.resize(40, 5)
         self.term.wait("⏎ remove")                          # too short for a question
         self.term.keys("Enter", "Left")
@@ -179,6 +180,9 @@ class AsksInItsRow(Subscriptions):
         self.saved("a1")
         self.lit(then="[remove]")                           # now its models would go along
         self.lit("Enter", then="remove it? yes [no]", said="  signs it out and takes its models too")
+        self.saved("a1", acme="claude")                     # one more model, same words
+        self.lit(then="[remove]")
+        self.lit("Enter", then="remove it? yes [no]")
         self.saved("default")                               # gone itself
         self.lit(then=" remove")
         self.assertEqual(self.signed_in()["a1"], [True, True])
