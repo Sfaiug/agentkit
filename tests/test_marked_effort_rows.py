@@ -101,15 +101,12 @@ reviewer = { acme = ["high"] }
                 patch.object(own, "by_role", wraps=own.by_role) as reports:
             menu.your_runs_page._show(self.cfg, hub)
 
-        def clickable(draw):
-            return [cells[0][1] > 0 for (_, role, _), cells, *_ in draw.kwargs["places"].values()
-                    if role == "orchestrator"]
-
         self.assertEqual([[one[-1] for one in call.args[1]["orchestrator"]]
                           for call in reports.call_args_list if any(call.args[1].values())],
                          [["high", "xhigh"], ["xhigh"], ["high"]])   # the partners' rows mark none
-        self.assertEqual(clickable(frame.call_args_list[0]), [1, 1])
-        self.assertEqual(clickable(frame.call_args), [0, 1])
+        # Space acts on either while both are marked, and not on the one left
+        self.assertEqual(["in the team or not" in "".join(terminal.key_line(draw.args[2]))
+                          for draw in (frame.call_args_list[0], frame.call_args)], [True, False])
         self.assertEqual(self.cfg, before)
 
     def test_models_and_json(self):

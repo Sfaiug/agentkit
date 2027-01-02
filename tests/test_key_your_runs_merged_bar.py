@@ -20,7 +20,7 @@ from test_key_your_runs_highlight import COLOURED
 
 # The team now (nova orchestrating, bolt building, crux reviewing) 40 tasks, 20 live; gale
 # building 400 under crux, 100 live; and echo reviewing 20 of gale's, so under the builder in
-# use none: listed for its 20 tasks, it counts no task here
+# use none: its row counts those and says they were with others
 TEAMS = [("now", 40, 20, {}), ("gale", 400, 100, {"executor": "gale", "executor_effort": "high"}),
          ("echo", 20, 10, {"reviewer": "echo", "executor": "gale", "executor_effort": "high"})]
 HALF, QUARTER = "━━━━━─────", "━━╸───────"
@@ -58,7 +58,7 @@ class YourRunsMergedBar(unittest.TestCase):
         term.open("Your runs")
         return term
 
-    def test_a_wide_terminal_draws_each_share_s_bar_and_a_narrow_one_keeps_the_numbers(self):
+    def test_a_wide_page_draws_each_share_s_bar_or_says_with_others_and_a_narrow_one_the_numbers(self):
         term = self.open_your_runs(TEAMS, (120, 40))
         wide = settled(term, lambda s: "esc back" in s and "━" in s)
         self.assertTrue(any(plain(line).startswith("  Your team   40 tasks    50% merged")
@@ -80,9 +80,9 @@ class YourRunsMergedBar(unittest.TestCase):
         # one colour for the three in use, another for gale, neither the frame's
         self.assertEqual(len({*inks.values(), frame, None}), 4, (inks, frame))
         self.assertEqual({name for name in inks if inks[name] == inks["gale high"]}, {"gale high"})
-        # a row that says no share draws no bar
+        # what another builder's tasks gave says so in the bar's place
         line, said = row(wide, "echo medium")
-        self.assertEqual((said, bar_of(line)), (["0"], None))
+        self.assertEqual((said[:4], bar_of(line)), (["20", "with", "others", "50%"], None))
 
         # Narrower than the bars beside what every row has: they go, the numbers stay
         term.resize(64, 40)
@@ -90,17 +90,21 @@ class YourRunsMergedBar(unittest.TestCase):
         for name, (numbers, _) in expected.items():
             line, said = row(narrow, name)
             self.assertEqual((said[:2], bar_of(line)), (numbers, None), name)
-        self.assertEqual(row(narrow, "echo medium")[1], ["0"])
+        self.assertEqual(row(narrow, "echo medium")[1][:2], ["20", "50%"])
 
     def test_a_table_with_no_share_does_not_suppress_bars_that_fit(self):
         # runs launched by hand give builders and reviewers a share while the orchestrator has 0
         # tasks: at 108 cells its table fits without a bar and the others' with theirs
-        teams = [("seatless", 40, 20, {"orchestrator": None, "orchestrator_effort": None})]
+        seatless = {"orchestrator": None, "orchestrator_effort": None}
+        teams = [("seatless", 40, 20, seatless),
+                 ("echo", 20, 20, {**seatless, "reviewer": "echo", "executor": "gale",
+                                   "executor_effort": "high"})]
         term = self.open_your_runs(teams, (108, 40))
         shown = settled(term, lambda s: "esc back" in s and "━" in s)
         bars = [bar_of(row(shown, name)[0]) for name in ("Bolt 3 max", "Crux 2[ medium")]
         self.assertEqual([plain(cells) for _, cells in bars], [HALF] * 2)
         self.assertEqual(bars[0][0], bars[1][0])
+        self.assertEqual(row(shown, "echo medium")[1][:3], ["20", "others", "100%"])
         self.assertIn(f"› under 20 tasks {NOVA} high", [" ".join(plain(line).split()) for line in shown])
 
 

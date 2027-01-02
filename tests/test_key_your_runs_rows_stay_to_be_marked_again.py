@@ -3,7 +3,7 @@ in its opening order, whatever is marked, and a role with no model marked constr
 unmarking the only builder and the only reviewer leaves every row the page opened with still on
 it, the orchestrator's row counting all its tasks, and Space on the builder's and reviewer's rows
 marks them again and brings back the page as it opened; a row with no task under the marks as they
-stand says `0` tasks and nothing else and can be marked like any other.  Black-box: `AK_BIN` in a
+stand counts those it did with others and can be marked like any other.  Black-box: `AK_BIN` in a
 terminal in every colour over tests/test_key_your_runs_screen.py's history, with a dead proxy, the
 highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
@@ -32,17 +32,17 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
         self.term.keys("Down", "Down")
         rested(self.term, AT_100[11:12], AT_100, "Space")
 
-    def test_a_zero_task_row_stays_in_place_and_can_be_marked(self):
+    def test_a_row_of_no_task_with_the_team_stays_in_place_and_can_be_marked(self):
         self.open()
-        # switch reviewer to echo alone: gale (reviewed only by crux) stays with 0 tasks alone
+        # switch reviewer to echo alone: gale (reviewed only by crux) stays, its 20 tasks with others
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
         counted(self.term, "Marked together: 23 of 74", "●54 ○20 ■74 □20 ■44 ■30", "Space")
-        echo = counted(self.term, "Marked together: 0 of 30", "●30 ○0 ■30 □0 □44 ■30", "Up", "Space")
+        echo = counted(self.term, "Marked together: 0 of 30", "●30 ○20 ■30 □20 □44 ■30", "Up", "Space")
         # No merge and no usage should not add a line of three missing amounts.
         self.assertEqual(echo.splitlines().index(AT_100[12].replace("□", "■")), self.shown.index(AT_100[12]))
-        # mark gale's 0-task row in place, then unmark bolt so only the 0-task pair is marked
-        counted(self.term, "Marked together: 0 of 30", "●30 ○0 ■30 ■0 □64 ■30", "Up", "Space")
-        counted(self.term, "Marked together: 0", "●0 ○0 □30 ■0 □20 ■0", "Up", "Space")
+        # mark gale's row in place, then unmark bolt so only a pair of no task is marked
+        counted(self.term, "Marked together: 0 of 30", "●30 ○20 ■30 ■20 □64 ■30", "Up", "Space")
+        counted(self.term, "Marked together: 0", "●74 ○20 □30 ■20 □20 ■30", "Up", "Space")
 
 
 if __name__ == "__main__":
