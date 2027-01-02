@@ -1594,6 +1594,11 @@ def _moved_tests_pass(lp, tip, suite, tests, *, run):
     # A change let in by a go stays bound to it, even where a newer tip took the test's edit back.
     if not tests and goes.keys().isdisjoint((here, f"{wait.get('tip')} {wait.get('land')}")):
         return True
+    # The target moved on from the go that let it in. The next one runs outside the lock too, if it asks
+    # all that one did: a test whose edit was taken back can still fail on the newer tip.
+    before = goes.get(f"{wait.get('tip')} {wait.get('land')}", ())[1:]
+    if tests and not run and wait.get("behind") and here not in goes and {*before} <= {*tests}:
+        raise _Reintegrate(f"the chosen tests the target changed have not run on {tip[:12]}", tip)
     if run and tests and here not in goes:
         from . import gate, suite_times
         goes = lp.state["moved_tests"] = {**goes, here: []}
