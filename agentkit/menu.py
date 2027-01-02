@@ -868,8 +868,8 @@ class Live:
             self.asked.wait(wait)
             wait = LOOK_EVERY
             self.watching.wait()
-            # What `c` and its pages open on, read behind this an hour's count at a time: the first
-            # look at thousands of runs takes seconds.
+            # What `c` and its pages open on, read beside the look at the runs: the first at
+            # thousands of them takes seconds.
             kept_count.read(wait=False), kept_count.same_work()
             if self.done.is_set():
                 return
