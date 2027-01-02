@@ -136,12 +136,13 @@ class FixerReport(unittest.TestCase):
         for path in data / "input.txt", data:
             shutil.rmtree(data, ignore_errors=True)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("input")
+            path.write_text("#!/bin/sh\n")
+            path.chmod(0o755)
             self.commit(f"Keep the input in {path.name}")
             commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
         for (older, newer), held in (commits, "tests/data"), (commits[::-1], "tests/data/input.txt"):
             with self.subTest(held=held):
-                laid = prompts.proof_before(self.lp, f"test -f {held}", self.directory / "proof.log", older, newer)
+                laid = prompts.proof_before(self.lp, held, self.directory / "proof.log", older, newer)
                 self.assertEqual(laid["returncode"], 0)
 
     def test_a_test_split_into_a_folder_or_joined_again_is_laid_over_as_the_test_it_was(self):
@@ -151,12 +152,14 @@ class FixerReport(unittest.TestCase):
             shutil.rmtree(runner, ignore_errors=True)
             runner.unlink(missing_ok=True)
             path.parent.mkdir(exist_ok=True)
-            path.write_text(f"raise SystemExit({said!r})\n")
+            path.write_text(f"#!/bin/sh\necho {said}\n")
+            path.chmod(0o644 if said == "split" else 0o755)
             self.commit(said)
             commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
         self.lp.state["base_sha"], split, mended, joined = commits
-        for older, newer, command, said in ((split, mended, "python3 test_runner/driver.py", "mended"),
-                                            (mended, joined, "python3 test_runner", "joined")):
+        # neither starts on the older commit: its driver is not executable, then its runner is a folder
+        for older, newer, command, said in ((split, mended, "test_runner/driver.py", "mended"),
+                                            (mended, joined, "./test_runner", "joined")):
             with self.subTest(said=said):
                 tried = prompts.proof_before(self.lp, command, self.directory / "proof.log", older, newer)
                 self.assertEqual(tried["output"], said + "\n")
@@ -171,6 +174,9 @@ class FixerReport(unittest.TestCase):
             commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
         tried = prompts.proof_before(self.lp, "python3 bin/export", self.directory / "proof.log", *commits)
         self.assertEqual(tried["returncode"], 0)
+        # Laying the new test over a failure would replace the program with a directory.
+        tried = prompts.proof_before(self.lp, "test -d bin/export", self.directory / "proof.log", *commits)
+        self.assertEqual(tried["returncode"], 1)
 
     def test_base_keeps_a_program_folder_where_the_change_has_one_file_a_check_names(self):
         tool, commits = self.wt / "bin/export", []
@@ -193,16 +199,23 @@ class FixerReport(unittest.TestCase):
         self.assertEqual(prompts.inside_fix(self.lp, {"path": "api.py", "line": 1}, self.base, head), 1)
 
     def test_a_check_base_cannot_start_is_read_from_the_run_that_could(self):
-        check, commits = self.wt / "check.sh", []
+        check, test, commits = self.wt / "check.sh", self.wt / "tests/check.sh", []
         check.write_text("#!/bin/sh\nexit 3\n")
+        test.write_text("#!/bin/sh\ncat default.conf || exit 2\nkill -TERM $$\n")
         for mode in 0o644, 0o755:
             check.chmod(mode)
+            test.chmod(mode)
+            if commits:
+                (self.wt / "default.conf").write_text("retries=3\n")
             self.commit(f"Mode {mode:o}")
             commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
-        self.lp.cmds = ["./check.sh"]
-        for command, exits, restored in ("./check.sh", 3, True), ("./none.sh", 127, False):
+        self.lp.cmds = ["./check.sh", "test -s default.conf"]
+        # the last reads the new file as well, and is the one to report though it does not finish
+        for command, exits, restored, said in (("./check.sh", 3, True, ""), ("./none.sh", 127, False, ""),
+                                               ("exec tests/check.sh", -15, False, "retries=3\n")):
             tried = prompts.proof_before(self.lp, command, self.directory / "proof.log", *commits, cited="check.sh")
             self.assertEqual((tried["returncode"], tried["cited_path_restored"]), (exits, restored))
+            self.assertIn(said, tried["output"])
 
     def test_a_long_proof_with_crlf_reloads_the_whole_finding_and_warning(self):
         command = r"printf 'request %d failed\r\n' {1..500}; exit 1"

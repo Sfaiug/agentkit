@@ -280,10 +280,11 @@ class BlockingGate(unittest.TestCase):
         self.assertIn("## For the fixer", self.lp.findings)
         self.assertIn("api.py:3", self.lp.findings.split("## For the fixer", 1)[1])
 
-    def test_an_old_fault_a_restored_test_shows_again_is_no_fix_of_the_change(self):
+    def test_an_old_fault_a_restored_test_shows_again_blocks_as_the_reviewed_commits_own_test_passed(self):
         test, unit = self.wt / "test_api.py", "python3 -S -m unittest test_api || exit 7"
         run.git(self.wt, "checkout", "-qb", "tested", self.base)
-        test.write_text("import api, unittest\nclass Extra(unittest.TestCase):\n"
+        # a clock that stands still: a time only base's run prints would be another failure
+        test.write_text("import api, time, unittest\ntime.perf_counter = lambda: 0\nclass Extra(unittest.TestCase):\n"
                         "    def test_even(self): self.assertEqual(api.extra % 2, 0)\n")
         self.commit("Base fails its own test")
         self.lp.state["base_sha"] = run.git(self.wt, "rev-parse", "HEAD")
@@ -293,8 +294,8 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         test.write_text(kept)
         self.write('mode = "fixed"\nflag = "base"\nextra = 1\n', "Fix the mode, restore the test")
-        self.assertEqual(self.review(finding("api.py:3", "extra is odd", unit)), "PASS")
-        self.assertEqual(self.records("follow-up"), [("api.py", 3, "")])
+        self.assertEqual(self.review(finding("api.py:3", "extra is odd", unit)), "FAIL")
+        self.assertIn("reviewed before, so it broke since", self.lp.findings)
 
     def test_an_old_fault_moved_out_of_a_file_a_check_names_is_still_an_old_one(self):
         rules = self.wt / "rules.py"
