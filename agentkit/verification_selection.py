@@ -249,8 +249,9 @@ def before_choice(run_dir, head, written):
 
 
 def whole_files(run_dir, head, command):
-    """{runner name: Git path or None} of what `command` (or any command, when None) ran on `head`,
-    empty unless a single clean go ran exactly the tests its receipt names, timed or not."""
+    """{runner name: Git path or None} of what `command` ran on `head`, empty unless a single clean go
+    ran exactly the tests its receipt names, timed or not. Without a `command`, of what that receipt
+    names: where a whole suite passed since, a review's own go has nothing left to prove."""
     run = Path(run_dir).name
     try:
         with _snapshot() as db:
@@ -259,13 +260,15 @@ def whole_files(run_dir, head, command):
                 "SELECT DISTINCT round FROM checks INDEXED BY checks_run_id "
                 "WHERE run_id=? AND kind='chosen' AND tree=?", (run, head))
             saved, written = _saved(run_dir, number, head)
-            if command is not None and _sha256(command) != saved["command_fingerprint"]:
+            if command is None:
+                names = [test["name"] for test in saved["tests"]]
+            elif _sha256(command) != saved["command_fingerprint"]:
                 return {}
-            match = command.__eq__ if command is not None else lambda c: isinstance(c, str) and _sha256(c) == saved["command_fingerprint"]
-            times = _measured(db, run, saved, match, written, time.time())
+            else:
+                names = _measured(db, run, saved, command.__eq__, written, time.time())
         # A label holding `::` or `#` can be one case of a file, never proof of a whole one.
         return {name: path if round_tests._whole_file(path := verification_patterns._DOT.sub("", name))
-                else None for name in times or ()}
+                else None for name in names or ()}
     except (gitcall.Stopped, record.StopRequested):
         raise
     # Whatever cannot be read as such a receipt proves nothing.

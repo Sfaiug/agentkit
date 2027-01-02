@@ -461,9 +461,9 @@ class Join(JoinBench):
         if push:
             self.advance()
 
-    def drop_checks(self, kind="chosen-moved"):
+    def drop_checks(self, kind="chosen-moved", how="DELETE FROM checks"):
         with closing(history._connect()) as db, db:
-            db.execute("DELETE FROM checks WHERE kind=?", (kind,))
+            db.execute(f"{how} WHERE kind=?", (kind,))
 
     @contextmanager
     def goes(self, lp, effect=step.REAL_DONE_WHEN):
@@ -555,6 +555,8 @@ class Join(JoinBench):
             go.assert_not_called()
             for least, act, ran, lands in (
                     (97, lambda: None, 1, True), (100, lambda: None, 1, False),
+                    # A file that printed no time leaves a gap in the review's record. The suite ran it since.
+                    (96, lambda: self.drop_checks("chosen", "UPDATE checks SET selected_times=NULL"), 1, True),
                     (95, lambda: lp.state["review"].pop("reviewed_head_sha"), 0, False),
                     (94, lambda: (self.owner / "AGENTS.md").write_text(contract("sh ./release.py", users="real")), 1, True),
                     # Without its whole record nobody knows what the review ran: the suite decides.

@@ -4007,7 +4007,7 @@ class SelectionEvidence(Selection):
         self.assertEqual(vs.retry_files(run_dir, head, LINE), expected)
         add(f"{tok}:1/2", 2, narrow=True, t=at + 3)
         self.assertEqual(vs.retry_files(run_dir, head, LINE), expected)
-        self.assertEqual((vs.whole_files(run_dir, head, LINE), vs.whole_files(run_dir, head, None)), ({}, {}))
+        self.assertEqual((vs.whole_files(run_dir, head, LINE), vs.whole_files(run_dir, head, None)), ({}, expected))
 
         # Multiple failed groups in reverse order, each with a matching failed narrow.
         self._drop_chosen()
