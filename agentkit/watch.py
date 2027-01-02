@@ -4139,6 +4139,7 @@ def announce_state(session, cfg=None, look=False, **facts):
                 or looked and previous.get("looked_from") != decided):
             seat_write(name, word=answer["word"], reason=answer["reason"],
                        unsent=answer.get("unsent", ""), word_since=answer["since"],
+                       **({} if answer["word"] == "needs you" else {"went_on": answer["since"]}),
                        word_from=decided, **({"looked_from": decided} if looked else {}))
         if (look and answer["word"] == "needs you" and answer.get("question")
                 and not session.get("legacy") and not any(session.get(key) for key in orch.CLOSED)
