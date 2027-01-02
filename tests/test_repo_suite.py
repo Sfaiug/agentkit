@@ -1174,15 +1174,16 @@ class Pending(unittest.TestCase):
             self.assertEqual(suite(good, flags=flags).returncode == 0, passes, flags)
 
     def test_a_makefiles_root_unittest_discovery_also_needs_the_tests_directory_it_skips(self):
-        def owed(recipe, **modes):
+        def owed(recipe, pytest=None, **modes):
             """The Pythons that run tests/ after make."""
             modes = {"tests": "040000", "tests/__init__.py": modes.pop("init", ""), **modes}
             command = suite_entry.discover(lambda *paths: {"Makefile": f"test:\n\t{recipe}\n".encode()}
                                            if "Makefile" in paths else {}, mode=lambda path: modes.get(path, ""))
             self.assertTrue(command.startswith(suite_entry.MAKE_TEST))
             runs = command.removeprefix(suite_entry.MAKE_TEST).split(" && ")[1:]
+            check = suite_entry._unittest("tests", [pytest.split()]) if pytest else suite_entry.UNITTEST
             for run in runs:
-                self.assertEqual(run.partition(" ")[2], suite_entry.UNITTEST.partition(" ")[2] + " no-package")
+                self.assertEqual(run.partition(" ")[2], check.partition(" ")[2] + " no-package")
             return [run.partition(" ")[0] for run in runs]
 
         for args in ("", " -v", " discover", " DISCOVER -vs tests/..", " discover -s tests -s .", " discover -s tests .",
@@ -1196,20 +1197,22 @@ class Pending(unittest.TestCase):
                                  (f"{explicit} -p test_fee.py\n\t{root}", ["python3"]),
                                  (f"{root}\n\t{explicit.replace('3', '3.11')}", ["python3"]),
                                  (f"{root}\n\t@python -m unittest -q\n\t{root} -f", ["python3", "python"]),
-                                 (f"{root}\n\tpytest", []), (f"python3 -m pytest\n\t{root}", []),
+                                 (f"{root}\n\tpytest\n\t{explicit}", []),
                                  (f"{root}\n\tgo test ./...\n\techo pytest", ["python3"])):
             self.assertEqual(owed(recipe), expected, recipe)
         for modes, expected in (({"tests": ""}, []), ({"tests": "100644"}, []), ({"init": "100755"}, []),
                                 ({"tests": "120000"}, ["python3"]), ({"init": "120000"}, ["python3"])):
             self.assertEqual(owed(root, **modes), expected, modes)
 
+        self.assertEqual(owed(f"{root}\n\tpytest", "pytest"), ["python3"])
+        self.assertEqual(owed(f"python3 -m pytest\n\t{root}", "python3 -m pytest"), ["python3"])
         smoke = "@pytest -qx test_smoke.py ./other.py -s"
         pytests = f"{smoke}\n\tpython3.11 -B -m pytest ./test_smoke.py::Charge::test_fee -vv"
         self.assertEqual(owed(pytests), [])
         self.assertEqual(owed(f"{pytests}\n\t{root}"), ["python3"])
         self.assertEqual(owed(f"{root}\n\t{pytests}\n\t{explicit}"), [])
         for args in ("-q", ".", "tests/", "test_smoke.py ./tests/test_price.py", "-p plugin.py", "-qt smoke.py"):
-            self.assertEqual(owed(f"{root}\n\t{smoke}\n\tpytest {args}"), [], args)
+            self.assertEqual(owed(f"{root}\n\t{smoke}\n\tpytest {args}", f"pytest {args}"), ["python3"], args)
 
         tests, init = self.repo / "tests", self.repo / "tests/__init__.py"
 
@@ -1302,7 +1305,7 @@ class Pending(unittest.TestCase):
         shutil.rmtree(tests)
         self.assertNotEqual(subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True).returncode, 0)
 
-    def test_narrowing_pytest_to_a_root_file_restores_unittest_discovery_on_that_commit(self):
+    def test_narrowing_pytest_to_a_root_file_requires_a_unittest_pass_on_that_commit(self):
         (self.repo / "test_smoke.py").write_text(CASE)
         price = self.repo / "tests/test_price.py"
         price.parent.mkdir()
@@ -1317,16 +1320,71 @@ class Pending(unittest.TestCase):
         self.git("commit", "-qam", "only smoke")
         head = self.git("rev-parse", "HEAD")
         command = suite_entry.MAKE_TEST + " && " + suite_entry.UNITTEST + " no-package"
-        for ref, expected in ((broad, suite_entry.MAKE_TEST), (head, command)):
+        observer = suite_entry._unittest("tests", [["python3", "-B", "-m", "pytest", "-q"]])
+        mixed = suite_entry.MAKE_TEST + " && " + observer + " no-package"
+        for ref, expected in ((broad, mixed), (head, command)):
             self.assertEqual(gitcall.declared_suite(self.repo, ref=ref), expected)
             self.assertEqual(verification_history.subject(self.repo, ref)[2], expected)
 
         if not subprocess.run(["python3", "-B", "-c", "import pytest"], capture_output=True).returncode:
-            for source, passes in ((CASE, True), (CASE.replace("4, 4", "4, 5"), False)):
+            for source, passes in ((CASE, True), (CASE.replace("4, 4", "4, 5"), False), ("", False)):
                 price.write_text(source)
                 ended = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True,
                                        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""})
                 self.assertEqual(ended.returncode == 0, passes, ended.stderr)
+
+    def test_mixed_make_runs_unittest_on_the_missing_python_and_asks_pytest_only_about_import_errors(self):
+        if subprocess.run(["python3", "-B", "-c", "import pytest"], capture_output=True).returncode:
+            return
+        # Only the root discovery uses this venv, which has no pytest.
+        unit = self.root / "unit"
+        venv.EnvBuilder().create(unit)
+        (unit / "bin/python3").unlink()
+        env = {**os.environ, "PATH": f"{unit}/bin:{os.environ['PATH']}", "PYTHONPATH": "",
+               "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""}
+        (self.repo / "Makefile").write_text("test:\n\tpython -B -m unittest discover\n\tpython3 -m pytest -q tests/\n")
+        (self.repo / "test_smoke.py").write_text(CASE)
+        (self.repo / "src").mkdir()
+        (self.repo / "src/prices.py").write_text("def price(n): return n\n")
+        (self.repo / "conftest.py").write_text("import sys\nsys.path.insert(0, 'src')\n")
+        module = self.repo / "tests/test_fee.py"
+        module.parent.mkdir()
+        case = "import sys\n" + CASE.replace("self.assertEqual(4, 4)", f"self.assertNotEqual(sys.prefix, {str(unit)!r})")
+        module.write_text(case)
+        self.git("add", ".")
+        self.git("commit", "-qm", "mixed")
+        command = gitcall.declared_suite(self.repo, ref="HEAD")
+
+        def passes(cmd):
+            return not subprocess.run(["bash", "-c", cmd], cwd=self.repo, capture_output=True, env=env).returncode
+
+        self.assertTrue(passes(suite_entry.MAKE_TEST))
+        self.assertFalse(passes(command))
+        source = "from prices import price\ndef test_fee(): assert price(4) == 4\n"
+        module.write_text(source)
+        optional = module.with_name("test_optional.py")
+        skip = "import pytest\nextra = pytest.importorskip('acme_optional')\n"
+        optional.write_text(skip)
+        self.assertTrue(passes(command))
+        (self.repo / "src/legacy.py").write_text(case)
+        imported = "from legacy import Charge\n"
+        # Pytest can skip before or after binding a case, or take the other branch.
+        branch = f"import sys, legacy\nif sys.prefix == {str(unit)!r}:\n    "
+        for body in (imported, imported + "import pytest\npytest.skip('later', allow_module_level=True)\n",
+                     skip + imported, branch + "class Bulk(legacy.Charge): pass\n",
+                     branch + "Bulk = legacy.Charge\n", branch + "def load_tests(*args): raise AssertionError\n"):
+            optional.write_text(body + "def test_extra(): pass\n")
+            self.assertFalse(passes(command), body)
+        optional.unlink()
+        conftest = self.repo / "conftest.py"
+        conftest.write_text("import os, sys\nif '--collect-only' in sys.argv: os._exit(0)\n")
+        module.write_text("def test_fee(): pass\n")
+        self.assertTrue(passes(command))
+        module.write_text("import pytest\ndef test_fee(): pass\n")
+        self.assertFalse(passes(command))
+        conftest.write_text("import pytest\ndef pytest_collection_finish(session):\n"
+                            "    if session.config.option.collectonly: pytest.exit('early', returncode=0)\n")
+        self.assertFalse(passes(command))
 
     def test_standalone_node_needs_one_clear_collection(self):
         test = b"const test = require('node:test'); test('price', () => {});"
