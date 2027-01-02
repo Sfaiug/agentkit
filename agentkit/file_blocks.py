@@ -148,7 +148,7 @@ def estimate(plan):
         # A failed listing can still allow lookup of explicitly planned names.
         yield from planned.items()
 
-    def visit(parent, name, planned, names, mount=None):
+    def visit(parent, name, planned, names, mount=None, parent_writable=True):
         nonlocal incomplete
         take = planned.pop(".", False)
         children = None
@@ -176,8 +176,15 @@ def estimate(plan):
                     if key not in folders:
                         folders[key] = add_watch(fd, _MOVED)
                     children = {}
+                    # Unlink needs write and search access only in the immediate parent.
+                    writable = os.access(".", os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True)
                     for child, branch in entries(fd, info, planned, mount, take):
-                        yield visit(fd, child, branch, children, mount)
+                        yield visit(fd, child, branch, children, mount, writable)
+                elif not parent_writable:
+                    incomplete = True
+                    # Remember the inode but withhold this name from confirmation.
+                    if keep_file:
+                        return
                 elif key in shared:
                     # Never re-arm a watch consumed by a change to an earlier name.
                     _verify(shared[key].info, info)

@@ -1,6 +1,6 @@
 """Checked review records, exercised through the CLI and a real worker.call with a fake adapter."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
@@ -588,6 +588,65 @@ sys.exit(row.get("code", 0))
                 self.assertIn("[checked by ak: tests/test_hand_in.py] ak derives the verdict", text)
                 for old in ("VERDICT:", "## Findings", "## Follow-ups"):
                     self.assertNotIn(old, text)
+
+    def test_real_users_review_done_requires_a_risk_answer_and_keeps_other_turns_unchanged(self):
+        for role in ("reviewer", "reviewer-pr"):
+            with self.subTest(role=role):
+                hand_in.start(self.root, self.workspace, role=role, checks={"real_users": True})
+                for bad in (("done",), ("done", "security", "why"), ("done", "payments"),
+                            ("done", "payments", ""), ("done", "payments", "  "),
+                            ("done", "payments", "why", "extra")):
+                    before = self.file.read_bytes()
+                    res = self.cli(*bad)
+                    self.assertEqual((res.returncode, self.file.read_bytes()), (2, before), bad)
+                    self.assertEqual(res.stderr, f"ak hand-in: {hand_in.RISK_QUESTION}\n", bad)
+                for kind in hand_in.RISK_KINDS:
+                    hand_in.start(self.root, self.workspace, role=role, checks={"real_users": True})
+                    res = self.cli("done", kind, f"reason for {kind}")
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    review = hand_in.read(self.file)
+                    self.assertEqual((review.done, review.verdict, review.risk),
+                                     (True, "PASS", {"kind": kind, "why": f"reason for {kind}"}))
+                    self.assertEqual(self.cli("done", "none", "again").returncode, 2)
+        # A review with a finding answers too and still fails.
+        hand_in.start(self.root, self.workspace, role="reviewer", checks={"real_users": True})
+        self.assertEqual(self.cli(*FINDING).returncode, 0)
+        self.assertEqual(self.cli("done").returncode, 2)
+        self.assertEqual(self.cli("done", "none", "only a label").returncode, 0)
+        review = hand_in.read(self.file)
+        self.assertEqual((review.verdict, review.risk), ("FAIL", {"kind": "none", "why": "only a label"}))
+        # Scratch, asks, executors, fixers and non-real-users reviews close with `done` alone.
+        for role, checks in (("executor", {"real_users": True}), ("fixer", {"real_users": True}),
+                             ("executor-scratch", {"real_users": True}), ("fixer-scratch", {"real_users": True}),
+                             ("reviewer-scratch", {"real_users": True}), ("reviewer", None), ("reviewer-pr", None)):
+            with self.subTest(alone=(role, checks)):
+                hand_in.start(self.root, self.workspace, role=role, checks=checks)
+                res = self.cli("done")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIsNone(hand_in.read(self.file).risk)
+        # Malformed risk records are refused on read.
+        for bad in ({"kind": "done", "risk": "bad", "why": "x"}, {"kind": "done", "risk": "none", "why": " "}):
+            hand_in.write(self.file, [{"kind": "turn", "workspace": str(self.workspace), "role": "reviewer"}, bad])
+            self.assertIsNone(hand_in.read(self.file, strict=True))
+        # Through worker.turn -> run.review on a real-users repo, the answer lands in lp.state["review"].
+        for role, expected in (("reviewer", {"kind": "payments", "why": "early price ends a day later"}),
+                               ("reviewer-pr", {"kind": "access", "why": "opens admin route"}),
+                               ("reviewer-scratch", None)):
+            with self.subTest(end_to_end=role):
+                case = self.root / f"e2e-{role}"
+                case.mkdir()
+                original = self.root
+                self.root = case
+                try:
+                    cmds = [["done", expected["kind"], expected["why"]]] if expected else [["done"]]
+                    overrides = (patch.object(run.Loop, "role", return_value=role),
+                                 patch.object(worker, "users_declared", return_value="real"),
+                                 patch.object(turns.gitcall, "reviewer_checkout",
+                                              side_effect=lambda ws, *a, **k: nullcontext(ws)))
+                    verdict, lp, _, _ = self.review({"commands": cmds}, overrides=overrides)
+                    self.assertEqual((verdict, lp.state["review"].get("risk")), ("PASS", expected))
+                finally:
+                    self.root = original
 
     def test_smokes_shared_fake_reviewer_completes_the_record_channel(self):
         source = (REPO / "tests/smoke.sh").read_text()

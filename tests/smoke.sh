@@ -1105,12 +1105,10 @@ mkdir -p -- "$HOME/.agentkit/tmp"
 # second of them is here to run beside the first, not to die on the first one's directory.
 mkdir -- "$WORK" 2>/dev/null || WORK=$(mktemp -d -- "$WORK-XXXXXX") || exit 1
 PYTHONPATH="$REPO" python3 -m agentkit.retention begin "$WORK" smoke "$$" || :
-# The sandbox is settled on the suite's exit status, read before anything else can overwrite
-# it: a passed suite takes its own sandbox with it, a failed one keeps its own and takes the
-# older ones, so the host holds at most one failed sandbox, the newest, and `ak run gc` takes
-# what is a day old.
-BARE_INSTALL_PID= BARE_INSTALL_BLOCK=
+BARE_INSTALL_PID= BARE_INSTALL_BLOCK= SMOKE_PASSED=
 smoke_settle() {
+  # On a signal Bash can give EXIT the previous command's zero. Only finish can confirm a pass.
+  if [ "$SMOKE_RC" = 0 ] && [ -z "$SMOKE_PASSED" ]; then local SMOKE_RC=1; fi
   HOME="$SMOKE_CALLER_HOME" PYTHONPATH="$REPO" python3 -m agentkit.retention settle "$WORK" "$SMOKE_RC" || :
   [ -z "${SMOKE_SHARD_HOME:-}" ] || rm -rf -- "$SMOKE_SHARD_HOME" "$SMOKE_SHARD_TMP"
 }
@@ -2091,35 +2089,53 @@ fi
 # A model's name may hold any character, so each comes NUL-ended, with its seat's as `ak orch`
 # spells it.  Each window is the seat's login's, as skip_spent reads it below.  This seat makes a
 # model request.
+# Nearly all of a probe is its model's sleep, so where the host has another processor and memory
+# for two seats above its reserve, a seat runs beside the one before it: two at most, never two of
+# one provider or one name.  Only where there is such room does a seat's provider come, after a
+# `/`, since a provider's own name may be empty.
 SMOKE_LOGIN=seat PYTHONPATH="$REPO" python3 -c 'import sys
-from agentkit import config, orch
+from agentkit import config, host, orch
 from agentkit.contract import spent_until
 cfg, offered = config.load(), {}
+SEAT_MB = 1024   # a harness and the tools it starts, with some to spare
+room = (host.cpu_count() > 1 and
+        (host.memory_mb("MemAvailable") or 0) >= config.min_free_mb() + 2 * SEAT_MB)
 for name in config.offered(cfg):
     offered.setdefault(cfg["models"][name]["harness"], []).append(name)
 for harness, names in offered.items():
     name = next((n for n in names if not spent_until(cfg, n, *sys.argv[1:])), names[0])
-    print(harness, name, orch.session_name(f"smoke-{name}"), sep="\0", end="\0")' \
+    print(harness, name, orch.session_name(f"smoke-{name}"),
+          "/" + cfg["models"][name]["provider"] if room else "", sep="\0", end="\0")' \
   "$WORK/usage-real.json" "$SMOKE_CALLER_HOME" >"$WORK/6h-seats" ||
   no "6h: the config's models could not be read"
-while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
-      IFS= read -r -d '' -u 3 SEAT; do
-  SMOKE_LOGIN=seat skip_spent "6h $HARNESS" "$MODEL" && continue
+SIGNAL_6H=""   # the signal that ends the suite, in its shell and in each probe's beside it
+probe_6h() {   # probe_6h <harness> <model> <seat>: open it, probe it, stop it; PROBERC is its exit
+  local HARNESS=$1 MODEL=$2 SEAT=$3
   # A line ak puts off waits for its next pass; here one more seat, a new one, is asked instead.
   for _ in 1 2; do
     newseat "$MODEL" "$SEAT" >"$WORK/seat-6h-$HARNESS.log" 2>&1
-    python3 "$REPO/tests/probe_seat.py" "$SEAT" --send-status >"$WORK/probe-$HARNESS.log" 2>&1
-    PROBERC=$? WHY=""
-    ak orch stop "$SEAT" >>"$WORK/seat-6h-$HARNESS.log" 2>&1
-    ak orch stop "$SEAT" >>"$WORK/seat-6h-$HARNESS.log" 2>&1
-    [ "$PROBERC" = 75 ] && ! tm has-session -t "=$SEAT" 2>/dev/null &&
+    PROBERC=cut   # by the signal, before it began or as what ended it
+    [ -n "$SIGNAL_6H" ] || {
+      python3 "$REPO/tests/probe_seat.py" "$SEAT" --send-status >"$WORK/probe-$HARNESS.log" 2>&1
+      PROBERC=$?
+      [ -z "$SIGNAL_6H" ] || [ "$PROBERC" != $((128 + $(kill -l "$SIGNAL_6H"))) ] || PROBERC=cut
+    }
+    # A signal to the whole process group ends the probe, never the stops of its seat.
+    ( trap '' HUP INT TERM; ak orch stop "$SEAT"; ak orch stop "$SEAT" ) \
+      >>"$WORK/seat-6h-$HARNESS.log" 2>&1
+    [ "$PROBERC" = 75 ] && [ -z "$SIGNAL_6H" ] && ! tm has-session -t "=$SEAT" 2>/dev/null &&
       [ ! -e "$HOME/.agentkit/state/session-$SEAT.json" ] || break
   done
+}
+report_6h() {   # report_6h <probe's exit> <harness> <model> <seat>: in the suite's shell, which counts
+  local PROBERC=$1 HARNESS=$2 MODEL=$3 SEAT=$4 WHY="" CHECK
   [ "$PROBERC" = 0 ] || WHY="$(head -1 "$WORK/probe-$HARNESS.log") (exit $PROBERC)"
   if tm has-session -t "=$SEAT" 2>/dev/null || [ -e "$HOME/.agentkit/state/session-$SEAT.json" ]; then
     WHY="${WHY:+$WHY; }seat $SEAT or its record is still there after two stops"
     tm kill-session -t "=$SEAT" 2>/dev/null
   fi
+  # A probe the suite's own signal cut short says nothing of its harness.
+  [ -z "$SIGNAL_6H" ] || [ "$PROBERC" != cut ] || return 0
   if [ -z "$WHY" ]; then
     ok_call "6h $HARNESS: $MODEL's seat took ak's longest line, read working on it, and came back to its prompt"
   else
@@ -2127,7 +2143,55 @@ while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
     no "$CHECK $HARNESS: $WHY"
     tail -n +2 "$WORK/probe-$HARNESS.log" | sed 's/^/      /'
   fi
+}
+PID_6H="" LAST_6H=("" "" "" "")   # the probe not joined yet: its harness, model, seat and provider
+HELD_6H=""   # set while a probe is started, joined or reported: a signal then waits for that
+join_6h() {
+  [ -n "$PID_6H" ] || return 0
+  local WAS=$SIGNAL_6H RC
+  wait "$PID_6H"
+  # A signal cuts `wait` short, once, as the next is ignored.  Bash may forget the exit of a probe
+  # that ended just then, so each leaves its own in a file, empty where it was killed.
+  [ "$WAS" = "$SIGNAL_6H" ] || wait "$PID_6H"
+  read -r RC <"$WORK/probe-${LAST_6H[0]}.exit" || RC=137
+  report_6h "$RC" "${LAST_6H[@]:0:3}"
+  PID_6H=""
+}
+end_6h() {   # join what runs, then let a signal that came end the suite
+  join_6h
+  trap - HUP INT TERM
+  [ -z "$SIGNAL_6H" ] || kill -s "$SIGNAL_6H" "$$"
+}
+signal_6h() {
+  trap '' HUP INT TERM
+  SIGNAL_6H=$1
+  [ -n "$HELD_6H" ] || end_6h
+}
+set +m   # as for 52, which a host without docker leaves out: `wait` returns when a probe ends
+while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
+      IFS= read -r -d '' -u 3 SEAT && IFS= read -r -d '' -u 3 PROVIDER; do
+  SMOKE_LOGIN=seat skip_spent "6h $HARNESS" "$MODEL" && continue
+  if [ -z "$PROVIDER" ]; then
+    probe_6h "$HARNESS" "$MODEL" "$SEAT"
+    report_6h "$PROBERC" "$HARNESS" "$MODEL" "$SEAT"
+    continue
+  fi
+  HELD_6H=1
+  [ -n "$PID_6H" ] || for SIGNAL in HUP INT TERM; do trap "signal_6h $SIGNAL" "$SIGNAL"; done
+  [ "$SEAT" != "${LAST_6H[2]}" ] && [ "$PROVIDER" != "${LAST_6H[3]}" ] || join_6h
+  [ -z "$SIGNAL_6H" ] || break
+  echo cut >"$WORK/probe-$HARNESS.exit"   # until its shell is ready for a signal
+  ( for SIGNAL in HUP INT TERM; do trap "SIGNAL_6H=$SIGNAL" "$SIGNAL"; done
+    : >"$WORK/probe-$HARNESS.exit"
+    probe_6h "$HARNESS" "$MODEL" "$SEAT"
+    echo "$PROBERC" >"$WORK/probe-$HARNESS.exit" ) &
+  join_6h
+  PID_6H=$! LAST_6H=("$HARNESS" "$MODEL" "$SEAT" "$PROVIDER")
+  HELD_6H=""
+  [ -z "$SIGNAL_6H" ] || break
 done 3<"$WORK/6h-seats"
+HELD_6H=1
+end_6h
 
 # --- 6e: a subscription Codex is given no model of ours (offline) ----------
 if codex_model_flag_check >"$WORK/codex-mflag.log" 2>&1; then
@@ -5390,4 +5454,4 @@ if [ -n "$BARE_INSTALL_BLOCK" ]; then
 fi
 echo "coverage: the checks labeled above: offline fixtures at landing, harness/GitHub/browser/docker checks in the live mode"
 echo "NOT EXERCISED: interactive logins (separate certification)"
-finish
+finish && SMOKE_PASSED=1

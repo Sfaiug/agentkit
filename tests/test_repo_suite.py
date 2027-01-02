@@ -711,6 +711,122 @@ def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(ch
             with self.subTest(source=source):
                 self.assertFalse(accepts(source))
 
+    def test_pytest_driver_needs_one_unconfigured_collection_on_the_pinned_tree(self):
+        driver = """import os, subprocess, sys
+from pathlib import Path
+Path("loaded").touch()
+test = "tests/test_fee.py"
+if not os.getenv("AK_ONLY"):
+    cmd = [sys.executable, "-B", "-m", "pytest", "-q", test]
+    code = subprocess.run(cmd).returncode
+    Path(os.environ["AK_RAN"]).write_text(test)
+    if code:
+        Path(os.environ["AK_FAILED"]).write_text(test)
+    sys.exit(code)
+"""
+        case = "def test_fee(fee): assert fee == 4\n"
+        fixture = "import pytest\n@pytest.fixture\ndef fee(): return 4\n"
+        files = {"tests/run.py": driver, "tests/test_fee.py": case, "tests/conftest.py": fixture,
+                 "units/fee.service": "", "units/fee.timer": "", "scripts/build.sh": "",
+                 ".version": "", "settings.toml": "", "data/fees.json": "{}"}
+        for path, body in files.items():
+            file = self.repo / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(body)
+        self.git("add", ".")
+        self.git("commit", "-qm", "project")
+        base = self.git("rev-parse", "HEAD")
+        (self.repo / "tests/run.py").write_text("raise SystemExit(1)\n")
+
+        def check(head, expected):
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=head), expected)
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(subject and subject[2], expected)
+            self.assertFalse((self.repo / "loaded").exists())
+
+        check(base, suite_entry.PYTEST_DRIVER)
+        self.assertFalse(check_gate.names_shard(suite_entry.PYTEST_DRIVER))
+        with patch.object(verification_history, "RULE_BYTES", len(driver) + len(case) + len(fixture) - 1):
+            check(base, None)
+        self.git("rm", "--cached", "tests/test_fee.py")
+        self.git("commit", "-qm", "no test modules")
+        check(self.git("rev-parse", "HEAD"), None)
+        for path, source, expected in (
+                ("AGENTS.md", "---\ntests: none\n---\n", None),
+                ("AGENTS.md", "---\ntests: custom\n---\n", "custom"),
+                ("test.sh", "#!/bin/sh\npython3 verify.py\n", "sh test.sh"),
+                ("Makefile", "test:\n\tpytest\n", suite_entry.MAKE_TEST),
+                ("pytest.ini", "[pytest]\n", suite_entry.CONFIGURED_PYTEST),
+                ("package.json", '{"scripts":{"test":"node --test"}}', suite_entry.NODE_TEST),
+                ("pyproject.toml", '[tool.pytest]\nini_options = "bad"\n', None),
+                ("setup.cfg", "[tool:pytest]\n[tool:pytest]\n", None),
+                ("pytest.toml", "[pytest]\n", None), ("web/package.json", "{}", None),
+                ("fee.test.js", "", None), ("scripts/test", "", None), ("test_tax.py", case, None),
+                ("tests/test_fee.py", "def test_fee(:", None), ("scripts/test_all.sh", "", None),
+                ("tests/run.py", None, None), ("tests/test_link.py", None, None), ("tests/__init__.py", None, None)):
+            with self.subTest(path=path):
+                self.git("read-tree", base)
+                mode = "120000" if source is None else "100644"
+                blob = self.root / "blob"
+                blob.write_text("missing" if source is None else source)
+                oid = self.git("hash-object", "-w", str(blob))
+                self.git("update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+                self.git("commit", "-qm", "other evidence")
+                check(self.git("rev-parse", "HEAD"), expected)
+
+    def test_pytest_driver_requires_literal_keys_and_an_adjacent_command(self):
+        keys = '"AK_ONLY", "AK_RAN", "AK_FAILED"\n'
+        argv = '[sys.executable, "-m", "pytest", *tests]'
+        saved = f"cmd = {argv}\n"
+        run = "subprocess.run(cmd).returncode"
+        direct = f"subprocess.run({argv})"
+
+        def suite(body, prefix=keys):
+            return suite_entry.flat_suite({"tests/run.py": (prefix + body).encode(),
+                                           "tests/fee_test.py": b"def test_fee(): assert 1\n"})
+
+        self.assertEqual(suite(direct), suite_entry.PYTEST_DRIVER)
+        self.assertEqual(suite(f"def main():\n    {saved}    return {run}"), suite_entry.PYTEST_DRIVER)
+        for body in ("return " + direct, direct.replace("pytest", "other"), direct.replace("sys.", "other."),
+                     direct.replace("subprocess.", "other."), "print(" + direct + ")", "if True:\n    " + run,
+                     f"for cmd in commands:\n    {run}", f"results = [{run} for cmd in commands]",
+                     f"f = lambda cmd: {run}", f"def main():\n    return {run}", "cmd.clear()\n" + run,
+                     "alias = cmd\nalias[:] = other\n" + run, "pass\n" + run, "cmd = other\n" + run,
+                     "subprocess.run(cmd, check=cmd.clear())", f"cmd = alias = {argv}\n{run}"):
+            with self.subTest(body=body):
+                self.assertIsNone(suite(saved + body))
+        for key in ("AK_ONLY", "AK_RAN", "AK_FAILED"):
+            self.assertIsNone(suite(direct, keys.replace(f'"{key}"', f'f"{key}{{suffix}}"')))
+
+    def test_pytest_driver_requires_fresh_reports_and_keeps_failures(self):
+        (self.repo / "tests").mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AK_")}
+        ran, failed = self.root / "ran", self.root / "failed"
+
+        def run(body, **paths):
+            (self.repo / "tests/run.py").write_text(
+                'import os\nfrom pathlib import Path\nran = Path(os.environ["AK_RAN"])\n'
+                'failed = Path(os.environ["AK_FAILED"])\n' + body)
+            return subprocess.run(["bash", "-c", suite_entry.PYTEST_DRIVER], cwd=self.repo,
+                                  env={**env, **paths}, capture_output=True).returncode
+
+        report = 'ran.write_text("tests/test_fee.py")\n'
+        self.assertEqual(run(report), 0)
+        for body in ("", 'ran.write_text("  ")', 'ran.symlink_to("tests/run.py")',
+                     report + 'failed.write_text("tests/test_fee.py")'):
+            self.assertNotEqual(run(body), 0)
+        self.assertEqual(run("raise SystemExit(7)"), 7)
+        self.assertEqual(run("os.kill(os.getpid(), 9)"), 137)
+        self.assertEqual(run(report, AK_RAN=ran, AK_FAILED=failed), 0)
+        self.assertNotEqual(run('ran.write_text("old")', AK_RAN=ran), 0)
+        self.assertEqual(ran.read_text(), "tests/test_fee.py")
+        failed.symlink_to(ran)
+        self.assertNotEqual(run(report + 'failed.write_text("")', AK_FAILED=failed), 0)
+        self.assertEqual(ran.read_text(), "tests/test_fee.py")
+        failed.unlink()
+        self.assertNotEqual(run(report + 'failed.write_text("test_fee")', AK_FAILED=failed), 0)
+        self.assertEqual(failed.read_text(), "test_fee")
+
     def test_plain_assertions_need_one_collection_on_the_pinned_tree(self):
         tests = self.repo / "tests"
         tests.mkdir()

@@ -15,6 +15,7 @@ import mmap
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -500,6 +501,16 @@ if not review:
         self.assertEqual(gc.gc(lambda _: None), [str(active)])
         self.assertEqual(gc.gc(lambda _: None), [])
 
+    def run_smoke(self, check="", *, home=None, before="", after=""):
+        """Run just the sandbox setup and shared result around a stand-in check."""
+        source = (REPO / "tests/smoke.sh").read_text()
+        setup = source[source.index('WORK="$HOME/.agentkit/tmp/smoke-'):source.index("# --- the suite's own tmux")]
+        result = source[source.index("# --- shared result"):]
+        body = "\n".join((before, setup, '. "$REPO/tests/acceptance.sh"', check, result, after))
+        env = dict(HOME=str(home or self.root), REPO=str(REPO), PATH=os.environ["PATH"])
+        return subprocess.run(["bash", "-uc", 'eval "$1"', "smoke", body], env=env, cwd=self.root,
+                              start_new_session=True, capture_output=True, text=True)
+
     def test_same_second_updates_use_unique_logs_and_optional_registration(self):
         self.muse_install_layout()
         with patch.object(update, "fresh_unavailable", return_value=""), \
@@ -535,10 +546,7 @@ if not review:
         # leaves its files unregistered. No models, sockets or account commands follow it.
         home = self.root / "linked-home"
         home.symlink_to(self.root, target_is_directory=True)
-        source = (REPO / "tests/smoke.sh").read_text()
-        block = source[source.index('WORK="$HOME/.agentkit/tmp/smoke-'):source.index("# --- the suite's own tmux")]
-        child = subprocess.run(["bash", "-c", block], cwd=self.root, capture_output=True, text=True,
-                               env={**os.environ, "HOME": str(home), "REPO": str(REPO)})
+        child = self.run_smoke(home=home)
         self.assertEqual(child.returncode, 0, child.stderr)
         smoke = next(config.TMP.glob("smoke-*"))
         self.assertFalse(retention.marker(smoke).exists())
@@ -1311,24 +1319,29 @@ if not review:
         self.assertEqual(tmux("has-session", "-t", "=dead")[0], 1)
 
     def test_smoke_and_update_producers_register_their_own_files_offline(self):
-        self.muse_install_layout()
-        source = (REPO / "tests/smoke.sh").read_text()
-        block = source[source.index('WORK="$HOME/.agentkit/tmp/smoke-'):source.index("# --- the suite's own tmux")]
         # A passed suite takes its sandbox with it; a failed one keeps it, receipt signed off.
-        child = subprocess.run(["bash", "-c", block], env={**os.environ, "REPO": str(REPO)},
-                               cwd=self.root, capture_output=True, text=True)
+        child = self.run_smoke()
         self.assertEqual(child.returncode, 0, child.stderr)
         self.assertEqual(list(config.TMP.glob("smoke-*")), [])
-        child = subprocess.run(["bash", "-c", block + "\nexit 1\n"],
-                               env={**os.environ, "REPO": str(REPO)},
-                               cwd=self.root, capture_output=True, text=True)
+        child = self.run_smoke("exit 1")
         self.assertEqual(child.returncode, 1, child.stderr)
         smoke = next(config.TMP.glob("smoke-*"))
         record = retention.read_json(retention.marker(smoke))
         self.assertEqual(record["kind"], "smoke")
         self.assertGreater(record["finished_at"], 0)
         self.assertFalse(retention.writer_active(record))
+        # Cancel the whole group during a foreground command after a successful one.
+        child = self.run_smoke('''
+echo failure >"$WORK/probe-alpha.log"
+cat "$WORK/probe-alpha.log"
+(bash -c "kill -TERM -- -$$")
+''')
+        self.assertEqual(child.returncode, -signal.SIGTERM, child.stderr)
+        log, = config.TMP.glob("smoke-*/probe-alpha.log")
+        self.assertEqual(log.read_text(), "failure\n")
+        self.assertGreater(retention.read_json(retention.marker(log.parent))["finished_at"], 0)
         # Version/upgrade/gate operations are stand-ins. The real update owns its log receipt.
+        self.muse_install_layout()
         with patch.object(update, "fresh_unavailable", return_value=""), \
                 patch.object(update, "version", return_value="1.0.0"), \
                 patch.object(update, "step", return_value=True), \
@@ -1562,16 +1575,12 @@ if not review:
             self.assertEqual((self.snapshot(config.RUNS, False), self.snapshot(config.WT, False)), evidence)
 
     def test_registration_process_failure_does_not_abort_smoke_or_update_jobs(self):
-        source = (REPO / "tests/smoke.sh").read_text()
-        block = source[source.index('WORK="$HOME/.agentkit/tmp/smoke-'):source.index("# --- the suite's own tmux")]
         for status in (0, 7):
             home = self.root / f"smoke-home-{status}"
             home.mkdir()
-            child = subprocess.run(["bash", "-c", '''set -e
+            child = self.run_smoke('printf continued >"$HOME/continued"', home=home, before='''set -e
 python3() { printf '%s\\n' "$*" >>"$HOME/registration-calls"; return 23; }
-''' + block + f'\nprintf continued >"$HOME/continued"\nexit {status}\n'],
-                env={**os.environ, "HOME": str(home), "REPO": str(REPO)},
-                cwd=self.root, capture_output=True, text=True)
+''', after=f"exit {status}")
             self.assertEqual(child.returncode, status, child.stderr)
             self.assertTrue((home / "continued").exists())
             calls = (home / "registration-calls").read_text()

@@ -1905,6 +1905,7 @@ def execute(lp, role, text, name):
                                                                      "base": base,
                                                                      "at_ceiling": at_ceiling(lp),
                                                                      "reverts": reverts(lp),
+                                                                     "turned_down": lp.state.get("turned_down", ()),
                                                                      "upstream": upstream,
                                                                      "files": getattr(lp, "files", ()),
                                                                      "scratch": lp.scratch,
@@ -2629,6 +2630,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                           "reviewer": lp.reviewer, "reviewer_provider": review_provider,
                           "returncode": code, "verdict": verdict, "done_when": ok,
                           **validation, **passed, **reviewed_head,
+                          **({"risk": submitted.risk} if submitted.risk else {}),
                           **({"overridden": overridden} if overridden else {}),
                           **({"overridden_log": overridden_log} if overridden_log else {}),
                           **({"target_red": target_red} if target_red else {})}
@@ -2642,6 +2644,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             text_dispute = "Conceded: " + hand_in.item_text(row)
             if text_dispute not in conceded:
                 conceded.append(text_dispute)
+        elif row["kind"] == "dispute":      # for good: no later fixer disputes by it again (`hand_in.checked`)
+            lp.state.setdefault("turned_down", []).append(hand_in.objection(row["finding"], row["evidence"]))
     lp.state.pop("dispute_files", None)
     lp.state.pop("review_pending", None)
     transitions.drop_error_retry(lp.state, episode=True)
