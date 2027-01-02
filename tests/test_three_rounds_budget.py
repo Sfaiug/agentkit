@@ -235,8 +235,8 @@ class BudgetRuns(ScriptedRuns):
         directory, state = self.exhausted_run()
         wanted = f"continue: ak run resume {directory.name} --rounds 3"
         text = (directory / "result.md").read_text()
-        self.assertIn(wanted, text.partition("\n\n")[0].splitlines())
-        self.assertEqual(text.count("ak run resume"), 1)
+        self.assertIn(f"\nNext: resume it as `ak run status {directory.name}` says, else split the task\n", text)
+        self.assertNotIn("ak run resume", text)
         self.assertIn(wanted, self.status(directory.name))
         # the mark a failed resume leaves offers no bare resume, which the budget refuses
         record.save_state(directory, {**record.read_state(directory), "recovery_pending": True})

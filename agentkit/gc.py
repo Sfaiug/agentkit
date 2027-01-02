@@ -857,7 +857,7 @@ def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
             return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
                     "why": "no run record", **({"empty": True} if empty else {})}
         if kept is not None:
-            kept[str(directory)] = None, reason
+            kept[str(directory)] = wt, reason, False
         return None
     state = retention.read_json(directory / "run.json")
     if _unmerged_pass_due(directory, state, now):
@@ -868,7 +868,7 @@ def stale_worktree(wt, now, paths, left, *, automatic=False, kept=None):
                 **({"retry_save": True} if kept_checkout(state) else {}),
                 **({"remote_branch": pushed[1]} if pushed else {})}
     if kept is not None and (why := _kept_worktree_reason(wt, state, now)):
-        kept[str(directory)] = wt, why
+        kept[str(directory)] = wt, why, True
     return None
 
 
@@ -3041,12 +3041,12 @@ def cmd_gc(argv):
                 print(f"gc: would remove remote-branch {item['remote_branch']}: "
                       f"{REMOTE_BRANCH_IF}")
         counts = Counter()
-        for wt, why in kept.values():
-            if wt is None:
+        for wt, why, recorded in kept.values():
+            if not recorded:
                 counts[why] += 1
-            else:
-                path = terminal.plain(gitcall.shown(str(wt)), spaced=True)
-                gitcall.tell(f"gc: would keep worktree {path}: {why}")
+                why = f"no run record, {why}"
+            path = terminal.plain(gitcall.shown(str(wt)), spaced=True)
+            gitcall.tell(f"gc: would keep worktree {path}: {why}")
         if counts:
             groups = [f"{counts[why]} {why}" for why in ("recent", "may hold work", "unrecognized")
                       if counts[why]]

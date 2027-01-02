@@ -11,6 +11,7 @@ whose reviewer files a finding every round.
 """
 
 import json
+import re
 import shlex
 import sys
 import time
@@ -86,10 +87,11 @@ class FromABranch(unittest.TestCase):
                          ["FAIL"])
 
     def test_its_first_review_hears_what_the_run_before_left_broken(self):
-        told = "- retry.txt:1 - fake defect - it matters\n  proof: false"
+        told = "- retry.txt:1 - fake defect - it matters\n  "
         builder, reviewer = ((self.second / f"round-1/{role}/prompt.md").read_text() for role in ("executor", "reviewer"))
-        self.assertIn(f"{told}\nMend each that still holds, unless this task drops it.", builder)
-        self.assertIn(f"{told} - still fails (exit 1)\nEach that still fails is left to you below: uphold it", reviewer)
+        self.assertRegex(builder, re.escape(told) + r"\$ false\n  Commit \w+:\n  \[exit 1]\n  \n  Base \w+:\n  \[exit 1]\n"
+                                  r"Mend each that still holds, unless this task drops it\.")
+        self.assertIn(f"{told}proof: false - still fails (exit 1)\nEach that still fails is left to you below: uphold it", reviewer)
         for role in "executor", "reviewer":
             self.assertNotIn("## What earlier attempts", (self.first / f"round-1/{role}/prompt.md").read_text())
 

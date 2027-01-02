@@ -3775,8 +3775,9 @@ def review_pr_round(cfg, run_dir, url, opts, log):
     if is_own and not off:
         # the pull request's budget, less what earlier runs spent on it: this run's rounds
         # are what is left, and a fourth round is refused whichever run would spend it
-        n_rounds = own_pr_budget(url, run_dir)[0]
-        why = own_pr_budget(url, run_dir, 0 if landing_fix else len(summaries))[1]
+        n_rounds, why = own_pr_budget(url, run_dir)
+        if not landing_fix and (spent := len(summaries)):
+            why = own_pr_budget(url, run_dir, spent)[1]
         if why and summaries and prior.get("head_sha") != info["headRefOid"]:
             # a head the seat pushed needs a round the change no longer has: the run ends
             # with the budget's own sentence, for its seat to decide

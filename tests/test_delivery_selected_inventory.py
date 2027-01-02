@@ -1,4 +1,4 @@
-"""A selected list needs exactly one complete timing per request in the raw log."""
+"""A selected list needs at most one complete timing per request, and no other, in the raw log."""
 
 from pathlib import Path
 import sys
@@ -39,16 +39,19 @@ class DeliverySelectedInventory(unittest.TestCase):
             with self.subTest(bad=bad[:20]):
                 self.assertIsNone(self.selected(bad, "a"))
 
-    def test_requests_and_reports_must_match_one_for_one(self):
+    def test_every_report_must_be_of_its_own_request(self):
         a, b = "PASS  a (1s)\n", "PASS  b (2s)\n"
         self.assertIsNone(self.selected(""))
         self.assertIsNone(self.selected(a))
         self.assertIsNone(self.selected("", "a"))
         self.assertIsNone(self.selected(a, "a", "a"))
-        self.assertIsNone(self.selected(a, "a", "b"))
         self.assertIsNone(self.selected(a, "A"))
+        self.assertIsNone(self.selected(a, "b", "c"))
         self.assertIsNone(self.selected(a + b, "a"))
         self.assertIsNone(self.selected(a + b + a, "a", "b"))
+
+    def test_a_request_without_a_report_has_no_time(self):
+        self.assertEqual(self.selected("PASS  a (1s)\n", "b", "a", "c"), {"a": 1, "b": None, "c": None})
 
     def test_total_must_be_positive_and_finite(self):
         self.assertIsNone(self.selected("PASS  a (0s)\n", "a"))

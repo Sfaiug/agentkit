@@ -11,6 +11,7 @@ an edited test replacing an assignment value can bring in the sole unchanged pat
 and a moved quoted template can bring in the one unchanged reader quoting its kept test message.
 In that last slot, a sole path and coedit match can run if the full receipt still fits. Failing both,
 so can the cheapest unchanged importer of an edited Python test naming a class method it changed or removed.
+Last comes the sole reader of an original message when an edited test also checks its expansion.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -752,10 +753,12 @@ def chosen(lp):
         if score := _observed(verification_patterns.argument_matcher,
                               lp.wt, before, after, reviewed.edited, timed_paths, read_edits):
             scorers["argument"] = score
-        if (all(_whole_file(name) and path_of(name) == name for name in times)
-                and (score := _observed(verification_patterns.message_matcher,
-                                        lp.wt, before, after, reviewed.edited, timed_paths, read_edits))):
-            scorers["message"] = score
+        if all(_whole_file(name) and path_of(name) == name for name in times):
+            if score := _observed(verification_patterns.message_matcher,
+                                  lp.wt, before, after, reviewed.edited, timed_paths, read_edits):
+                scorers["message"] = score
+            elif score := _observed(verification_patterns.expanded_message_matcher, read_edits, timed_paths):
+                scorers["expanded"] = score
         if not scorers:
             return None, None, {}
         peers = times.keys() - reviewed.in_place - reviewed.unavailable
@@ -1196,16 +1199,16 @@ def chosen(lp):
             found = assignment_match() if assignment_result is None else assignment_result
             return [found[0]] if found and _regular(lp.wt, found[0]) and distinct(found[0]) else None
 
-        def message_match():
+        def message_match(kind):
             if deferred:
                 scan(None, deferred, resume=True)
-            if ((path := winners.get("message")) and _regular(lp.wt, path)
+            if ((path := winners.get(kind)) and _regular(lp.wt, path)
                     and distinct(path) and is_verified(path)):
                 return path, seen_peers[path]
 
         @cache
         def message_offer():
-            return _observed(message_match)
+            return _observed(message_match, "message")
 
         @cache
         def observe():
@@ -1324,7 +1327,19 @@ def chosen(lp):
                 if times[path] <= times[source]:
                     return reviewed_choice(path, "method_reader")
 
-        if select_reader and (choice := _observed(last_choice) or _observed(method_choice)):
+        def expanded_choice():
+            if not (offer := message_match("expanded")):
+                return
+            # Recording this earlier could cost a path or method reader its receipt space.
+            if publish:
+                observe()["message_matches"] = [offer[0]]
+            if select_reader:
+                return final_choice(*offer, "message_reader")
+
+        choice = select_reader and (_observed(last_choice) or _observed(method_choice))
+        if not choice and (select_reader or (observing and publish)):
+            choice = _observed(expanded_choice)
+        if choice:
             add(*choice)
 
         if publish:

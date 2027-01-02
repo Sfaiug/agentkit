@@ -112,6 +112,12 @@ class FixerReport(unittest.TestCase):
                                        self.base, self.head, cited="tests/removed.py")
         self.assertEqual((removed["returncode"], removed["cited_path_restored"]), (0, True))
 
+    def test_promoted_follow_up_names_the_test_restored_on_base(self):
+        follow_up = ["follow-up", "tests/proof [1].py:5", "mode changed", "breaks callers", "--run", self.regression]
+        self.assertEqual(self.review(follow_up), "FAIL")
+        self.assertIn(f"Base {self.base} (cited path restored from the reviewed commit):\n  [exit 0]", self.lp.findings)
+        self.assertIn("its proof passes on base", self.lp.findings)
+
     def test_base_keeps_its_product_beside_a_new_test_differing_only_in_case(self):
         product = self.wt / "Test_report.py"
         product.write_text("ready = True\n")
@@ -227,18 +233,24 @@ class FixerReport(unittest.TestCase):
         self.assertEqual(prompts.saved_findings(None, {**state, "findings_file": str(answer)}), report)
 
     def test_a_regression_gets_no_warning_and_a_replay_keeps_its_own(self):
-        self.assertEqual(self.review(proof.finding("api.py:1", "earlier defect", self.fails)), "FAIL")
+        site = "tests/proof [1].py:1"
+        self.assertEqual(self.review(proof.finding(site, "earlier defect", self.fails)), "FAIL")
         self.assertEqual(self.review(proof.finding("legacy.py:1", "regression", self.regression, kind="follow-up")[:-2]), "FAIL")
-        self.assertIn("api.py:1 - earlier defect", self.lp.findings)
-        self.assertIn("proof fail on both the reviewed commit and base at api.py:1. This", self.lp.findings)
+        self.assertIn(f"{site} - earlier defect", self.lp.findings)
+        self.assertIn(f"proof fail on both the reviewed commit and base at {site}. This", self.lp.findings)
         self.assertIn("its proof passes on base", self.lp.findings)
-        self.assertEqual(self.lp.findings.count(", as an earlier review ran it:\n"), 1)     # the replayed one's
         # main moved: what its older commit did tells nothing of base now
-        self.lp.state["base_sha"] = proof.run.git(self.wt, "commit-tree", f"{self.base}^{{tree}}", "-p", self.base, "-m", "Main moves")
+        proof.run.git(self.wt, "checkout", "-q", "main")
+        (self.wt / "api.py").write_text('mode = "other"\n')
+        self.commit("Main breaks the mode too")
+        self.lp.state["base_sha"] = moved = proof.run.git(self.wt, "rev-parse", "HEAD")
+        proof.run.git(self.wt, "checkout", "-q", "ak/fix-api")
         self.assertEqual(self.review(), "FAIL")
-        self.assertIn("api.py:1 - earlier defect", self.lp.findings)
-        self.assertNotIn("## For the fixer", self.lp.findings)
+        self.assertIn(f"{site} - earlier defect", self.lp.findings)
+        self.assertIn(f"\n  Base {moved} (cited path restored from the reviewed commit):\n  [exit 7]\n", self.lp.findings)
+        self.assertNotIn(self.base, self.lp.findings)
         self.assertNotIn("its proof passes on base", self.lp.findings)
+        self.assertIn(f"proof fail on both the reviewed commit and base at legacy.py:1, {site}. This", self.lp.findings)
 
 
 if __name__ == "__main__":

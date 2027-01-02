@@ -1881,7 +1881,8 @@ exit 0'''),
         unasked = f"[ -z \"${{AK_RAN+x}}\" ] || exit 3; printf '{a}'"
         for kind, command, code in (
                 ("landing", unasked, 0), ("landing", unasked + " # AK_SHARD", 3),
-                ("tip", unasked + " # AK_SHARD", 0), ("done-when", unasked + " # AK_SHARD", 0)):
+                ("tip", unasked, 0), ("tip", unasked + " # AK_SHARD", 3),
+                ("done-when", unasked + " # AK_SHARD", 0), ("chosen", unasked + " # AK_SHARD", 0)):
             self.assertEqual(self.check([gate.Unsharded(command)], retry_commands=False,
                                         checked=(self.run_dir, None, kind, "b" * 40))[0], not code)
         with closing(history._connect(readonly=True)) as db:
@@ -1889,34 +1890,97 @@ exit 0'''),
         for (report, said, kept), row in zip(cases, rows):
             with self.subTest(report=report[:60], said=said[:60]):
                 self.assertEqual(row, (0, kept))
-        self.assertEqual(rows[len(cases):], [(0, None), (3, None), (0, None), (0, None)])
+        self.assertEqual(rows[len(cases):], [(0, None), (3, None), (0, None), (3, None), (0, None), (0, None)])
+
+    def test_a_whole_tip_keeps_whether_its_times_answer_for_each_test_it_ran(self):
+        history.start_run(self.run_dir.name, repo=self.root)
+        (self.root / "checks").mkdir()
+        for name in ("test_small.py", "checks/test_price.py"):
+            (self.root / name).touch()
+        small, price = r"PASS  test_small.py (0.1s)\n", r"PASS  checks/test_price.py (0.2s)\n"
+        ran = "printf '{}' >\"$AK_RAN\"".format
+        both = ran(r"test_small.py\nchecks/test_price.py\n")
+        dup = ran(r"test_small.py\nchecks/test_price.py\ntest_small.py\n")
+        wrap = lambda body: gate.Unsharded(f'[ -z "${{AK_SHARD+x}}" ] || exit 3; {body}')
+        cases = [
+            ("partial", wrap(f"{both}; printf '{small}'"), {"test_small.py": 0.1}, 0),
+            ("complete", wrap(f"{both}; printf '{small}{price}'"),
+             {"test_small.py": 0.1, "checks/test_price.py": 0.2}, 1),
+            ("untimed", wrap(f"{both}; echo test_small.py"), {}, None),
+            ("empty", wrap(f":; printf '{small}'"), {"test_small.py": 0.1}, 0),
+            ("duplicate", wrap(f"{dup}; printf '{small}{price}'"),
+             {"test_small.py": 0.1, "checks/test_price.py": 0.2}, 0),
+        ]
+        for label, cmd, priced, kept in cases:
+            with self.subTest(case=label):
+                timings = {}
+                ok, text = self.check([cmd], heavy=True, timings=timings,
+                                      checked=(self.run_dir, None, "tip", label))
+                self.assertTrue(ok, text)
+                self.assertEqual(timings[cmd], (priced, 1))
+                with closing(history._connect(readonly=True)) as db:
+                    rows = db.execute("SELECT exit, timings_complete, split_id FROM checks "
+                                      "WHERE kind='tip' AND tree=?", (label,)).fetchall()
+                self.assertEqual(rows, [(0, kept, None)])
+        self.assertEqual(suite_times.read(suite_times.handed(self.root)),
+                         {"test_small.py": 0.1, "checks/test_price.py": 0.2})
+
+        # Contradicted, failed, retried, interrupted and pinned tip goes keep no false evidence.
+        contradicted = wrap(f"{both}; printf '{small}{price}'; echo test_small.py >\"$AK_FAILED\"")
+        self.assertFalse(self.check([contradicted], heavy=True, retry_commands=False,
+                                    checked=(self.run_dir, None, "tip", "contradicted"))[0])
+        retried = wrap(f'if [ -e once ]; then {both}; printf "{small}{price}"; '
+                       f'else touch once; {both}; printf "{small}"; exit 1; fi')
+        self.assertTrue(self.check([retried], heavy=True,
+                                   checked=(self.run_dir, None, "tip", "retried"))[0])
+        silenced = wrap(f"{both}; printf '{small}{price}'; sleep 30")
+        self.assertFalse(self.check([silenced], retry_commands=False, silence=0.15,
+                                    checked=(self.run_dir, None, "tip", "silenced"))[0])
+        pinned = gate.Unsharded(f'[ -z "${{AK_RAN+x}}" ] || exit 3; printf "{small}" # AK_SHARD')
+        self.assertTrue(self.check([pinned], shard="1/1", retry_commands=False,
+                                   checked=(self.run_dir, None, "tip", "pinned"))[0])
+        with closing(history._connect(readonly=True)) as db:
+            for tree, expected in (("contradicted", [(1, None, None)]),
+                                   ("retried", [(1, None, None), (0, 1, None)]),
+                                   ("silenced", [(None, None, None)]),
+                                   ("pinned", [(0, None, None)])):
+                rows = db.execute("SELECT exit, timings_complete, split_id FROM checks "
+                                  "WHERE kind='tip' AND tree=? ORDER BY rowid", (tree,)).fetchall()
+                self.assertEqual(rows, expected, tree)
 
     def test_reading_a_whole_landing_s_reports_is_no_part_of_its_time(self):
         history.start_run(self.run_dir.name, repo=self.root)
         command = gate.Unsharded('echo a.py >"$AK_RAN"; echo "PASS  a.py (1s)" # AK_SHARD')
-        late, took, wall, monotonic = [0], {}, time.time, time.monotonic
+        wall, monotonic = time.time, time.monotonic
         names, complete = worker.names, suite_times.timings_complete
 
-        def slow(read, *args):
-            late[0] += 10_000
-            return read(*args)
+        for kind in ("landing", "tip"):
+            with self.subTest(kind=kind):
+                late, took = [0], {}
 
-        # The wall clock is set forward meanwhile too, which moves no duration.
-        with patch.object(time, "time", lambda: wall() + 7 * late[0]), \
-                patch.object(time, "monotonic", lambda: monotonic() + late[0]), \
-                patch.object(worker, "names", lambda path, repeated=False: (
-                    slow(names, path, True) if repeated else names(path))), \
-                patch.object(suite_times, "timings_complete", lambda *args: slow(complete, *args)):
-            ok, text = self.check([command], took=took,
-                                  checked=(self.run_dir, None, "landing", "a" * 40))
-        self.assertTrue(ok, text)
-        self.assertEqual(late[0], 20_000)
-        with closing(history._connect(readonly=True)) as db:
-            (kept, seconds), = db.execute("SELECT timings_complete, finished_at - started_at FROM checks")
-        self.assertEqual(kept, 1)
-        for measured in (seconds, took[command][0]):
-            self.assertGreater(measured, 0)
-            self.assertLess(measured, 10_000)
+                def slow(read, *args):
+                    late[0] += 10_000
+                    return read(*args)
+
+                # The wall clock is set forward meanwhile too, which moves no duration.
+                with patch.object(time, "time", lambda: wall() + 7 * late[0]), \
+                        patch.object(time, "monotonic", lambda: monotonic() + late[0]), \
+                        patch.object(worker, "names", lambda path, repeated=False: (
+                            slow(names, path, True) if repeated else names(path))), \
+                        patch.object(suite_times, "timings_complete",
+                                     lambda *args: slow(complete, *args)):
+                    ok, text = self.check([command], took=took,
+                                          checked=(self.run_dir, None, kind, "a" * 40))
+                self.assertTrue(ok, text)
+                self.assertEqual(late[0], 20_000)
+                with closing(history._connect(readonly=True)) as db:
+                    (kept, seconds), = db.execute(
+                        "SELECT timings_complete, finished_at - started_at FROM checks "
+                        "WHERE kind=?", (kind,))
+                self.assertEqual(kept, 1)
+                for measured in (seconds, took[command][0]):
+                    self.assertGreater(measured, 0)
+                    self.assertLess(measured, 10_000)
 
 
 if __name__ == "__main__":

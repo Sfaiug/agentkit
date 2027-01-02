@@ -193,8 +193,9 @@ class DecisionLine(Sandbox):
         self.assertNotIn("\n", line)
         text = result.read_text()
         opening, _, body = text.partition("\n\n")
-        self.assertEqual(opening.splitlines()[2:4], [f"Next: {handback.RESULT_NAMES}", old])
-        self.assertEqual(text.count("ak run resume"), 1)
+        look = "resume it as `ak run status acme-budget` says, else split the task"
+        self.assertEqual(opening.splitlines()[2:], [f"Next: {look}", "Only the advice above is current."])
+        self.assertNotIn("ak run resume", text)
 
         # A finding ending in the command, an old footer and a notice quoting the old result.
         history = body.rstrip() + f"\n{old}\n\n{old}\n"
@@ -202,18 +203,27 @@ class DecisionLine(Sandbox):
         quote = history.split("(fixture diff)\n")[1]
         handback.save_result(directory, notices=(quote,))
         evidence = result.read_bytes().partition(b"\n\n")[2]
-        for cap, step in ((4, handback.RESULT_NAMES), (1, "split the task"),
-                          (config.Error("unreadable"), "read the result"), (4, handback.RESULT_NAMES)):
+        for cap, step in ((4, look), (1, "split the task"),
+                          (config.Error("unreadable"), "read the result"), (4, look)):
             with patch.object(transitions, "lineage_cap", side_effect=[cap]) as read:
-                handback.decision_line(state, directory)
+                line = handback.decision_line(state, directory)
             read.assert_called_once()
+            self.assertIn("`ak run resume acme-budget --rounds 4`. Result: " if step == look else f"Next: {step}. Result: ", line)
             top, _, kept = result.read_bytes().partition(b"\n\n")
             self.assertEqual(kept, evidence)
             lines = top.decode().splitlines()
             self.assertEqual(lines[2], f"Next: {step}")
             self.assertEqual(lines[-1], "Only the advice above is current.")
-            self.assertEqual([line for line in lines if "ak run resume" in line],
-                             ["continue: ak run resume acme-budget --rounds 4"] if cap == 4 else [])
+            self.assertNotIn("ak run resume", top.decode())
+        # a reason whose first sentence leaves no room for the command goes, as the result has it
+        state["review_records"][0] = {**CLAIM, "what": "The export drops " + "one row of each batch and " * 9 + "its last"}
+        with patch.object(transitions, "lineage_cap", return_value=4):
+            line = handback.decision_line(state, directory)
+        self.assertIn(f" {handback.UNSAID} Next: {handback.RESULT_NAMES}, `ak run resume acme-budget --rounds 4`. ", line)
+        # its checks failed and not its review: a relaunch is what is left, from a branch that may be spent by then
+        state.update(review_records=[{"kind": "done"}], branch="ak/acme-budget")
+        with patch.object(transitions, "lineage_cap", return_value=4):
+            self.assertIn("says, else rewrite the task and relaunch it\n", handback.result_opening(directory, state))
 
     def test_compact_budget_handback_keeps_followups_when_the_report_lags_the_record(self):
         directory, state = self.ending("acme-late", state="fail", verdict="FAIL",
@@ -230,7 +240,7 @@ class DecisionLine(Sandbox):
                 text = result.read_text()
                 self.assertIn(body, text)
                 self.assertEqual(text.count(followup), 1)
-                self.assertEqual(text.count("ak run resume"), 1)
+                self.assertNotIn("ak run resume", text)
                 handback.handback_line(state, directory)
                 self.assertEqual(result.read_text(), text)
 
@@ -245,7 +255,7 @@ class DecisionLine(Sandbox):
         with patch.object(gitcall, "git", return_value="(fixture diff)"), \
                 patch.object(transitions, "lineage_cap", return_value=3) as cap:
             run.write_result(directory, state, [])
-            self.assertIn("continue: ak run resume acme-quote --rounds 3", result.read_text())
+            self.assertIn("\nNext: resume it as `ak run status acme-quote` says, else split the task\n", result.read_text())
             handback.save_result(directory, notices=("Earlier.",))
             handback.save_result(directory, notices=("Later.",))
             cap.return_value = 1

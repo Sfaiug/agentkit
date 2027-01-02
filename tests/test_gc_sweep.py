@@ -133,7 +133,7 @@ class GcSweep(Sandbox):
     @patch.dict(os.environ, {"LC_ALL": "C.UTF-8"})
     def test_automatic_preview_counts_unrecorded_worktrees_during_selection(self):
         old = self.aged(self.seat(self.repo, "old"), 2 * DAY)
-        self.seat(self.repo, "recent")
+        recent = self.seat(self.repo, "recent")
         detached = config.WT / "detached"
         self.git(self.repo, "worktree", "add", "-q", "--detach", str(detached))
         self.aged(detached, 2 * DAY)
@@ -149,8 +149,13 @@ class GcSweep(Sandbox):
             preview = self.gc("--dry-run", "--automatic")
             self.assertEqual(proof.call_count, 3)
         self.assertEqual(preview, self.gc("--automatic", "--dry-run"))
-        removal, kept, estimate = preview.splitlines()
+        removal, *details, kept, estimate = preview.splitlines()
         self.assertEqual(removal, f"gc: would remove orphan-worktree {old}: no run record")
+        self.assertCountEqual(details, [
+            f"gc: would keep worktree {recent}: no run record, recent",
+            f"gc: would keep worktree {detached}: no run record, may hold work",
+            f"gc: would keep worktree {draft}: no run record, may hold work",
+            f"gc: would keep worktree {unknown}: no run record, unrecognized"])
         self.assertEqual(kept, "gc: worktrees kept without a run record · 1 recent · "
                                "2 may hold work · 1 unrecognized")
         self.assertIn("estimate of", estimate)
@@ -169,6 +174,7 @@ class GcSweep(Sandbox):
             self.assertEqual(gc.cmd_gc(["--automatic", "--dry-run"]), 0)
             out.seek(0)
             self.assertEqual(out.read().splitlines(), [
+                f"gc: would keep worktree {config.WT / 'empty'}: no run record, recent",
                 "gc: worktrees kept without a run record, 1 recent",
                 "gc: no eligible artifacts"])
 

@@ -175,19 +175,20 @@ class DisputedProof(unittest.TestCase):
 
     def attempts(self):
         """Two earlier attempts at this change, whose names sort against the order they started in, and one that passed."""
-        def found(what, line, command, code=1, why="Breaks callers"):
+        def found(what, line, command, code=1, why="Breaks callers", **proof):
             return {"kind": "finding", "path": "api.py", "line": line, "what": what, "why": why,
                     "requirement": "Fix the flag.", "cited": "present", "handed": "follow-up",
-                    "evidence": {"run": command, "returncode": code, "output": "said then"}}
+                    "evidence": {"run": command, "commit": "c0", "returncode": code, "output": "said then\n",
+                                 "base": {"sha": "b0", "returncode": 0, "output": "base then\n", "tests": "c0"}, **proof}}
         change = "20270101-0900-write"
         for start, name, verdict, rows in (
                 (1, change, "FAIL", [found("flag is wrong", 1, self.flag_fixed, 7), found("flag is wrong", 1, self.flag_fixed, 8),
                                      found("mode is wrong", 1, "true")]),
                 (2, "20270101-0900-fix", "FAIL", [found("flag is wrong", 2, self.flag_fixed, 7),
-                                                  found("flag is wrong", 3, self.flag_fixed, 7),
+                                                  {**found("flag is wrong", 3, self.flag_fixed, 7, since="a0"), "replayed": "still failing"},
                                                   found("mode is wrong", 1, "true", why="Breaks readers"),
                                                   {**found("extra is unread", 3, ""), "evidence": {"quote": "extra"}},
-                                                  found("extra is wrong", 3, "exit 127")]),
+                                                  found("extra is wrong", 3, "exit 127", since="a0")]),
                 (3, "20270101-0900-docs", "PASS", [found("extra is missing", 3, "exit 1")])):
             (config.RUNS / name).mkdir(parents=True)
             (config.RUNS / name / "run.json").write_text(json.dumps(
@@ -204,10 +205,10 @@ class DisputedProof(unittest.TestCase):
                 blocking = [(row["what"], row["line"], row["evidence"]["commit"])
                             for row in self.lp.state["review_records"] if row["kind"] == "finding"]
                 self.assertEqual(blocking, [("flag is wrong", 2, self.head)] * (verdict == "FAIL"))
-                self.assertNotIn("passes on base", self.lp.findings)    # that attempt's base: none was asked here
-                kept = json.dumps(self.lp.state["inherited"]) + (self.lp.round_dir / "earlier.json").read_text()
-                self.assertNotIn("said then", kept)     # nor what it read then
+                self.assertNotIn("passes on base", self.lp.findings)    # it did for that attempt alone
                 prompt = self.prompt()
+                asked = (self.lp.round_dir / "earlier.json").read_text() + json.dumps(self.lp.state["disputes"])
+                self.assertNotRegex(prompt + self.lp.findings + asked, "(said|base) then")      # nor what it read then
                 for text in ("- api.py:1 - mode is wrong - Breaks callers\n  proof: true - fixed (the proof passes now)\n",
                              "- api.py:1 - mode is wrong - Breaks readers\n  proof: true - fixed (the proof passes now)\n",
                              f"- api.py:1 - flag is wrong - Breaks callers\n  proof: {self.flag_fixed} - "
@@ -228,6 +229,24 @@ class DisputedProof(unittest.TestCase):
         # one answer holds for the whole run, also where the next review judges the whole change again
         self.assertEqual(self.review(), "PASS")
         self.assertNotIn("## What earlier attempts", self.prompt())
+
+    def test_who_mends_what_an_earlier_attempt_left_sees_what_base_did(self):
+        self.attempts()
+        # its builder as that attempt read it, its fixer as ak ran both now
+        built = prompts.inherited_section(prompts.inherited_findings(self.lp))
+        self.assertIn(f"challenge it): Fix the flag.\n  $ {self.flag_fixed}\n  Commit c0:\n  [exit 7]\n  said then\n  \n"
+                      "  Base b0:\n  [exit 0]\n  base then\n", built)
+        self.assertEqual(built.count("its proof passes on a0"), 1)      # not of the one ak ran again, maybe with other tests
+        # saved by an ak before this one: whose tests base ran is not known, nor in a run of its own what was read
+        row = {**json.loads(json.dumps(self.lp.state["inherited"][0])), "handed": "follow-up"}
+        self.assertIn("so this change caused it", hand_in.item_text(row))
+        del row["evidence"]["base"]["tests"]
+        self.assertIn("\nBase b0, as an earlier review ran it, maybe with older tests:\n[exit 0]\n", hand_in.item_text(row))
+        self.assertNotIn("so this change caused it", hand_in.item_text(row))
+        row["evidence"] = {"run": "true", "returncode": 1}
+        self.assertIn("  $ true\n  [exit 1]\n", prompts.inherited_section([row]))
+        self.assertEqual(self.review(["uphold", "api.py:2", "The task says so."], ["concede", "api.py:3", "It never read it."]), "FAIL")
+        self.assertIn(f"\n  Commit {self.head}:\n  [exit 7]\n  \n  Base {self.base}:\n  [exit 7]\n", self.lp.findings)
 
     def interrupt_review(self, *answers):
         main = hand_in.main
@@ -268,6 +287,39 @@ class DisputedProof(unittest.TestCase):
         self.assertEqual(again(), "PASS")
         prompt = (self.directory / "round-1/reviewer-attempt3/prompt.md").read_text()
         self.assertEqual(prompt.count(" - flag is wrong - Breaks callers\n"), 3)
+
+    def builder_disputes_flag(self):
+        inherited = self.directory / "inherited.json"
+        inherited.write_text(json.dumps(prompts.inherited_findings(self.lp)))
+        builder = self.directory / "round-1/executor"
+        builder.mkdir(parents=True)
+        channel = hand_in.start(builder, self.wt, role="executor", findings=inherited)
+        result = cli(self.wt, channel, "dispute", "api.py:2", "It is never read.", "--run", "grep -q 'extra = 1' api.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        roundloop.record_disputes(self.lp, builder)
+
+    def test_upholding_a_builders_dispute_requires_the_failure_originally_proven(self):
+        self.lp.state["inherited"] = [
+            dict(kind="finding", path="api.py", line=2, what="flag is wrong", why="Breaks callers",
+                 evidence=dict(run=self.flag_fixed, returncode=8))]
+        self.builder_disputes_flag()
+        self.assertEqual(self.review(["uphold", "api.py:2", "The flag is required."]), "PASS")
+        note, = hand_in.Review(self.lp.state["review_records"]).notes
+        self.assertIn("fails with exit 7, not the exit 8 it was proven with", note)
+
+    def test_a_builders_dispute_is_answered_again_once_its_change_moved_on(self):
+        self.attempts()
+        self.builder_disputes_flag()
+        again = self.interrupt_review(*(["concede", site, "It is never read."] for site in ("api.py:2", "api.py:3")))
+        self.assertIn("left to you\n- api.py:2 - flag is wrong - disputed by the builder\n"
+                      "- api.py:3 - flag is wrong - an earlier", self.prompt())
+        self.write('mode = "branch"\nflag = "branch"\nextra = 2\n', "Merge newer main")
+        with self.assertRaisesRegex(config.Error, "unanswered disputes:\napi.py:2 .*\napi.py:3 "):
+            again()
+        # A passing proof still gets an answer where disputed, but an uphold no longer blocks.
+        self.write('mode = "branch"\nflag = "fixed"\nextra = 2\n', "Fix the flag")
+        self.commands = [["uphold", "api.py:2", "The flag is required."]]
+        self.assertEqual(again(), "PASS")
 
     def test_scratch_replays_only_the_finding_still_upheld(self):
         self.lp.scratch = True

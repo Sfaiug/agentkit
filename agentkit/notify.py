@@ -317,9 +317,12 @@ def _legacy_wait_alert(data):
             and not _has_question_id(data))
 
 
+QUESTION_MAPS = ("asked_at", "question_times", "question_ids", "card_times", "asked_before")
+
+
 def _normalize_notice(data):
     """Normalize legacy case-folded notice maps to the questions' exact whitespace-normalized keys."""
-    maps = ({f: data[f] for f in ("asked_at", "question_times", "question_ids", "card_times")
+    maps = ({f: data[f] for f in QUESTION_MAPS
              if isinstance(data.get(f), dict)}
             if isinstance(data, dict) and isinstance(data.get("text"), str) else {})
     if not maps:
@@ -555,7 +558,7 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
                     waited(session, {"asked_at": {k: v for k, v in (previous.get("asked_at") or {}).items()
                                                  if k in matched_keys}}, at)
                 previous.update(text=ALSO.join(remaining), questions=remaining)
-                for field in ("asked_at", "question_times", "question_ids", "card_times"):
+                for field in QUESTION_MAPS:
                     if field in previous:
                         previous[field] = {k: v for k, v in (previous.get(field) or {}).items()
                                            if k not in matched_keys}
@@ -953,7 +956,7 @@ def clear(session, *, notice=None, prefix=None, wait=True):
             if remaining:
                 keys = {question_key(q) for q in remaining}
                 previous.update(text=ALSO.join(remaining), questions=remaining)
-                for field in ("asked_at", "question_times", "question_ids", "card_times"):
+                for field in QUESTION_MAPS:
                     if field in previous:
                         previous[field] = {k: v for k, v in previous[field].items() if k in keys}
                 record(session, previous["kind"], previous["text"],
@@ -1693,10 +1696,11 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     A sent queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
-    Of the questions in the seat's notice, `card` stands for each its alert named, and each asked
-    on a card or in other words before it (its two dates lie either side): one that joined them
-    since gets an alert of its own once none of them is open. So does a dialog that shows no id,
-    where the owner answered one since that alert.
+    Of the questions in the seat's notice, `card` stands for each its alert named that was asked
+    then (not taken back or answered and asked anew since), and each asked on a card or in other
+    words before it (its two dates lie either side): one that joined them since gets an alert of
+    its own once none of them is open. So does a dialog that shows no id, where the owner answered
+    one since that alert.
     """
     from . import watch
     event = _read_event(_card_key(card["episode"])) or {}
@@ -1720,9 +1724,18 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     chat = answer.get("question_source") == "chat"
     if event and (chat or answer.get("question") and answer.get("question_rule") != QUEUED_RULE):
         notice, went = notice or last(session) or {}, event["created_at"]
-        named, asked = f"{ALSO}{question_key(event['text'])}{ALSO}".casefold(), notice.get("asked_at") or {}
+        named, asked, before, recorded = (
+            f"{ALSO}{question_key(event['text'])}{ALSO}".casefold(),
+            notice.get("asked_at") or {}, notice.get("asked_before") or {}, event.get("asked") or {})
+
+        def stood(key):
+            times = {asked.get(key, went), said(notice, key), *(w for w, _ in before.get(key) or ())}
+            was = {w for k, ones in recorded.items() if k.casefold() == key.casefold() for w, _ in ones if w}
+            return not times.isdisjoint(was) if was else min(times) <= went
+
         return not _queue_card_open(session, card, notice=notice) and not any(
-            f"{ALSO}{key}{ALSO}".casefold() in named or (asked.get(key, went) <= went) != (said(notice, key) <= went)
+            f"{ALSO}{key}{ALSO}".casefold() in named and stood(key)
+            or (asked.get(key, went) <= went) != (said(notice, key) <= went)
             for key in map(question_key, questions(notice) if watch.owner_question(notice) else ())) and (
             chat or any(at > went for at, *_ in dialog_answers(session)))
     if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
