@@ -40,6 +40,9 @@ class KeptCountAndOpen(Sandbox):
         for width, noted in ((100, True), (40, False)):
             shown = menu.your_runs_page.laid(mine, self.cfg, money.month(self.cfg, {}), width)[0]
             self.assertEqual("no price" in "\n".join(shown), noted)
+        unoffered = {**self.cfg, "providers": {**self.cfg["providers"], "anthropic": "bad"}}
+        folded = "\n".join(menu.your_runs_page.laid(mine, unoffered, money.month(self.cfg, {}), 100)[0])
+        self.assertTrue("+ 1 older" in folded and "no price" not in folded)
 
     def test_kept_count_round_trip_schedule_lock_failure_priority_and_open(self):
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))

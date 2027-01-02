@@ -5,7 +5,7 @@ clear to the user what is shown. If it's not clear, then we're doing something w
 
 import copy
 
-from . import kept_count, ledger, menu, money, own, terminal, usage
+from . import config, kept_count, ledger, menu, money, own, terminal, usage
 
 TITLE = f"config · your runs, last {ledger.WINDOW // 86400} days"
 WORDS = {"orchestrator": "orchestrates", "executor": "builds", "reviewer": "reviews"}
@@ -53,7 +53,7 @@ def _split(rows, cfg, older):
     use that did fewer than `own.FEW` tasks in all, the line that folds, "" where none does): of the
     models kept on `c`, then of the older ones those marked here, or all where `older`, so a mark
     moves no row."""
-    kept = {own.model_of({"name": name}, cfg) for name in cfg["models"]}
+    kept = {own.model_of({"name": name}, cfg) for name in config.offered(cfg)}
     full = [n for n, row in enumerate(rows) if row["all"] >= own.FEW]
     old = [n for n in full if own.mark_of(rows[n])[:3] not in kept]
     folds = sum(not rows[n]["in_use"] for n in old)
