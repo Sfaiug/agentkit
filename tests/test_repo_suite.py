@@ -228,6 +228,55 @@ class RepoSuite(RepoSuiteFixture, unittest.TestCase):
                     self.assertEqual(self.finals(), [["true"], [suite]])
                 self.git("rm", "-f", name)
 
+    def test_a_package_test_that_only_calls_the_one_shell_suite_is_one_suite(self):
+        package = self.repo / "package.json"
+
+        def suite(files, test, agents="", **fields):
+            self.git("rm", "-rfq", "--ignore-unmatch", ".")
+            for name, text in files.items():
+                (self.repo / name).parent.mkdir(exist_ok=True)
+                (self.repo / name).write_text(text)
+            package.write_text(json.dumps({**fields, "scripts": {
+                "pretest": "echo 100 > price", "test": test, "posttest": "touch passed"}}))
+            self.git("add", ".")
+            self.commit(f"---\nhealth: none\n{agents}---\n")
+            package.write_text("{}")  # Only the commit counts.
+            head = self.git("rev-parse", "HEAD")
+            found = gitcall.declared_suite(self.repo, ref=head)
+            stored = verification_history.subject(self.repo, head)
+            self.assertEqual(stored and stored[2], found)
+            self.git("checkout", "-q", "package.json")
+            self.assertFalse((self.repo / "price").exists(), "ran during discovery")
+            return found
+
+        for name, shell in (("scripts/test.sh", "bash"), ("test.sh", "sh"), ("tests/run.sh", "bash"),
+                            ("tests/test.sh", "sh")):
+            runner = {name: f"#!/usr/bin/env {shell}\ngrep -qx 100 price\n"}
+            self.assertEqual(suite(runner, f"{shell} {name}"), "npm test", name)
+        runner = {"scripts/test.sh": "#!/bin/bash\ngrep -qx 100 price\n"}
+        same = "bash scripts/test.sh"
+        self.assertEqual(suite({**runner, "pytest.ini": "[pytest]\n"}, same), "npm test")
+        for test in ("sh scripts/test.sh", "bash ./scripts/test.sh", "bash test.sh", "scripts/test.sh", f"{same} fast",
+                     f"bash -e {same[5:]}", f"{same} && true", f"{same}\n", f" {same}", f"CI=1 {same}", "node --test"):
+            self.assertIsNone(suite(runner, test), test)
+        self.assertIsNone(suite({**runner, "test.sh": "#!/bin/sh\nexit 1\n"}, same))
+        self.assertIsNone(suite({**runner, ".npmrc": "ignore-scripts=true\n"}, same))
+        self.assertIsNone(suite(runner, same, workspaces=["packages/*"]))
+        self.assertIsNone(suite(runner, same, config={"price": "99"}))
+        self.assertIsNone(suite(runner, same, "tests: none\n"))
+        self.assertEqual(suite(runner, same, "tests: false\n"), "false")
+        if not shutil.which("npm"):
+            return
+        for price, passes in ((100, True), (99, False)):
+            with self.subTest(price=price):
+                command = suite({"scripts/test.sh": f"#!/bin/bash\ngrep -qx {price} price\n"}, same)
+                result = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, timeout=60,
+                                        env={**os.environ, "npm_config_offline": "true"})
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+                self.assertEqual((self.repo / "passed").exists(), passes)
+                for made in ("price", "passed"):
+                    (self.repo / made).unlink(missing_ok=True)
+
     def test_shell_placeholders_do_not_declare_or_compete_with_a_suite(self):
         (self.repo / "scripts").mkdir()
         (self.repo / "scripts/test.sh").write_text("#!/bin/sh\nexit 0\n")
