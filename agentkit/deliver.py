@@ -1739,8 +1739,10 @@ def _stands_alone(lp, turn, wait, tip):
     instead of waiting for another whole one: three such waits took 59 to 79 minutes (2 Jan 2027). That
     batch proves nothing of this tree without the predecessor, so it earns a try and no credit."""
     state = lp.state
-    if ("behind" in wait or "over" in wait or state.get("landing_reds") or _predecessors_landed(wait)
-            or not roundloop.current_review(lp)):
+    if wait.get("behind") or state.get("landing_reds") or _predecessors_landed(wait):
+        return False
+    code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
+    if code not in (0, 1) or tree.strip() == wait["land"] or not roundloop.current_review(lp):
         return False
     # A pass of the line that still speaks for this approval keeps its own path, as does half a record.
     saved = [state[key] for key in ("line_pass", "line_head") if key in state]
@@ -1748,12 +1750,9 @@ def _stands_alone(lp, turn, wait, tip):
                       and saved[0] != _approval(state) and saved[1] != state["review"]["head_sha"]):
         return False
     kept = _line_checks(lp, turn, wait, tip)
-    if (not kept or not prompts.commit_sha(kept.get("line_tree"))
-            or gitcall.declared_suite(lp.wt, ref=tip) not in kept["line_checks"]
-            or not _merges_ahead(lp, tip, turn.name, alone=True)[0]):
-        return False
-    code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
-    return code in (0, 1) and tree.strip() != wait["land"]
+    return bool(kept and prompts.commit_sha(kept.get("line_tree"))
+                and gitcall.declared_suite(lp.wt, ref=tip) in kept["line_checks"]
+                and _merges_ahead(lp, tip, turn.name, alone=True)[0])
 
 
 class _Reintegrate(Exception):
