@@ -502,6 +502,12 @@ class ChecksBoxed(unittest.TestCase):
                 # A line of its own: a check's text starts with the command, print call and all.
                 self.assertIn("orphans reaped", text.splitlines(), text)
 
+    def test_the_meter_reads_the_state_byte_after_the_program_name(self):
+        for state in (b"R", b"S", b"Z", b"X"):
+            (self.root / "stat").write_bytes(b"67 (a\xff) R\nb)) " + state + b" 1 4\n")
+            for entry in (str(self.root), self.root):
+                self.assertEqual(box_supervisor._state(entry), state)
+
     def test_the_supervisor_does_not_load_the_box_launcher(self):
         out = self.root / "out"
         out.mkdir()

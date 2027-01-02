@@ -1297,6 +1297,16 @@ def _status_activities(found, now, index, cfg, summary, owed):
     return activities
 
 
+def _print_rows(rows):
+    # Encode everything before writing, so a bad row still prints nothing. Smaller writes
+    # avoid a second copy of the entire history as bytes. Each batch keeps its leading newline.
+    step = math.isqrt(len(rows)) or 1
+    parts = [json.dumps(rows[i:i + step], indent=2)[1:-2] for i in range(0, len(rows), step)]
+    for i, part in enumerate(parts):
+        print("," if i else "[", part, sep="", end="")
+    print("\n]" if parts else "[]")
+
+
 @look.one_look()     # one look at the runs: its rows and the history under them read each record once
 def cmd_status(argv):
     if "--tests" in argv:
@@ -1435,7 +1445,7 @@ def cmd_status(argv):
                     if host._usable_mb(peak) and (not host._usable_mb(last) or peak > last):
                         shown["peak_rss_mb"] = peak
                     rows.append(shown)
-        print(json.dumps(rows, indent=2))
+        _print_rows(rows)
         return 0
     owed = owed_lines(found, caller, wanted)
     shown_jobs = 0
@@ -1613,7 +1623,7 @@ def tests_status():
         raise (gitcall.Stopped if gitcall.stopped(code, err) else config.Error)(
             f"git rev-parse --show-toplevel failed: {err.strip()}")
     label = os.fsencode(Path(top.removesuffix("\n")).name)
-    times = suite_times.read(suite_times.handed(cwd))
+    times = suite_times.read(suite_times.handed(cwd, ref=None))
     reds, target, days = history.test_audit(label.decode(errors="surrogateescape"))
     rows = []
     for name in times.keys() | reds.keys():

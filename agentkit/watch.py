@@ -1141,6 +1141,8 @@ def finish_own_lines(cfg, log):
     open question, so its Enter is too, and once it lands, alone or drawn late beside the line
     seen here, the mark comes off, as that pass's own send takes it; its composer holding that
     line defers `continue_turns` until then.
+    A login that ended (`login_ended`) holds no Enter back, a title's neither: its owner types
+    /login into that composer, and a move to another login waits for it to be empty.
     Delivery remains at least once, as it does for every line ak types.
     """
     for session in orch.sessions():
@@ -2886,6 +2888,15 @@ def screen_state(harness, pane):
     """(state, rule id, evidence line) of the rule `screen_rule` reads, else (None, "", "")."""
     rule, evidence = screen_rule(harness, pane)
     return (rule["state"], rule["id"], evidence) if rule else (None, "", "")
+
+
+def login_ended(name, harness, pane):
+    """Whether that seat's last turn failed as its login ended, or that login is still out though
+    a prompt went in since: its own (`seat_account`), or its provider's only one (`record_auth`)."""
+    return bool(auth_expired_on(harness, pane_tail(pane), name)
+                or (seat_read(name).get("usage_wait") or {}).get("signed_out")
+                or logged_out(harness, load_state().get("auth_out"))
+                and not several_logins(cfg := config.load(), seat_model(cfg, name)[1]))
 
 
 def login_chooser(harness, pane):
@@ -5866,7 +5877,8 @@ def _put_away(seat, harness, aside):
 
 def type_checked(session, text, log, harness=None, guard=nullcontext,
                  veto=lambda name: False, typed=lambda: None, pending=False, *, source="ak",
-                 entered=lambda lines: None, receipt_fields=None, prepare=None):
+                 entered=lambda lines: None, receipt_fields=None, prepare=None,
+                 unfit=lambda pane: False):
     """Type one line with a gap before Enter, and confirm it left the composer's line.
 
     Delivery is at least once: no mark, receipt or transcript read closes every crash window
@@ -5895,8 +5907,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     for any line not sent: only a later pass that knows the line sends it (`finish_own_lines`),
     and any other is the owner's to send or delete.
     None means the line was deferred before its text went in: keys its terminal has not read
-    yet, a composer `composer_draft` does not read empty, or a seat whose harness has no
-    composer to read.
+    yet, a composer `composer_draft` does not read empty, a seat whose harness has no
+    composer to read, or a screen `unfit` refuses, asked of that same last capture.
     """
     text = terminal_mod.keyed(text)    # a typed escape or newline is a key, not text
     try:
@@ -5939,7 +5951,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             if not pending:
                 pane = pane_text(seat)
                 if harness is None or composer_draft(harness, pane) != "" and (
-                        not _beside(harness, pane) or asking(who, harness, pane)):
+                        not _beside(harness, pane) or asking(who, harness, pane)) or unfit(pane):
                     return None
                 sent = _send_line(seat, text, log, publish, source=source,
                                   receipt_fields=receipt_fields, aside=_beside(harness, pane))
@@ -6384,7 +6396,8 @@ def sync_title(session, log=lambda _: None, *, force=False):
 
     sent = type_checked(session, line, log, plugin.name,
                         guard=lambda: notify.session_lock(name), veto=veto,
-                        typed=typed, pending=bool(composed))
+                        typed=typed, pending=bool(composed),
+                        unfit=lambda pane: login_ended(name, plugin.name, pane))
     with notify.session_lock(name) as held:
         current = config.session_records().get(held, {})
         if (held != name or current.get("title_sync") != attempt

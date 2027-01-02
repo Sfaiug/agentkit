@@ -4027,8 +4027,85 @@ class SelectionEvidence(Selection):
         # A clean passing selection belongs only to whole_files, never retry_files.
         self._drop_chosen()
         add(None, 0, t=at + 1, selected=dict.fromkeys(expected, 1.0))
-        self.assertEqual((vs.retry_files(run_dir, head, LINE), vs.whole_files(run_dir, head, LINE)), ({}, expected))
+        self.assertEqual((vs.retry_files(run_dir, head, LINE), vs.whole_files(run_dir, head, LINE),
+                          vs.whole_files(run_dir, head, None)), ({}, expected, expected))
         self.assertEqual(receipt.read_bytes(), before)
+
+    def test_whole_files_without_command_bridges_missing_times_only_on_one_clean_green_selection(self):
+        import zlib
+
+        vs, run_dir, head, receipt, at, add = self._retry_setup()
+        expected = {"./t/limit.sh": "t/limit.sh", "t/limit.sh": "t/limit.sh", "t/ok.sh": "t/ok.sh"}
+        tok, other, before = "1" * 24, "2" * 24, receipt.read_bytes()
+        g1, g2 = f"{tok}:1/2", f"{tok}:2/2"
+
+        def check(*rows, ok=False):
+            self._drop_chosen()
+            for i, (split, code, kw) in enumerate(rows):
+                add(split, code, t=at + 1 + i, **kw)
+            self.assertEqual(vs.whole_files(run_dir, head, None), expected if ok else {}, rows)
+            self.assertEqual(vs.whole_files(run_dir, head, LINE), {}, rows)
+            self.assertEqual(receipt.read_bytes(), before)
+
+        check((None, 0, {}), ok=True)
+        check((f"{tok}:1/1", 0, {}), ok=True)
+        check((g2, 0, {"selected": {"t/ok.sh": 1}}), (g1, 0, {}), ok=True)
+        check((g1, 0, {}), (g2, 0, {}), ok=True)
+
+        for rows in (
+            ((g1, 1, {}), (g2, 0, {})),
+            ((None, 1, {}),),
+            ((g2, 0, {}),),
+            ((None, 0, {"narrow": True}),),
+            ((None, 0, {"cmd": "echo different"}),),
+            ((g2, 0, {}), (g1, 0, {}), (g2, 0, {})),
+            ((g1, 0, {}), (f"{other}:2/2", 0, {})),
+            ((None, None, {}),),
+            ((None, 0, {}), (None, 0, {})),
+            ((g1, 0, {}), (g2, 0, {}), (g1, 0, {"rnd": 2})),
+            ((g1, 0, {}), (g2, 0, {"selected": dict.fromkeys(expected, 1)})),
+            ((g1, 0, {"selected": {"t/limit.sh": 1}}), (g2, 0, {"selected": {"t/ok.sh": 1}})),
+            ((g1, 0, {}), (g2, 0, {"selected": {"t/other.sh": 1}})),
+            ((f"{tok}:1/3", 0, {"selected": {"t/ok.sh": 1}}),
+             (f"{tok}:2/3", 0, {"selected": {"t/ok.sh": 1}}), (f"{tok}:3/3", 0, {})),
+            tuple((f"{tok}:{k}/4", 0, {}) for k in range(1, 5)),
+        ):
+            with self.subTest(rows=rows):
+                check(*rows)
+
+        self._drop_chosen()
+        add(g1, 0, t=at + 1)
+        add(g2, 0, t=at + 2)
+        with patch.object(vs, "CHECKS", 1):
+            self.assertEqual(vs.whole_files(run_dir, head, None), {})
+
+        # Malformed selected_times, bad chronology, reruns, and bounds remain distinct from NULL.
+        with closing(sqlite3.connect(history.path())) as db:
+            for col, val in (
+                ("selected_times", b"bad"), ("selected_times", ""), ("selected_times", 0),
+                ("selected_times", zlib.compress(b"{}")), ("selected_times", zlib.compress(b'{"t/ok.sh":0}')),
+                ("command", None), ("rerun", 1), ("requested_at", at - 1),
+                ("finished_at", None), ("finished_at", at + 200),
+            ):
+                with self.subTest(col=col, val=val):
+                    self._drop_chosen()
+                    add(None, 0, t=at + 1)
+                    with db:
+                        db.execute(f"UPDATE checks SET {col}=? WHERE kind='chosen'", (val,))
+                    self.assertEqual(vs.whole_files(run_dir, head, None), {})
+
+        # A receipt with a case label maps it to None; invalid names reject the whole receipt.
+        self._drop_chosen()
+        vs, run_dir, head, receipt, at, add = self._retry_setup(("./t/limit.sh", "t/spec.py::one"))
+        add(None, 0, t=at + 1)
+        self.assertEqual(vs.whole_files(run_dir, head, None), {"./t/limit.sh": "t/limit.sh", "t/spec.py::one": None})
+        orig = receipt.read_bytes()
+        for bad in ("t/with space.sh", "", 123):
+            saved = json.loads(orig)
+            saved["tests"][0]["name"] = bad
+            receipt.write_text(json.dumps(saved))
+            os.utime(receipt, (at, at))
+            self.assertEqual(vs.whole_files(run_dir, head, None), {}, bad)
 
     def test_retry_files_rejects_ambiguous_contradictory_or_malformed_history(self):
         from agentkit import gate, worker

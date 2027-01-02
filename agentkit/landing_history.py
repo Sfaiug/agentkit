@@ -773,7 +773,7 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
     stand in when the direct sample is too large or a priced file was removed."""
     started = time.monotonic()
     none = (None, None) if with_names else None
-    raw = suite_times.handed(scratch, limit=verification_delta.LIMIT)
+    raw = suite_times.handed(scratch, limit=verification_delta.LIMIT, ref=None)
     if not raw:
         return none
     prices = suite_times.read(raw)

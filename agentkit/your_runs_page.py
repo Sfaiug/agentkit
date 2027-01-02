@@ -328,13 +328,14 @@ def _show(cfg, hub):
         if size != (size := (width, terminal.height())) or step and (fits or (here, top) == prior):
             top = (0 if step <= 0 and here in rows[:1] else
                    len(lines) if step >= 0 and here in rows[-1:] else top)
-        prior = here, top
+        prior, over = (here, top), terminal.OVER.lit()
         act, here, _, top = menu.matrix_key(
             title, lines, places, rows, here, top, "", keys, room_keys=sized, under=part,
             timeout=menu.STIR if hub.fd is None else None, wake=hub.fd, clock=clock)
         if act == "back":
             return
-        step = terminal.step(terminal.Key(act, act))
+        # off a tab or a meter matrix_key has the page where it belongs
+        step = 0 if over else terminal.step(terminal.Key(act, act))
         if act == "+" and folds or act == "enter" and here in folds:
             older, top = not older, 0 if here and here[2] == OLDER else top
         elif act in ("space", "enter") and here and here[2] != OLDER:

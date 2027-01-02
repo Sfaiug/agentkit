@@ -1097,6 +1097,59 @@ def base_rules(checkout, names, commit):
     return differing
 
 
+def _review_git_inputs(wt, env):
+    """Git inputs that size a private review copy, excluding borrowed objects and other worktrees."""
+    common = common_dir(wt, env=env)
+    index = _git_dir(wt, "--path-format=absolute", "--git-path", "index", env=env)
+    read_env = {**env, **LOCAL_OBJECTS}
+
+    def read(*args):
+        code, out, err = tool_run(["git", "-C", str(wt), *args], env=read_env, decode=bytes)
+        if stopped(code, err):
+            raise Stopped(shown(f"git {' '.join(args)} stopped in {wt}: {diagnostic(err.strip(), read_env)}"))
+        return out if code == 0 else None
+
+    index_listing = read("ls-files", "-z")
+    refs_listing = read("for-each-ref", "--format=%(objectname) %(refname)")
+    oid_hex = len(refs_listing.partition(b" ")[0]) if refs_listing else 0
+    if oid_hex in (40, 64):
+        oid_bytes = oid_hex // 2
+    else:
+        oid_bytes = 32 if git(wt, "rev-parse", "--show-object-format", check=False, env=env) == "sha256" else 20
+    return review_space.GitInputs(
+        index=index,
+        index_listing=index_listing or b"",
+        refs_listing=refs_listing,
+        packed_refs=common / "packed-refs",
+        oid_bytes=oid_bytes,
+        exclude=common / "info" / "exclude",
+        alternates=common / "objects" / "info" / "alternates",
+        dirty=_snapshot_paths(wt, read_env),
+    )
+
+
+def _snapshot_paths(wt, env):
+    """Every path, as bytes, the copy's first snapshot can store anew, or None where Git can't tell:
+    that snapshot starts from HEAD, so an index flag that hides an edit here hides nothing there."""
+    env = {**env, "GIT_OPTIONAL_LOCKS": "0"}
+    # The copy lacks this repository's own config, so a file ignored only through it is added there.
+    scope = git(wt, "config", "--show-scope", "--get", "core.excludesFile", check=False, env=env)
+    if scope.startswith(("local\t", "worktree\t")):
+        return None
+    try:
+        # Not `dirty_paths`: its `git diff` rewrites the source's index even with optional locks off.
+        listed = _listing(wt, "-c", "advice.sparseIndexExpanded=false", "status", "--porcelain", "-z",
+                          "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty",
+                          check=True, env=env)
+        paths = [entry[3:] for entry in listed.split("\0") if entry]
+        paths += [path for tag, _, path in index_entries(wt, env) if tag.islower() or tag == "S"]
+    except Stopped:
+        raise
+    except config.Error:    # an unreadable directory, say, which the copy skips with a warning
+        return None
+    return {os.fsencode(path) for path in paths}
+
+
 @contextmanager
 def _review_index(out_dir):
     """Keep disposable indexes collectible if the reviewer dies before its cleanup runs."""
@@ -1220,14 +1273,17 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
 
     remove_checkout()
     try:
-        with review_space.for_copy(wt, checkout.parent, inputs, log):
-            make_copy()
-        if log_allocation:
-            size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"
-            with suppress(OSError):     # The copy is complete even if its measurement cannot be logged.
-                log(f"review inputs: {size}")
-        prepare(checkout)
-        with reviewer_changes(checkout, out_dir, log):
+        with ExitStack() as review:
+            # Preparing and the first snapshot write to the copy too; the review itself holds no room.
+            with review_space.for_copy(wt, checkout.parent, inputs, log,
+                                       git=lambda: _review_git_inputs(wt, source_env)):
+                make_copy()
+                if log_allocation:
+                    size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"
+                    with suppress(OSError):     # The copy is complete even if its measurement cannot be logged.
+                        log(f"review inputs: {size}")
+                prepare(checkout)
+                review.enter_context(reviewer_changes(checkout, out_dir, log))
             yield checkout
     finally:
         remove_checkout()

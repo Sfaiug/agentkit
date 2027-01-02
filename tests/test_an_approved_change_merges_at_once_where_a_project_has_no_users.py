@@ -293,7 +293,7 @@ class Join(JoinBench):
         self.assertFalse(self.decided(lp))
         times.write_text(json.dumps({peer: round_tests.LONGEST + 1}))
         self.assertFalse(self.decided(lp))
-        times.write_text(json.dumps({peer: 1}))
+        times.write_text(json.dumps({peer: 1, "": {peer: {"another version": 1}}}))
         self.assertFalse(self.ahead(lp, missing + "::case"))
         self.assertFalse(self.ahead(lp, missing, selected=None))
         self.assertTrue(self.ahead(lp, "./" + missing))
@@ -461,9 +461,9 @@ class Join(JoinBench):
         if push:
             self.advance()
 
-    def drop_checks(self, kind="chosen-moved"):
+    def drop_checks(self, kind="chosen-moved", how="DELETE FROM checks"):
         with closing(history._connect()) as db, db:
-            db.execute("DELETE FROM checks WHERE kind=?", (kind,))
+            db.execute(f"{how} WHERE kind=?", (kind,))
 
     @contextmanager
     def goes(self, lp, effect=step.REAL_DONE_WHEN):
@@ -506,7 +506,7 @@ class Join(JoinBench):
             self.parked(lp)         # nor where its go was cut off
             go.assert_not_called()
 
-    def test_a_target_moving_again_before_the_lock_leaves_a_changed_chosen_test_unproven(self):
+    def test_a_target_moving_again_before_the_lock_gets_a_go_of_its_own(self):
         lp = self.chose_limit("101")
         self.limit(100, push=True)
         with self.goes(lp) as go:
@@ -516,15 +516,18 @@ class Join(JoinBench):
             with self.assertRaises(KeyboardInterrupt):      # resumed, it delivers on the pass it has
                 deliver.join_line(lp, lp.upstream, Mock(side_effect=KeyboardInterrupt))
             joined, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
-            # The same files, as a test can still count commits; then the test as the review ran it.
-            for least in (100, 98):
+            # The same files, as a test can still count commits; a limit it fails; its tests, then one of
+            # them, as the review ran them, which another file can break.
+            for least, lands, ran, more in ((100, True, 2, []), (102, False, 3, []), (98, False, 3, []),
+                                            (100, False, 3, ["t/ok.sh"])):
                 self.limit(least)
                 run.git(self.owner, "commit", "--allow-empty", "-am", "release")
                 run.git(self.owner, "push", "origin", "main")
                 lp.state = json.loads(joined)
+                [asked.extend(more) for asked in lp.state["moved_tests"].values()]
                 run.git(lp.wt, "reset", "--hard", head)
-                self.parked(lp)
-            go.assert_called_once()
+                self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
+                self.assertEqual(go.call_count, ran)
         lp.state, lock = json.loads(joined), deliver.merge_lock
         run.git(lp.wt, "reset", "--hard", head)
         lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED], line_tree=lp.state["review"]["tree_sha"])
@@ -552,6 +555,8 @@ class Join(JoinBench):
             go.assert_not_called()
             for least, act, ran, lands in (
                     (97, lambda: None, 1, True), (100, lambda: None, 1, False),
+                    # A file that printed no time leaves a gap in the review's record. The suite ran it since.
+                    (96, lambda: self.drop_checks("chosen", "UPDATE checks SET selected_times=NULL"), 1, True),
                     (95, lambda: lp.state["review"].pop("reviewed_head_sha"), 0, False),
                     (94, lambda: (self.owner / "AGENTS.md").write_text(contract("sh ./release.py", users="real")), 1, True),
                     # Without its whole record nobody knows what the review ran: the suite decides.
@@ -1370,6 +1375,30 @@ class RealUsers(JoinBench):
             self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         verify.assert_called_once()
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_risky_change_lands_from_a_full_check_that_sent_another_back(self):
+        lp = self.approved(chosen=None, risk=("access", "changes sign-in checks"),
+                           **{"test_access.py": "assert True\n"})
+        self.parked(lp)
+        turn = deliver.turn_path(lp, lp.upstream)
+        tree = lp.state["review"]["tree_sha"]
+        (lp.wt / "culprit.txt").write_text("bad\n")
+        run.git(lp.wt, "add", "culprit.txt")
+        tested = run.git(lp.wt, "write-tree")
+        run.git(lp.wt, "rm", "-f", "culprit.txt")
+        lp.state["waiting_on"].update(land=tree, tested=tested, after={}, behind=True)
+        land.note(turn, [tree], lp.run_dir.name, checks=["true"], tested=tested)
+
+        def merge():
+            head = run.git(lp.wt, "rev-parse", "HEAD")
+            self.assertEqual(deliver._suite_trailer(lp, head), f"Suite-Follows-Tree: {tree}")
+            deliver.owe_suite(lp.state, lp.wt)
+            return True
+
+        self.assertTrue(deliver.join_line(lp, lp.upstream, merge))
+        self.assertEqual(lp.state["line_tree"], tested)
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        self.assertEqual([m["run"] for m in behind.owed(turn)], [lp.state["run_id"]])
 
     def test_a_pass_over_a_red_target_goes_back(self):
         lp = self.checked()
