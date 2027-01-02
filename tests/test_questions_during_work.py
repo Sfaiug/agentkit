@@ -227,6 +227,25 @@ class QuestionsDuringWork(Sandbox):
         self.assertEqual(watch.questions.pending(SEAT), [SECOND])
         self.assertNotIn("answered", [kind for _, kind, _ in history.owner(0, 1e12)])       # by nobody
 
+    def test_a_dialog_after_an_answered_one_has_its_own_minute(self):
+        for harness, older in [(name, older) for name, _ in config.manifests() for older in (False, True)]:
+            self.setUp()
+            self.harness = harness
+            with self.subTest(harness=harness, older=older):
+                if older:           # asked before both dialogs, and open still
+                    self.asks(FIRST)
+                for after in 0, 45:
+                    self.now += after
+                    self.looked("working", self.fact("working"))        # the first was answered, and a look saw the turn go on
+                    self.assertEqual(self.looked("dialog", self.fact("asking") or self.fact("working"))[0], "needs you")
+                    with self.clock(5):
+                        notify.transition(SEAT)
+                    self.assertEqual(len(self.posts), int(older and after > 0))
+                if not older:       # one asked beside it takes nothing off its minute
+                    self.asks(SECOND)
+                self.assertEqual(len(self.posts), int(older))
+                self.assertEqual(self.carded(), [CARD])
+
     def test_a_dialog_s_alert_stands_for_its_question_and_no_other(self):
         for beside, alerts in ((False, [1, 1, 1]), (True, [1, 1, 2])):
             with self.subTest(beside=beside):

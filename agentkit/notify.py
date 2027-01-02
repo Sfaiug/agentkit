@@ -997,6 +997,10 @@ def settled(words=""):
                 raise config.Error(f"cannot read the alert for {name}: {exc}") from exc
         if one:
             answered(name, time.time(), replies=one, withdrawn=True)
+            card = _card_read(name)
+            with watch.announcing(name):        # no look under way puts the old beginning back
+                if watch.seat_read(name).get("word") == "needs you" and not (card.get("word") == "needs you" and card.get("sent")):
+                    watch.seat_write(name, word_since=time.time())      # an alert for what is left has its minute from here
         elif clear(name) != unasked:      # one not drawn yet has joined them
             unasked = None
         with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
@@ -2008,6 +2012,8 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             # A screen may have observed an intervening episode since our last tick.
             if card and (previous.get("word_since") or 0) <= card.get("since", 0):
                 previous = {"word": card["word"], "word_since": card["since"]}
+            elif card.get("word") == previous.get("word") == "needs you" and not card.get("sent"):
+                card["since"] = previous["word_since"]      # its minute starts again with it
             current = watch.session_state(name, now=time.time() if answer is not None else at,
                                           session=seat, records=records,
                                           previous=previous, card=True)

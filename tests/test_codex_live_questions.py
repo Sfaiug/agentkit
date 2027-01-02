@@ -182,6 +182,31 @@ class CodexLiveQuestions(Sandbox):
             notify.transition(SEAT, now=self.now, seat={"name": SEAT, "attached": attached}, **how)
         return answer["word"], answer["reason"]
 
+    def test_what_a_take_back_leaves_has_a_minute_from_then(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        for *kinds, late in [(a, b, c) for a in ("chat", "card") for b in ("chat", "card") for c in (False, True)]:
+            with self.subTest(kinds=kinds, late=late):
+                self.posts.clear(), notify.clear(SEAT), self.looked("worked-on")
+                drawn, panes, done = 0, ("worked-on", "counting", "queued"), {**notify._card_read(SEAT), "word": "done", "sent": True}
+                for words, kind in zip(("Which size?", "Which shape?"), kinds):
+                    drawn += kind == "card"
+                    with notify.session_lock(SEAT):
+                        (notify._said(SEAT, "needs", words) if kind == "chat" else
+                         watch.keep(SEAT, words, question_id=codex.question_id(f"{kinds} {late} {words}", 0)))
+                    self.assertEqual(self.looked(panes[drawn], advance=1)[0], "needs you")
+                    self.now += 29
+                if late:            # no card pass has seen the seat since it was done, and its alert went out
+                    notify._card_write(SEAT, done)
+                notify.main(["settled", "Which size?"])
+                drawn -= kinds[0] == "card"
+                self.assertEqual([self.looked(panes[drawn], advance=after) and len(self.posts) for after in (2, 57, 1)], [0, 0, 1])
+                notify.main(["needs", "Which ink?"]), notify.main(["settled", "Which ink?"])        # its alert is out: nothing waits
+                self.assertEqual((watch.seat_read(SEAT)["word_since"], len(self.posts)), (self.now - 60, 1))
+        notify.clear(SEAT), watch.keep(SEAT, "Which ink?"), watch.keep(SEAT, "Which font?"), self.looked("worked-on"), self.looked("worked-on")
+        notify.main(["settled", "Which ink?"])      # both kept back for its turn's end: it works on
+        self.assertEqual((watch.seat_read(SEAT)["word"], watch.seat_read(SEAT)["word_since"]), ("working", self.now - 60))
+
     def test_only_the_controls_codex_draws_ask(self):
         for name, rows in NOT_ASKING.items():
             self.assertEqual(self.looked(name, rows)[0], "working", name)
