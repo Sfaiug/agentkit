@@ -85,7 +85,7 @@ def _tables(mine, cfg, width, amounts, at):
 
     for role in own.ROLES:
         lines += ["", line(role, terminal.styled(WORDS[role], "bold"), dim("tasks"),
-                           dim("merged".ljust(bar and bar + 5)), map(dim, own.COLUMNS[role]),
+                           dim(own.MERGED.ljust(bar and bar + 5)), map(dim, own.COLUMNS[role]),
                            dim("time"), dim(sign))]
         for n, (row, (name, effort, tasks, *rest)) in enumerate(zip(mine[role], said[role])):
             kind, text = ("accent", str) if row["in_use"] else ("dim", muted)
@@ -113,12 +113,13 @@ def _sizes(rows, sign, width):
     cells of each column, of a model's name in the first, of the bar in `merged`, and where each
     place ends.  The time and the money share what is left, so every table ends where the page
     does; on a phone a model's name is cut, never its effort."""
-    model_w, effort_w = (max((terminal.cells(row[n]) for row in rows), default=0) for n in (0, 1))
+    model_w, effort_w, task_w = (max((terminal.cells(row[n]) for row in rows), default=0)
+                                 for n in (0, 1, 2))
     times, prices = (max(terminal.cells(text) for text in (
         head, *(row[n] for row in rows if row[3:]))) for head, n in (("time", -2), (sign, -1)))
     least = max(4 + effort_w, *map(len, WORDS.values()))    # a name cut as far as it goes
     for tasks, merged, bar, ends, time, price in LAYOUTS:
-        sizes = [max(least, 3 + model_w + effort_w), tasks, merged, max(ends),
+        sizes = [max(least, 3 + model_w + effort_w), tasks and max(tasks, task_w), merged, max(ends),
                  time and max(time, times), price and max(price, prices)]
         spare = width - 2 - sum(size + 2 for size in sizes if size)
         if spare >= (0 if time else min(0, least - sizes[0])):

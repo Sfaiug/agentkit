@@ -1,4 +1,4 @@
-"""`ak models`'s ORCHESTRATOR table shows `missed asks`, and each orchestrator row of
+"""`ak models`'s `orchestrates` table shows `missed asks`, and each orchestrator row of
 `ak models --json`'s `own` carries its `checks` and `gaps`: the asks its done checks found missing
 per job to a tenth, `–` below 10 jobs; a row below 20 tasks shows its tasks alone.
 

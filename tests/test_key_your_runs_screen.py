@@ -148,6 +148,7 @@ class ARowStaysOneLine(unittest.TestCase):
         for head in {"tasks", "merged", "time", "$"} & {*heads}:
             self.assertEqual(len({line.rindex(head) for line in tops}), 1, (width, head))
         self.assertEqual(sum(line[2:3] in [*"●○■□"] for line in shown), 6, width)
+        return tops
 
     def test_narrower_a_role_s_own_columns_go_then_the_bars_the_tasks_and_the_time(self):
         self.laid(90, "tasks", "merged", "reviews", "time", "$", bars=True)
@@ -160,8 +161,18 @@ class TablesUnderEachOther(unittest.TestCase):
     setUp, laid = YourRunsScreen.setUp, ARowStaysOneLine.laid
 
     def test_wide_the_three_are_laid_as_one_too(self):
-        self.laid(120, "tasks", "merged", "passed 1st review", "reviews", "time", "$", bars=True)
-        self.laid(100, "tasks", "merged", "reviews", "time", "$", bars=True)
+        end = lambda line, head: line.rindex(head) + len(head)
+        for width, review_heads in ((120, ["issues", "false alarms", "broke later"]),
+                                    (105, ["false alarms", "broke later"])):
+            tops = self.laid(width, "tasks", "merged", "passed 1st review", "reviews", "time", "$",
+                             bars=True)
+            self.assertEqual(re.split("   *", tops[2].strip())[3:-2], review_heads, width)
+            self.assertEqual(len({end(t, h) for t, h in zip(
+                tops, ("missed asks", "passed 1st review", "false alarms"))}), 1, width)
+            self.assertEqual(end(tops[1], "reviews"), end(tops[2], "broke later"), width)
+        tops = self.laid(100, "tasks", "merged", "reviews", "time", "$", bars=True)
+        self.assertEqual(len({end(t, h) for t, h in zip(
+            tops, ("missed asks", "reviews", "broke later"))}), 1)
 
 
 class EndsWithItsTables(owned.WeekMeters):
