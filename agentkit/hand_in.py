@@ -455,8 +455,10 @@ def objected(finding, evidence, before):
 
 
 def holds(text, other):
-    """Whether `text` has `other` whole, word for word: "exits 12" does not hold "exits 1"."""
-    return re.search(rf"(?<!\w){re.escape(other)}(?!\w)", text) is not None
+    """Whether `text` has `other` whole, word for word: "exits 12" does not hold "exits 1".  Its first letter
+    is a capital only where it starts a sentence: "Verified: the total is off" holds "The total is off"."""
+    first, rest = re.escape(other[:1]), re.escape(other[1:])
+    return re.search(rf"(?<!\w)(?i:{first}){rest}(?!\w)", text) is not None
 
 
 def may_dispute(role, findings):
