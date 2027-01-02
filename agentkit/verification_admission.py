@@ -328,8 +328,8 @@ def keep_partition(repo, price, report, deadline, cpu):
                 with gate.watch.state_lock():
                     # Every cost write replaces the file, even one leaving identical bytes.
                     # Writing back what was read loses nothing when `write_suite_cost` cannot read.
-                    cost = gate.read_suite_cost(path)
-                    if _snap(path) == version and cost.get("green_source") == green:
+                    if _snap(path) == version and (
+                            cost := gate.read_suite_cost(path)).get("green_source") == green:
                         gate.write_suite_cost(path, {**cost, "partition": kept})
-            except (config.Error, OSError):
+            except (config.Error, *verification._STORAGE_ERRORS):    # none may replace a stop
                 pass

@@ -547,6 +547,13 @@ class Admission(Sandbox):
             with patch.object(gate, "write_suite_cost", side_effect=full):
                 self.assertRaises(record.StopRequested, visited, "echo two; : full")
 
+            during[0] = lambda: (self.path.write_text('{"quiet":' + "[" * 10**5 + "]" * 10**5 + "}"), stop())
+            self.assertRaises(record.StopRequested, visited, "echo two; : nested")
+            broken = patch.object(gate, "read_suite_cost", side_effect=RecursionError)
+            during[0] = lambda: (broken.start(), stop())
+            self.assertRaises(record.StopRequested, visited, "echo two; : broken")
+            broken.stop()
+
             unread = patch.object(gate, "read_suite_cost", return_value={})
             during[0] = unread.start
             visited("echo two; : unread")
