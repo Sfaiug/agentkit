@@ -506,6 +506,32 @@ class Join(JoinBench):
             self.parked(lp)         # nor where its go was cut off
             go.assert_not_called()
 
+    def test_a_pass_outlives_one_ahead_that_does_not_land(self):
+        lp = self.chose_limit("101")
+        with patch("agentkit.verification_result.suite_passed", return_value=False):
+            self.parked(lp)
+        saved, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
+        (earlier := config.RUNS / "earlier").mkdir()
+        for least, ahead, ran in ((98, "echo true >t/limit.sh", 1), (98, "rm t/limit.sh", 0), (100, ">new", 1),
+                                  (102, ">mended", 1), (97, ">expired", 0), (98, ">unrecorded", 0)):
+            self.limit(least, push=ahead[0] == ">")
+            own, stack = subprocess.check_output(
+                f"git reset -q --hard {head} && git fetch -q && git merge -q --no-edit origin/main && "
+                f"git write-tree && {ahead} && git add -A && git write-tree", shell=True, text=True, cwd=lp.wt).split()
+            if ahead != ">expired":
+                land.note(deliver.turn_path(lp, lp.upstream), [stack, own], "fix", checks=[HANDED], tested=stack)
+            if ahead == ">unrecorded":      # what its review ran
+                self.receipt.unlink(), self.drop_checks("chosen")
+            for merged, passed in ((ran, {"land": stack}), (0, {"land": own, "tested": stack}),     # as another change
+                                   (0, {"land": own, "tested": stack, "behind": True})):
+                run.git(lp.wt, "reset", "--hard", head)
+                record.save_state(earlier, {"run_id": "earlier", "state": "fail", "merged": merged > 0})
+                lp.state = json.loads(saved)
+                lp.state["waiting_on"].update(passed, after={"earlier": "a" * 40})
+                with self.subTest(ahead, merged=merged, **passed), self.goes(lp) as go:
+                    done = deliver.join_line(lp, lp.upstream, lambda: True) or lp.state["state"]
+                    self.assertEqual((done, go.call_count), (ran and least < 102 or "waiting", ran))
+
     def test_a_target_moving_again_before_the_lock_gets_a_go_of_its_own(self):
         lp = self.chose_limit("101")
         self.limit(100, push=True)
@@ -530,8 +556,8 @@ class Join(JoinBench):
                 self.assertEqual(go.call_count, ran)
         lp.state, lock = json.loads(joined), deliver.merge_lock
         run.git(lp.wt, "reset", "--hard", head)
-        lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED], line_tree=lp.state["review"]["tree_sha"])
-        for least, act in ((97, lambda: (self.limit(100), (self.owner / "other").write_text("restored\n"), self.advance())),
+        lp.state.update(line_pass=(seen := deliver._approval(lp.state)), line_checks=[HANDED], line_tree=run.git(lp.wt, "rev-parse", f"{seen}^{{tree}}"))
+        for least, act in ((97, lambda: (self.limit(98), (self.owner / "other").write_text("restored\n"), self.advance())),
                            (96, self.drop_checks),
                            (95, lambda: (self.limit(102), (self.owner / "AGENTS.md").write_text(contract("none", users="none")), self.advance()))):
             lp.state.pop("waiting_on", None)

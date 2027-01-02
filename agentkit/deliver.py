@@ -1436,7 +1436,7 @@ def _line_checks(lp, turn, verdict, tip):
     entry = None if verdict.get("over") else landing.passed(turn, verdict["land"])
     checks = entry.get("checks") if isinstance(entry, dict) else None
     if isinstance(checks, list) and (not suite or suite in checks):
-        return {"line_checks": list(checks), "line_tree": entry.get("tested")}
+        return {"line_checks": list(checks), "line_tree": entry.get("tested"), "line_missing": verdict.get("missing")}
     return {"line_checks": []} if not suite else None
 
 
@@ -1455,9 +1455,9 @@ def _pass_covers(lp, turn, verdict, tip):
 
 
 def _saved_line_pass(lp, tip, suite, own):
-    """The chosen tests the target changed since the whole suite passed this approval on its line, None
-    without a pass that stands. They run once more first (`_moved_tests_pass`): a busy target changes one
-    within the hour, and while that ended the pass, three green checks landed 1 of 19 (2 Jan 2027)."""
+    """The chosen tests unlike the review's or those the whole suite passed this approval with on its line,
+    None without a pass that stands. They run again first (`_moved_tests_pass`): a culprit, or one ahead that
+    landed otherwise or not at all, can hide a failure there. Ending the pass cost 41 of 49 (2 Jan 2027)."""
     passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
     if not passed or passed != _approval(lp.state):
         return None
@@ -1472,10 +1472,14 @@ def _saved_line_pass(lp, tip, suite, own):
     if not (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
             and _added_tests(lp, tip, tested) is not None):
         return None
+    missing = lp.state.get("line_missing")
+    if missing and not history.check_passed(lp.run_dir, "chosen", reviewed, command=suite):
+        return None
     if not ("chosen_times" in lp.state or history.check_passed(lp.run_dir, "chosen", reviewed)
             or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json"))):
         return []
-    return _moved_tests(lp, tip, reviewed, None, tested)
+    moved = [_moved_tests(lp, tip, reviewed, None, *since) for since in ((tested,), () if missing else (reviewed,))]
+    return None if None in moved else sorted({*moved[0], *moved[1]})
 
 
 def _prior_times(lp, reviewed, env):
@@ -1678,6 +1682,8 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
             if own != suite and own != tests(lp.base_sha):
                 return False, ""
         elif (moved := _saved_line_pass(lp, tip, suite, own)) is None:
+            if lp.state.get("line_missing") and lp.state.get("line_pass") == _approval(lp.state):
+                return False, ""    # its review's tests alone cannot tell what one missing ahead hid
             if users == "real" and (reason := _risk(lp)):
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
             if own != suite:
@@ -2013,12 +2019,16 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 if "rewrite" in wait:
                     _finish_rewrite(lp, interrupted=True)
                     lp.write()
+                if not _predecessors_landed(wait):
+                    wait["missing"] = True      # for good: that one can still land, as another change
+                # With one ahead missing, the tree checked is proven, not an earlier one of its stack.
+                proven = wait.get("tested", wait["land"]) if wait.get("missing") else wait["land"]
                 if wait.get("behind") and wait.get("tested"):
                     # The whole suite ran before a culprit left. Even on the same tip this
                     # delivery owes the suite and must qualify on the saved check's tree.
                     kept = _line_checks(lp, turn, wait, tip)
                     if (not kept or kept.get("line_tree") != wait["tested"]
-                            or not roundloop.current_review(lp) or not _predecessors_landed(wait)):
+                            or not roundloop.current_review(lp)):
                         wait.pop("behind")
                         return rejoin_line(lp, upstream, "the stack's check no longer covers this change",
                                            checked_turn=turn)
@@ -2026,19 +2036,19 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 elif (not wait.get("behind")
                         and _merges_ahead(lp, tip, turn.name,
                                           checked=(kept := _line_checks(lp, turn, wait, tip)) is not None)[0]
-                        and roundloop.current_review(lp) and _predecessors_landed(wait)):
+                        and roundloop.current_review(lp) and (kept or not wait.get("missing"))):
                     # A moving target could cost the same approval a whole suite forever.
                     # Rejoin outside the lock on a new tree or a conflict, never on a failed read.
                     code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
-                    if code in (0, 1) and tree.strip() != wait["land"]:
+                    if code in (0, 1) and tree.strip() != proven:
                         approval = _approval(lp.state)
                         if kept is not None:
                             lp.state.update(kept)
                         elif lp.state.get("line_pass") != approval:
-                            lp.state.pop("line_checks", None)
+                            lp.state.update(line_checks=None, line_missing=False)
                         lp.state.update(line_pass=approval, line_head=lp.state["review"]["head_sha"])
                         lp.write()     # step is already "merge": those checked on top wait (`land.landing_anew`)
-                        raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
+                        raise _Reintegrate(f"its tree on {upstream} at {tip[:12]} is not the one checked", tip)
                 how = roundloop.how_to_integrate(lp)
                 # Only integration may carry the review forward. HEAD could have moved while we waited.
                 if not roundloop.review_matches_head(lp):
@@ -2061,7 +2071,7 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                                        checked_turn=turn)
                 identity = _finish_rewrite(lp)
                 roundloop.set_base(lp, tip)
-                if identity["tree_sha"] != wait["land"] and not wait.get("behind"):
+                if identity["tree_sha"] != proven and not wait.get("behind"):
                     # Its tree alone on the tip is not the stack the lander passed: a change
                     # stacked ahead of it has not landed yet, or the target moved.
                     reason = (f"on {upstream} at {tip[:12]} its tree is {identity['tree_sha'][:12]}, "
