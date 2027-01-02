@@ -168,6 +168,36 @@ sys.exit(status)' pytest -p no:cacheprovider""").replace("\n", r"\n")
 PYTEST = ("PYTEST_PLUGINS= PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 " + CONFIGURED_PYTEST
           + " -c /dev/null --rootdir=. --confcutdir=.")
 
+# The first whole run may have neither report path. A caller owns its reports,
+# so refuse old ones before the runner can overwrite them or claim them as fresh.
+DRIVER = "tests/run.py"
+PYTEST_DRIVER = "python3 -I -c 'exec(" + json.dumps("""import os, stat, subprocess, sys, tempfile
+
+def reported(path):
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        sys.exit(f"Not a regular report file: {path}")
+    with open(path, encoding="utf-8", errors="surrogateescape") as report:
+        return any(line.strip() for line in report)
+
+with tempfile.TemporaryDirectory() as folder:
+    ran = os.environ.setdefault("AK_RAN", os.path.join(folder, "ran"))
+    failed = os.environ.setdefault("AK_FAILED", os.path.join(folder, "failed"))
+    for path in (ran, failed):
+        if os.path.lexists(path):
+            sys.exit(f"Report already exists: {path}")
+    code = subprocess.run([sys.executable, "-B", sys.argv[1]]).returncode
+    if code:
+        sys.exit(code if code > 0 else 128 - code)
+    if not reported(ran):
+        sys.exit("No tests named in AK_RAN")
+    if reported(failed):
+        sys.exit("Failures reported in AK_FAILED")
+""") + ")' " + DRIVER
+
 # A different Python or a conftest may be needed just to import a pytest module. Ask that
 # pytest about only the files unittest could not load, without changing make or running tests twice.
 _COLLECT = """import ast, json, os, sys, unittest
@@ -887,6 +917,7 @@ _KEPT = (".gitignore", ".gitattributes", ".keep", ".gitkeep")
 _PROJECT_FILES = {".python-version", "LICENSE", "pyproject.toml", "setup.cfg"}
 _PROJECT_SUFFIXES = (".py", ".pyi", ".lock", ".md", ".rst", ".txt", ".html", ".jinja", ".jinja2", ".css",
                      ".svg", ".png", ".jpg", ".jpeg", ".ico", ".csv")
+_DRIVER_ASSETS = (".service", ".timer", ".sh", ".version", ".toml", ".json")
 # `./...` passes over testdata, vendor and names that start with a dot or an underscore.
 _GO_SOURCE = re.compile(r"(?!(?:testdata|vendor)/)(?:[^\W_][\w.-]*/)?[^\W_][\w.-]*\.go", re.ASCII)
 # Go's internal/syslist includes retired targets. A final GOARCH also covers GOOS_GOARCH.
@@ -916,20 +947,30 @@ def is_native_node(path):
     return path in ("package.json", "package-lock.json") or path.endswith(_JS_SUFFIXES)
 
 
-def unittest_paths(paths):
+def unittest_paths(paths, *, driver=None):
     """The files `flat_suite` reads to name the suite, none where another could hide."""
     if "go.mod" in paths:
         return _go_paths(paths)
     if any(path.endswith(_JS_SUFFIXES) for path in paths):
         return _js_paths(paths)
+    if driver is None:
+        driver = DRIVER in paths
     modules = []
     for path in paths:
-        if path.rpartition("/")[2] in (*_KEPT, "py.typed"):
+        name = posixpath.basename(path)
+        if name in (*_KEPT, "py.typed"):
             continue
-        if is_python_test(path):
+        if driver and name in ("pyproject.toml", "setup.cfg", "package.json", "package-lock.json",
+                               "Cargo.toml", "tox.toml", "deno.json"):
+            return None
+        if is_python_test(path) or driver and path in (DRIVER, "tests/conftest.py"):
+            if driver and not path.startswith("tests/"):
+                return None
             modules.append(path)
             continue
-        if path.startswith("tests/"):
+        if driver and path.endswith(_DRIVER_ASSETS):
+            path = path.removeprefix("tests/")
+        elif path.startswith("tests/"):
             path = path.removeprefix("tests/")
             if path == "__main__.py" or not re.fullmatch(r"\w+\.py", path, re.ASCII):
                 return None
@@ -1034,6 +1075,52 @@ def compiles(sources):
     return True
 
 
+def _pytest_argv(argv):
+    match argv:
+        case ast.List([ast.Attribute(ast.Name("sys"), "executable"), *args]):
+            match args:
+                case [ast.Constant("-m"), ast.Constant("pytest"), *_]:
+                    return True
+                case [ast.Constant("-B"), ast.Constant("-m"), ast.Constant("pytest"), *_]:
+                    return True
+    return False
+
+
+def _runs_pytest(statement, previous):
+    if not isinstance(statement, (ast.Expr, ast.Return, ast.Assign)):
+        return False
+    call = statement.value
+    if isinstance(call, ast.Attribute) and call.attr == "returncode":
+        call = call.value
+    match call:
+        case ast.Call(ast.Attribute(ast.Name("subprocess"), "run"), [argv]):
+            match previous, argv:
+                case ast.Assign([ast.Name(name)], value), ast.Name(arg) if name == arg:
+                    # A keyword expression could still mutate the saved list before the call.
+                    if any(isinstance(n, ast.Name) and n.id == name for k in call.keywords for n in ast.walk(k)):
+                        return False
+                    argv = value
+            return _pytest_argv(argv)
+    return False
+
+
+def _pytest_driver(tree):
+    # JoinedStr also holds Constant nodes for the text between substitutions.
+    literals = {child.value for node in ast.walk(tree) if not isinstance(node, ast.JoinedStr)
+                for child in ast.iter_child_nodes(node) if isinstance(child, ast.Constant)}
+    if not {"AK_ONLY", "AK_RAN", "AK_FAILED"} <= literals:
+        return None
+    # A saved list counts only in the very next statement of this same block.
+    for node in ast.walk(tree):
+        for _, body in ast.iter_fields(node):
+            if isinstance(body, list) and body and isinstance(body[0], ast.stmt):
+                previous = None
+                for statement in body:
+                    if _runs_pytest(statement, previous):
+                        return PYTEST_DRIVER
+                    previous = statement
+
+
 def flat_suite(sources):
     if "go.mod" in sources:
         if re.search(rb"^[ \t]*ignore\b", sources["go.mod"], re.M) or any(map(_GO_BUILD_TAG.search, sources.values())):
@@ -1043,6 +1130,10 @@ def flat_suite(sources):
         return None
     commands = set()
     try:
+        if DRIVER in sources:
+            if any(map(is_python_test, sources)) and compiles(sources):
+                return _pytest_driver(ast.parse(sources[DRIVER]))
+            return None
         if any(path.endswith(_JS_SUFFIXES) for path in sources):
             return _js_suite(sources)
         for path, source in sources.items():
