@@ -692,6 +692,15 @@ class Matrix(unittest.TestCase):
         self.assertEqual(before.index(""), after.index(""))
         screen.through(ESC)
         screen.leave()
+        screen = Screen(self, cols=40, rows=13, metered=False, session=None,
+                        child=CHILD.replace("claude-haiku-4-5", "claude-fable-5-1"),
+                        text=(REPO / "config.default.toml").read_text())
+        screen.frame()
+        screen.through(UP + ENTER)
+        listed = "\n".join(screen.frame(lambda ls: sum("│" in line for line in ls) == 2))
+        self.assertTrue("┌" in listed and "└" in listed and "more" not in listed, listed)
+        screen.through(ESC)
+        screen.leave()
 
     def test_a_save_refused_on_settings_is_said_in_the_version_s_place(self):
         refuse = "config.save = lambda *_a, **_kw: (_ for _ in ()).throw(OSError('disk full'))\n"
@@ -952,6 +961,13 @@ class RowsSayWhatTheirPagesHold(unittest.TestCase):
         term.type(f"\x1b[<0;{col};{crux}M\x1b[<0;{col};{crux}m")
         term.wait(lambda s: re.search(r"Crux 2\[ +□ +\[?■", s))
         count = home.path / ".agentkit/state/your-runs.json"
+        raw = json.loads(count.read_bytes())
+        for role, key, lit in (("executor", "Up", "› Bolt 3"), ("reviewer", "Down", "› Crux 2[")):
+            bad = json.loads(json.dumps(raw))
+            bad["teams"][0][role].pop("effort")
+            count.write_text(json.dumps(bad))
+            term.keys(key)
+            term.wait(lambda s, lit=lit: lit in s and of(f" +{said} *")(s))
         count.write_text(count.read_text()[:500])
         term.type(f"\x1b[<0;{col};{bolt}M\x1b[<0;{col};{bolt}m")
         term.wait(lambda s: re.search(r"Bolt 3 +□ +\[?□", s) and of(f" +{said} *")(s))

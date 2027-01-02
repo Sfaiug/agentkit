@@ -5572,7 +5572,8 @@ def page_least(body, places):
     first line at the top (page_shown)."""
     lines = Counter(row for line in places for row in rows_on(places, line))
     listed = any(row[0] in ("model", *LISTS) for row in lines)     # a list may cover every model
-    return min(len(body), 2 + max(*lines.values(), len(drop_list.hung(body)) + 1)) if listed else 0
+    hung = drop_list.hung(body)      # while a list is open, only its one-line rows move under `hung`
+    return min(len(body), 2 + (len(hung) + 1 if hung else max(lines.values()))) if listed else 0
 
 
 def matrix_page(body, places, here, top, under, keys, lead=None, keyed=None):
