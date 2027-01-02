@@ -175,20 +175,20 @@ class DisputedProof(unittest.TestCase):
 
     def attempts(self):
         """Two earlier attempts at this change, whose names sort against the order they started in, and one that passed."""
-        def found(what, line, command, code=1, why="Breaks callers"):
+        def found(what, line, command, code=1, why="Breaks callers", **proof):
             return {"kind": "finding", "path": "api.py", "line": line, "what": what, "why": why,
                     "requirement": "Fix the flag.", "cited": "present", "handed": "follow-up",
                     "evidence": {"run": command, "commit": "c0", "returncode": code, "output": "said then\n",
-                                 "base": {"sha": "b0", "returncode": 0, "output": "base then\n", "tests": "c0"}}}
+                                 "base": {"sha": "b0", "returncode": 0, "output": "base then\n", "tests": "c0"}, **proof}}
         change = "20270101-0900-write"
         for start, name, verdict, rows in (
                 (1, change, "FAIL", [found("flag is wrong", 1, self.flag_fixed, 7), found("flag is wrong", 1, self.flag_fixed, 8),
                                      found("mode is wrong", 1, "true")]),
                 (2, "20270101-0900-fix", "FAIL", [found("flag is wrong", 2, self.flag_fixed, 7),
-                                                  found("flag is wrong", 3, self.flag_fixed, 7),
+                                                  {**found("flag is wrong", 3, self.flag_fixed, 7, since="a0"), "replayed": "still failing"},
                                                   found("mode is wrong", 1, "true", why="Breaks readers"),
                                                   {**found("extra is unread", 3, ""), "evidence": {"quote": "extra"}},
-                                                  found("extra is wrong", 3, "exit 127")]),
+                                                  found("extra is wrong", 3, "exit 127", since="a0")]),
                 (3, "20270101-0900-docs", "PASS", [found("extra is missing", 3, "exit 1")])):
             (config.RUNS / name).mkdir(parents=True)
             (config.RUNS / name / "run.json").write_text(json.dumps(
@@ -236,6 +236,7 @@ class DisputedProof(unittest.TestCase):
         built = prompts.inherited_section(prompts.inherited_findings(self.lp))
         self.assertIn(f"challenge it): Fix the flag.\n  $ {self.flag_fixed}\n  Commit c0:\n  [exit 7]\n  said then\n  \n"
                       "  Base b0:\n  [exit 0]\n  base then\n", built)
+        self.assertEqual(built.count("its proof passes on a0"), 1)      # not of the one ak ran again, maybe with other tests
         # saved by an ak before this one: whose tests base ran is not known, nor in a run of its own what was read
         row = {**json.loads(json.dumps(self.lp.state["inherited"][0])), "handed": "follow-up"}
         self.assertIn("so this change caused it", hand_in.item_text(row))

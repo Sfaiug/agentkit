@@ -700,10 +700,14 @@ def inherited_findings(lp):
                 rows.setdefault((row["path"], row["what"], row["why"], proof["run"], proof["returncode"]),
                                 []).append(row)
         found.update(rows)
-    # what was proved there is asked again here; how that attempt weighed it stays there
-    asked = "kind", "path", "line", "what", "why", "requirement", "evidence"
-    lp.state["inherited"] = cite(lp, [{key: row[key] for key in asked if key in row}
-                                      for rows in found.values() for row in rows])
+    # what was proved there is asked again here; how that attempt weighed it stays there, and so does an
+    # earlier commit's pass (`since`) where ak ran the proof again: not on that one, and tests may have changed
+    asked = "kind", "path", "line", "what", "why", "requirement"
+    lp.state["inherited"] = cite(lp, [
+        {**{key: row[key] for key in asked if key in row},
+         "evidence": {key: value for key, value in row["evidence"].items()
+                      if key != "since" or not row.get("replayed")}}
+        for rows in found.values() for row in rows])
     lp.save()
     return lp.state["inherited"]
 
