@@ -108,7 +108,7 @@ class RefusedTasks(unittest.TestCase):
         self.assertEqual(state["task"], str(self.run_dir["merge"] / "task.md"))
         self.assertTrue(Path(state["task"]).is_file())
 
-    def test_result_md_says_why_the_run_stopped_and_how_to_launch_it_again(self):
+    def test_result_md_says_why_the_run_stopped_and_names_a_relaunch_no_rule_refuses(self):
         titles = {"checks": "Fix api", "merge": "Fix beta", "repo": "Fix acme"}
         for case, title in titles.items():
             with self.subTest(case):
@@ -118,7 +118,8 @@ class RefusedTasks(unittest.TestCase):
                 self.assertEqual(lines[0], f"# ERROR (0 of 0) — {title}")
                 for line in ("VERDICT: none", "## Why this run stopped", self.state[case]["error"]):
                     self.assertIn(line, lines)
-                self.assertEqual(relaunched(result), os.fsencode(run_dir / "task.md"))
+                self.assertEqual(relaunched(result),
+                                 os.fsencode(run_dir / "task.md") if case == "repo" else b"")
 
     def test_run_status_json_lists_each_refused_run_as_its_record_says(self):
         done = self.home.ak("run", "status", "--json")
