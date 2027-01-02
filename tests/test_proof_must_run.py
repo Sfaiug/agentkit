@@ -128,6 +128,18 @@ class ProofMustRun(unittest.TestCase):
             for site in ("api.py:1", "api.py:2"):       # as told, as often as it takes
                 hand_in.main(proof.finding(site, "wrong total", alone))
         self.assertEqual(self.review(proof.finding("api.py:1", "wrong total", alone)), "FAIL")
+        self.assertIn("35 != 70", self.lp.findings)
+
+    def test_only_a_reviewers_command_is_refused_and_names_are_escaped(self):
+        with gitcall.reviewer_checkout(self.wt, self.directory / "kept/reviewer", self.logs.append) as copy:
+            for name in ("a\nb", "b\x1b", "c", "d"):
+                (copy / name).touch()
+            with self.assertRaises(config.Error) as refused:
+                hand_in.checked(proof.finding("api.py:1", "wrong total", "touch ran", kind="follow-up"), copy)
+            self.assertTrue(str(refused.exception).startswith(r"'a\nb', 'b\x1b', c changed in this copy"))
+            self.assertFalse((copy / "ran").exists())
+            note = hand_in.checked(proof.finding("api.py:1", "wrong total", quote='mode = "branch"'), copy)
+            hand_in.checked(["dispute", "api.py:1", "right total", "--run", "true"], copy, "fixer", [note])
 
     def test_a_proof_that_cannot_start_on_base_does_not_prove_an_old_defect(self):
         for command, code in (("./keep.txt", 126), ("./absent", 127)):

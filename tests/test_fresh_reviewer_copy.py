@@ -238,6 +238,7 @@ class FreshReviewerCopy(unittest.TestCase):
         repo = self.make_repo()
         gitcall.git(repo, "clone", "-q", ".", "inner")
         (repo / "inner/build.out").write_text("made by a suite\n")
+        (repo / "work.txt").write_text("draft\n")
         settings = self.root / "gitconfig"      # git then takes what it once read for unchanged
         settings.write_text("[core]\n\tignoreStat = true\n")
         with patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(settings)), \
@@ -245,6 +246,11 @@ class FreshReviewerCopy(unittest.TestCase):
             self.assertEqual(gitcall.reviewer_edits(copy), [])      # no link, nested repository or its output
             (copy / ".git/info/exclude").write_text("*.log\n")
             (copy / "suite.log").write_text("made by a suite\n")
+            gitcall.git(copy, "add", "-f", "suite.log")
+            (copy / "inner/build.out").unlink()
+            (copy / "bin/tool.sh").unlink()
+            gitcall.git(copy, "restore", "bin/tool.sh")
+            self.assertEqual(gitcall.reviewer_edits(copy), [])
             (copy / "rel.link").unlink()
             gitcall.git(copy, "update-index", "--skip-worktree", "work.txt")
             for name in ("work.txt", "note.txt"):
@@ -254,6 +260,10 @@ class FreshReviewerCopy(unittest.TestCase):
             gitcall.git(copy, "-c", "user.name=Reviewer", "-c", "user.email=reviewer@example.invalid",
                         "commit", "-qm", "Keep a draft")
             self.assertEqual(gitcall.reviewer_edits(copy), ["rel.link", "work.txt", "note.txt"])
+            (copy / "work.txt").write_text("draft\n")
+            (copy / "note.txt").unlink()
+            (copy / "rel.link").symlink_to(os.readlink(repo / "rel.link"))
+            self.assertEqual(gitcall.reviewer_edits(copy), [])
 
     def test_partial_cleanup_handles_transient_and_permanent_unlink_errors(self):
         repo = self.make_repo()
