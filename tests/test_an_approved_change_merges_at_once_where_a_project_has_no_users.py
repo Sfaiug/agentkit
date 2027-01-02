@@ -1288,6 +1288,59 @@ class Join(JoinBench):
         self.assertEqual([(m["run"], m["commit"]) for m in owed],
                          [(lp.state["run_id"], run.git(self.owner, "rev-parse", "HEAD"))])
 
+    def test_a_conflict_settled_in_line_goes_ahead_as_any_approval(self):
+        lp = self.passed(shared="branch intent\n")
+        (self.owner / "shared").write_text("target intent\n")
+        self.advance()
+        saved, head, log = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD"), lp.run_dir / "line.log"
+        log.write_text("CONFLICT (add/add): Merge conflict in shared\n")
+        for case, conflict, reds, tested, lands in (("settled and tested", True, 0, True, True),
+                                                    ("its tests have no run", True, 0, False, False),
+                                                    ("its fixers gave up", True, 0, None, False),
+                                                    ("a check was red", False, 0, True, False),
+                                                    ("a check was red before", True, 1, True, False)):
+            place = {"line": deliver.turn_path(lp, lp.upstream).name, "joined": 10}
+            lp.state = {**json.loads(saved), "landing_reds": reds, "waiting_on": {
+                **place, "fix": {"line": "it stopped", "log": str(log), "conflict": conflict}}}
+            run.git(lp.wt, "reset", "--hard", head)
+
+            def settle(*args):
+                if tested is None:
+                    return "## Summary\nStuck."
+                summary = step.resolve(lp.wt)
+                if tested:
+                    self.chosen(lp)
+                return summary
+
+            merge = Mock(return_value=True)
+            with self.subTest(case), patch.object(roundloop, "execute", side_effect=settle):
+                self.assertEqual(deliver.join_line(lp, lp.upstream, merge), lands)
+                self.assertEqual(merge.call_count, lands)
+                self.assertEqual(lp.state.get("waiting_on"), None if lands else place)
+
+    def test_a_repair_of_an_early_deliverys_red_required_check_waits_for_the_line(self):
+        lp = self.passed()
+        saved, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
+
+        def repair(*args):
+            (lp.wt / "fix.txt").write_text("fixed\n")
+            run.git(lp.wt, "add", ".")
+            run.git(lp.wt, "commit", "-m", "fix")
+            self.chosen(lp)
+            return "## Summary\nFixed."
+
+        for reds, back in ((0, False), (1, True)):
+            lp.state = {**json.loads(saved), "landing_reds": reds}
+            run.git(lp.wt, "reset", "--hard", head)
+            with (self.subTest(reds=reds), patch.object(roundloop, "execute", side_effect=repair) as fixer,
+                  patch.object(deliver, "checks", return_value=(False, "required checks failed: unit"))):
+                self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: deliver.wait_checks(lp, step.URL)))
+                self.assertEqual(lp.state["final_check"], {"where": "behind"})
+                lp.state["waiting_on"]["joined"] = 10
+                self.parked(lp)
+                fixer.assert_called_once()
+                self.assertEqual(lp.state["waiting_on"]["joined"] > 10, back)
+
     def test_a_saved_delivery_resolves_a_new_conflict_outside_the_lock_then_delivers_once(self):
         lp = self.passed(shared="branch intent\n")
         # A narrow clone keeps origin/main at its old tip even after delivery fetched the new one.

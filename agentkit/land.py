@@ -171,7 +171,8 @@ def _pass(turn):
         held = SimpleNamespace(moved=None, fruitless=0 if kept.get("moved") else kept.get(
             "fruitless", 0) + bool(kept.get("started") and not record.process_active(kept)),
             waited=False, idle=host.IdleReading.of(kept.get("idle")), next_idle=None, suite_hold=None,
-            prior_hold=kept.get("held_stack"), held_stack=None)
+            prior_hold=kept.get("held_stack"), held_stack=None,
+            carried=kept.get("carried") if isinstance(kept.get("carried"), dict) and kept.get("carried") else None)
         counted = {"fruitless": held.fruitless} if held.fruitless else {}
         started = time.time()
         held.start = {"took": took, **counted, "started": started, **record.process_owner()}
@@ -179,6 +180,8 @@ def _pass(turn):
         # carries it past the end of this pass.
         if kept.get("suite_hold"):
             held.start["suite_hold"] = kept["suite_hold"]
+        if held.carried:
+            held.start["carried"] = held.carried
         _keep_passes(turn, held.start)
         try:
             yield held
@@ -191,14 +194,16 @@ def _pass(turn):
                                 **({"fruitless": fruitless} if fruitless else {}),
                                 **({"suite_hold": held.suite_hold} if held.suite_hold else {}),
                                 **({"held_stack": held.held_stack} if held.held_stack else {}),
+                                **({"carried": held.carried} if held.carried else {}),
                                 **({"idle": idle._asdict()} if idle else {})})
 
 
 def passes(turn):
     """The line's passes (`_pass`): `took`, the seconds of its last passes that checked
     something, `fruitless` while the last of those moved nobody, `idle` where a suite still waits,
-    `held_stack` where the last held a suite off, `suite_hold` for display only, and while one runs
-    its `started`, process and, once it wrote a verdict, `moved`."""
+    `held_stack` where the last held a suite off, `carried` leads from a moved target,
+    `suite_hold` for display only, and while one runs its `started`, process and, once it wrote
+    a verdict, `moved`."""
     try:
         data = json.loads(turn.with_suffix(".passes").read_text())
     except (OSError, ValueError, RecursionError):
@@ -214,11 +219,12 @@ def _keep_passes(turn, data):
         fresh.write_text(json.dumps(data))
         fresh.replace(path)
 
-    if "suite_hold" in data or "held_stack" in data:
+    optional = ("suite_hold", "held_stack", "carried")
+    if any(key in data for key in optional):
         with check_activity._optional():
             return write()
-        data.pop("held_stack", None)
-        data.pop("suite_hold", None)
+        for key in optional:
+            data.pop(key, None)
     write()
 
 
@@ -2474,6 +2480,68 @@ def _run_again(stacks, rerun, carried, suite):
     return [{"command": suite, "piece": piece, "tests": tests} for piece, tests in parts.items()]
 
 
+def _carried_parts(parts, suite, *, stored=False):
+    """Valid confirmed retry candidates for `suite`, deduplicated in order, or [] on bad input."""
+    from . import gate, verification_result
+    if not (isinstance(suite, str) and suite and gate.names_shard(suite)
+            and isinstance(parts, list) and len(parts) <= verification_result.PIECES):
+        return []
+    keys, kept, seen = ({"piece", "tests"} if stored else {"command", "piece", "tests"}), [], set()
+    for part in parts:
+        if (not isinstance(part, dict) or part.keys() != keys or (not stored and part["command"] != suite)
+                or not (isinstance(piece := part["piece"], str)
+                        and re.fullmatch(r"[1-9][0-9]{0,6}/[1-9][0-9]{0,6}", piece))):
+            return []
+        k, n = map(int, piece.split("/"))
+        if (not 1 <= k <= n <= verification_result.PIECES
+                or not isinstance(tests := part["tests"], list) or not tests
+                or any(not (isinstance(t, str) and t and suite_times.runner_path(t)) or t in seen for t in tests)
+                or len(set(tests)) != len(tests)):
+            return []
+        seen.update(tests)
+        kept.append({"piece": piece, "tests": list(tests)})
+    return kept
+
+
+def _pack_carried(parts, suite, pending, verdicts, at, checked_members):
+    """Remaining confirmed target-suite parts to carry past a moved target, or None."""
+    if not (record.finite_number(at) and at > 0 and landing_history._oid(code := _code())):
+        return None
+    kept = _carried_parts([p for p in parts if isinstance(p, dict) and p.get("command") == suite], suite)
+    members = {m.name: head for m, s in pending
+               if m not in verdicts and m in checked_members
+               and landing_history._oid(head := (s.get("review") or {}).get("head_sha"))}
+    payload = {"at": at, "code": code, "suite": suite, "members": members, "parts": kept}
+    with suppress(TypeError, ValueError):
+        if kept and members and len(json.dumps(payload, allow_nan=False)) <= behind._LIMIT:
+            return payload
+    return None
+
+
+def _unpack_carried(raw, suite, stacks, scratch):
+    """Restore valid, non-stale target-suite leads matching `stacks`, or ([], None).
+    Hints only: another valid ak commit ID is accepted; only fresh checks decide outcomes."""
+    from . import gate
+    if (not isinstance(raw, dict) or raw.keys() != {"at", "code", "suite", "members", "parts"}
+            or not landing_history._oid(raw["code"]) or raw["suite"] != suite):
+        return [], None
+    with suppress(TypeError, ValueError, RecursionError):
+        if len(json.dumps(raw, allow_nan=False)) <= behind._LIMIT:
+            at, now, saved = raw["at"], time.time(), raw["members"]
+            if (record.finite_number(at) and 0 < at <= now and now - at < KEEP
+                    and isinstance(saved, dict) and saved
+                    and all(isinstance(n, str) and n and landing_history._oid(h) for n, h in saved.items())
+                    and any(m.name in saved and saved[m.name] == (s.get("review") or {}).get("head_sha")
+                            for m, s, *_ in stacks)
+                    and (kept := _carried_parts(raw["parts"], suite, stored=True))):
+                if (green := gate.green_seconds(suite, scratch)) > 0:
+                    times = suite_times.read(suite_times.handed(scratch, ref=None))
+                    if sum(times.get(test, 0) for part in kept for test in part["tests"]) > green:
+                        return [], None
+                return [{"command": suite, "piece": p["piece"], "tests": list(p["tests"])} for p in kept], at
+    return [], None
+
+
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
                    tip_green=None, over=None, proved=None):
     from . import deliver, gate, run
@@ -2489,12 +2557,18 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
         inputs = _hold_inputs(turn, repo, members)
         if inputs and _recheck_hold(turn, members, repo, tip, target_tree, log, ready, held, inputs):
             return {}
+    # Consumed once on entry to checking so stale or non-matching leads never linger.
+    prior_carried = getattr(held, "carried", None)
+    if prior_carried is not None:
+        held.carried = None
+        if isinstance(getattr(held, "start", None), dict) and held.start.pop("carried", None) is not None:
+            _keep_passes(turn, held.start)
     pending, verdicts = list(members), {}
     heads = {}      # each PR's head on GitHub, read once a pass
     tip_green = set(tip_green or ())   # the pieces the target's tip passed on this pass, the
                                        # pass's own re-probe of a paused piece included
     limit = whole_over = None
-    carried = []    # the red parts the pass's last red whole check confirmed (`_check_tree`)
+    carried, carried_at = [], None     # the red parts the pass's last red whole check confirmed (`_check_tree`)
 
     rerun = None   # what the last whole suite proved, only for the members it checked
     # Only PRs may repair a missing health contract.
@@ -2598,6 +2672,12 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 cold.update(cmd for cmd in own_checks[member] - cold if any(
                     _needs_whole(member, saved, cmd, where) for where in {str(repo), saved["repo"]}))
             whole = {member: checks & cold for member, checks in own_checks.items()}
+            if prior_carried is not None:
+                if (not over and suite not in cold
+                        and not (_red(turn, target_tree)[1]
+                                 and (passed(turn, target_tree) or {}).get("tested") != target_tree)):
+                    carried[:], carried_at = _unpack_carried(prior_carried, suite, stacks, stacks[-1][2])
+                prior_carried = None
             # The first stack has no green prefix to attribute a cached failure to.
             # Retry its own check after a kill or flake; later evidence survives a crash.
             if not prefix:
@@ -2708,7 +2788,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                               evidence.get("code"), evidence.get("unsplit", ()))
 
             def answer_tree(index, checks, check, failed=None, over_used=()):
-                nonlocal short, rerun
+                nonlocal short, rerun, carried_at
                 answer = check.result()
                 if answer is None:      # a run in it was stopped: `stopped` rebuilds without it
                     return
@@ -2732,6 +2812,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 else:
                     if failed is None:
                         carried[:] = answer.pop("parts")
+                        carried_at = time.time() if carried else None
                         rerun = answer.pop("rerun", None)
                         if rerun:
                             rerun.members = {s[0] for s in covered_stacks(index)}
@@ -2898,6 +2979,15 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         verdicts[member] = {**answer, "after": ahead(index)}
                         ready({member: verdicts[member]})
 
+            def keep_carried(parts=None):
+                if suite in cold or not any("fix" in answer for answer in verdicts.values()):
+                    return
+                if payload := _pack_carried(carried if parts is None else parts, suite, pending,
+                                            verdicts, carried_at, {s[0] for s in stacks}):
+                    held.carried = payload
+                    if isinstance(getattr(held, "start", None), dict):
+                        held.start["carried"] = payload
+
             with ThreadPoolExecutor(max_workers=max(1, limit)) as pool:
                 running = {}
                 try:
@@ -2912,6 +3002,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         if parts is None:
                             rerun = None
                             if target_moved():
+                                keep_carried()
                                 return verdicts
                         else:
                             batched = True
@@ -2930,6 +3021,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         if rerun and not passed_alone.get((top, failed)):
                             rerun = None
                             if target_moved():
+                                keep_carried([p for p in carried if not passed_alone.get(
+                                    (top, (p["command"], tuple(p["tests"]))))])
                                 return verdicts
                             break
                         if not rerun:
@@ -3107,5 +3200,6 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             if (not rerun and any("fix" in verdicts.get(stack[0], {}) for stack in stacks)
                     and any(member not in verdicts for member, _ in pending)
                     and target_moved()):
+                keep_carried()
                 break
     return verdicts
