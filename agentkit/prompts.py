@@ -944,7 +944,19 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             # where the fix left its line, whatever base has there: git's diff tells neither a
             # moved line nor one the change added from one it put back as base has it
             line, touched, sites = placed(lp, row, since, head)
-            row = {**row, "line": line, "finding_id": history.finding_id(row)}
+            # a later dispute's review still reads what `first` proved it, and evidence a review upheld
+            # it against is refused the next time (`hand_in.checked`)
+            against = [*row.get("upheld_against", ()), *(
+                [each["evidence"].get("run"), each["evidence"].get("quote")]
+                for each in dispute_rows(lp) if each["finding"] == row)]
+            row = {"first": row["evidence"], **row, "upheld_against": against, "line": line,
+                   "finding_id": history.finding_id(row)}
+            # as does the reviewer's own copy of it, in its words where it stands, by its proof
+            for each in handed:
+                if (each["kind"] == "finding" and each["evidence"].get("run") == now["run"]
+                        and all(each[key] == row[key] for key in ("path", "line", "what"))):
+                    each.update(first=row["first"], upheld_against=[
+                        one for one in against if one in each.get("upheld_against", against)])
             if not failing:
                 extra.append({**row, "handed": row["kind"], "kind": "note", "evidence": now,
                               "replayed": "fixed; its proof passes now"

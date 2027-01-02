@@ -146,14 +146,39 @@ class DisputedProof(unittest.TestCase):
         self.assertEqual(self.review(
             gate.finding("api.py:2", "flag is wrong", self.flag_fixed),
             gate.finding("api.py:2", "flag needs fixed mode", self.mode_fixed)), "FAIL")
-        fixer = self.directory / "round-2/executor"
+        for chosen in self.fixer_disputes(*([site, "--run", "true"] for site in sites)):
+            self.assertEqual(chosen.returncode, 0, chosen.stderr)
+
+    def fixer_disputes(self, *disputes):
+        """What `ak hand-in dispute` answers the next round's fixer on each of `disputes`."""
+        fixer = self.directory / f"round-{self.lp.rnd + 1}/executor"
         fixer.mkdir(parents=True)
         channel = hand_in.start(fixer, self.wt, role="fixer",
                                 findings=self.lp.round_dir / "reviewer" / hand_in.FINDINGS_FILE)
-        for site in sites:
-            chosen = cli(self.wt, channel, "dispute", site, "Intentional", "--run", "true")
-            self.assertEqual(chosen.returncode, 0, chosen.stderr)
         self.lp.state.setdefault("dispute_files", []).append(channel)
+        return [cli(self.wt, channel, "dispute", site, "Intentional", *evidence) for site, *evidence in disputes]
+
+    def test_evidence_a_review_upheld_a_finding_against_is_refused_the_next_time(self):
+        self.write('mode = "branch"\nflag = "branch"\nextra = 1  # true\n', "Comment")
+        flag, odd = (gate.finding("api.py:2", what, self.flag_fixed) for what in ("flag is wrong", "flag is odd"))
+        uphold, quoted, ran = ["uphold", "api.py:2", "Required"], ["api.py:2", "--quote", "true"], ["api.py:2", "--run", "true"]
+        # handed in; carried on by ak; the review's own copy beside it; in other words it is a new one
+        for handed, disputes, refused in (([flag], [quoted], [0]), ([uphold], [quoted, ran], [2, 0]),
+                                          ([uphold, flag], [quoted, ran], [2, 2]), ([odd], [quoted, ran], [0, 0])):
+            self.assertEqual(self.review(*handed), "FAIL")
+            for answer, code in zip(self.fixer_disputes(*disputes), refused, strict=True):
+                self.assertEqual((answer.returncode, "that very evidence" in answer.stderr), (code, code == 2))
+
+    def test_a_dispute_after_a_replay_shows_what_first_proved_the_finding(self):
+        told = "python3 -S -c 'import api; print(api.mode, api.flag); raise SystemExit(7)'"
+        self.assertEqual(self.review(gate.finding("api.py:2", "flag is wrong", told)), "FAIL")
+        first = self.head
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
+        self.assertEqual(self.review(), "FAIL")
+        self.fixer_disputes(["api.py:2", "--run", "true"])
+        self.assertEqual(self.review(CONCEDE), "PASS")
+        self.assertIn(f"As first proven - flag is wrong - breaks callers\n  $ {told}\n  Commit {first}:\n  [exit 7]\n"
+                      f"  branch branch\n  \n  Base {self.base}:\n  [exit 7]\n  base base\n  Dispute: Intentional", self.prompt())
 
     def attempts(self):
         """Two earlier attempts at this change, whose names sort against the order they started in, and one that passed."""
