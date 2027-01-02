@@ -157,9 +157,12 @@ class SeatBar(Sandbox):
             bar = statusbar.whys({"tasks": menu.own_tasks([("acme", dict(state, transient_wait=wait))], NOW)})[0]
             self.assertTrue(re.sub(r"#\[[^\]]*\]", "", bar).endswith("reviewing <1m"))
             disk = dict(state, transient_wait=dict(wait, reason="review space", since=NOW - 30))
-            self.assertTask(disk, (1, "waiting"), "waiting for disk", now=NOW - 21)
-            self.assertEqual(status._activity("acme", disk, now=NOW - 21), ("waiting", "waiting for disk"))
-            self.assertTask(disk, (1, "moving"), "reviewing", NOW - 20)
+            for review in (disk, dict(disk, queued_at=NOW - 200, slot_started_at=NOW - 80)):
+                self.assertTask(review, (1, "waiting"), "waiting for disk", now=NOW - 21)
+                self.assertEqual(status._activity("acme", review, now=NOW - 21), ("waiting", "waiting for disk"))
+                self.assertTask(review, (1, "moving"), "reviewing", NOW - 20)
+            reborn = dict(disk, process_identity=dict(owner["process_identity"], started_at=NOW - 25))
+            self.assertTask(reborn, (1, "waiting"), "waiting", now=NOW - 21)
             # Also works without a slot receipt, and for other actual same-step sleeps (merge, fixer).
             ungated = {key: value for key, value in state.items() if key != "slot_started_at"}
             self.assertTask(dict(ungated, transient_wait=wait), (1, "moving"), "reviewing", NOW - 20)
