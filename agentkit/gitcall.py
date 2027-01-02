@@ -1093,24 +1093,32 @@ def base_rules(checkout, names, commit):
     return differing
 
 
-def _same_file(first, second):
-    with suppress(OSError):
-        return os.path.samefile(first, second)
-    return False
-
-
-def _review_git_paths(wt, env):
-    """Git paths that size a private review copy, excluding borrowed objects and other worktrees."""
-    own = git_dir(wt, env=env)
+def _review_git_inputs(wt, env):
+    """Git inputs that size a private review copy, excluding borrowed objects and other worktrees."""
     common = common_dir(wt, env=env)
     index = _git_dir(wt, "--path-format=absolute", "--git-path", "index", env=env)
-    dirs = (common,) if own == common or _same_file(own, common) else (common, own)
-    return review_space.GitPaths(
+    read_env = {**env, **LOCAL_OBJECTS}
+
+    def read(*args):
+        code, out, err = tool_run(["git", "-C", str(wt), *args], env=read_env, decode=bytes)
+        if stopped(code, err):
+            raise Stopped(shown(f"git {' '.join(args)} stopped in {wt}: {diagnostic(err.strip(), read_env)}"))
+        return out if code == 0 else None
+
+    index_listing = read("ls-files", "-z")
+    refs_listing = read("for-each-ref", "--format=%(objectname) %(refname)")
+    oid_hex = len(refs_listing.partition(b" ")[0]) if refs_listing else 0
+    if oid_hex in (40, 64):
+        oid_bytes = oid_hex // 2
+    else:
+        oid_bytes = 32 if git(wt, "rev-parse", "--show-object-format", check=False, env=env) == "sha256" else 20
+    return review_space.GitInputs(
         index=index,
-        exclude=common / "info" / "exclude",
+        index_listing=index_listing or b"",
+        refs_listing=refs_listing,
         packed_refs=common / "packed-refs",
-        ref_dirs=tuple(root / "refs" for root in dirs),
-        reftable_dirs=tuple(root / "reftable" for root in dirs),
+        oid_bytes=oid_bytes,
+        exclude=common / "info" / "exclude",
         alternates=common / "objects" / "info" / "alternates",
     )
 
@@ -1239,7 +1247,7 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
     remove_checkout()
     try:
         with review_space.for_copy(wt, checkout.parent, inputs, log,
-                                   git=_review_git_paths(wt, source_env)):
+                                   git=lambda: _review_git_inputs(wt, source_env)):
             make_copy()
         if log_allocation:
             size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"

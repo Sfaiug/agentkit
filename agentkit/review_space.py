@@ -31,10 +31,10 @@ _GIT_ADMIN_SIZES = (
     *(5120,) * 2,
 )
 
-GitPaths = namedtuple(
-    "GitPaths",
-    ("index", "exclude", "packed_refs", "ref_dirs", "reftable_dirs", "alternates"),
-    defaults=(None, None, None, (), (), None),
+GitInputs = namedtuple(
+    "GitInputs",
+    ("index", "index_listing", "refs_listing", "packed_refs", "oid_bytes", "exclude", "alternates"),
+    defaults=(None, b"", None, None, 20, None, None),
 )
 
 
@@ -73,41 +73,38 @@ def _scan(source, inputs, unit):
     return files, dirs + _round(entry_bytes, unit)
 
 
-def _loose_ref_bytes(path, prefix=4):
-    total = 0
-    with suppress(OSError), os.scandir(path) as entries:
-        for entry in entries:
-            with suppress(OSError):
-                info = entry.stat(follow_symlinks=False)
-                name_len = prefix + 1 + len(os.fsencode(entry.name))
-                if stat.S_ISDIR(info.st_mode):
-                    total += _loose_ref_bytes(entry.path, name_len)
-                elif stat.S_ISREG(info.st_mode):
-                    # Mirror clones pack loose refs; reserve room for ref + peeled tag line.
-                    total += 2 * max(info.st_size, 42) + name_len + 2
-    return total
+def _expanded_index_bytes(listing, oid_bytes):
+    """Size of the full version-2 index `read-tree` writes, even from split, sparse or v4 sources."""
+    paths = [path for path in listing.split(b"\0") if path]
+    if not paths:
+        return 0
+    fixed = 42 + oid_bytes
+    entries = sum(((fixed + len(path) + 8) & ~7) for path in paths)
+    dirs = {b""}
+    for path in paths:
+        parent = path.rpartition(b"/")[0]
+        while parent not in dirs:
+            dirs.add(parent)
+            parent = parent.rpartition(b"/")[0]
+    # Include the TREE cache-tree extension `read-tree` writes for each directory.
+    cache_tree = 8 + sum(len(folder.rpartition(b"/")[2]) + oid_bytes + 16 for folder in dirs)
+    return 12 + oid_bytes + entries + cache_tree
 
 
-def _tree_logical_bytes(path):
-    total = 0
-    with suppress(OSError), os.scandir(path) as entries:
-        for entry in entries:
-            with suppress(OSError):
-                info = entry.stat(follow_symlinks=False)
-                if stat.S_ISDIR(info.st_mode):
-                    total += _tree_logical_bytes(entry.path)
-                elif stat.S_ISREG(info.st_mode):
-                    total += info.st_size
-    return total
+def _refs_bytes(listing, packed_refs, oid_bytes):
+    """Size of the plain-text `packed-refs` a mirror clone writes, whatever source ref backend."""
+    if listing is None:
+        return _file_size(packed_refs)
+    # Annotated tags add a peeled `^<oid>\n` line; refnames cannot hold spaces.
+    return len(listing) + listing.count(b" refs/tags/") * (oid_bytes * 2 + 2)
 
 
 def _git_bytes(git, unit):
-    # Read loose refs before packed-refs so a concurrent pack-refs over-counts rather than misses.
-    loose = sum(_loose_ref_bytes(path) for path in git.ref_dirs)
-    reftable = sum(_tree_logical_bytes(path) for path in git.reftable_dirs)
-    refs = _round(_file_size(git.packed_refs) + loose + reftable + 64, unit)
-    # Disposable write-tree index plus private checkout/.git/index created by read-tree.
-    indexes = 2 * _round(max(_file_size(git.index), 32), unit)
+    oid_bytes = git.oid_bytes
+    refs = _round(_refs_bytes(git.refs_listing, git.packed_refs, oid_bytes) + 64, unit)
+    # Disposable write-tree index plus full private checkout/.git/index created by read-tree.
+    index_size = max(_file_size(git.index), _expanded_index_bytes(git.index_listing, oid_bytes), 32)
+    indexes = 2 * _round(index_size, unit)
     exclude = _round(_file_size(git.exclude), unit)
     alt_line = 4 * len(os.fsencode(git.alternates)) if git.alternates is not None else 256
     alternates = _round(_file_size(git.alternates) + max(alt_line, 256), unit)
@@ -119,7 +116,10 @@ def _needed(source, inputs, unit, git=None):
     files, dirs = _scan(source, inputs, unit)
     if git is None:
         return files
-    return files + dirs + _git_bytes(git, unit)
+    measured = git() if callable(git) else git
+    if measured is None:
+        return files
+    return files + dirs + _git_bytes(measured, unit)
 
 
 def _claimed(folder, device):
