@@ -72,6 +72,9 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
         self.assertEqual((machines.rename(BOX, "Mini", drawn), machines.unlist(cfg, drawn)), (why, why))
         self.assertEqual((self.cfg.read_bytes(), cfg), (before, config.load()))
         self.rec.write_text("{}")       # one not read since is still it
+        self.assertEqual(machines.rename(BOX, "Mini", drawn), "")
+        cfg = config.load()
+        self.assertEqual(cfg["machine_names"], {"acme-mini": "Mini"})
         self.assertEqual((machines.unlist(cfg, drawn), cfg["machines"], "machine_names" in cfg),
                          ("", {OTHER: {}}, False))
 

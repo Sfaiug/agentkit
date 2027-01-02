@@ -178,17 +178,17 @@ class ChangedOnItsRow(unittest.TestCase):
         self.term.keys("Down", "Enter")
         self.term.wait("⏎ save")
         for typed, begins in ("acme-机", "acme-机     ━─────────"), (
-                "4-upstairs", "acme-机4-upstairs     "):    # no half of a bar beside it
+                "4  work  1", "acme-机4  work  1     "):    # no half of a bar beside it
             self.term.type(typed)
             screen = self.term.wait(f"› {begins}")
             self.assertEqual(self.table(screen), TABLE.replace("acme-linux  ━─────────", begins))
         self.term.keys("Enter")
-        saved = self.term.wait(lambda s: "› acme-机4-upstairs  ━" in s and "⏎ rename" in s)
-        self.assertEqual(names(), {"acme-l1": "acme-机4-upstairs"})
+        saved = self.term.wait(lambda s: "› acme-机4  work  1  ━" in s and "⏎ rename" in s)
+        self.assertEqual(names(), {"acme-l1": "acme-机4  work  1"})
         self.term.keys("Enter")     # nor where a character of it is two cells wide
         self.assertEqual(self.table(self.term.wait("⏎ save")), self.table(saved, "[rename] remove"))
         self.term.type("x  y")
-        self.term.wait("› x  y  ")
+        self.term.wait("› x  y" + " " * 15 + "━")    # none of the old name left
         self.term.keys("Escape", "Enter", "Space", "Enter")     # emptied, its own name
         self.term.wait("› acme-linux  ━")
         self.assertIsNone(names())
@@ -226,6 +226,21 @@ class RemovedFromItsRow(unittest.TestCase):
         self.term.keys(*keys)
         row = lambda s: " ".join(s.partition("\n›")[2].partition("\n")[0].split())
         return row(self.term.wait(lambda s: row(s).endswith(then)))
+
+    def test_a_question_stays_about_the_machine_it_was_asked_on(self):
+        self.open_page()
+        before = self.config.read_bytes()
+        self.lit("Down", "Right", "Enter", then="remove it? yes [no]")
+        self.home.write(".agentkit/state/machines.json", {
+            "acme-linux": reading("Linux", 8, 16, 1, 0.96, 9, name="acme-l2")})
+        self.lit("Left", then="remove it? [yes] no")
+        self.term.keys("Enter")
+        self.term.wait("acme-linux is another machine now")
+        self.assertEqual(self.config.read_bytes(), before)
+        self.lit("Enter", "Left", then="remove it? [yes] no")
+        akconfig.write(self.home, ["fable"])
+        self.term.wait("acme-linux is no longer listed")
+        self.leave()
 
     def test_remove_asks_in_the_row_and_only_yes_takes_the_machine_out(self):
         akconfig.write(self.home, ["fable"], settings={"suite_helper": "acme-linux"}, extra=(

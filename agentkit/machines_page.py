@@ -200,6 +200,8 @@ def show(read, add):
         made, found, why, known = rows(cfg)
         ids, seen = [key for key, _ in made] + [ADD, RANGE], [(key, *row) for key, row in made]
         if here not in ids:     # gone: the row that takes its place
+            if on in ("yes", "no"):
+                said = machines.no_longer_listed(here[1], cfg)
             here, on = ids[min(spot, len(ids) - 1)], ""
         if was is not None and [row[0] for row in was] != ids[:-2]:
             if gone := menu.alone(seen, was):
@@ -218,6 +220,8 @@ def show(read, add):
             asked, on = False, "remove"     # it would scroll from under a click
         if asked:
             words = {None: "remove it?", "yes": "yes", "no": "no"}
+        else:       # keep the machine the question was asked about through every redraw
+            drawn = next((machine for machine in known if here == ("machine", machine.name)), None)
         terminal.keep_lit(asked)        # the pointer off every row leaves it asked
         on = on or next((what for what in words if what not in MARKS), None)
         terminal.rows_are({None: (here, on)})   # what the key line's keys act on
@@ -228,7 +232,6 @@ def show(read, add):
         places = {line: (row, [(1, 0, None)] if row[0] == "stand-in" and row not in over else cells)
                   for line, (row, cells) in places.items()}
         ranged = [len(cells) for row, cells in places.values() if row == RANGE]
-        drawn = next((machine for machine in known if here == ("machine", machine.name)), None)
         under = "\n".join(filter(None, (said, why)))
         usual = terminal.keys("esc back", space="mark" if on in MARKS else None,
                               enter="open" if here == ADD else words.get(on),
@@ -275,7 +278,11 @@ def show(read, add):
             def around(line, _empty):       # the field over its name, and on as it grows
                 lines, places = page(None, {})
                 at_row = next(n for n, (key, _) in places.items() if key == here)
-                end = 3 + max(map(terminal.cells, (line, terminal.cut(row[0], machines.MAX_NAME))))
+                # Two spaces inside the old name are no gap between columns.
+                name = terminal.cells(row[0])
+                if not lines[at_row].startswith(f"  {row[0]}"):
+                    name = min(name, machines.MAX_NAME)
+                end = 3 + max(terminal.cells(line), name)
                 cells = [part for text in terminal.cell_texts(lines[at_row])    # one a column
                          for part in (text, *[""] * (terminal.cells(text) - 1))]
                 rest = max(end, next((n for n in range(end - 2, len(cells)) if all(
@@ -301,7 +308,8 @@ def show(read, add):
                     mine = cfg.setdefault("machines", {}).setdefault(here[1], {})
                 mine["work"] = [word for word in MARKS if (word in work) != (word == what)]
             elif what == "yes":
-                said, on = machines.unlist(cfg, drawn), "remove"
+                on = "remove"
+                said = machines.no_longer_listed(here[1], read()) or machines.unlist(cfg, drawn)
             elif takers(stand_ins(machines.known(cfg))[0]).get(here) != over[here]:
                 said = f"{dict(made)[here][0]} no longer takes over"
             elif cfg.pop("home", None) != over[here]:   # it named another, or none: now this one
