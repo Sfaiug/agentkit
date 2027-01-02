@@ -681,10 +681,11 @@ def earlier_findings(state):
 
 
 def asked_by(run_dir):
-    """What the task saved there asks for (`taskfile.asked`), its title aside, as a retry's may say only that
-    it is one.  None where it cannot be read."""
+    """What the task saved there asks for (`taskfile.asked`), its title and blank lines aside, as a retry's
+    may say only that it is one or add `## Decided`.  None where it cannot be read."""
     try:
-        return [line for line in taskfile.asked(taskfile.parse_task(run_dir / "task.md")[1]) if line[:2] != "# "]
+        return [line for line in taskfile.asked(taskfile.parse_task(run_dir / "task.md")[1])
+                if line.strip() and line[:2] != "# "]
     except (OSError, ValueError, config.Error):
         return None
 
@@ -704,6 +705,8 @@ def inherited_findings(lp):
                     key=lambda state: state.get("started_at") or 0, reverse=True)
     last = max((state for state in others if state.get("reviewed_sha")), default={}, key=lambda state: gitcall.git_out(
         lp.wt, "merge-base", "--is-ancestor", state["reviewed_sha"], "HEAD")[0] == 0)
+    if last.get("verdict") == "PASS":
+        last = {}
     # what was proved there is asked again here; how that attempt weighed it stays there, and so does an
     # earlier commit's pass (`since`) where ak ran the proof again: not on that one, and tests may have changed
     asked = "kind", "path", "line", "what", "why", "requirement"
@@ -711,7 +714,7 @@ def inherited_findings(lp):
         {**{key: row[key] for key in asked if key in row},
          "evidence": {key: value for key, value in row["evidence"].items()
                       if key != "since" or not row.get("replayed")}}
-        for row in earlier_findings(last) if last.get("verdict") != "PASS" and "run" in row["evidence"]])
+        for row in earlier_findings(last) if "run" in row["evidence"]])
     lp.state["attempts"] = [state["run_id"] for state in reversed(others)]
     if "findings_by" in last:
         lp.state["findings_by"] = last["findings_by"]
@@ -1046,10 +1049,13 @@ def earlier_proofs(lp, disputes):
     a verdict leaves what its own editable checkout printed, which proves nothing."""
     now = [row["finding"]["evidence"] for row in disputes.disputes]
     commands = {evidence["run"] for evidence in now if "run" in evidence}
+    if not commands:
+        return ""
     runs = [*(config.RUNS / name for name in lp.state.get("attempts", ())), lp.run_dir]
-    rows = [row for file in sorted((file for run in runs for file in run.glob(f"round-*/*/{hand_in.FINDINGS_FILE}")),
-                                   key=lambda file: file.stat().st_mtime_ns)
-            for row in json.loads(file.read_text())
+    files = [file for run in runs
+             for file in sorted(run.glob(f"round-*/*/{hand_in.FINDINGS_FILE}"),
+                                key=lambda file: file.stat().st_mtime_ns)]
+    rows = [row for file in files for row in json.loads(file.read_text())
             if row["evidence"].get("run") in commands and "commit" in row["evidence"]
             and row["evidence"] not in now and not row.get("replayed")]
     return "".join(["\n\n## What earlier reviews proved with a disputed finding's command" if rows else "",

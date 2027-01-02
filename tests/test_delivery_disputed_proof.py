@@ -213,7 +213,10 @@ class DisputedProof(unittest.TestCase):
             (task / "task.md").write_text(f"# {task.name}\n\n## Goal\nFix the flag.\n\n## Decided\nAccepted: {task.name}")
         wrong = {"flag is wrong", "mode is wrong", "extra is wrong"}
         self.assertEqual(taken(), (wrong, ["codex", "last"], [["cat api.py"]]))
-        self.assertEqual(taken(verdict="PASS")[0], set())       # its review found everything mended
+        # adding or dropping `## Decided` leaves what the task asks for the same
+        (self.directory / "task.md").write_text("# Retry\n\n## Goal\nFix the flag.\n")
+        self.assertEqual(taken(), (wrong, ["codex", "last"], [["cat api.py"]]))
+        self.assertEqual(taken(verdict="PASS"), (set(), None, None))        # its review found everything mended
         # this one goes on from the older attempt's branch, not from that one's
         first = config.RUNS / "20270101-0900-write/run.json"
         first.write_text(first.read_text().replace('"c0", "findings_by"', f'"{self.base}", "findings_by"'))
@@ -222,9 +225,21 @@ class DisputedProof(unittest.TestCase):
         # a task that asks for something else by now hears the same evidence again
         (self.directory / "task.md").write_text("# Write\n\n## Goal\nDrop the flag.\n")
         self.assertEqual(taken(reviewed_sha=self.head)[1:], (["codex", "last"], None))
+        # an unreadable or missing task keeps turned-down evidence to itself
+        (last / "task.md").write_text("---\nbroken\n---\n# Bad\n")
+        self.assertEqual(taken(reviewed_sha=self.head)[1:], (["codex", "last"], None))
         for task in last, self.directory:       # two tasks nobody can read are not the same one
             (task / "task.md").unlink()
         self.assertEqual(taken(reviewed_sha=self.head)[1:], (["codex", "last"], None))
+        # a scratch run takes nothing over
+        self.lp.scratch = True
+        self.assertEqual(taken(reviewed_sha=self.head), (set(), None, None))
+        self.assertNotIn("attempts", self.lp.state)
+        # a gone attempt folder shows no proof without stopping the run
+        self.lp.scratch = False
+        self.lp.state["attempts"] = ["20270101-0900-gone"]
+        disputes = hand_in.Review([{"kind": "dispute", "finding": {"evidence": {"run": self.flag_fixed}}}])
+        self.assertEqual(prompts.earlier_proofs(self.lp, disputes), "")
 
     def test_what_earlier_attempts_were_sent_back_for_is_tried_again_and_answered(self):
         self.attempts()
