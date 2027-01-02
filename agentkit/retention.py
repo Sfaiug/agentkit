@@ -1229,19 +1229,21 @@ def _quiet_watches(*targets):
 def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, leases=()):
     # Keep both files open through the sync so their inodes cannot be reused.
     # Keep oneshot inotify watches armed across sync and validation, removing the
-    # parent directory watch last so mutations during validation fail before unlink.
+    # parent directory watch last so mutations during validation fail before claim.
     identity = _stat_fingerprint(published)
 
     def leased():
         return all(fcntl.fcntl(file, fcntl.F_GETLEASE) == fcntl.F_RDLCK for file in leases)
 
-    def unchanged():
+    def dest_unchanged():
         try:
             info = os.stat(dest.name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
             return False
-        return (info.st_nlink == 1 and _stat_fingerprint(info) == identity
-                and _source_matches(path, expected, parent, fd) and leased())
+        return info.st_nlink == 1 and _stat_fingerprint(info) == identity
+
+    def unchanged():
+        return dest_unchanged() and _source_matches(path, expected, parent, fd) and leased()
 
     with _quiet_watches((fd, _ARCHIVE_FILE_WATCH), (archive_fd, _ARCHIVE_FILE_WATCH),
                         (parent, _ARCHIVE_DIR_WATCH)) as quiet:
@@ -1251,11 +1253,47 @@ def _finish_archive(path, expected, parent, fd, dest, archive_fd, published, *, 
         if (not unchanged()
                 or _stat_fingerprint(os.fstat(fd)) != expected
                 or _stat_fingerprint(os.fstat(archive_fd)) != identity
-                or not leased()
-                or not quiet()):
+                or not leased()):
             return False
-        os.unlink(path.name, dir_fd=parent)
-        return True
+        # Claim path.name under a private name before unlinking so a log rotated
+        # after quiet() disarms is never deleted by name; arm the claim watches
+        # first so archive or source mutations cannot slip between them.
+        with _quiet_watches((parent, 0xc00), (fd, _FILE_ACTIVITY | 0x400),
+                            (archive_fd, _ARCHIVE_FILE_WATCH)) as claim_quiet:
+            if claim_quiet is None or not quiet() or not leased():
+                return False
+            private = ".ak-gc-" + os.urandom(16).hex()
+            try:
+                rename_noreplace(parent, path.name, private)
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+                    return False
+                raise
+
+            def restore():
+                with suppress(FileExistsError, FileNotFoundError):
+                    rename_noreplace(parent, private, path.name)
+
+            try:
+                # Rename updates ctime; compare everything else while fd pins the inode.
+                claimed = _stat_fingerprint(os.lstat(private, dir_fd=parent))
+                if (claimed[:-1] != expected[:-1]
+                        or _stat_fingerprint(os.fstat(fd)) != claimed
+                        or not dest_unchanged()
+                        or _stat_fingerprint(os.fstat(archive_fd)) != identity
+                        or not leased()
+                        or not claim_quiet()):
+                    restore()
+                    return False
+                os.unlink(private, dir_fd=parent)
+                return True
+            except FileNotFoundError:
+                restore()
+                return False
+            except BaseException:
+                with suppress(OSError, MemoryError):
+                    rename_noreplace(parent, private, path.name)
+                raise
 
 
 def _archive_data(info):

@@ -621,6 +621,8 @@ if not review:
                         other.replace(dest)
 
                 def publish(parent, *names):
+                    if names[0] == log.name:
+                        return rename(parent, *names)
                     self.assertEqual(names, (part.name, dest.name))
                     if stage == "unsupported":
                         raise OSError(errno.EINVAL, "no such rename here")
@@ -996,6 +998,127 @@ if not review:
         with patch.object(retention.ctypes, "CDLL", return_value=fake_libc):
             self.assertFalse(retention.compress(log, retention.fingerprint(log)))
         self.assertEqual((log.read_bytes(), set(os.listdir("/proc/self/fd"))), (data, before_fds))
+
+    def test_archive_completion_preserves_log_rotated_after_watch_disarms(self):
+        old, new, newer = b"old", b"latest diagnostics", b"newest diagnostics"
+        rename, unlink = retention.rename_noreplace, os.unlink
+        can_anon = retention._supports_anonymous()
+        fds = lambda: set(os.listdir("/proc/self/fd"))
+        before_fds = fds()
+
+        # Rotation right before claiming path.name (after quiet() disarms) or right before unlink
+        # must never delete the replacement log on replay, fresh anonymous, or fallback paths.
+        for mode in ("replay", "fresh", "fallback"):
+            for point in ("before-claim", "before-unlink", "before-unlink-name"):
+                with self.subTest(mode=mode, point=point):
+                    work = self.root / f"post-quiet-{mode}-{point}"
+                    work.mkdir()
+                    log, pending, dest = (work / n for n in ("log.txt", "pending", "log.txt.gz"))
+                    log.write_bytes(old)
+                    pending.write_bytes(new)
+                    if mode == "replay":
+                        dest.write_bytes(gzip.compress(old))
+                    expected = retention.fingerprint(log)
+
+                    def race_claim(parent, source, target):
+                        if point == "before-claim" and source == log.name and pending.exists():
+                            pending.replace(log)
+                        return rename(parent, source, target)
+
+                    def race_unlink(name, *args, **kwargs):
+                        if pending.exists() and (point == "before-unlink"
+                                                 or (point == "before-unlink-name" and name == log.name)):
+                            pending.replace(log)
+                        return unlink(name, *args, **kwargs)
+
+                    with (patch.object(retention, "rename_noreplace", race_claim),
+                          patch.object(os, "unlink", race_unlink),
+                          patch.object(retention, "_supports_anonymous", return_value=(mode != "fallback" and can_anon))):
+                        ok = retention.compress(log, expected)
+                    self.assertEqual(ok, point != "before-claim")
+                    self.assertTrue(any(p.read_bytes() == new for p in work.iterdir()))
+                    self.assertEqual(gzip.decompress(dest.read_bytes()), old)
+                    if point != "before-unlink-name":
+                        self.assertEqual((log.read_bytes(), pending.exists()), (new, False))
+                    self.assertEqual([p for p in work.iterdir() if p.name.startswith(".ak-gc-")], [])
+                    self.assertEqual(fds(), before_fds)
+
+        # A second replacement arriving before restore is never clobbered; both replacements survive.
+        work = self.root / "post-quiet-double-rotate"
+        work.mkdir()
+        log, first, second, dest = (work / n for n in ("log.txt", "first", "second", "log.txt.gz"))
+        log.write_bytes(old)
+        first.write_bytes(new)
+        second.write_bytes(newer)
+        dest.write_bytes(gzip.compress(old))
+
+        def double_rotate(parent, source, target):
+            if source == log.name and first.exists():
+                first.replace(log)
+                rename(parent, source, target)
+                second.replace(log)
+                return
+            return rename(parent, source, target)
+
+        with patch.object(retention, "rename_noreplace", double_rotate):
+            self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+        self.assertEqual(log.read_bytes(), newer)
+        saved, = [p for p in work.iterdir() if p.name.startswith(".ak-gc-")]
+        self.assertEqual(saved.read_bytes(), new)
+
+        # Archive tamper or mapped corruption between quiet() disarm and claim still restores the source.
+        for tamper in ("replace", "mmap"):
+            with self.subTest(tamper=tamper):
+                work = self.root / f"post-quiet-archive-{tamper}"
+                work.mkdir()
+                log, dest, other = (work / n for n in ("log.txt", "log.txt.gz", "other"))
+                log.write_bytes(old)
+                other.write_bytes(gzip.compress(b"other"))
+                done = False
+
+                def tamper_before_claim(parent, source, target):
+                    nonlocal done
+                    if source == log.name and not done:
+                        done = True
+                        if tamper == "replace":
+                            other.replace(dest)
+                        else:
+                            try:
+                                writer = os.open(dest, os.O_RDWR | os.O_NONBLOCK)
+                            except BlockingIOError:
+                                return rename(parent, source, target)
+                            with os.fdopen(writer, "r+b") as stream, mmap.mmap(stream.fileno(), 0) as mapping:
+                                mapping[0] = 0
+                    return rename(parent, source, target)
+
+                with patch.object(retention, "rename_noreplace", tamper_before_claim):
+                    self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+                self.assertEqual(log.read_bytes(), old)
+                self.assertEqual([p for p in work.iterdir() if p.name.startswith(".ak-gc-")], [])
+
+        # Missing RENAME_NOREPLACE support declines cleanly; unlink errors surface without clobbering.
+        work = self.root / "post-quiet-errors"
+        work.mkdir()
+        log, dest = work / "log.txt", work / "log.txt.gz"
+        log.write_bytes(old)
+        dest.write_bytes(gzip.compress(old))
+        for code in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+            with patch.object(retention, "rename_noreplace", side_effect=OSError(code, "unsupported")):
+                self.assertFalse(retention.compress(log, retention.fingerprint(log)))
+            self.assertEqual((log.read_bytes(), fds()), (old, before_fds))
+
+        error = OSError(errno.EIO, "unlink failed")
+
+        def fail_unlink_after_rotate(name, *args, **kwargs):
+            log.write_bytes(new)
+            raise error
+
+        with patch.object(os, "unlink", fail_unlink_after_rotate), self.assertRaises(OSError) as caught:
+            retention.compress(log, retention.fingerprint(log))
+        self.assertIs(caught.exception, error)
+        self.assertEqual(log.read_bytes(), new)
+        saved, = [p for p in work.iterdir() if p.name.startswith(".ak-gc-")]
+        self.assertEqual((saved.read_bytes(), fds()), (old, before_fds))
 
     def test_archive_replay_keeps_source_when_stream_reader_rejects_archive(self):
         data = b"worker output\n"
