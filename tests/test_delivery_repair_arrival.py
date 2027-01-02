@@ -204,6 +204,7 @@ class RepairArrivalRules(Sandbox):
         self.assertEqual((check_tree(False).get("hint"), check_tree(True).get("hint")), ("t/target.sh", None))
 
     def test_only_a_run_the_tree_holds_ends_its_check(self):
+        proven(self.root, ".merge-acme.lock", SUITE)
         def checks(*_a, before_replay, marks, **_kw):
             before_replay()
             marks.append(1)

@@ -49,7 +49,8 @@ class RedOnTheTip(unittest.TestCase):
         self.commit("declare the suite")
         run.git(self.repo, "push", "origin", "main")
         self.base = run.git(self.repo, "rev-parse", "HEAD")
-        proven(self.repo, self.turn.name, suite)
+        if gate.names_shard(suite):
+            proven(self.repo, self.turn.name, suite)
 
     def flag(self):
         config.WT.mkdir(parents=True, exist_ok=True)

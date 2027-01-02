@@ -368,13 +368,13 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
     def test_another_commands_flake_of_that_name_keeps_its_second_retry(self):
         self.over_named_red()
         goes = self.root / "goes"       # its piece fails whole, then once alone, then passes
-        flaky = (f'case "$AK_SHARD" in 1/*) echo >> {goes};; *) exit 0;; esac; '
+        flaky = (f'case "$AK_SHARD" in 1/*) echo "${{AK_ONLY:+alone}}" >> {goes};; *) exit 0;; esac; '
                  + NAMED.replace("[ -f broken.txt ]", f"[ $(wc -l < {goes}) -lt 3 ]"))
         member = self.member("flaky", 1, **{"flaky.txt": "ok"})
         self.once(member, flaky)
         proven(self.repo, self.turn.name, flaky)
         land.check_line(self.turn)
-        self.assertEqual(len(goes.read_text().splitlines()), 3)
+        self.assertEqual(goes.read_text().splitlines(), ["", "alone", "alone", ""])
         self.assertEqual(self.wait(member).get("over"), ["t_tax"])
 
     def test_a_failed_whole_check_skips_to_the_last_midpoint_before_its_batch(self):
