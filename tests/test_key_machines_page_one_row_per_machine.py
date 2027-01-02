@@ -230,6 +230,23 @@ class ChangedOnItsRow(unittest.TestCase):
         self.term.keys("Enter")
         self.assertEqual(at(self.term.wait("⏎ save")), at(said))
 
+    def test_an_arrow_leads_to_the_words_without_room_and_the_rows_below_are_counted(self):
+        self.open_page()
+        before = self.config.read_bytes()
+        self.term.resize(80, 10)
+        self.term.keys("Down")
+        for arrow, ends in ("", "[rename] →"), ("→", "← [remove]"), ("←", "[rename] →"):
+            if arrow:
+                lit = screen.partition("\n›")[0].count("\n") + 2
+                time.sleep(0.6)     # sooner, it may be meant for what stood there (terminal.MEANT)
+                self.term.type(click(screen.splitlines()[lit - 1].index(arrow) + 1, lit))
+            screen = self.term.wait(f"{ends}\n  acme-mac")
+            self.assertIn("\n  ↓ 5 more\n  ↑↓←→ move", screen)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.term.resize(80, 8)         # the names of the columns out of view are no row
+        self.term.wait("\n  ↑ more  ↓ 6 more\n  ↑↓←→ move")
+        self.leave()
+
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class RemovedFromItsRow(unittest.TestCase):
@@ -268,10 +285,10 @@ class RemovedFromItsRow(unittest.TestCase):
         self.lit("Down", "Right", "Enter", then="remove it? yes [no]")
         self.lit("Escape", then="[remove]")
         self.lit("Enter", "Enter", then="[remove]")
-        self.lit("Enter", "Down", "Up", then="[rename]")    # another row lit leaves the question
+        self.lit("Enter", "Down", "Up", then="[rename] →")    # another row lit leaves the question
         self.lit("Right", "Enter", "y", "Space", "Left", "Left", then="remove it? [yes] no")
         self.assertEqual(held()["suite_helper"], "acme-linux")
-        self.lit("Enter", then="■ tests [rename]")      # on the row that took its place
+        self.lit("Enter", then="■ tests [rename] →")    # on the row that took its place
         self.assertEqual(held(), {"machines": {"10.0.0.5": {}, "acme-idle": {}},
                                   "machine_names": {"acme-l1": "acme-pi"}})
         self.term.resize(120, 40)
@@ -501,7 +518,7 @@ class AddedInItsLine(unittest.TestCase):
             r"    /bin/sh (.*\n){3}.{30,39}…\n\n  ⏎ save", s))
         self.term.keys("Escape")        # too short for all of the line to run: what fits under it
         self.term.wait(lambda s: re.search(r"^agentkit.*\n.*\n› Found .*\n.*\n\n  A new .*\n"
-                                           r"    /bin/sh (.*\n){4}.{30,39}…\n\n  ↑", s))
+                                           r"    /bin/sh (.*\n){4}.{30,39}…\n  ↑ 2 more\n  ↑", s))
         for size, first, second in (((60, 22), self.FOUND[:44], "   [type its address]"),
                                     ((40, 25), self.FOUND[:35], "    studio  [type its address]")):
             self.term.resize(*size)     # none cut, nor the line to run

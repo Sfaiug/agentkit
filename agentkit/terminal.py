@@ -746,7 +746,7 @@ def top():
 
 
 def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None, said="",
-          waits=0):
+          waits=0, more=""):
     """One sub-screen in the shared frame: the landed docs/cli-design.md chrome,
     then the caller's prompt.
 
@@ -758,7 +758,8 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     in place, the way the menu is (`show`).  `filled` and `said` are the rule's (rule_line).  `places`
     are what is where on the body, {its line, from 0: (what, [(first, last, cell)])}: the
     screen's spots (`under`), the key line's items among them, are what it returns.  `drawn` is
-    a clock's on the screen read with the keys (`show`).  `first` leads the key line (`key_line`).
+    a clock's on the screen read with the keys (`show`).  `first` leads the key line (`key_line`),
+    `more` is on the blank line over it, what of a page is out of view (`menu.page_more`).
     The last `waits` lines of the body say what is waited on, and are none of the page (`page_up`):
     under one that stands with no key line they are in that line's place, no blank under them.
     In a BOX the body is all of it, from the first row (`top`), and what is past its last is cut,
@@ -771,7 +772,7 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     body = [*OVER.drawn()[0], *body]
     _BODY = len(body) - waits
     lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled, said=said), *body,
-             *[""] * bool(keys or not (waits and _BODY)), *keys]
+             *[more] * bool(keys or not (waits and _BODY)), *keys]
     lines = body[:height()] if BOX else lines
     spots.update({} if BOX else key_spots(keys, 4 + len(body)))
     if taken():
@@ -1942,7 +1943,7 @@ def came(here, places):
     if _STALE or here is None or pointer_spot()[:2] != (here, None):
         return None
     now = under(_POINTER, {top() + line: place for line, place in places.items()})
-    if now.what != here or now.cell is None or isinstance(now.cell, tuple):
+    if now.what != here or now.cell is None or isinstance(now.cell, (str, tuple)):
         return None
     _POINTED = now
     return now.cell

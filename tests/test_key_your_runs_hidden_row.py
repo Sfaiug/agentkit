@@ -47,13 +47,14 @@ class YourRunsHiddenRow(unittest.TestCase):
     def test_on_40_by_6_no_line_of_a_draw_that_scrolled_stays_under_the_next(self):
         rested(self.term, AT_100[4:5], AT_100, "Down")
         self.term.resize(40, 6)
-        self.term.wait(lambda _: read(self.term.screen(colours=True))[0][1:3] == [AT_40[6], ""])
+        self.term.wait(lambda _: read(self.term.screen(colours=True))[0][1:3]
+                       == [AT_40[6], "  ↑ 1 more  ↓ 4 more"])
         self.term.keys("Up")
         shown = []                      # its key line is the last a draw writes
         self.term.wait(lambda _: shown.append(read(self.term.screen(colours=True))[0])
                        or shown[-1][4] == ORCH_KEYS)
         self.assertEqual((shown[-1][0][:len(HEAD_40)], shown[-1][2:4]),
-                         (HEAD_40, [AT_40[5], ""]))
+                         (HEAD_40, [AT_40[5], "  ↑ more  ↓ 5 more"]))
 
     def test_on_40_by_7_the_row_shows_and_space_there_unmarks_it(self):
         written, tail = self.config.read_bytes(), KEYS_40

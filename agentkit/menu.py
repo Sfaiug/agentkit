@@ -5554,6 +5554,24 @@ def config_meters(cfg, at=None, moves=None):
     return [*meters, detail], spots
 
 
+def page_more(body, places, top, room):
+    """What the blank line under a page says of a `body` too long for it: `↑` or `↓` with how many
+    rows are wholly out of view there, or none where only text is, `↓ 4 more`; "" where the models
+    table is on it, which says it itself (page_said)."""
+    if page_least(body, places):
+        return ""
+
+    def rows(lines):
+        return {row for line in lines for row in rows_on(places, line)}
+    said, inside = [], rows(range(top, top + room))
+    for arrow, out in zip("↑↓" if terminal.utf8() else "^v", (
+            range(top), range(top + room, len(body)))):
+        if any(terminal.plain(body[line]) for line in out):
+            gone = len(rows(out) - inside)
+            said.append(f"  {arrow} {f'{gone} ' if gone else ''}more")
+    return terminal.styled("".join(said), "dim")
+
+
 def page_room(under, keys, lead=None):
     """The lines a matrix screen has for its rows over `under`, lines of its own, and its key line,
     a box having none: under 1 where those and what is OVER them leave none."""
@@ -5796,9 +5814,13 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if began is not None and clock is None:
         clock = motion.Clock()
     lines = [*shown, *under, *said]
+    more = "" if terminal.BOX else page_more(body, places, top, room)
+    if more and lines[len(shown):len(shown) + 1] == [""]:       # a blank of its own follows
+        lines[len(shown)], more = more, ""
     if decorate:
         decorate(lines, visible)
     spots = terminal.frame(title, lines, keys, first=lead, said=page_rule(body, places, here, top, room),
+        more=more,
         places={**heads, **visible},
         drawn=clock and (lambda: clock.drawn([*led, *moves], lambda line: first + line if line < 0
                                              else first + len(shown) + line - len(body)
@@ -5832,7 +5854,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         if spot.what is not None:
             head.at = spot.what if spot.what in meters else None
             if not head.at:
-                here, column = spot.what, None if isinstance(spot.cell, tuple) else spot.cell
+                here, column = spot.what, None if isinstance(spot.cell, (str, tuple)) else spot.cell
+                if act == "click" and spot.cell in ("←", "→"):      # to the word past it
+                    return None, here, spot.name, top
         if act == "point":
             return None, here, column, top
         if spot.what is None:         # a key-line item does what its key does
