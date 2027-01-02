@@ -1879,10 +1879,18 @@ def task_projection(state, now=None, run_dir=None):
             task.hold_until = hold[1]
             return task
 
+    def after(task):
+        """A live change says so before what its full tests do: its seat may be done by now."""
+        if state.get("live_at"):
+            task.reason = f"live, {task.reason}"
+            if machine := getattr(task, "machine", None):   # `distinguish` words it anew from this
+                task.machine = f"live, {machine[0]}", *machine[1:]
+        return task
+
     owed = behind.for_run(run, state) if run_dir is not None else None
     suite = owed and check_task(check_activity.running_behind(run_dir, state, owed))
     if suite and suite[1] == "moving":
-        return suite
+        return after(suite)
     if transitions.landing_line(state):
         line = state["waiting_on"]
         if "fix" in line or "land" in line:
@@ -1940,13 +1948,11 @@ def task_projection(state, now=None, run_dir=None):
             since = deployed if record.finite_number(deployed) and deployed >= ended else None
         return Task(2, "waiting", run, "waiting for health", since, now)
     if owed:
-        if suite:
-            return suite
         _, merge = min(owed, key=lambda entry: entry[1]["at"])
-        failed = merge.get("failed_at")
-        if record.finite_number(failed) and failed > 0 and merge["at"] <= failed <= now:
-            return Task(2, "waiting", run, "waiting for suite retry", failed, now)
-        return held_task(owed) or Task(2, "waiting", run, "waiting for suite", merge["at"], now)
+        since, failed = merge["at"], merge.get("failed_at")
+        again = record.finite_number(failed) and failed > 0 and since <= failed <= now
+        return after(suite or not again and held_task(owed) or Task(
+            2, "waiting", run, "waiting for full tests", failed if again else since, now))
     return None
 
 
