@@ -251,6 +251,16 @@ class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
             db.execute("UPDATE checks SET requested_at=requested_at-?, started_at=finished_at-? "
                        "WHERE run_id='good' AND command=?", (seconds + 1, seconds, HIDING))
 
+    def test_recording_landing_whole_keeps_snapshot_aligned_with_write_state(self):
+        member = self.join("plain", time.time(), **{"plain.txt": "ok"})
+        path = member / "run.json"
+        saved = json.loads(path.read_text())
+        saved.pop("line_since", None)
+        path.write_text(json.dumps(saved))
+        land.check_line(self.turn, self.log.append)
+        self.assertIn("land", self.wait(member))
+        self.assertEqual(record.read_state(member).get("landing_whole"), [HIDING])
+
     def test_a_short_whole_pass_keeps_the_next_change_from_hiding_a_failure(self):
         wait, rows = self.landed("good", **{"times.txt": "PASS  t_fine (999s)\n"})
         self.assertIn("land", wait)

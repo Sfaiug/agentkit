@@ -1324,7 +1324,15 @@ def check_line(turn, log=lambda _: None):
                             if owed != saved.get("landing_whole"):
                                 with record.record(member) as current:
                                     current["landing_whole"] = owed
-                                saved["landing_whole"] = owed
+                                # `_write_state` may also stamp or normalize fields such as
+                                # `line_since`; match the snapshot to what is now on disk so
+                                # later checks do not mistake this pass's write for outside change.
+                                if (written := record.read_state(member)) is not None:
+                                    for key in saved.keys() - written.keys():
+                                        saved.pop(key, None)
+                                    saved.update(written)
+                                else:
+                                    saved["landing_whole"] = owed
                     # the member a covered verdict's check ran on gives its own verdict just after
                     tested = {answer["land"]: member for member, answer in offered.items()
                               if "land" in answer and "tested" not in answer}
