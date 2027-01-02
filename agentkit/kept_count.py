@@ -13,8 +13,12 @@ import fcntl, gc, json, os, subprocess, sys, tempfile, time
 from . import config, history, ledger, owner, parsed, rates
 
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
-AGE, VERSION, NICE, _UNSET = 3600, 7, 19, object()
+AGE, VERSION, NICE, _UNSET = 3600, 8, 19, object()
 HOURS = ("build", "review")
+# Of what launches took, kept exact, as two whole numbers: a change's share of its seat's tokens,
+# rounded, fell short of the hundredth that marks a price (`rates.lacking`).  Hours so exact would
+# take hundreds of digits.
+TOKENS = ("unrated", "rated")
 MOST = 10 ** 18         # more than runs take of anything: a larger number is no count
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
 _stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_size)
@@ -118,7 +122,8 @@ def write(plans, own_teams, worked, at=None, before=None, tests=None):
 
 
 def write_same_work(teams, at_once):
-    teams = [{**t, "at": [[*key, [[k, _num(v)] for k, v in sums.items()]] for key, sums in t["at"].items()]} for t in teams]
+    kept = lambda key, v: v.as_integer_ratio() if key in TOKENS else _num(v)
+    teams = [{**t, "at": [[*key, [[k, kept(k, v)] for k, v in sums.items()]] for key, sums in t["at"].items()]} for t in teams]
     _put(config.STATE / SAME_WORK, {"version": VERSION, "teams": teams, "at_once": _num(at_once)})
 
 
@@ -131,10 +136,17 @@ def same_work():
 
 
 def _same_work(path):
-    def amount(n):
-        if type(n) not in (int, Decimal) or not -MOST < n < MOST:
+    def amount(key, n):
+        # by its key, never its own type: a Fraction and a Decimal of one key do not add up
+        if key in TOKENS:
+            above, below = n
+            n = Fraction(above, below)      # of whole numbers alone, else a TypeError
+        elif type(n) not in (int, Decimal):
             raise ValueError
-        return round(n, 9)      # as `_num` wrote it: a Fraction of 1e-999999999 would never end
+        if not -MOST < n < MOST:
+            raise ValueError
+        # else as `_num` wrote it: a Fraction of 1e-999999999 would never end
+        return n if key in TOKENS else round(n, 9)
 
     swept = gc.isenabled()
     gc.disable()        # half the time here went into a search for garbage in what was just read
@@ -142,10 +154,11 @@ def _same_work(path):
         with suppress(KeyError, TypeError, ValueError, AttributeError, ArithmeticError,
                       RecursionError):
             raw = json.loads(path.read_bytes(), parse_float=Decimal)
-            at_once = Fraction(amount(raw["at_once"]))
+            at_once = Fraction(amount("at_once", raw["at_once"]))
             teams = [{**{role: team[role] and dict(team[role]) for role in ledger.ROLES}, "at": {
-                (setting, value): Counter({tuple(key) if type(key) is list else key: amount(took)
-                                           for key, took in sums})
+                (setting, value): Counter({
+                    tuple(key) if type(key) is list else key: amount(key, took)
+                    for key, took in sums})
                 for setting, value, sums in team["at"]}} for team in raw["teams"]]
             if raw["version"] == VERSION and at_once > 0 and all(
                     type(value) is int for team in teams for _, value in team["at"]):

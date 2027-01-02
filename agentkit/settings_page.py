@@ -7,9 +7,10 @@ import copy
 import functools
 import itertools
 import math
+import re
 from fractions import Fraction
 
-from . import config, kept_count, menu, money, notifications_page, own, same_work, terminal
+from . import config, kept_count, menu, money, notifications_page, own, rates, same_work, terminal
 
 PAGE = "Notifications"      # the row under any setting's table: where ak tells its owner
 ITSELF, PAUSE = "orchestrator_lines", "continue_safety_pause"
@@ -134,6 +135,7 @@ def _figures(price, rows, groups, setting, teams, *of):
             prices = [(points, price(*plan)) for plan, points in used.items()]
             got = (f"{round(launches)}", Fraction(sums["merged"], sums["launches"]),
                    f"{round(held_up)}", hours, lost, own.fixed(own.cost(prices, 1), 2)
+                   + own.UsageAmounts.MARK * rates.lacking(sums["unrated"], sums["rated"])
                    if prices and all(paid is not None for _, paid in prices) else "")
         figures.append(got or ("too few yet" if sums["launches"] else "not tried yet"))
     return figures
@@ -210,7 +212,7 @@ def _beside(key, tables, held, width, sign):
     line = lambda name, texts: ("  " + name + "  " + "".join(
         text + " " * (sum(rooms) + 6 - terminal.cells(text)) for text in texts[:1 + both])).rstrip()
     heads = terminal.pad("go through", rooms[0], not bar) + "".join(
-        head.rjust(room) for head, room in zip(("live after", sign), rooms[1:]))
+        head.rjust(room) for head, room in zip(("merged after", sign), rooms[1:]))
     said = itertools.zip_longest(*(terminal.wrap(whose or "not counted yet" * (not n), sum(rooms))
                                    for n, (whose, _) in enumerate(sides)), fillvalue="")
     heading = [terminal.styled(line(terminal.pad("changes of" * (not n), first), texts), "dim")
@@ -290,8 +292,12 @@ def show(cfg):
         paid = money.currency(cfg)
         tables = _tables(cfg, held, kept_count.same_work())
         sign = menu.usage.SIGNS[paid] if terminal.utf8() else paid
-        drawn = {one: (_beside if one == ITSELF else _table)(one, tables, held, width, sign)
+        drawn = {one: [*(_beside if one == ITSELF else _table)(one, tables, held, width, sign)]
                  for one in ORDER}
+        for table in drawn.values():
+            marked = any(re.search(rf"\d{re.escape(own.UsageAmounts.MARK)}", terminal.plain(line)) for line in table[1])
+            table.append([terminal.styled("  " + line, "dim") for line in terminal.wrap(
+                f"{own.UsageAmounts.MARK} Usage leaves out tokens with no rate yet.", width - 2)] * marked)
         values = [value for value, *_ in tables[key][0]]
         if len(here) == 3 and here[2] not in (PAGE, *values):       # gone under a reread
             here = ("row", key, held[key])
@@ -301,6 +307,7 @@ def show(cfg):
         for value, line in zip(values, drawn[key][1]):
             places[len(body)] = (row := ("row", key, value)), []
             body.append(terminal.highlight(line) if lit == row else line)
+        body += drawn[key][2]
         told = [(notifications_page.value(), "muted")]
         line, spots = menu.page_body([(page, PAGE, told)], lit)
         going = build.is_alive if build.is_alive() else None

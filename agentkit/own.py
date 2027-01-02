@@ -32,7 +32,7 @@ import sys
 
 from . import config, menu, terminal, usage
 from .ledger import HOURS, OWN_COUNTS, ROLES, own_work, recorded, same_release, total
-from .rates import Usage
+from .rates import Usage, lacking
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
 DOING = {"orchestrator": "orchestrating", "executor": "building", "reviewer": "reviewing"}
@@ -394,12 +394,9 @@ class UsageAmounts:
         self.missing, self.unpriced = set(), {}
 
     def marked(self, amount, row, roles):
-        """`amount` with the `MARK` where a hundredth or more of the tokens `roles` took have no
-        rate yet: on 31 Dec 2026 four rows of ten were marked for a thousandth of theirs, and a
-        mark that says nothing hides the one that does."""
+        """`amount` with the `MARK` where it leaves out tokens `roles` took (`lacking`)."""
         used = [row["usage"][role] for role in roles]
-        unrated = sum(part.unrated.total() for part in used)
-        if not unrated or 100 * unrated < unrated + sum(part.valued.total() for part in used):
+        if not lacking(*(sum(getattr(part, kind).total() for part in used) for kind in ("unrated", "valued"))):
             return amount
         self.missing.update(model for part in used for model in part.unrated)
         return amount + self.MARK

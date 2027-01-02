@@ -27,6 +27,7 @@ SETTINGS = ("executor_lines", "review_rounds", "extra_rounds", "rescope_findings
 def points(number):
     used = Usage()
     used.points["acme", "pro", "acme-1"], used.unrated["acme-2"] = number, 10 * number
+    used.valued["acme-1"] = 2000 * number
     return used
 
 
@@ -76,8 +77,8 @@ class SameWork(Sandbox):
             for setting, value, sums in team["at"]:
                 sums = {str(key): took for key, took in sums}
                 merged, spent = sums["merged"], sums["['acme', 'pro']"]
-                self.assertEqual((sums["lines"], sums["unrated"]), (
-                    runs[0]["first_review_lines"] * merged, 10 * spent))
+                self.assertEqual((sums["lines"], sums["unrated"], sums["rated"]), (
+                    runs[0]["first_review_lines"] * merged, [10 * spent, 1], [2000 * spent, 1]))
                 if sums["launches"] == 1:
                     self.assertEqual(sums["lost"], sums["hours"] * (not merged))
                 counts.add(sums["launches"])
@@ -185,13 +186,28 @@ class SameWorkAtEachValue(unittest.TestCase):
 class TablesAtEveryWidth(Sandbox):
     def test_a_count_of_a_wrong_type_or_none_of_this_version_reads_as_none(self):
         text = ('{"at_once":2,"teams":[{"orchestrator":null,"executor":null,"reviewer":null,"at":[['
-                '"lines",300,[["merged",30],[["a","b"],9]]]]}],"version":%d}') % kept_count.VERSION
+                '"lines",300,[["merged",30],["rated",[7,2]],[["a","b"],9]]]]}],"version":%d}'
+                ) % kept_count.VERSION
         for old, new in (("", ""), ("300", '"300"'), ("300", "null"), ("30]", "NaN]"), ("null", "3"),
                          ("9]", "1e999999999]"), ("9]", "1e%d]" % 10 ** 18), ("2,", "0,"),
+                         ("30]", "[30,1]]"), ("9]", "[9,1]]"), ("[7,2]", "3.5"), ("[7,2]", "[7]"),
+                         ("[7,2]", "[7,0]"), ("[7,2]", "[1e-999999999,1]"),
+                         ("[7,2]", "[%d,1]" % 10 ** 18),
                          ("2,", "1e-999999999,"), ('"at_once":2,', ""),
                          ('"version":', '"version":1'), ("}]", "")):
             (self.root / "kept.json").write_text(text.replace(old, new, 1))
             self.assertEqual(kept_count._same_work(self.root / "kept.json") is None, bool(old), new)
+
+    def test_a_price_is_marked_at_exactly_a_hundredth_of_tokens_its_seat_s_changes_share(self):
+        held = {**config.host_policy({}), settings_page.PAUSE: False}
+        for rated, mark in (33, "*"), (34, ""):
+            at = {("executor_lines", size): Counter({("openai", "pro"): 9}, launches=20, merged=20,
+                                                    lines=20 * size, hours=20, rated=Fraction(rated),
+                                                    unrated=Fraction(1, 3)) for size in (290, 300)}
+            kept_count.write_same_work([{**dict.fromkeys(ledger.ROLES), "at": at}], 1)
+            tables = settings_page._tables(self.cfg, held, kept_count.same_work())
+            figures, = [row for row in tables["executor_lines"][1][0][1] if type(row) is tuple]
+            self.assertEqual(re.sub(r"[\d.]+", "", figures[5]), mark)
 
     def test_the_collector_waits_while_it_is_read_and_is_as_it_was_after(self):
         """Half of Settings' first opening after a count went into garbage never there."""
@@ -279,7 +295,7 @@ class TablesAtEveryWidth(Sandbox):
                     (heading, rows), (none, _) = (settings_page._beside(
                         "orchestrator_lines", one, held, width, sign) for one in (tables, bare))
                     head, said = " ".join(map(plain, heading)).split(), [*map(plain, rows)]
-                    there = [name in head for name in ("builder", "live", sign)] + [fill in said[3]]
+                    there = [name in head for name in ("builder", "merged", sign)] + [fill in said[3]]
                     if there[3] and utf8:      # 10 of 21 is short of half, even when 48% rounds up
                         self.assertIn("━━━━━╸──────  48%", said[0])
                         self.assertTrue(said[0].endswith("too few yet"))

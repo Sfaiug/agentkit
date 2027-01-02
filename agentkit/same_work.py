@@ -72,14 +72,14 @@ def _paces(launches):
 
 def _took(launch, until):
     """The sums of `launch` alone, ended at `until`: its hours, as on an average day (`_paces`),
-    those lost as it did not merge, usage by (provider, plan), and the tokens no rate is known for."""
+    those lost as it did not merge, usage by (provider, plan), and the tokens a rate is known for and not."""
     merged = launch["merged"] and until == math.inf
     hours = _hours([_span(launch, until)]) * launch["pace"]
     sums = Counter(launches=1, merged=int(merged), lines=launch["first_review_lines"] * merged,
                    hours=hours, lost=hours * (not merged))
     for at, used, share in launch["took"]:
         if at <= until:
-            for key, value in (*used.plans().items(), ("unrated", used.unrated.total())):
+            for key, value in (*used.plans().items(), ("unrated", used.unrated.total()), ("rated", used.valued.total())):
                 sums[key] += value * share
     return sums
 
