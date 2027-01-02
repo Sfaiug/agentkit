@@ -106,8 +106,8 @@ reviewer = { acme = ["high"] }
                     if role == "orchestrator"]
 
         self.assertEqual([[one[-1] for one in call.args[1]["orchestrator"]]
-                          for call in reports.call_args_list],
-                         [["high", "xhigh"], ["xhigh"], ["high"]])
+                          for call in reports.call_args_list if any(call.args[1].values())],
+                         [["high", "xhigh"], ["xhigh"], ["high"]])   # the partners' rows mark none
         self.assertEqual(clickable(frame.call_args_list[0]), [1, 1])
         self.assertEqual(clickable(frame.call_args), [0, 1])
         self.assertEqual(self.cfg, before)

@@ -1,9 +1,10 @@
 """On `config · your runs` the key line names `␣ in the team or not` exactly while Space would turn
-the mark of the keys' row: on every row but the orchestrator in use, at every size, its first line
-always on the page (at 40 by 7 and 40 by 6 it alone is).  Space, a click on those words and one on
-the row then turn it.  The pointer on the key line puts the highlight out and leaves the words: a
-click on them brings it back, one on `esc back` goes back to `config`.  ↓ on the last row leaves it
-lit though a line under it is out of view.
+the mark of the keys' row: on every row but the orchestrator in use, at every size, as the row's
+first line is always on the page (at 40 by 7 and 40 by 6 it alone is); Space, a click on those
+words and a click on the row then turn it.  They take no body line from the orchestrator in use on
+24 by 7, and the pointer on the key line leaves the row lit: a click on them there turns the mark
+too, one on `esc back` goes back to `config`.  ↓ on the last row leaves it lit though a line under
+it is out of view.
 config.toml is never written.
 
 Black-box: `AK_BIN` in a terminal in every colour over `tests/test_key_your_runs_screen.py`'s
@@ -59,7 +60,7 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         term.open("Your runs")
         return term
 
-    def test_space_and_the_key_line_turn_the_last_row_s_mark(self):
+    def test_space_and_the_key_line_turn_the_last_row_s_mark_wherever_the_pointer_is(self):
         # 120 by 8 holds two body lines: the last row (crux) stands over the blank line under it,
         # and ↓ there leaves it so, the line on the plan without a price out of view.
         self.home = used_home()
@@ -89,17 +90,17 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         marked = settled(term, [crux_open, KEYS], [crux_open, ""], KEYS)
         term.type(click(1, marked.index(crux_open) + 1))
         settled(term, crux, opened, KEYS)
-        # Hovering the key line keeps its targets in place: clicking Space's words stays on Your runs
-        # (restoring the highlight) and clicking `esc back` returns to config, its `Your runs`
+        # Hovering the key line keeps its targets in place: clicking Space's words turns the mark
+        # of the row, lit still, and clicking `esc back` returns to config, its `Your runs`
         # row under a title that is not Your runs'.
         mark_col = KEYS.index("␣") + 2
         term.type(point(mark_col, keys_row))
-        settled(term, [KEYS], opened, KEYS)
+        settled(term, [*crux, KEYS], opened, KEYS)
         term.type(click(mark_col, keys_row))
-        settled(term, crux, opened, KEYS)
+        settled(term, [crux_open, KEYS], [crux_open, ""], KEYS)
         esc_col = KEYS.index("esc back") + 2
         term.type(point(esc_col, keys_row))
-        settled(term, [KEYS], opened, KEYS)
+        settled(term, [crux_open, KEYS], [crux_open, ""], KEYS)
         term.type(click(esc_col, keys_row))
         term.wait(lambda shown: "Your runs" in shown and "your runs" not in lines(shown)[0])
 

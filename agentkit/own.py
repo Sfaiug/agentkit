@@ -196,6 +196,27 @@ def model_row(one):
     return {"harness": one[0], "model": one[1], "name": one[2], "effort": one[3]}
 
 
+def _row(role, one, found, gaps=()):
+    """Model `one`'s row in `role` (`by_role`) over the teams `found`: of their usage in `role` what
+    it took itself, an orchestrator's with its checks' `gaps`."""
+    row = {**model_row(one), **summed(found), **(own_work(gaps) if role == "orchestrator" else {})}
+    # A task's turns may run another model than its run recorded (a handover, a relaunch, a
+    # seat's other release), so a row's role takes what its own model took; a name standing
+    # in for a harness's pick has no model to tell by and keeps all.  The owner, told on
+    # 20 Nov 2026 that a run whose executor changed model mid-run counts under one model:
+    # "Fix all four".  What another model spent on a row's tasks is in no model's row: its
+    # turn kept no effort to say which.  It stays in the team's line.  Asked on
+    # 15 Dec 2026 whether to record each turn's effort and count it in that model's row, or
+    # leave it, the owner: "Leave it".
+    # A turn counts by the release it recorded, one that recorded none in each row it wrote for.
+    (harness, model, name, _), used = one, row["usage"][role]
+    if name is None:
+        row["usage"][role] = used.by_model()[model]
+    row["usage"][role].seconds = Counter({ran: took for ran, took in used.seconds.items()
+        if ran[1] is None or name is None and same_release(ran, (harness, model))})
+    return row
+
+
 def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's own teams `teams`, the
     team or marks `now`, {role: {(harness, model, name, effort or None): whether drawn in use}}
@@ -239,34 +260,43 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # not suffiecint I dont want the model and data to be shown."  The page only names
         # one so marked (`your_runs_page._foot`): its mark is what the other tables count by.
         # `all`: its tasks whoever its partners were, a word of the screen's, outside the JSON rows
-        rows = {one: {**model_row(one), "in_use": one in in_use, **summed(found),
-                      **({} if all_rows else {"all": total.get(one, 0)}),
-                      **(own_work(by_row.get(one, ())) if role == "orchestrator" else {})}
+        rows = {one: {**model_row(one), "in_use": one in in_use,
+                      **_row(role, one, found, by_row.get(one, ())),
+                      **({} if all_rows else {"all": total.get(one, 0)})}
                 for one, found in did.items() if all_rows or one in lead or one in in_use
                 or one[3] is not None and total.get(one, 0) >= FEW}
         # A press selects one orchestrator, even when several open marked. Only the
         # sole selection has no action. This is a screen control, outside the JSON rows.
         if not all_rows and role == "orchestrator" and len(in_use) == 1:
             rows[next(iter(in_use))]["sole"] = True
-        # A task's turns may run another model than its run recorded (a handover, a relaunch, a
-        # seat's other release), so a row's role takes what its own model took; a name standing
-        # in for a harness's pick has no model to tell by and keeps all.  The owner, told on
-        # 20 Nov 2026 that a run whose executor changed model mid-run counts under one model:
-        # "Fix all four".  What another model spent on a row's tasks is in no model's row: its
-        # turn kept no effort to say which.  It stays in the team's line.  Asked on
-        # 15 Dec 2026 whether to record each turn's effort and count it in that model's row, or
-        # leave it, the owner: "Leave it".
-        # A turn counts by the release it recorded, one that recorded none in each row it wrote for.
-        for (harness, model, name, _), row in rows.items():
-            used = row["usage"][role]
-            if name is None:
-                row["usage"][role] = used.by_model()[model]
-            row["usage"][role].seconds = Counter({ran: took for ran, took in used.seconds.items()
-                if ran[1] is None or name is None and same_release(ran, (harness, model))})
         own[role] = [*(rows.pop(one) for one in lead), *(rows[one] for one in sorted(
             rows, key=lambda one: (-total.get(one, 0), one[1], *(
                 (part is None, part or "") for part in (one[0], one[2], one[3])))))]
     return own
+
+
+def partners(teams, now, cfg):
+    """{(role, a model as `mark_of` has it): {a partner of it, as it too: the model's row
+    (`by_role`) over the tasks the two did}}: a builder's partners are its reviewers, those a task
+    was only `given` too, any other's its builders, each at a recorded effort, marked in `now` or
+    with FEW tasks or more, so no task counts with two; an orchestrator's under the reviewers
+    marked, so those marked add up to its row, or under any where that leaves none with FEW."""
+    did, rows = {}, {}
+    for team in teams:
+        for role in ROLES:
+            one, other = (counted_as(part, cfg) for part in (
+                team[role], given(team[PAIR[role == "executor"]])))
+            if one and other and other[3] is not None:
+                under, every = did.setdefault((role, one), ({}, {}))
+                every.setdefault(other, []).append(team)
+                if role != "orchestrator" or ours(team, "reviewer", now, cfg):
+                    under.setdefault(other, []).append(team)
+    for (role, one), (under, every) in did.items():
+        full = lambda both: sum(team["tasks"] for team in both) >= FEW
+        its = under if any(map(full, under.values())) else every
+        rows[role, one] = {other: _row(role, one, both) for other, both in its.items()
+                           if other in now[PAIR[role == "executor"]] or full(both)}
+    return rows
 
 
 def flip(now, role, held):
