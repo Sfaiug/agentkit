@@ -290,13 +290,24 @@ class DisputedProof(unittest.TestCase):
 
     def test_a_builders_dispute_is_answered_again_once_its_change_moved_on(self):
         self.attempts()
-        prompts.inherited_findings(self.lp)
-        self.dispute("api.py", 2, "flag is wrong", "grep -q 'extra = 1' api.py")
+        inherited = self.directory / "inherited.json"
+        inherited.write_text(json.dumps(prompts.inherited_findings(self.lp)))
+        builder = self.directory / "round-1/executor"
+        builder.mkdir(parents=True)
+        channel = hand_in.start(builder, self.wt, role="executor", findings=inherited)
+        result = cli(self.wt, channel, "dispute", "api.py:2", "It is never read.", "--run", "grep -q 'extra = 1' api.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        roundloop.record_disputes(self.lp, builder)
         again = self.interrupt_review(*(["concede", site, "It is never read."] for site in ("api.py:2", "api.py:3")))
-        self.assertIn("left to you\n- api.py:2 - flag is wrong - disputed by the builder\n- api.py:3 - flag is wrong - an earlier", self.prompt())
+        self.assertIn("left to you\n- api.py:2 - flag is wrong - disputed by the builder\n"
+                      "- api.py:3 - flag is wrong - an earlier", self.prompt())
         self.write('mode = "branch"\nflag = "branch"\nextra = 2\n', "Merge newer main")
         with self.assertRaisesRegex(config.Error, "unanswered disputes:\napi.py:2 .*\napi.py:3 "):
             again()
+        # A passing proof still gets an answer where disputed, but an uphold no longer blocks.
+        self.write('mode = "branch"\nflag = "fixed"\nextra = 2\n', "Fix the flag")
+        self.commands = [["uphold", "api.py:2", "The flag is required."]]
+        self.assertEqual(again(), "PASS")
 
     def test_scratch_replays_only_the_finding_still_upheld(self):
         self.lp.scratch = True

@@ -718,18 +718,21 @@ def inherited_section(rows, tried=(), handed=()):
     Of 31 that relaunched tasks inherited 9 still failed in what merged (Dec 2026)."""
     if not rows:
         return ""
-    # Only failures as proven get an answer number, shared with the hand-in channel.
+    lines = ["\n\n## What earlier attempts at this change were sent back for"]
+    if not tried:
+        for site, row in hand_in.numbered(rows):
+            lines.append("- " + hand_in.item_text(row, site).replace("\n", "\n  "))
+        lines.append("Mend each that still holds, unless this task drops it. Dispute a finding that is wrong "
+                     f"or that the task drops with `{command_help.HAND_IN_DISPUTE}`. A command must exit 0.")
+        return "\n".join(lines)
+    # Only findings left to the reviewer get an answer number.
     sites = {id(target["finding"]["evidence"]): site for site, target in hand_in.numbered(handed)}
-    lines = ["\n\n## What earlier attempts at this change were sent back for",
-             *("- " + hand_in.item_text(row).replace("\n", "\n  ") for row in rows if not tried)]
     for row, now, failing in tried:
         site = sites.get(id(now), f"{row['path']}:{row['line']}")
         result = replay_word(row, now, failing).removesuffix("; kept as a note")
         lines.append(f"- {site} - {row['what']} - {row['why']}\n  proof: {now['run']} - {result}")
     lines.append("Each that still fails is left to you below: uphold it unless this task dropped it "
-                 "or it is no defect. Of the others hand in what still holds, where it stands now."
-                 if tried else "Mend each that still holds, unless this task drops it. One that is wrong you "
-                 f"dispute: `{command_help.HAND_IN_DISPUTE}`, its command exiting 0.")
+                 "or it is no defect. Of the others hand in what still holds, where it stands now.")
     return "\n".join(lines)
 
 

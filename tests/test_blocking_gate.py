@@ -140,7 +140,7 @@ class BlockingGate(unittest.TestCase):
     def dispute(self, path, line, what, command):
         """The fixer disputed that finding with a passing command: what its turn leaves for the
         next reviewer (`dispute_files`)."""
-        finding = next(row for row in self.lp.state.get("review_records") or self.lp.state["inherited"]
+        finding = next(row for row in self.lp.state["review_records"]
                        if row["kind"] == "finding" and (row["path"], row["line"]) == (path, line))
         file = self.directory / f"round-{self.lp.rnd + 1}" / "executor" / "hand-in.jsonl"
         file.parent.mkdir(parents=True, exist_ok=True)
