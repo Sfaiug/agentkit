@@ -907,7 +907,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         records.append(row if row["kind"] == was else {**row, "handed": was})
     if replayed:
         handed = [row for row in records if isinstance(row.get("evidence"), dict)]
-        extra, twins = [], []
+        extra, pairs = [], []
         for row, now, failing in replayed:
             # where the fix left its line, whatever base has there: git's diff tells neither a
             # moved line nor one the change added from one it put back as base has it
@@ -925,23 +925,24 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                               if now["returncode"] == 0 and not now.get("killed")
                               else replay_word(row, now, failing)})
                 continue
-            # Count a blocking proof the reviewer also submitted at this site only once.
-            if same := [each for each in handed if each["evidence"].get("run") == now["run"]
-                        and each["kind"] == "finding" and each["path"] == row["path"]
-                        and each["line"] in sites]:
-                twins.append((row, same))
-                continue
             extra.append({**row, "kind": "finding", "evidence": now, "replayed": (
                 "still failing; it blocks until its proof passes"
                 + ("; the fix changed its line" if touched else ""))})
-            lp.log(f"Earlier finding {row['path']}:{row['line']} still fails on this commit")
-        # one check can prove several findings of a hunk: each handed in again goes on from the
-        # earlier one it names, or from the nearest where the reviewer worded it anew
-        for each in handed:
-            if earlier_rows := [row for row, same in twins if any(one is each for one in same)]:
-                nearest = min(earlier_rows, key=lambda row: (
-                    row["what"] != each["what"], abs(row["line"] - each["line"])))
-                each.update({key: nearest[key] for key in ("first", "upheld_against")})
+            pairs.extend((-difflib.SequenceMatcher(None, row["what"], each["what"]).ratio(),
+                          abs(line - each["line"]), extra[-1], each)
+                         for each in handed if each["evidence"].get("run") == now["run"]
+                         and each["kind"] == "finding" and each["path"] == row["path"]
+                         and each["line"] in sites)
+        # Count a blocking proof the reviewer also submitted at this site only once.  One check can
+        # prove several findings of a hunk, so each pairs with one at most, the most alike first:
+        # one the reviewer found since stays new, and one it left out stays as it was
+        for *_, row, each in sorted(pairs, key=lambda pair: pair[:2]):
+            if "first" not in each and any(row is one for one in extra):
+                each.update(first=row["first"], upheld_against=row["upheld_against"])
+                extra = [one for one in extra if one is not row]
+        for row in extra:
+            if row["kind"] == "finding":
+                lp.log(f"Earlier finding {row['path']}:{row['line']} still fails on this commit")
         closing = records.pop() if records and records[-1]["kind"] in hand_in.CLOSING else None
         records.extend(extra)
         if closing is not None:

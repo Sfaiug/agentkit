@@ -44,6 +44,15 @@ class DisputeIdentity(unittest.TestCase):
         self.assertEqual(dispute["path"], "settings.py")
         self.assertEqual(dispute["finding"], findings[0])
 
+    def test_the_first_proof_is_shown_without_what_was_said_of_the_newest(self):
+        proof = {"run": "check flag", "returncode": 1, "output": "", "base": {"sha": "b", "returncode": 1, "output": ""}}
+        finding = dict(kind="finding", handed="follow-up", path="api.py", line=2, what="flag is wrong", why="breaks",
+                       first=proof, evidence={**proof, "base": {**proof["base"], "returncode": 0}})
+        newest, first = hand_in.item_text(dict(kind="dispute", why="Intentional", finding=finding,
+                                               evidence={"quote": "flag"})).split("As first proven")
+        self.assertIn("its proof passes on base", newest)
+        self.assertNotIn("its proof passes on base", first)
+
     def test_select_dispute(self):
         findings = [
             {"kind": "finding", "path": "api.py", "line": 2, "what": "flag is wrong",
@@ -179,6 +188,26 @@ class DisputedProof(unittest.TestCase):
                 self.assertEqual([each.returncode for each in self.fixer_disputes(
                     ["--run", agree], ["--quote", agree])], [2, 0])
                 self.assertEqual(self.fixer_disputes(["--run", agree], site="api.py:1")[0].returncode, 0)
+
+    def test_a_check_shared_in_one_hunk_passes_no_ruling_to_another_finding(self):
+        both = gate.probe('api.flag == api.mode == "fixed"')
+        agree = ["--run", gate.probe("api.flag == api.mode")]
+        mode, flag, reworded = (gate.finding(site, what, both) for site, what in (
+            ("api.py:1", "mode is wrong"), ("api.py:2", "flag is wrong"), ("api.py:2", "flag is still wrong")))
+        # both old lines now stand at line 1; (found first, handed in again, each one's dispute after)
+        for found, again, answers in (
+                ([flag], [mode, flag], {1: 0, 2: 2}),           # mode is new
+                ([flag], [mode, reworded], {1: 0, 2: 2}),
+                ([mode, flag], [mode, reworded], {1: 0, 2: 2}),
+                ([mode, flag], [mode], {"1@1": 0, "1@2": 2})):  # flag was left out, and still fails
+            with self.subTest(found=found, again=again):
+                self.setUp()
+                self.assertEqual(self.review(*found), "FAIL")
+                self.assertEqual(self.fixer_disputes(agree)[0].returncode, 0)
+                self.write('mode = "branch-v2"\nflag = mode\nextra = 1\n', "Derive the flag")
+                self.assertEqual(self.review(["uphold", "api.py:1", "Not enough"], *again), "FAIL")
+                self.assertEqual({at: self.fixer_disputes(agree, site=f"api.py:{at}")[0].returncode
+                                  for at in answers}, answers)
 
     def test_a_dispute_after_a_replay_shows_what_first_proved_the_finding(self):
         told = "python3 -S -c 'import api; print(api.mode, api.flag); raise SystemExit(7)'"
