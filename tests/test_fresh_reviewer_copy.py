@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -981,29 +982,43 @@ class FreshReviewerCopy(unittest.TestCase):
         src = self.make_repo()
         for n in range(12):
             (src / f"tracked-{n}").write_bytes(os.urandom(4096))
+        (src / ".agents").mkdir()
+        (src / "AGENTS.md").write_text("AGENTS text\n")
+        (src / "CLAUDE.md").write_text("CLAUDE text\n")
+        (src / ".agents/rule.md").write_text("rule text\n")
+        (src / "clock-ahead.txt").write_text("clock-ahead text\n")
         (src / "dirty.txt").write_text("base\n")
         (src / "masked.md").write_text("branch rules\n")
         (src / "secret.txt").write_text("secret\n")
+        ahead = time.time() + 3600
+        os.utime(src / "clock-ahead.txt", (ahead, ahead))
         for args in (("add", "."), ("commit", "-qm", "files"), ("repack", "-qad")):
             gitcall.git(src, *args)
-        for path in src.rglob("*"):
-            if ".git" not in path.parts and not path.is_symlink() and path.is_file():
-                os.utime(path, (1_700_000_000, 1_700_000_000))
+        os.utime(src / "clock-ahead.txt", (ahead, ahead))
 
         child = """import os, sys
 from pathlib import Path
 from agentkit import gitcall
 src, root, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+head = gitcall.git(src, "rev-parse", "HEAD")
 out, logs = root / "round-1" / "reviewer", []
 def blobs(ready):
     return [gitcall.git(ready, "cat-file", "blob", x.parent.name + x.name)
             for x in (ready / ".git/objects").glob("??/*")
             if gitcall.git(ready, "cat-file", "-t", x.parent.name + x.name) == "blob"]
 def prepare(copy):
+    assert gitcall.base_rules(copy, ["AGENTS.md", "CLAUDE.md", ".agents"], head) == []
     if mode == "dirty":
         (copy / "masked.md").write_text("base rules\\n")
         if os.geteuid() != 0:
             (copy / "secret.txt").chmod(0)
+def edit_same_size(path, text):
+    st = path.stat()
+    raw = text.encode()
+    assert len(raw) == st.st_size
+    with path.open("r+b") as file:
+        file.write(raw)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
 with gitcall.reviewer_checkout(src, out, logs.append, prepare) as ready:
     found = sorted(blobs(ready))
     assert gitcall.git(ready, "diff", "--cached") == ""
@@ -1011,6 +1026,8 @@ with gitcall.reviewer_checkout(src, out, logs.append, prepare) as ready:
     if mode == "clean":
         assert not found, found
         (ready / "work.txt").write_text("private change\\n")
+        edit_same_size(ready / "AGENTS.md", "AGENTS edit\\n")
+        edit_same_size(ready / "clock-ahead.txt", "clock-ahead edit\\n")
     else:
         assert found == ["already dirty", "base rules", "untracked"], found
         if os.geteuid() != 0:
@@ -1023,13 +1040,14 @@ with gitcall.reviewer_checkout(src, out, logs.append, prepare) as ready:
         (ready / "staged.txt").write_text("reviewer staged\\n")
         gitcall.git(ready, "add", "staged.txt")
 saved = (out.parent / "reviewer-changes.patch").read_text()
-expected = ["+private change"] if mode == "clean" else [
+expected = ["+private change", "+AGENTS edit", "+clock-ahead edit"] if mode == "clean" else [
     "+private change", "-already dirty", "+reviewer dirty", "-base rules",
     "+reviewer rules", "-untracked", "+reviewer untracked", "+reviewer staged",
     *(["secret.txt"] if os.geteuid() != 0 else []),
 ]
 for text in expected:
     assert text in saved, (text, saved)
+assert "CLAUDE.md" not in saved and ".agents/rule.md" not in saved, saved
 """
 
         def run_ro(mode):
