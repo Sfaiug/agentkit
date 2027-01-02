@@ -125,10 +125,17 @@ class SubscriptionActs(Sandbox):
     def test_left_leads_back_to_the_login_itself_and_stays_there(self):
         self.assertEqual(self.drive("left", "left", "enter"), ([], []))
         self.assertEqual(self.drive("left", "left", "right", "enter"), (["anthropic"], []))
+
+        def keys():
+            yield "left", None
+            width.return_value = 40     # losing the price column must not select sign in again
+            for key in (None, "left", "right", "back"):
+                yield key, None
+
         # reading the runs waits for the main screen's own read, 8 to 14 s on a busy host (1 Jan 2027)
-        with patch.object(menu, "run_records", side_effect=AssertionError("read the runs")):
-            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None),
-                                [(key, None) for key in ("left", None, "left", "right", "back")])
+        with patch.object(menu, "run_records", side_effect=AssertionError("read the runs")), \
+                patch.object(terminal, "width", return_value=120) as width:
+            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None), keys())
         self.assertEqual(["[sign in]" in "\n".join(frame) for frame in frames],
                          [True, False, False, False, True])
 

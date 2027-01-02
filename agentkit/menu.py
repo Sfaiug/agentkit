@@ -6996,7 +6996,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                     if priced or asked or act[0] != "price"}
             line = whose, here in visible, priced     # the question and the usual acts each open
             if not opened or line[:2] != opened[:2] or (     # once, and a price back in view
-                    on is None and priced != opened[2]):
+                    on is None and priced and not opened[2]):
                 on = min((a for a in acts if a[0] in ("keep", "login", "price")), default=None)
             opened = line
             on = on if on in acts else None
