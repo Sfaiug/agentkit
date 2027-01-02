@@ -2183,6 +2183,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     for row, now, failing in tried:
         # An answer belongs to the reviewed commit, even when the builder disputed the finding.
         asked = {**row, "evidence": now}
+        if now["returncode"] != row["evidence"]["returncode"]:
+            asked["proven_exit"] = row["evidence"]["returncode"]
         contesting = [each for each in disputes.disputes if each["finding"] == row]
         for dispute in contesting:
             dispute["finding"] = asked
@@ -2516,7 +2518,14 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         checkout_changed = checkout_changed or moved()
         if not checkout_changed:
             record_base_proof(lp, why, base=proof_commits[0], head=proof_commits[1])
-    upheld = [row for row in disputed if hand_in.answer(row, submitted.records)["kind"] == "uphold"]
+    upheld = []
+    for row in disputed:
+        if hand_in.answer(row, submitted.records)["kind"] == "uphold":
+            # A different failure on this commit cannot establish a new blocking proof.
+            if "proven_exit" in row:
+                row = dict(row)
+                row["evidence"] = {"run": row["evidence"]["run"], "returncode": row.pop("proven_exit")}
+            upheld.append(row)
     replayed += prompts.replay_findings(lp, upheld, at, start=len(replayed) + len(tried) + 1)
     submitted = prompts.weigh_review(lp, submitted, identity.get("head_sha"), since=delta, replayed=replayed)
     verdict = submitted.verdict
