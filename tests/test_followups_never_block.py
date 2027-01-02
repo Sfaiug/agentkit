@@ -225,6 +225,25 @@ class Weighed(unittest.TestCase):
             with self.subTest(name), patch.object(prompts, "proof_on", proof_on):
                 self.assertEqual(self.weigh(row)[0].verdict, verdict)
                 self.assertEqual(len(logs), asked)      # a log of its own for each run
+        # a new non-test file a check names breaks base when laid over; base's own run still reaches old_fault
+        (self.wt / "table.py").write_text("import rows\n")
+        self.commit("Add a plugin file named by a check")
+        self.head, self.lp.cmds = run.git(self.wt, "rev-parse", "HEAD"), ["python3 table.py"]
+        for name, base in ("same time next", ["22", "21"]), ("two times on base", ["22", "23"]):
+            runs = {self.head: repeat("21"), self.base: chain(base, repeat(base[-1]))}
+            logs = set()
+
+            def proof_on(lp, command, log_path, revision=None, *_, laid=None, **_kw):
+                logs.add(log_path)
+                if laid:
+                    return {"returncode": 7, "killed": False, "output": "ModuleNotFoundError: No module named 'rows'"}
+                return {"returncode": 7, "killed": False, "output": said.format(*next(runs[revision]))}
+
+            row = {**followup(".gitignore:1", "the amount is off", "python3 check.py"), "kind": "finding"}
+            row["evidence"]["output"] = said.format(*"21")
+            with self.subTest(name), patch.object(prompts, "proof_on", proof_on):
+                self.assertEqual(self.weigh(row)[0].verdict, "PASS")
+                self.assertEqual(len(logs), 5)          # laid over once, never on the retry
 
     def test_a_mix_of_both_versions_never_speaks_for_the_old_one(self):
         # each version fails: the old one for its mode or by a crash, the change for its rows.  Its api, which a
