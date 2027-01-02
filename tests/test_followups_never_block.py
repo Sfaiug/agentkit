@@ -207,6 +207,7 @@ class Weighed(unittest.TestCase):
                 ("base prints two times", ["21"], ["22", "23"], "PASS", 4),
                 ("the change does at last", ["21"] * 6 + ["22"], ["23"], "PASS", 12),
                 ("another amount, whatever the time", ["01", "01", "02"], ["21", "22"], "FAIL", 12),
+                ("the change ends otherwise then", ["01", "01", "8:22"], ["21", "22"], "FAIL", 12),
                 ("base ends otherwise then", ["21"], ["22", "fixed"], "FAIL", 4),
                 ("other words at once", ["21"], ["no api"], "FAIL", 2)):
             runs = {self.head: chain(change[1:], repeat(change[-1])), self.base: chain(base, repeat(base[-1]))}
@@ -215,8 +216,9 @@ class Weighed(unittest.TestCase):
             def proof_on(lp, command, log_path, revision=None, *_, **_kw):
                 logs.add(log_path)
                 each = next(runs[revision])
-                return {"returncode": 0 if each == "fixed" else 7, "killed": False,
-                        "output": said.format(*each) if each.isdecimal() else each}
+                code, _, text = each.partition(":") if ":" in each else ("0" if each == "fixed" else "7", "", each)
+                return {"returncode": int(code), "killed": False,
+                        "output": said.format(*text) if text.isdecimal() else text}
 
             row = {**followup(".gitignore:1", "the amount is off", "python3 check.py"), "kind": "finding"}
             row["evidence"]["output"] = said.format(*change[0])

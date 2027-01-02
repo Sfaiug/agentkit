@@ -643,7 +643,7 @@ def proof_before(lp, command, log_path, revision, head, cited=None, proof=None, 
                                revision, head, cited=cited, laid=laid))
         if proofs[-1]["returncode"] == 0 and not proofs[-1]["killed"]:
             return proofs[-1]
-        if proof and told_apart([proof, again], proofs[:1]) == []:
+        if proof and told_apart([proof, *([again] if again else ())], proofs[:1]) == []:
             return proofs[0]
         if proofs[-1]["returncode"] not in (126, 127):
             started.append(proofs[-1])
@@ -654,9 +654,10 @@ def told_apart(here, there):
     """The words by which base's runs, `there`, show another fault than the change's, `here`: none where they
     show the same, and None where they end with another exit code or print another number of words.  A word
     that two runs of one version print differently counts for nothing: a time, say, or a temporary path."""
-    said = [[each.get("output", "").split() for each in runs] for runs in (here, there)]
-    mine, old = ([words for words in runs if len(words) == len(said[0][0])] for runs in said)
-    if len(old) < len(there) or not all(hand_in.fails_as(each, here[0]) for each in there):
+    words = len(here[0].get("output", "").split())
+    mine, old = ([said for each in runs if hand_in.fails_as(each, here[0])
+                  and len(said := each.get("output", "").split()) == words] for runs in (here, there))
+    if not hand_in.proof_failed(here[0]) or len(old) < len(there):
         return None
     return [now[0] for now, then in zip(zip(*mine), zip(*old))
             if len({*now}) == len({*then}) == 1 and now[0] != then[0]]
