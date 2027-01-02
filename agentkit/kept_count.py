@@ -13,11 +13,12 @@ import fcntl, gc, json, os, subprocess, sys, tempfile, time
 from . import config, history, ledger, owner, parsed, rates
 
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
-AGE, VERSION, NICE, _UNSET = 3600, 8, 19, object()
+AGE, VERSION, NICE, _UNSET = 3600, 9, 19, object()
 HOURS = ("build", "review")
 # Rounding a change's share of its seat's tokens can lose the mark at exactly a hundredth.
-# Keep only those sums as fractions. Exact hours would take hundreds of digits.
-TOKENS = ("unrated", "rated")
+# Keep only those sums as fractions: of tokens with a rate, and by (model,) without one.  Exact
+# hours would take hundreds of digits.
+_tokens = lambda key: key == "rated" or len(key) == 1
 MOST = 10 ** 18         # more than runs take of anything: a larger number is no count
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
 _stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_size)
@@ -121,7 +122,7 @@ def write(plans, own_teams, worked, at=None, before=None, tests=None):
 
 
 def write_same_work(teams, at_once):
-    kept = lambda key, v: v.as_integer_ratio() if key in TOKENS else _num(v)
+    kept = lambda key, v: v.as_integer_ratio() if _tokens(key) else _num(v)
     teams = [{**t, "at": [[*key, [[k, kept(k, v)] for k, v in sums.items()]]
                           for key, sums in t["at"].items()]} for t in teams]
     _put(config.STATE / SAME_WORK, {"version": VERSION, "teams": teams, "at_once": _num(at_once)})
@@ -136,9 +137,9 @@ def same_work():
 
 
 def _same_work(path):
-    def amount(n, key=None):
+    def amount(n, key="at_once"):
         # by its key, never its own type: a Fraction and a Decimal of one key do not add up
-        if key in TOKENS:
+        if _tokens(key):
             above, below = n
             if not ledger._whole(above) or not ledger._whole(below, 1):
                 raise ValueError
@@ -148,7 +149,7 @@ def _same_work(path):
         if not -MOST < n < MOST:
             raise ValueError
         # else as `_num` wrote it: a Fraction of 1e-999999999 would never end
-        return n if key in TOKENS else round(n, 9)
+        return n if _tokens(key) else round(n, 9)
 
     swept = gc.isenabled()
     gc.disable()        # half the time here went into a search for garbage in what was just read

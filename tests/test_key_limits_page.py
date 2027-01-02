@@ -67,7 +67,7 @@ class FourSentencesOverOneTable(unittest.TestCase):
         took = lambda n, merged, lines, hours: [
             ["launches", n], ["merged", merged], ["lines", lines], ["hours", hours],
             ["lost", hours / 2], [["openai", "pro"], 9], ["rated", [1000 - unrated, 1]],
-            ["unrated", [unrated, 1]]]
+            [["nova-8"], [unrated, 1]]]
         at = [["executor_lines", 300, took(20, 10, 2500, 60)],
               ["executor_lines", 250, took(20, 16, 3200, 32)],
               ["review_rounds", 3, took(20, 16, 3200, 32)],
@@ -170,7 +170,7 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.assertIn("50%", rows(shown)[0])
 
     def test_a_price_says_where_it_leaves_out_a_hundredth_of_the_usage(self):
-        note = "  * Usage leaves out tokens with no rate yet."
+        note = "  * Usage leaves out tokens with no rate yet for Nova 8."
         for unrated, mark in (20, "*"), (9, ""):
             self.kept(small=True, unrated=unrated, at_once=2)
             term, shown = self.c()

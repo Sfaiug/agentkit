@@ -132,10 +132,12 @@ def _figures(price, rows, groups, setting, teams, *of):
         if got:
             launches, held_up, hours, lost, used = got
             prices = [(points, price(*plan)) for plan, points in used.items()]
+            unrated = {key[0]: tokens for key, tokens in sums.items() if len(key) == 1}
+            lacks = rates.lacking(sum(unrated.values()), sums["rated"])
+            paid = (own.fixed(own.cost(prices, 1), 2) + own.UsageAmounts.MARK * lacks
+                    if prices and all(price is not None for _, price in prices) else "")
             got = (f"{round(launches)}", Fraction(sums["merged"], sums["launches"]),
-                   f"{round(held_up)}", hours, lost, own.fixed(own.cost(prices, 1), 2)
-                   + own.UsageAmounts.MARK * rates.lacking(sums["unrated"], sums["rated"])
-                   if prices and all(paid is not None for _, paid in prices) else "")
+                   f"{round(held_up)}", hours, lost, paid, {*unrated} if paid and lacks else set())
         figures.append(got or ("too few yet" if sums["launches"] else "not tried yet"))
     return figures
 
@@ -148,12 +150,10 @@ def _widths(sides, sign):
 
 
 def _note(width, sides):
-    """Explain only the marks beside prices that fit on the screen."""
-    if not any(type(row) is tuple and row[5].endswith(own.UsageAmounts.MARK)
-               for _, table in sides for row in table):
-        return []
+    """Explain only the marks beside prices that fit on the screen, and whose tokens those leave out."""
+    models = {model for _, table in sides for row in table if type(row) is tuple for model in row[6]}
     return [terminal.styled("  " + line, "dim")
-            for line in terminal.wrap(own.UsageAmounts.NOTE + ".", width - 2)]
+            for line in terminal.wrap(own.UsageAmounts.note(models), width - 2)] if models else []
 
 
 def _table(key, tables, held, width, sign):
@@ -197,7 +197,7 @@ def _table(key, tables, held, width, sign):
     for (value, name), figures in zip(rows, table):
         numbers, text, end = blank, figures, ""
         if type(figures) is tuple:
-            *numbers, took, lost, end = figures
+            *numbers, took, lost, end, _ = figures
             numbers[1] = _percent(numbers[1])
             numbers = [terminal.styled(number.rjust(wide), kind) if kind else number.rjust(wide)
                        for number, (_, wide, kind) in zip(numbers, HEADS)]

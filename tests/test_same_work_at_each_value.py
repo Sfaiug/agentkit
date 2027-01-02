@@ -77,7 +77,7 @@ class SameWork(Sandbox):
             for setting, value, sums in team["at"]:
                 sums = {str(key): took for key, took in sums}
                 merged, spent = sums["merged"], sums["['acme', 'pro']"]
-                self.assertEqual((sums["lines"], sums["unrated"], sums["rated"]), (
+                self.assertEqual((sums["lines"], sums["['acme-2']"], sums["rated"]), (
                     runs[0]["first_review_lines"] * merged, [10 * spent, 1], [2000 * spent, 1]))
                 if sums["launches"] == 1:
                     self.assertEqual(sums["lost"], sums["hours"] * (not merged))
@@ -203,13 +203,13 @@ class TablesAtEveryWidth(Sandbox):
     def test_a_price_is_marked_at_exactly_a_hundredth_of_tokens_its_seat_s_changes_share(self):
         held = {**config.host_policy({}), settings_page.PAUSE: False}
         for rated, mark in (33, "*"), (34, ""):
-            at = {("executor_lines", size): Counter({("openai", "pro"): 9}, launches=20, merged=20,
-                                                    lines=20 * size, hours=20, rated=Fraction(rated),
-                                                    unrated=Fraction(1, 3)) for size in (290, 300)}
+            at = {("executor_lines", size): Counter({("openai", "pro"): 9, ("nova-8",): Fraction(1, 3)},
+                                                    launches=20, merged=20, lines=20 * size, hours=20,
+                                                    rated=Fraction(rated)) for size in (290, 300)}
             kept_count.write_same_work([{**dict.fromkeys(ledger.ROLES), "at": at}], 1)
             tables = settings_page._tables(self.cfg, held, kept_count.same_work())
             figures, = [row for row in tables["executor_lines"][1][0][1] if type(row) is tuple]
-            self.assertEqual(re.sub(r"[\d.]+", "", figures[5]), mark)
+            self.assertEqual((re.sub(r"[\d.]+", "", figures[5]), figures[6]), (mark, {"nova-8"} if mark else set()))
 
     def test_the_collector_waits_while_it_is_read_and_is_as_it_was_after(self):
         """Half of Settings' first opening after a count went into garbage never there."""
@@ -240,7 +240,7 @@ class TablesAtEveryWidth(Sandbox):
             (150, 30, 20, 42, 20, (("acme", "x"), 5)), (200, 30, 20, 42, 20),
             (300, 30, 15, 63, 30, pro), (360, 19, 10, 9, 1), (2000, 1, 1, 1, 1))}
         at["review_rounds", 3] = took(30, 20, 700, 10, (pro[0], 18000))
-        at["review_rounds", 3].update(rated=99, unrated=1)
+        at["review_rounds", 3].update({"rated": 99, ("nova-8",): Fraction(1, 2), ("gale",): Fraction(1, 2)})
         held = {**config.host_policy({}), settings_page.PAUSE: False}
         team = {**dict.fromkeys(("orchestrator", "executor", "reviewer")), "at": at}
         tables, bare = (settings_page._tables(self.cfg, held, kept) for kept in (([team], 2), None))
@@ -279,10 +279,23 @@ class TablesAtEveryWidth(Sandbox):
                     self.assertLessEqual({"not", "counted", "yet", sign},
                                          {*" ".join(map(plain, said)).split()})
 
+    def test_a_table_s_note_names_the_models_its_marked_prices_leave_out(self):
+        took = lambda **lacks: Counter({("openai", "pro"): 9, **{(model,): n for model, n in lacks.items()}},
+                                       launches=20, merged=20, lines=2000, hours=20, rated=100)
+        kept_count.write_same_work([{**dict.fromkeys(ledger.ROLES), "at": {
+            ("executor_lines", 300): took(nova=2, gale=1), ("executor_lines", 200): took(bolt=0.5),
+            ("review_rounds", 3): took(bolt=0.5)}}], 1)
+        held = {**config.host_policy({}), settings_page.PAUSE: False}
+        tables = settings_page._tables(self.cfg, held, kept_count.same_work())
+        note = lambda key: settings_page._table(key, tables, held, 120, "$")[2]
+        line, = note("executor_lines")
+        self.assertTrue(line.endswith("* Usage leaves out tokens with no rate yet for Gale, Nova."), line)
+        self.assertEqual(note("review_rounds"), [])
+
     def test_a_price_too_wide_for_the_table_takes_its_mark_and_note_with_it(self):
         held = {**config.host_policy({}), settings_page.PAUSE: False}
         price = "123456789012345678901234.56*"
-        row = ("20", Fraction(1), "0", Fraction(30), 0, price)
+        row = ("20", Fraction(1), "0", Fraction(30), 0, price, {"nova-8"})
         tables = {"review_rounds": ([(3, "3 reviews")], [("by every team", [row])])}
         for width, fits in (40, False), (60, True):
             head, rows, note = settings_page._table("review_rounds", tables, held, width, "$")
@@ -297,7 +310,7 @@ class TablesAtEveryWidth(Sandbox):
             ("orchestrator_lines", 40): took(30, 24, 60), ("orchestrator_lines", 70): took(19, 9, 9),
             ("executor_lines", 40): took(20, 15, 18),
             ("executor_lines", 70): took(20, 10, 15, 26_000_000)}}
-        team["at"]["executor_lines", 70].update(rated=99, unrated=1)
+        team["at"]["executor_lines", 70].update({"rated": 99, ("nova-8",): 1})
         held = {**config.host_policy({}), settings_page.PAUSE: False}       # 50 in force
         tables, bare = (settings_page._tables(self.cfg, held, kept) for kept in (([team], 2), None))
         styled = lambda text, kind: text and f"\x1b[{2 if kind == 'dim' else 37}m{text}\x1b[0m"
