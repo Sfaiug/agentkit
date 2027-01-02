@@ -1455,20 +1455,27 @@ def _pass_covers(lp, turn, verdict, tip):
 
 
 def _saved_line_pass(lp, tip, suite, own):
+    """The chosen tests the target changed since the whole suite passed this approval on its line, None
+    without a pass that stands. They run once more first (`_moved_tests_pass`): a busy target changes one
+    within the hour, and while that ended the pass, three green checks landed 1 of 19 (2 Jan 2027)."""
     passed, checks = lp.state.get("line_pass"), lp.state.get("line_checks")
     if not passed or passed != _approval(lp.state):
-        return False
+        return None
     tested = lp.state.get("line_tree")
     if own != suite:
         # A rebase can change what the replacement runs without changing its command.
-        return (tested == lp.state["review"]["tree_sha"] and isinstance(checks, list)
-                and all(cmd in checks for cmd in (suite, own) if cmd))
+        return [] if (tested == lp.state["review"]["tree_sha"] and isinstance(checks, list)
+                      and all(cmd in checks for cmd in (suite, own) if cmd)) else None
     reviewed = lp.state["review"].get("reviewed_head_sha")
-    return not suite or (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
-                         and _added_tests(lp, tip, tested) is not None
-                         and (not ("chosen_times" in lp.state or history.check_passed(lp.run_dir, "chosen", reviewed)
-                                   or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json")))
-                              or _moved_tests(lp, tip, reviewed, None, tested) == []))
+    if not suite:
+        return []
+    if not (isinstance(checks, list) and suite in checks and prompts.commit_sha(reviewed)
+            and _added_tests(lp, tip, tested) is not None):
+        return None
+    if not ("chosen_times" in lp.state or history.check_passed(lp.run_dir, "chosen", reviewed)
+            or any(lp.run_dir.glob(f"round-*/selection-{reviewed}.json"))):
+        return []
+    return _moved_tests(lp, tip, reviewed, None, tested)
 
 
 def _prior_times(lp, reviewed, env):
@@ -1653,7 +1660,7 @@ def _merges_ahead(lp, tip, line, *, checked=False, run=False):
             # branch changed it, rejoin_line keeps its place for the new tree.
             if own != suite and own != tests(lp.base_sha):
                 return False, ""
-        elif not _saved_line_pass(lp, tip, suite, own):
+        elif (moved := _saved_line_pass(lp, tip, suite, own)) is None:
             if users == "real" and (reason := _risk(lp)):
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
             if own != suite:
