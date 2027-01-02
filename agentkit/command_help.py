@@ -39,7 +39,7 @@ COMMANDS = {
                 "Paths and lines must exist in the checkout; a quote must occur in that file.\n"
                 "--run executes in the checkout and records bounded output excerpts and the exit status.\n"
                 "A finding's command must fail while the defect exists; ak re-runs it on commit and base.\n"
-                "Failing on base too, with that exit and the same last line, words holding a digit\n"
+                "Failing on base too, with that exit, last line and errors, words holding a digit\n"
                 "or a slash aside, one off the change's lines is a defect from before the task, a\n"
                 "follow-up, unless it passes on the commit the last review judged, with no newer\n"
                 "base taken in since: it broke again.\n"

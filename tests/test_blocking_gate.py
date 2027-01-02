@@ -266,6 +266,25 @@ class BlockingGate(unittest.TestCase):
         self.assertEqual(self.review(finding("api.py:3", "extra is odd", unit)), "PASS")
         self.assertEqual(self.records("follow-up"), [("api.py", 3, "")])
 
+    def test_an_old_fault_moved_out_of_a_file_a_check_names_is_still_an_old_one(self):
+        rules = self.wt / "rules.py"
+        rules.write_text('rows = {"sale", "refund"}\n')
+        self.write('import rules\nshown = rules.rows - {"refund"}\n', "Show all but refunds")
+        self.lp.state["base_sha"], self.lp.cmds = self.head, ["python3 api.py"]
+        rules.write_text('rows = {"sale"}\n')
+        self.write("import rules\nshown = rules.rows\n", "Leave refunds out where the rows are kept")
+        # the change's api.py beside base's rules.py would show them, which neither version did
+        self.assertEqual(self.review(finding("api.py:1", "refunds are left out",
+                                             probe('"refund" in api.shown'))), "PASS")
+        self.assertEqual(self.records("follow-up"), [("api.py", 1, "")])
+
+    def test_another_error_behind_the_same_last_line_is_no_old_fault(self):
+        said = ("import api, time; print(f'AssertionError: {api.NAME} at {time.time()}\\nFAILED (failures=1)'); "
+                "raise SystemExit(1)")
+        for name, verdict in ("extra", "PASS"), ("mode", "FAIL"):     # base has that `extra`, another mode
+            command = "python3 -S -c " + shlex.quote(said.replace("NAME", name))
+            self.assertEqual(self.review(finding("api.py:3", name, command)), verdict)
+
     def test_an_old_fault_newer_main_brought_into_a_fix_is_no_fix_of_the_change(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         reviewed, state = self.head, json.dumps(self.lp.state)
