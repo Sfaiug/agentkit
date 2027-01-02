@@ -167,6 +167,25 @@ class PinnedReturn(ReturningResume):
         self.assertEqual(waited, [record.RECOVERY_LOCK, ".slots.lock"] * 2)
         self.untouched(before)
 
+    def test_only_an_untouched_conflict_of_an_approved_task_leaves_its_version(self):
+        fix = {"line": "git rebase", "log": "lander.log", "conflict": True}
+        wait = {"line": ".merge-acme.lock", "joined": 7, "fix": fix}
+        state = {"state": "waiting", "ak_checkout": "/old", "waiting_on": wait,
+                 "review": {"verdict": "PASS", "done_when": True}, "verdict": "PASS"}
+        for change in ({}, {"state": "queued", "resume_from": "waiting"}, {"landing_conflicts": 1}):
+            self.assertIsNone(versions.pinned({**state, **change}), change)
+        for change in (
+                {"state": "running"}, {"state": "stopped"}, {"state": "queued"},
+                {"state": "queued", "resume_from": "interrupted"},
+                {"landing_reds": 1}, {"review_pending": {"round": 1}}, {"review_pr": "acme"},
+                {"verdict": "FAIL"}, {"review": None}, {"review": {"verdict": "FAIL"}},
+                {"review": {"verdict": "PASS", "done_when": False}},
+                *({"waiting_on": {**wait, **more}} for more in (
+                    {"fixing": True}, {"fixed": True}, {"land": "c" * 40}, {"line": None},
+                    {"fix": None}, {"fix": {**fix, "conflict": 1}}, {"fix": {**fix, "moved": True}},
+                    {"fix": {**fix, "tests": ["test_api"]}}, {"fix": {"line": "red", "log": "x"}}))):
+            self.assertEqual(versions.pinned({**state, **change}), "/old", change)
+
 
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(PinnedReturn(n) for n in loader.getTestCaseNames(PinnedReturn) if n in vars(PinnedReturn))

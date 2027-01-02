@@ -120,6 +120,31 @@ class TheLanderRunsTheInstalledAk(unittest.TestCase):
                 self.assertIn("land", line.verdict(1), done.out + done.err)
                 self.assertEqual(set(starts(home)[seen:]), {install.head()}, entry)
 
+    def test_a_fresh_conflict_resumes_on_the_installed_code_and_a_red_on_its_own(self):
+        for conflict in (True, False):
+            with self.subTest(conflict=conflict), Home() as home:
+                install, old = versions(home, "run", "resume")
+                line = Line({"t/ok.sh": "test ! -f broken\n", "shared": "0\n"}, home=home)
+                line.member({"shared": "ours\n"} if conflict else {"broken": "x\n"})
+                self.version(line.members[0], old)
+                if conflict:
+                    line.rig.commit({"shared": "theirs\n"})
+                done = home.run(install.ak, "run", "--lander", line.line, timeout=300,
+                                env={"AK_HOST_READINGS": READINGS})
+                self.assertEqual(done.code, 0, done.out + done.err)
+                self.assertEqual(line.verdict(1)["fix"].get("conflict", False), conflict)
+                # the woken resume refuses at once, in the log of its run, on the code it runs
+                log, deadline = line.members[0] / "log.txt", time.monotonic() + 120
+                while (not (log.exists() and "may not start runs" in log.read_text())
+                       and time.monotonic() < deadline):
+                    time.sleep(0.1)
+                # a pinned resume starts on the installed code, which enters the run's own
+                ran = starts(home)
+                self.assertEqual(ran[-1:], [install.head() if conflict
+                                            else install._git(old, "rev-parse", "HEAD")], ran)
+                if conflict:
+                    self.assertEqual(set(ran), {install.head()})
+
 
 if __name__ == "__main__":
     rerun_boxed()
