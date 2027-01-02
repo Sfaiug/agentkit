@@ -172,18 +172,30 @@ class PinnedReturn(ReturningResume):
         wait = {"line": ".merge-acme.lock", "joined": 7, "fix": fix}
         state = {"state": "waiting", "ak_checkout": "/old", "waiting_on": wait,
                  "review": {"verdict": "PASS", "done_when": True}, "verdict": "PASS"}
-        for change in ({}, {"state": "queued", "resume_from": "waiting"}, {"landing_conflicts": 1}):
+        for change in ({}, {"state": "queued", "resume_from": "waiting"}, {"landing_conflicts": 1},
+                       {"waiting_on": {**wait, "joined": 0}}, {"waiting_on": {**wait, "joined": 7.5}},
+                       {"waiting_on": {"line": wait["line"], "land": "a" * 40}}, {"state": "error"}):
             self.assertIsNone(versions.pinned({**state, **change}), change)
         for change in (
-                {"state": "running"}, {"state": "stopped"}, {"state": "queued"},
+                {"state": "running"}, {"state": "pass"}, {"state": "waiting_login"},
+                {"state": "interrupted"}, {"state": "stopped"}, {"state": "queued"},
                 {"state": "queued", "resume_from": "interrupted"},
                 {"landing_reds": 1}, {"review_pending": {"round": 1}}, {"review_pr": "acme"},
-                {"verdict": "FAIL"}, {"review": None}, {"review": {"verdict": "FAIL"}},
+                {"verdict": "FAIL"}, {"review": None}, {"review": ["bad"]}, {"review": "x"},
+                {"review": {"verdict": "FAIL"}},
                 {"review": {"verdict": "PASS", "done_when": False}},
+                {"waiting_on": ["bad"]}, {"waiting_on": "bad"}, {"waiting_on": "land"},
+                {"waiting_on": 1},
                 *({"waiting_on": {**wait, **more}} for more in (
-                    {"fixing": True}, {"fixed": True}, {"land": "c" * 40}, {"line": None},
-                    {"fix": None}, {"fix": {**fix, "conflict": 1}}, {"fix": {**fix, "moved": True}},
-                    {"fix": {**fix, "tests": ["test_api"]}}, {"fix": {"line": "red", "log": "x"}}))):
+                    {"fixing": True}, {"fixed": True}, {"land": "c" * 40},
+                    {"line": None}, {"line": True}, {"line": "   "},
+                    {"joined": False}, {"joined": True}, {"joined": -1},
+                    {"joined": float("nan")}, {"joined": float("inf")}, {"joined": "7"},
+                    {"fix": None}, {"fix": ["bad"]}, {"fix": {**fix, "conflict": 1}},
+                    {"fix": {**fix, "conflict": "yes"}}, {"fix": {**fix, "moved": True}},
+                    {"fix": {**fix, "line": "  "}}, {"fix": {**fix, "log": None}},
+                    {"fix": {**fix, "log": ""}}, {"fix": {**fix, "tests": ["test_api"]}},
+                    {"fix": {"line": "red", "log": "x"}}))):
             self.assertEqual(versions.pinned({**state, **change}), "/old", change)
 
 

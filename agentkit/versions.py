@@ -250,12 +250,18 @@ def _fresh_conflict(state):
     """Whether `state` is an approved task's, parked in its line or queued from there, whose only
     verdict is a conflict nothing has begun to fix.  The record is matched whole: a key more says
     something else happened too, and that run keeps its version."""
-    wait, review = state.get("waiting_on") or {}, state.get("review") or {}
-    fix = wait.get("fix")
+    from . import record  # here, not at the top: every command starts in this module
+    wait, review = state.get("waiting_on"), state.get("review")
+    if not (isinstance(wait, dict) and isinstance(review, dict)):
+        return False
+    fix, joined = wait.get("fix"), wait.get("joined")
     return ((state.get("state") == "waiting"
              or state.get("state") == "queued" and state.get("resume_from") == "waiting")
-            and bool(wait.get("line")) and wait.keys() == {"line", "joined", "fix"}
+            and wait.keys() == {"line", "joined", "fix"}
+            and bool(record.text(wait, "line"))
+            and record.finite_number(joined) and joined >= 0
             and isinstance(fix, dict) and fix.keys() == {"line", "log", "conflict"}
+            and bool(record.text(fix, "line")) and bool(record.text(fix, "log"))
             and fix["conflict"] is True
             and review.get("verdict") == "PASS" and review.get("done_when") is True
             and state.get("verdict", "PASS") == "PASS"
@@ -273,7 +279,8 @@ def pinned(state):
     ak's: an older one sent it back for a check of its own once settled."""
     from . import land, transitions  # here, not at the top: every command starts in this module
     if not state or state.get("state") == "error" or transitions.rescoped(state) or (
-            state.get("state") != "running" and land.green_delivery(state.get("waiting_on") or {})) or (
+            state.get("state") != "running"
+            and isinstance(wait := state.get("waiting_on"), dict) and land.green_delivery(wait)) or (
             state.get("state") == "queued" and state.get("resume_from") == "error") or (
             _fresh_conflict(state)):
         return None
