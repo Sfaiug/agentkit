@@ -19,6 +19,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
+from fixtures.akline import proven
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
@@ -62,10 +63,12 @@ class LostPiecesGoToAnotherMachine(unittest.TestCase):
         # heavy suite turns, which `AK_MAX_RUNS=0` turns off
         home.env.pop("AK_MAX_RUNS")
         home.fake("ssh", f"#!{sys.executable}\n" + SSH.format(calls=str(calls), room=str(room)))
+        command = "python3 suite.py # AK_SHARD"
         rig = Rig(home, "widgets", files={
-            "AGENTS.md": "---\nhealth: none\ntests: python3 suite.py # AK_SHARD\n---\n# widgets\n",
+            "AGENTS.md": f"---\nhealth: none\ntests: {command}\n---\n# widgets\n",
             "suite.py": SUITE.format(here=address),
             "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"})
+        proven(rig, command)
         GitHub(home).grant(rig.slug, "WRITE")
         akconfig.write(home, ["opus", "astra"], extra="[machines.acme-a]\n[machines.acme-b]")
         fakeadapter.install(home, claude="work", codex="pass")["claude"].behave(
