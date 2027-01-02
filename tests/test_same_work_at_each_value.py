@@ -70,7 +70,7 @@ class SameWork(Sandbox):
                            [(review, at, row) for row, (_, review, at) in enumerate(found, 1)])
         count = lambda _cfg, **ask: (None, {}, {}, *ledger.counted(dict(turns), seats, **ask)[1:])
         with patch.object(config, "HOME", home), patch.object(matrix, "counted", count):
-            kept_count.build({"providers": {}}, until=NOW, quiet=False)
+            kept_count.build({}, until=NOW, quiet=False)
         teams = []
         for team in json.loads((config.STATE / kept_count.SAME_WORK).read_text())["teams"]:
             counts, at = set(), {}

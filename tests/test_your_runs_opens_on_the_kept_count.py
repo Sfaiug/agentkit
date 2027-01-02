@@ -139,7 +139,6 @@ class KeptCountAndOpen(Sandbox):
                                  cwd=REPO, capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": str(sub)})
             self.assertEqual((ran.returncode, db_path.read_bytes() == before_db), (0, True), ran.stderr)
 
-    @patch("agentkit.usage.week_names", lambda cfg, _: {name: {"not read since": "weekly_all"} for name in cfg["providers"]})
     def test_the_count_keeps_what_was_used_in_each_of_the_four_weeks_before(self):
         (prov, plans, teams, worked), now, day = sample_count(self.cfg), 2_000_000_000, 86400
         cases = {                   # probes (at, used, reset), in days from now, of so many days
@@ -149,6 +148,7 @@ class KeptCountAndOpen(Sandbox):
             "hours off each way": (7, ((-9, 33, -8), (-1.9, 50, -1), (-1.5, 60, -1.06), (-1.2, 95, -0.94)), [None, None, 33, 95]),
             "renewed early, its end moved or not": (7, ((-8.9, 40, -2.5), (-6, 100, -2.5), (-5.9, 0, 1.1), (-4, 70, 1.1), (-3, 0, 1.1), (-2.2, 30, 1.1), (-1, 6, 5)), [None, None, None, 200]),
             "another login's week, under way": (7, ((-8.5, 61, -2), (-8.4, 66, -4), (-7, 99, -4), (-3.9, 2, 3)), [None, None, None, 94]),
+            "an echo after hours unread": (7, ((-9, 80, -5), (-8, 10, -1), (-7.9, 0, -5), (-7.8, 60, -1), (-0.5, 5, 6)), [None, None, 80, 60]),
             "another plan's name": (7, ((-9, 50, -2.5, "max"), (-8, 50, -2.5, "pro"), (-3, 80, -2.5, "pro"), (-1, 1, 4.5, "pro")), [None, None, None, 80]),
             "an hour later each week": (7, ((-23, 41, -22.12), (-16, 52, -15.08), (-9, 33, -8.04), (-2, 95, -1.04), (0, 3, 6)), [41, 52, 33, 95]),
             "an echo a week later": (7, ((-10, 95, -9), (-8.9, 95, -9), (-3, 40, -2), (0, 5, 5)), [None, None, 95, 40]),
@@ -159,7 +159,7 @@ class KeptCountAndOpen(Sandbox):
         with patch.object(history.time, "time", return_value=now), patch.object(matrix, "counted", return_value=(None, plans, {}, teams, worked, [])):
             # a plan before measured five hours under this name, and a model has a cap of its own
             history.keep_readings([(prov, "not read since", "weekly_all", 85, now - at * day + 9000, spans, now - at * day, "probe", None, scope)
-                                   for at, spans, scope in ((34, 18000, None), (10.1, 18000, None), (11, 7 * day, "Opus"))])
+                                   for at, spans, scope in ((34, 18000, None), (9, 18000, None), (11, 7 * day, "Opus"))])
             history.keep_readings([(prov, login, "weekly_all", used, reset and now + reset * day, spans * day, now + at * day, "probe", next(iter(plan), None), None)
                                    for login, (spans, probes, _) in cases.items() for at, used, reset, *plan in probes])
             kept_count.build(self.cfg)
