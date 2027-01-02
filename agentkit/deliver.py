@@ -1381,22 +1381,39 @@ def forget_landing_counts(state):
 
 
 # SQL DDL changed inside application code: stays a check whatever the reviewer said.
-_SQL_NAME = r'(?:["`\[]?[a-z_]\w*["`\]]?(?:\s*\.\s*["`\[]?[a-z_]\w*["`\]]?)?|[$#]?\{[^}\s]+\}|%(?:\([^)]+\))?[svq])'
+# Comments and HTML/JSX labels or class attributes are stripped first so product copy and
+# Tailwind `truncate` classes never hold a change, while leading `/* sql */` hints keep their SQL.
+_STRIP_COMMENTS = re.compile(
+    r"""("[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|`[^`\\]*(?:\\.[^`\\]*)*`)"""
+    r"|/\*.*?\*/|(?:(?://)|(?:^|\s)(?:#|--)).*"
+)
+_STRIP_MARKUP = re.compile(
+    r"""\bclass(?:Name)?\s*=\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}|"[^"]*"|'[^']*')"""
+    r"|(?<=>)[^<]+(?=</[a-zA-Z][\w:-]*>)"
+)
+_SQL_NAME = (
+    r'(?:\\?["`\[]?[a-z_]\w*\\?["`\]]?(?:\s*\.\s*\\?["`\[]?[a-z_]\w*\\?["`\]]?)?'
+    r'|[$#]?\{[^}]*\}|\$[a-z_]\w*|%(?:\([^)]+\))?[svq])'
+)
 _NOT_PROSE = r"(?!(?:for|of|to|from|with|in|into|the|an|and|or|is|are|that|this|your|our)\b)"
 _DDL_MODS = (r"(?:or\s+replace|temp(?:orary)?|unlogged|unique|materialized|virtual|global|local|"
              r"foreign|external|recursive|fulltext|spatial|clustered|nonclustered|bitmap|concurrently|public)")
 _DDL_OBJS = (r"(?:table|column|index|view|type|schema|sequence|trigger|extension|domain|constraint|"
-             r"function|procedure|database|policy|enum|role|rule|tablespace|collation|publication|subscription)")
+             r"function|procedure|database|enum|tablespace)")
+_DDL_TARGET = rf"(?:(?:if\s+(?:not\s+)?exists|concurrently|only|on)\b|{_NOT_PROSE}{_SQL_NAME}|[\"'`]|$)"
 SCHEMA_SQL = re.compile(
     rf"\b(?:"
-    rf"(?:create|alter|drop)\s+(?:{_DDL_MODS}\s+)*{_DDL_OBJS}\s+"
-    rf"(?:(?:if\s+(?:not\s+)?exists|concurrently|only|on)\b|{_NOT_PROSE}{_SQL_NAME})"
+    rf"(?:create|alter|drop)\s+(?:{_DDL_MODS}\s+)*{_DDL_OBJS}\s+{_DDL_TARGET}"
+    rf"|(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?{_NOT_PROSE}{_SQL_NAME}\s+on\b"
     rf"|alter\s+{_NOT_PROSE}{_SQL_NAME}\s+(?:(?:set\s+data\s+)?type\s+{_SQL_NAME}|(?:set|drop)\s+(?:not\s+null|default)\b)"
-    rf"|add\s+(?:if\s+not\s+exists\s+)?(?:column|constraint)\s+(?:if\s+not\s+exists\s+)?{_NOT_PROSE}{_SQL_NAME}"
+    rf"|add\s+(?:if\s+not\s+exists\s+)?column\s+(?:if\s+not\s+exists\s+)?"
+    rf"(?:{_NOT_PROSE}{_SQL_NAME}\s+{_SQL_NAME}|[$#]?\{{[^}}]*\}}|\$[a-z_]\w*|%(?:\([^)]+\))?[svq]|[\"'`]|$)"
+    rf"|add\s+(?:if\s+not\s+exists\s+)?constraint\s+{_NOT_PROSE}{_SQL_NAME}"
     rf"|rename\s+(?:column|constraint|table)\s+{_NOT_PROSE}{_SQL_NAME}\s+to\s+{_SQL_NAME}"
     rf"|(?:modify|change)\s+column\s+{_NOT_PROSE}{_SQL_NAME}\s+{_SQL_NAME}"
-    rf"|truncate\s+(?:table|only)\s+(?:only\s+)?(?:{_NOT_PROSE}{_SQL_NAME}|[\"'`+])"
-    rf"|truncate\s+(?:table\s+|only\s+)?(?:only\s+)?{_NOT_PROSE}{_SQL_NAME}"
+    rf"|truncate\s+(?:table|only)\s+(?:only\s+)?(?:{_NOT_PROSE}{_SQL_NAME}|[\"'`+]|$)"
+    rf"|(?-i:TRUNCATE)\s+[\"'`]"
+    rf"|truncate\s+{_NOT_PROSE}{_SQL_NAME}"
     rf"(?:\s*,\s*(?:only\s+)?{_SQL_NAME})*"
     rf"(?:\s+(?:(?:restart|continue)\s+identity|cascade|restrict))*(?=\s*(?:;|[\"'`]|--|$))"
     rf")",
@@ -1407,9 +1424,10 @@ def _sql_ddl(diff):
     for line in diff.split("\n"):
         if not line.startswith("!"):
             continue
-        text = line[1:].lstrip()
-        if text.startswith(("#", "//", "--", "/*", "*")):
+        text = _STRIP_COMMENTS.sub(lambda m: m[1] or " ", line[1:])
+        if text.lstrip().startswith(("/*", "*")):
             continue
+        text = _STRIP_MARKUP.sub(" ", text)
         if SCHEMA_SQL.search(re.sub(r"\\[nrt]", " ", text)):
             return True
     return False

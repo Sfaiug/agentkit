@@ -1236,10 +1236,15 @@ class RealUsers(JoinBench):
 
     def test_ordinary_code_tests_and_prose_go_ahead(self):
         lp = self.approved(**{"web/table.css": "width: auto", "app/table.py": "login(session)",
-                              "app/billing/tax.py": "stripe.Refund.create()\n# create table rows\n# truncate long lines\n",
-                              "web/Floor.tsx": "<button>Add table</button><button>Change table</button>"
-                                               "<button>Add column</button><h1>Create policy</h1>"
-                                               "<button>Create view</button><p>Create view of items</p>\n",
+                              "app/billing/tax.py": "stripe.Refund.create()\nrows = []  # create table rows\n"
+                                                    "# truncate long lines\n",
+                              "web/Floor.tsx": '<button>Add table</button><button>Change table</button>'
+                                               '<button>Add column</button><button>Add column left</button>'
+                                               '<h1>Create policy</h1><h1>Create subscription plan</h1>'
+                                               '<button>Create role permissions</button><button>Create view</button>'
+                                               '<button>Create table reservation</button><p>Create view of items</p>'
+                                               '<p className={`truncate ${className}`}><span className="truncate block">'
+                                               '<span class="truncate flex">\n',
                               "tests/billing/a.sql": "CREATE TABLE x (id INT)\n",
                               "tests/test_db.py": "ALTER TABLE t ADD COLUMN c INT\n",
                               "auth.spec.js": "password", "docs/stripe.MD": "DROP TABLE orders;\n",
@@ -1286,6 +1291,15 @@ class RealUsers(JoinBench):
                              "CREATE UNIQUE INDEX idx_u ON users(email)",
                              'db.Execute("CREATE NONCLUSTERED INDEX ix_mail ON users(mail)");',
                              'db.execute("DROP FOREIGN TABLE old_orders")',
+                             'db.execute("DROP TABLE " + name)',
+                             "db.query('ALTER TABLE ' + table + ' ADD total int')",
+                             'db.execute("CREATE TABLE "',
+                             'cur.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(name)))',
+                             'cur.execute("TRUNCATE TABLE {}".format(name))',
+                             '$wpdb->query("DROP TABLE $table");', '$db->exec("TRUNCATE TABLE $table");',
+                             r'db.Exec("DROP TABLE \"orders\"")', 'db.query(`DROP TABLE ${ table }`)',
+                             '  /* sql */ `ALTER TABLE orders ALTER COLUMN total TYPE integer`,',
+                             '    /* language=SQL */ "DROP TABLE old_orders");',
                              "CREATE OR REPLACE VIEW active_users AS SELECT 1", "CREATE TYPE role AS ENUM ('a')",
                              "DROP TABLE old_cache", "TRUNCATE TABLE audit_log", "TRUNCATE audit_log;",
                              'db.execute("truncate audit_log")', 'db.execute("truncate orders, order_items")',
