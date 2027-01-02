@@ -307,7 +307,7 @@ def _unittest(start, pytests=()):
 '''
     script = f"""import sys
 del sys.path[0]
-import functools, inspect, os, unittest
+import functools, inspect, os, unittest, warnings
 from importlib.machinery import SourceFileLoader
 
 tests = {target}
@@ -339,11 +339,18 @@ def reject_unrun(value):
             value.close()
         raise TypeError("unittest test method returned unexecuted " + type(value).__name__)
 
-def checked_async_call(self, method):
-    reject_unrun(self._callMaybeAsync(method))
+def check_return(method, value, stacklevel):
+    reject_unrun(value)
+    if value is not None and sys.version_info >= (3, 11):
+        # Match unittest's warning filters, accounting for this extra frame.
+        warnings.warn(f"It is deprecated to return a value that is not None from a test case ({{method}})",
+                      DeprecationWarning, stacklevel=stacklevel + 1)
 
-unittest.TestCase._callTestMethod = lambda self, method: reject_unrun(method())
-unittest.FunctionTestCase.runTest = lambda self: self._testFunc()
+def checked_async_call(self, method):
+    check_return(method, self._callMaybeAsync(method), 4)
+
+unittest.TestCase._callTestMethod = lambda self, method: check_return(method, method(), 3)
+unittest.FunctionTestCase.runTest = lambda self: reject_unrun(self._testFunc())
 
 class Results(unittest.TextTestResult):
     passed = False
@@ -394,8 +401,10 @@ SourceFileLoader.path_stats = checked_stats
 top = {top}
 del sys.argv[1:]
 try:
+    # Like unittest.main, choose the filter before discovery and apply it between imports and setUp.
+    warning_filter = None if sys.warnoptions else "default"
     suite = {discover}("{start}", top_level_dir=top)
-    result = unittest.TextTestRunner(verbosity=2, resultclass=Results).run(suite)
+    result = unittest.TextTestRunner(verbosity=2, resultclass=Results, warnings=warning_filter).run(suite)
 except SystemExit:
     sys.exit(1)
 {require_pass}if result.stopped or result.shouldStop:

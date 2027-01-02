@@ -64,6 +64,10 @@ UNRUN = (
     "    def test_gen(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
     "import unittest\nasync def check(): assert False\n"
     "def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(check)])\n",
+    "import unittest\nclass Logged(unittest.FunctionTestCase):\n"
+    "    def runTest(self): super().runTest()\n"
+    "def check():\n    yield 4\n    assert False\n"
+    "def load_tests(l, t, p): return unittest.TestSuite([Logged(check)])\n",
     CASE + "    @unittest.expectedFailure\n    async def test_tax(self): self.assertEqual(4, 4)\n",
 )
 # Coroutines that do run: in unittest's own async case, and in a project's.
@@ -534,6 +538,25 @@ class Pending(unittest.TestCase):
         (self.root / "other").mkdir()
         tests.rename(self.root / "other/tests")
         self.assertNotEqual(run_suite().returncode, 0)
+
+    def test_unittest_return_values_follow_project_warning_filters(self):
+        def passes(source):
+            (self.repo / "test_fee.py").write_text("import unittest, warnings\n" + source)
+            return not subprocess.run(["bash", "-c", suite_entry.ROOT_UNITTEST], cwd=self.repo,
+                                      capture_output=True).returncode
+
+        for base, prefix in (("TestCase", ""), ("IsolatedAsyncioTestCase", "async ")):
+            case = f"class Charge(unittest.{base}):\n    {prefix}def test_fee(self): return False\n"
+            self.assertTrue(passes("warnings.simplefilter('error')\n" + case), base)
+            for action in ("error", "ignore"):
+                with self.subTest(base=base, action=action):
+                    setup = f"    def setUp(self): warnings.simplefilter({action!r}, DeprecationWarning)\n"
+                    self.assertEqual(passes(case + setup), action == "ignore")
+        self.assertTrue(passes("""def check():
+    warnings.simplefilter('error', DeprecationWarning)
+    return 17
+def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(check)])
+"""))
 
     def test_unittest_abstains_on_competing_collections_and_links(self):
         (self.repo / "tests").mkdir()
