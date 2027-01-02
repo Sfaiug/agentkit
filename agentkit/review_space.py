@@ -17,6 +17,7 @@ from . import config, host, record
 
 
 POLL = 10    # seconds between scans while the copy won't fit
+MARK = 512   # bytes the next save can add to a run record: `turns.mark_wait`'s mark and new defaults
 UNAVAILABLE = OSError, AttributeError, NotImplementedError, TypeError, OverflowError
 
 # Small files and directories `git clone --mirror` and `_review_index` create on every review
@@ -121,6 +122,18 @@ def _needed(source, inputs, unit, git=None):
     return files + dirs + _git_bytes(measured, unit)
 
 
+def _record_bytes(run_dir, device, unit):
+    """Room for the whole sibling `record._write_state` writes before it replaces run.json.
+
+    Free room already reflects the old record. Only a regular one known to share the copy's device
+    counts: it is measured by name, so a link is never followed and a pipe never opened."""
+    with suppress(OSError):
+        info = os.lstat(run_dir / "run.json")
+        if stat.S_ISREG(info.st_mode) and info.st_dev == device:
+            return _round(info.st_size + MARK, unit)
+    return 0
+
+
 def _claimed(folder, device):
     # Only under the decision lock, where no claim is made or deleted by anyone else.
     beside = total = 0
@@ -152,7 +165,7 @@ def _available(parent, beside, total):
         return max(0, min(rooms))
 
 
-def _shortfall(held, parent, price):
+def _shortfall(held, parent, price, run_dir):
     """Claim the copy's bytes until `held` ends, or return them and the room that is too small."""
     unit = 1
     with suppress(*UNAVAILABLE):
@@ -165,6 +178,9 @@ def _shortfall(held, parent, price):
         with config.seat_file_lock(folder.with_suffix(".lock")):
             folder.mkdir(mode=0o700, exist_ok=True)
             device = os.stat(parent).st_dev
+            # Measured here: a save can grow the record during the scan or the wait for this lock.
+            if run_dir:
+                needed += _record_bytes(run_dir, device, unit)
             # Claims first: a copy that ends between the two readings counts twice, never not at all.
             claimed = _claimed(folder, device)
             free = _available(parent, *claimed)
@@ -199,7 +215,7 @@ def for_trees(sizes, log, check_stop):
 @contextmanager
 def _reserve(parent, price, log, check_stop, run_dir=None):
     with ExitStack() as held:
-        if short := _shortfall(held, parent, price):
+        if short := _shortfall(held, parent, price, run_dir):
             from . import turns     # turns imports gitcall
             needed, free = short
             with suppress(OSError):
@@ -211,6 +227,6 @@ def _reserve(parent, price, log, check_stop, run_dir=None):
                     if mark:
                         mark(POLL)
                     time.sleep(POLL)
-                    short = _shortfall(held, parent, price)
+                    short = _shortfall(held, parent, price, run_dir)
             check_stop()
         yield

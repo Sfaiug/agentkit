@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, host, record, review_space
+from agentkit import config, gitcall, host, record, review_space, turns
 
 SANDBOX = f"{gitcall.SANDBOX_PREFIX}fixture"
 COPY = """import os, sys
@@ -152,8 +152,7 @@ class FreshReviewerCopy(unittest.TestCase):
         seen, events, start = {}, [], gitcall.clone_borrowing
 
         def clone(*args, **kwargs):
-            seen["reserved"] = sum(int(p.name.split("-")[1])
-                                   for p in (config.STATE / "review-space").iterdir())
+            seen["reserved"] = self.reserved()
             events.append("clone")
             return start(*args, **kwargs)
 
@@ -282,6 +281,19 @@ class FreshReviewerCopy(unittest.TestCase):
         os.environ["AK_HOST_READINGS"] = json.dumps(dict(
             disk_used_mb=100, disk_free_mb=disk, virtiofs_free_mb=backing))
 
+    def reserved(self):
+        return sum(int(p.name.split("-")[1]) for p in (config.STATE / "review-space").iterdir())
+
+    def save_record(self, size):
+        """A running run's record of exactly `size` bytes, as `record._write_state` lays it out."""
+        state = dict(state="running", pid=os.getpid(), silence_minutes=record.SILENCE_MINUTES,
+                     ceiling_hours=record.CEILING_HOURS, summary="")
+        state["summary"] = "x" * (size - len(json.dumps(state, indent=2)))
+        receipt = self.root / "run.json"
+        receipt.write_text(json.dumps(state, indent=2))
+        self.assertEqual(receipt.stat().st_size, size)
+        return receipt
+
     def copy(self, size, wait=None, parent=None):
         """`for_copy` of `size` MiB, which fails the test if it waits without a `wait`. Each step
         outside the decision finds its lock free."""
@@ -361,6 +373,73 @@ class FreshReviewerCopy(unittest.TestCase):
         with self.copy(6), self.copy(6, lambda _delay: self.room(10, 12), other):
             self.assertEqual(len(self.logs), 1)
             self.assertIn(f"{5 * 1024**2} bytes free", self.logs[0])
+
+    def test_a_copy_leaves_room_to_replace_its_run_record_as_it_grows(self):
+        mib, unit, waits = 1024**2, 4096, []
+        self.enterContext(patch.object(os, "statvfs", return_value=SimpleNamespace(f_frsize=unit)))
+        receipt = self.save_record(2 * mib)
+        self.room(8 + unit / mib)
+        with self.copy(6):
+            self.assertEqual(self.reserved(), 8 * mib + unit)
+            # The next save may be the first to carry a wait's mark.
+            turns.mark_wait(self.root, review_space.POLL, "review space")
+            self.assertGreater(receipt.stat().st_size, 2 * mib)
+            self.assertLessEqual(6 * mib + receipt.stat().st_size, self.reserved())
+
+        def wait(delay):
+            waits.append(delay)
+            if len(waits) == 1:     # enough for the record as it was, not as it is now
+                self.save_record(3 * mib)
+                self.room(8.5)
+            else:
+                self.assertEqual(len(waits), 2)
+                self.room(9 + 2 * unit / mib)
+
+        self.room(8)
+        with self.copy(6, wait):
+            self.assertEqual(len(waits), 2)
+            self.assertLessEqual(6 * mib + receipt.stat().st_size, self.reserved())
+        self.assertEqual(len(self.logs), 1)
+
+        # Copies side by side each keep their own.
+        self.save_record(2 * mib)
+        self.room(10)
+        with self.copy(3), self.copy(3, lambda _delay: self.room(10.5)):
+            self.assertEqual(len(self.logs), 2)
+            self.assertGreater(self.reserved(), 10 * mib)
+
+    def test_a_run_record_that_grows_while_the_decision_waits_its_turn_is_counted(self):
+        mib, lock = 1024**2, config.seat_file_lock
+        receipt = self.save_record(1024)
+
+        def queued(path, wait=True):
+            if wait and path.name == "review-space.lock" and receipt.stat().st_size < mib:
+                self.save_record(2 * mib)
+            return lock(path, wait)
+
+        self.room(7)
+        with patch.object(config, "seat_file_lock", queued), \
+                self.copy(6, lambda _delay: self.room(9)):
+            self.assertEqual(len(self.logs), 1)
+            self.assertLessEqual(6 * mib + receipt.stat().st_size, self.reserved())
+
+    def test_only_a_regular_run_record_on_the_copys_device_takes_room(self):
+        receipt, other, stat_path = self.save_record(2 * 1024**2), self.root / "other", os.stat
+
+        def devices(path, *args, **kwargs):
+            return SimpleNamespace(st_dev=7) if path == other else stat_path(path, *args, **kwargs)
+
+        self.room(6)
+        with patch.object(os, "stat", devices), self.copy(6, parent=other):
+            pass
+        kept = receipt.rename(self.root / "kept.json")
+        for make in (lambda: None, lambda: receipt.symlink_to(kept), lambda: os.mkfifo(receipt)):
+            make()
+            before = receipt.lstat() if os.path.lexists(receipt) else None
+            with self.subTest(before=before), self.copy(6):
+                self.assertEqual(self.reserved(), 6 * 1024**2)
+            self.assertEqual(os.path.lexists(receipt), before is not None)
+            receipt.unlink(missing_ok=True)
 
     def test_a_copy_that_ends_during_a_decision_is_still_counted(self):
         self.room(10)
