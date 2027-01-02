@@ -1121,6 +1121,7 @@ def _review_git_inputs(wt, env):
         exclude=common / "info" / "exclude",
         alternates=common / "objects" / "info" / "alternates",
         dirty=_snapshot_paths(wt, read_env),
+        staged=read("diff-index", "--cached", "--name-only", "-z", "--ignore-submodules=dirty", "HEAD"),
     )
 
 
@@ -1255,7 +1256,11 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
         with _review_index(out_dir) as index:
             with suppress(FileNotFoundError):
                 shutil.copyfile(source, index)
-            tree = git(wt, "write-tree", env={**source_env, "GIT_INDEX_FILE": str(index)})
+            # The source can be read-only: the staged tree goes where the copy keeps its objects.
+            # Git still runs in the source, where a split index has its shared half.
+            objects = _git_dir(checkout, "--path-format=absolute", "--git-path", "objects", env=copy_env)
+            tree = git(wt, "write-tree", env={**source_env, "GIT_INDEX_FILE": str(index),
+                                              "GIT_OBJECT_DIRECTORY": str(objects)})
         git(checkout, "read-tree", tree, env=copy_env)
         copy_files(wt, checkout)
         for key in ("user.name", "user.email"):

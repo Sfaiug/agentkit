@@ -267,6 +267,14 @@ class FreshReviewerCopy(unittest.TestCase):
         for number in range(600):
             (folder / f"{number:04d}").write_text(f"{number}\n")
         price()
+        # Each staged folder has a tree besides the one of its files as they are now.
+        for number in range(600):
+            (folder / f"d{number}").mkdir()
+            (folder / f"d{number}/file").write_text(f"staged {number}\n")
+        git(repo, "add", "--", folder.relative_to(repo))
+        for number in range(600):
+            (folder / f"d{number}/file").write_text(f"edited {number}\n")
+        price()
         shutil.rmtree(folder)
         price()
 
@@ -1021,7 +1029,7 @@ def edit_same_size(path, text):
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
 with gitcall.reviewer_checkout(src, out, logs.append, prepare) as ready:
     found = sorted(blobs(ready))
-    assert gitcall.git(ready, "diff", "--cached") == ""
+    assert gitcall.git(ready, "diff", "--cached", "--name-only") == ("work.txt" if mode == "dirty" else "")
     assert (ready / "tracked-0").read_bytes() == (src / "tracked-0").read_bytes()
     if mode == "clean":
         assert not found, found
@@ -1063,6 +1071,9 @@ assert "CLAUDE.md" not in saved and ".agents/rule.md" not in saved, saved
 
         run_ro("clean")
         self.assertEqual((src / "work.txt").read_text(), "ordinary work\n")
+        (src / "work.txt").write_text("staged work\n")
+        gitcall.git(src, "add", "work.txt")
+        (src / "work.txt").write_text("ordinary work\n")
         (src / "dirty.txt").write_text("already dirty\n")
         (src / "untracked.txt").write_text("untracked\n")
         run_ro("dirty")
