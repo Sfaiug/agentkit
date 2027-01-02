@@ -938,7 +938,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         records.append(row if row["kind"] == was else {**row, "handed": was})
     if replayed:
         handed = [row for row in records if isinstance(row.get("evidence"), dict)]
-        extra = []
+        extra, repeats = [], []
         for row, now, failing in replayed:
             # where the fix left its line, whatever base has there: git's diff tells neither a
             # moved line nor one the change added from one it put back as base has it
@@ -955,8 +955,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             # Count a blocking proof the reviewer also submitted at this site only once.
             same = [each for each in handed if each["evidence"].get("run") == now["run"]
                     and each["kind"] == "finding" and each["path"] == row["path"] and each["line"] in sites]
-            for each in same:
-                each.setdefault("first", row["first"])
+            repeats += [(each, row) for each in same]
             if same:
                 continue
             # the next fixer weighs it against base as the first one did, unless main moved since
@@ -966,6 +965,11 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 "still failing; it blocks until its proof passes"
                 + ("; the fix changed its line" if touched else ""))})
             lp.log(f"Earlier finding {row['path']}:{row['line']} still fails on this commit")
+        # one command can prove several findings on lines the fix rewrote together: each first run
+        # goes to the one finding that repeats it, told by its words, then by its line
+        for each, row in sorted(repeats, key=lambda pair: [pair[0][key] != pair[1][key] for key in ("what", "line")]):
+            if "first" in row and "first" not in each:
+                each["first"] = row.pop("first")
         closing = records.pop() if records and records[-1]["kind"] in hand_in.CLOSING else None
         records.extend(cite(lp, extra))
         if closing is not None:

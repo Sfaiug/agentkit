@@ -170,6 +170,37 @@ class DisputedProof(unittest.TestCase):
         self.assertIn(f"As this command first proved it:\n  Commit {first}:\n  [exit 7]\n  branch branch\n  \n"
                       f"  Base {self.base}:\n  [exit 7]\n  base base\n  \n  Dispute: it is right", self.prompt())
 
+    def test_findings_one_command_proves_each_keep_their_own_first_run(self):
+        told = "python3 -S -c 'import api; print(api.mode, api.flag); raise SystemExit(7)'"
+        mode, flag = gate.finding("api.py:1", "mode is wrong", told), gate.finding("api.py:2", "flag is wrong", told)
+
+        def first(*handed):
+            self.assertEqual(self.review(*handed), "FAIL")
+            return {row["line"]: row["first"]["commit"] for row in self.lp.state["review_records"] if "first" in row}
+        self.assertEqual(first(mode), {})
+        began = self.head
+        self.write('mode = "other"\nflag = "off"\nextra = 1\n', "Rewrite both settings")
+        self.assertEqual(first(flag, mode), {1: began})
+        broke = self.head
+        self.write('mode = "another"\nflag = "disabled"\nextra = 1\n', "Rewrite both again")
+        mode[2] = "mode must be fixed"
+        self.assertEqual(first(mode, flag), {1: began, 2: broke})
+
+    def test_a_dispute_shows_where_the_proof_first_passed(self):
+        def extra(mode, value):
+            self.write(f'mode = "{mode}"\nflag = "branch"\nextra = {value}\n', f"Set extra to {value}")
+        extra("branch", 2)
+        good = self.head
+        self.assertEqual(self.review(gate.finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        wrong = gate.finding("api.py:3", "extra must be two", gate.probe("api.extra == 2"))
+        for value in 1, 3:      # as base has it, then on a line of the change
+            extra("fixed", value)
+            self.assertEqual(self.review(wrong), "FAIL")
+        self.dispute("api.py", 3, wrong[2], "true")
+        self.assertEqual(self.review(["uphold", "api.py:3", "Only two works"]), "FAIL")
+        self.assertIn(f"Blocking: its proof passes on {good}, reviewed before, so it broke since\n  Dispute:",
+                      self.prompt())
+
     def attempts(self):
         """Two earlier attempts at this change, whose names sort against the order they started in, and one that passed."""
         def found(what, line, command, code=1, why="Breaks callers"):

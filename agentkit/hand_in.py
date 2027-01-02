@@ -48,7 +48,7 @@ def proof_text(proof):
 
 
 def proof_runs(evidence, replayed=False):
-    """What a proof's command printed on the commit it ran on, and on base."""
+    """What a proof's command printed on the commit it ran on and on base, and where it passed."""
     text = f"Commit {evidence['commit']}:\n" if "commit" in evidence else ""
     text += proof_text(evidence)
     if "base" in evidence:
@@ -57,6 +57,8 @@ def proof_runs(evidence, replayed=False):
                     if base.get("cited_path_restored") else "")
         restored += ", as an earlier review ran it" if replayed else ""
         text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
+    if "since" in evidence:
+        text += f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since"
     return text
 
 
@@ -154,9 +156,7 @@ def item_text(row, site=None):
         text += "\nQuote:\n" + evidence["quote"]
     else:
         text += f"\n$ {evidence['run']}\n" + proof_runs(evidence, row.get("replayed"))
-    if "since" in evidence:
-        text += f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since"
-    elif row["kind"] == "finding" and row.get("handed") == "follow-up" and "base" in evidence:
+    if row["kind"] == "finding" and row.get("handed") == "follow-up" and "base" in evidence:
         text += "\nBlocking: its proof passes on base and fails on this commit, so this change caused it"
     if row.get("before"):
         text += "\nBefore the task: " + row["before"]
