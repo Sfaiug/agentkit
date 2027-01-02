@@ -1093,6 +1093,28 @@ def base_rules(checkout, names, commit):
     return differing
 
 
+def _same_file(first, second):
+    with suppress(OSError):
+        return os.path.samefile(first, second)
+    return False
+
+
+def _review_git_paths(wt, env):
+    """Git paths that size a private review copy, excluding borrowed objects and other worktrees."""
+    own = git_dir(wt, env=env)
+    common = common_dir(wt, env=env)
+    index = _git_dir(wt, "--path-format=absolute", "--git-path", "index", env=env)
+    dirs = (common,) if own == common or _same_file(own, common) else (common, own)
+    return review_space.GitPaths(
+        index=index,
+        exclude=common / "info" / "exclude",
+        packed_refs=common / "packed-refs",
+        ref_dirs=tuple(root / "refs" for root in dirs),
+        reftable_dirs=tuple(root / "reftable" for root in dirs),
+        alternates=common / "objects" / "info" / "alternates",
+    )
+
+
 @contextmanager
 def _review_index(out_dir):
     """Keep disposable indexes collectible if the reviewer dies before its cleanup runs."""
@@ -1216,7 +1238,8 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
 
     remove_checkout()
     try:
-        with review_space.for_copy(wt, checkout.parent, inputs, log):
+        with review_space.for_copy(wt, checkout.parent, inputs, log,
+                                   git=_review_git_paths(wt, source_env)):
             make_copy()
         if log_allocation:
             size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"

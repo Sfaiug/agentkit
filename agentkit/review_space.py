@@ -1,10 +1,11 @@
-"""Hide the working-file estimate, destination space readings, reservation and wait for a private
-review copy.
+"""Hide the working-file and private Git metadata estimate, destination space readings,
+reservation and wait for a private review copy.
 
 Each copy under way holds a claim: an empty file in `config.STATE / "review-space"` named for its
 device and bytes, locked until the copy ends. The kernel drops that lock however the copy ended, so
 an unlocked claim is over and the next decision deletes it."""
 
+from collections import namedtuple
 import fcntl
 import os
 import re
@@ -19,20 +20,106 @@ from . import config, host, record
 POLL = 10    # seconds between scans while the copy won't fit
 UNAVAILABLE = OSError, AttributeError, NotImplementedError, TypeError, OverflowError
 
+# Small files and directories `git clone --mirror` and `_review_index` create on every review
+# copy (HEAD, config, config.lock, description, template exclude, origin/HEAD, scratch owner,
+# default sample hooks and the .git directory skeleton). Typical logical byte sizes keep
+# unknown-unit fallbacks realistic while known units round each entry to the destination block.
+_GIT_ADMIN_SIZES = (
+    *(32,) * 13,
+    *(256,) * 7,
+    *(1536,) * 12,
+    *(5120,) * 2,
+)
 
-def _bytes(source, inputs, unit):
+GitPaths = namedtuple(
+    "GitPaths",
+    ("index", "exclude", "packed_refs", "ref_dirs", "reftable_dirs", "alternates"),
+    defaults=(None, None, None, (), (), None),
+)
+
+
+def _round(size, unit):
+    return (size + unit - 1) // unit * unit
+
+
+def _file_size(path):
+    if path is None:
+        return 0
+    with suppress(OSError):
+        info = os.stat(path)
+        if stat.S_ISREG(info.st_mode):
+            return info.st_size
+    return 0
+
+
+def _scan(source, inputs, unit):
+    """(working_file_bytes, working_dir_bytes) for one tree walked through `inputs`."""
     # Keep the known subtotal when a live suite removes an entry or a directory can't be read.
-    total = 0
+    files = dirs = 0
+    entry_bytes = 32    # `.` and `..`
     with suppress(OSError), inputs(source) as entries:
         for entry in entries:
             with suppress(OSError):
                 info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                    entry_bytes += 32 + len(os.fsencode(entry.name))
                 if stat.S_ISDIR(info.st_mode):
-                    total += _bytes(entry.path, inputs, unit)
+                    sub_files, sub_dirs = _scan(entry.path, inputs, unit)
+                    files += sub_files
+                    dirs += sub_dirs
                 elif stat.S_ISREG(info.st_mode):
                     # copy2 can fill sparse holes and gives each hard link its own allocation.
-                    total += (info.st_size + unit - 1) // unit * unit
+                    files += _round(info.st_size, unit)
+    return files, dirs + _round(entry_bytes, unit)
+
+
+def _loose_ref_bytes(path, prefix=4):
+    total = 0
+    with suppress(OSError), os.scandir(path) as entries:
+        for entry in entries:
+            with suppress(OSError):
+                info = entry.stat(follow_symlinks=False)
+                name_len = prefix + 1 + len(os.fsencode(entry.name))
+                if stat.S_ISDIR(info.st_mode):
+                    total += _loose_ref_bytes(entry.path, name_len)
+                elif stat.S_ISREG(info.st_mode):
+                    # Mirror clones pack loose refs; reserve room for ref + peeled tag line.
+                    total += 2 * max(info.st_size, 42) + name_len + 2
     return total
+
+
+def _tree_logical_bytes(path):
+    total = 0
+    with suppress(OSError), os.scandir(path) as entries:
+        for entry in entries:
+            with suppress(OSError):
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    total += _tree_logical_bytes(entry.path)
+                elif stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+    return total
+
+
+def _git_bytes(git, unit):
+    # Read loose refs before packed-refs so a concurrent pack-refs over-counts rather than misses.
+    loose = sum(_loose_ref_bytes(path) for path in git.ref_dirs)
+    reftable = sum(_tree_logical_bytes(path) for path in git.reftable_dirs)
+    refs = _round(_file_size(git.packed_refs) + loose + reftable + 64, unit)
+    # Disposable write-tree index plus private checkout/.git/index created by read-tree.
+    indexes = 2 * _round(max(_file_size(git.index), 32), unit)
+    exclude = _round(_file_size(git.exclude), unit)
+    alt_line = 4 * len(os.fsencode(git.alternates)) if git.alternates is not None else 256
+    alternates = _round(_file_size(git.alternates) + max(alt_line, 256), unit)
+    admin = sum(_round(size, unit) for size in _GIT_ADMIN_SIZES)
+    return indexes + refs + exclude + alternates + admin
+
+
+def _needed(source, inputs, unit, git=None):
+    files, dirs = _scan(source, inputs, unit)
+    if git is None:
+        return files
+    return files + dirs + _git_bytes(git, unit)
 
 
 def _claimed(folder, device):
@@ -66,14 +153,14 @@ def _available(parent, beside, total):
         return max(0, min(rooms))
 
 
-def _shortfall(held, source, parent, inputs):
+def _shortfall(held, source, parent, inputs, git=None):
     """Claim the copy's bytes until `held` ends, or return them and the room that is too small."""
     unit = 1
     with suppress(*UNAVAILABLE):
         fragment = os.statvfs(parent).f_frsize
         if isinstance(fragment, int) and fragment > 0:
             unit = fragment
-    needed = _bytes(source, inputs, unit)
+    needed = _needed(source, inputs, unit, git)
     folder = config.STATE / "review-space"
     try:
         with config.seat_file_lock(folder.with_suffix(".lock")):
@@ -97,9 +184,9 @@ def _shortfall(held, source, parent, inputs):
 
 
 @contextmanager
-def for_copy(source, parent, inputs, log):
+def for_copy(source, parent, inputs, log, *, git=None):
     with ExitStack() as held:
-        if short := _shortfall(held, source, parent, inputs):
+        if short := _shortfall(held, source, parent, inputs, git):
             from . import turns     # turns imports gitcall
             needed, free = short
             with suppress(OSError):
@@ -111,6 +198,6 @@ def for_copy(source, parent, inputs, log):
                     record.stop_check(run_dir)
                     mark(POLL)
                     time.sleep(POLL)
-                    short = _shortfall(held, source, parent, inputs)
+                    short = _shortfall(held, source, parent, inputs, git)
             record.stop_check(run_dir)
         yield

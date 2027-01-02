@@ -120,7 +120,8 @@ class FreshReviewerCopy(unittest.TestCase):
 
         # Two tracked files and two independent copies of a sparse file, each rounded up.
         room(10 * unit, 6 * unit - 0.25)
-        with patch.object(host, "disk_use", wraps=host.disk_use) as disk, \
+        with patch.object(gitcall, "_review_git_paths", return_value=None), \
+                patch.object(host, "disk_use", wraps=host.disk_use) as disk, \
                 patch.object(os, "statvfs", return_value=SimpleNamespace(f_frsize=unit)) as fs, \
                 patch.object(gitcall, "clone_borrowing", wraps=gitcall.clone_borrowing) as clone, \
                 patch.object(review_space, "time") as clock:
@@ -138,13 +139,145 @@ class FreshReviewerCopy(unittest.TestCase):
     def test_unknown_allocation_unit_still_waits_for_logical_bytes(self):
         repo = self.make_repo()
         size = sum((repo / name).stat().st_size for name in ("work.txt", "bin/tool.sh"))
-        with patch.object(os, "statvfs", side_effect=[OSError, SimpleNamespace(f_frsize=None)]), \
+        with patch.object(gitcall, "_review_git_paths", return_value=None), \
+                patch.object(os, "statvfs", side_effect=[OSError, SimpleNamespace(f_frsize=None)]), \
                 patch.object(host, "disk_use", side_effect=[(0, (size - 1) / 1024**2),
                                                            (0, size / 1024**2)]), \
                 patch.object(review_space, "time") as clock, \
                 gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
             clock.sleep.assert_called_once()
             self.assertEqual(work(copy), work(repo))
+
+    def test_wait_reserves_private_git_metadata_and_working_dirs_not_borrowed_objects(self):
+        repo = self.make_repo()
+        mib = 1024**2
+        with (repo / "payload").open("wb") as file:
+            file.truncate(6 * mib)
+        with (repo / ".git/objects/unrelated").open("wb") as file:
+            file.truncate(64 * mib)
+        exclude = repo / ".git/info/exclude"
+        exclude.write_bytes(b"")
+        events, start = [], gitcall.clone_borrowing
+
+        def clone(*args, **kwargs):
+            events.append("clone")
+            return start(*args, **kwargs)
+
+        def pause(delay):
+            self.assertGreater(delay, 0)
+            self.assertFalse((self.round / "review-checkout").exists())
+            with config.seat_file_lock(config.STATE / "review-space.lock", wait=False) as free:
+                self.assertTrue(free)
+            events.append("wait")
+            self.room(32)
+
+        # Even with an empty exclude file, Git's own files exceed 32 KiB above the 6 MiB payload.
+        self.room(6 + 32768 / mib)
+        with patch.object(review_space, "time", SimpleNamespace(sleep=pause)), \
+                patch.object(gitcall, "clone_borrowing", clone):
+            with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as ready:
+                self.assertEqual((ready / "payload").stat().st_size, 6 * mib)
+                self.assertEqual((ready / ".git/info/exclude").read_bytes(), b"")
+        self.assertEqual(events, ["wait", "clone"])
+
+        # Recompute metadata before a fresh admission: shrinking exclude lets a 7 MiB ceiling pass.
+        exclude.write_bytes(b"# ignored comment\n" * (2 * mib // 18))
+        events.clear()
+        self.room(7)
+
+        def shrink(_delay):
+            events.append("wait")
+            exclude.write_bytes(b"")
+
+        with patch.object(review_space, "time", SimpleNamespace(sleep=shrink)), \
+                patch.object(gitcall, "clone_borrowing", clone):
+            with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as ready:
+                self.assertEqual((ready / ".git/info/exclude").read_bytes(), b"")
+        self.assertEqual(events, ["wait", "clone"])
+
+        # Working-tree directory entries and unknown-unit metadata fallback each trigger a wait.
+        (repo / "payload").unlink()
+        for idx in range(64):
+            (repo / "dirs" / f"d{idx}").mkdir(parents=True)
+        events.clear()
+        self.room(2)
+        with patch.object(os, "statvfs", return_value=SimpleNamespace(f_frsize=65536)), \
+                patch.object(review_space, "time", SimpleNamespace(sleep=pause)), \
+                patch.object(gitcall, "clone_borrowing", clone):
+            with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append):
+                pass
+        self.assertEqual(events, ["wait", "clone"])
+
+        exclude.write_bytes(b"# ignored comment\n" * (2 * mib // 18))
+        events.clear()
+        self.room(1)
+        with patch.object(os, "statvfs", side_effect=OSError), \
+                patch.object(review_space, "time", SimpleNamespace(sleep=pause)), \
+                patch.object(gitcall, "clone_borrowing", clone):
+            with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as ready:
+                self.assertEqual((ready / ".git/info/exclude").read_bytes(), exclude.read_bytes())
+        self.assertEqual(events, ["wait", "clone"])
+
+    def test_linked_worktree_reserves_shared_and_own_git_metadata_without_siblings(self):
+        repo = self.make_repo()
+        mib = 1024**2
+        linked = self.root / "acme-linked"
+        sibling = self.root / "acme-sibling"
+        gitcall.git(repo, "worktree", "add", "-q", "-b", "ak/linked", str(linked))
+        gitcall.git(repo, "worktree", "add", "-q", "-b", "ak/sibling", str(sibling))
+        self.assertTrue((linked / ".git").is_file())
+        head = gitcall.git(repo, "rev-parse", "HEAD")
+        blob = gitcall.git(linked, "rev-parse", "HEAD:work.txt")
+        # Grow linked's own index (~500 KiB -> ~1 MiB for transient + private indexes).
+        entries = "".join(f"100644 {blob}\tstaged/f{n:05d}\n" for n in range(6000))
+        gitcall.git(linked, "update-index", "--index-info", data=entries)
+        gitcall.git(linked, "update-ref", "refs/worktree/private", head)
+        # Borrowed objects, main index and sibling worktree must never be charged.
+        with (repo / ".git/objects/unrelated").open("wb") as file:
+            file.truncate(64 * mib)
+        with (repo / ".git/worktrees" / sibling.name / "index").open("wb") as file:
+            file.truncate(32 * mib)
+        with (repo / ".git/index").open("wb") as file:
+            file.truncate(32 * mib)
+        exclude = repo / ".git/info/exclude"
+        exclude.write_bytes(b"")
+
+        events, start = [], gitcall.clone_borrowing
+
+        def clone(*args, **kwargs):
+            events.append("clone")
+            return start(*args, **kwargs)
+
+        def pause(delay):
+            self.assertGreater(delay, 0)
+            self.assertFalse((self.round / "review-checkout").exists())
+            events.append("wait")
+            self.assertLess(len(events), 2)
+            self.room(8)
+
+        # Linked's own index alone pushes the reservation above 0.8 MiB, yet fits well under 8 MiB.
+        self.room(0.8)
+        with patch.object(review_space, "time", SimpleNamespace(sleep=pause)), \
+                patch.object(gitcall, "clone_borrowing", clone):
+            with gitcall.reviewer_checkout(linked, self.round / "reviewer",
+                                           self.logs.append) as ready:
+                self.assertEqual(work(ready), work(linked))
+        self.assertEqual(events, ["wait", "clone"])
+
+        # Shared packed-refs + info/exclude in common_dir add to the linked worktree's own budget.
+        (repo / ".git/packed-refs").write_text(
+            "# pack-refs with: peeled fully-peeled sorted \n"
+            + "".join(f"{head} refs/heads/r{n:05d}\n" for n in range(15000)))
+        exclude.write_bytes(b"# shared exclude\n" * (mib // 17))
+        events.clear()
+        self.room(2)
+        with patch.object(review_space, "time", SimpleNamespace(sleep=pause)), \
+                patch.object(gitcall, "clone_borrowing", clone):
+            with gitcall.reviewer_checkout(linked, self.round / "reviewer",
+                                           self.logs.append) as ready:
+                self.assertEqual((ready / ".git/info/exclude").read_bytes(), exclude.read_bytes())
+                self.assertEqual(work(ready), work(linked))
+        self.assertEqual(events, ["wait", "clone"])
 
     def room(self, disk, *backing):
         os.environ["AK_HOST_READINGS"] = json.dumps(dict(
