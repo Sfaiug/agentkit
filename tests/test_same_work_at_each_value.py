@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
 from agentkit import (config, kept_count, ledger, matrix, menu, own, same_work, settings_page,
                       terminal)
-from agentkit.rates import Usage
+from agentkit.rates import Usage, lacking
 from test_key_models_json_counts_tasks_by_team import FAILED, NOW, raw_history, run
 
 HOUR = 3600
@@ -27,6 +27,7 @@ SETTINGS = ("executor_lines", "review_rounds", "extra_rounds", "rescope_findings
 def points(number):
     used = Usage()
     used.points["acme", "pro", "acme-1"], used.unrated["acme-2"] = number, 10 * number
+    used.valued["acme-1"] = 2000 * number
     return used
 
 
@@ -76,8 +77,8 @@ class SameWork(Sandbox):
             for setting, value, sums in team["at"]:
                 sums = {str(key): took for key, took in sums}
                 merged, spent = sums["merged"], sums["['acme', 'pro']"]
-                self.assertEqual((sums["lines"], sums["unrated"]), (
-                    runs[0]["first_review_lines"] * merged, 10 * spent))
+                self.assertEqual((sums["lines"], sums["unrated"], sums["rated"]), (
+                    runs[0]["first_review_lines"] * merged, 10 * spent, 2000 * spent))
                 if sums["launches"] == 1:
                     self.assertEqual(sums["lost"], sums["hours"] * (not merged))
                 counts.add(sums["launches"])
@@ -193,6 +194,14 @@ class TablesAtEveryWidth(Sandbox):
             (self.root / "kept.json").write_text(text.replace(old, new, 1))
             self.assertEqual(kept_count._same_work(self.root / "kept.json") is None, bool(old), new)
 
+    def test_a_hundredth_without_a_rate_is_one_still_once_its_count_is_kept(self):
+        for rated, marked in (33, True), (34, False):       # a third of a token is kept as 0.333333333
+            sums = Counter(rated=Fraction(rated), unrated=Fraction(1, 3))
+            kept_count.write_same_work([{**dict.fromkeys(ledger.ROLES), "at": {("executor_lines", 300): sums}}], 1)
+            [team], _ = kept_count.same_work()
+            for each in sums, team["at"]["executor_lines", 300]:
+                self.assertEqual(lacking(each["unrated"], each["rated"]), marked)
+
     def test_the_collector_waits_while_it_is_read_and_is_as_it_was_after(self):
         """Half of Settings' first opening after a count went into garbage never there."""
         team = {**dict.fromkeys(ledger.ROLES), "at": {
@@ -279,7 +288,7 @@ class TablesAtEveryWidth(Sandbox):
                     (heading, rows), (none, _) = (settings_page._beside(
                         "orchestrator_lines", one, held, width, sign) for one in (tables, bare))
                     head, said = " ".join(map(plain, heading)).split(), [*map(plain, rows)]
-                    there = [name in head for name in ("builder", "live", sign)] + [fill in said[3]]
+                    there = [name in head for name in ("builder", "merged", sign)] + [fill in said[3]]
                     if there[3] and utf8:      # 10 of 21 is short of half, even when 48% rounds up
                         self.assertIn("━━━━━╸──────  48%", said[0])
                         self.assertTrue(said[0].endswith("too few yet"))

@@ -61,12 +61,12 @@ class FourSentencesOverOneTable(unittest.TestCase):
         term.open("Settings")
         return term, lines(term.wait("␣ choose"))
 
-    def kept(self, small=False, **at_once):
+    def kept(self, small=False, unrated=0, **at_once):
         """The hourly count: bolt's and gale's 20 launches with crux at 300 lines, bolt's at 250; where
         `small`, at 50 and 40 too, beside as many changes of its own as an orchestrator."""
         took = lambda n, merged, lines, hours: [
             ["launches", n], ["merged", merged], ["lines", lines], ["hours", hours],
-            ["lost", hours / 2], [["openai", "pro"], 9]]
+            ["lost", hours / 2], [["openai", "pro"], 9], ["rated", 1000], ["unrated", unrated]]
         at = [["executor_lines", 300, took(20, 10, 2500, 60)],
               ["executor_lines", 250, took(20, 16, 3200, 32)],
               ["review_rounds", 3, took(20, 16, 3200, 32)],
@@ -168,6 +168,15 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.assertIn("by your team", " ".join(shown))
         self.assertIn("50%", rows(shown)[0])
 
+    def test_a_price_says_where_it_leaves_out_a_hundredth_of_the_usage(self):
+        for unrated, mark in (20, "*"), (9, ""):
+            self.kept(small=True, unrated=unrated, at_once=2)
+            term, shown = self.c()
+            self.assertEqual((rows(shown)[5].split()[-1], shown.count("  * Usage leaves out tokens with no rate yet.")),
+                             (f"1.66{mark}", len(mark)))
+            term.keys("Right")
+            self.assertIn(f"  0.26{mark}  ", " ".join(rows(lines(term.wait("merged after")))))
+
     def test_the_orchestrator_s_changes_of_each_size_stand_beside_a_builder_s(self):
         self.kept(small=True, at_once=2)
         term, _ = self.c(size=(120, 40))
@@ -177,7 +186,7 @@ class FourSentencesOverOneTable(unittest.TestCase):
         self.assertEqual(shown[len(SAID) + 2:len(SAID) + 4] + rows(shown)[3:4] + [
             line for line in shown if line[:1] == "›"], [
             "  changes of" + " " * 18 + "done by the orchestrator" + " " * 22 + "done by a builder",
-            " " * 30 + ("go through          live after         $      " * 2).rstrip(),
+            " " * 30 + ("go through        merged after         $      " * 2).rstrip(),
             "  ○ 31 to 40 lines" + " " * 12 + (side.format("━━━━━━━━━━━╸", 95, "3.0", "0.22")
                                                + side.format("━━━━━━━━━───", 75, 0.6, 0.28)).rstrip(),
             "› ● 41 to 50 lines" + " " * 12 + (side.format("━━━━━━━━━╸──", 80, 3.5, 0.26)

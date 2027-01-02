@@ -13,7 +13,7 @@ import fcntl, gc, json, os, subprocess, sys, tempfile, time
 from . import config, history, ledger, owner, parsed, rates
 
 FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
-AGE, VERSION, NICE, _UNSET = 3600, 7, 19, object()
+AGE, VERSION, NICE, _UNSET = 3600, 8, 19, object()
 HOURS = ("build", "review")
 MOST = 10 ** 18         # more than runs take of anything: a larger number is no count
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
