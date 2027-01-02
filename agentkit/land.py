@@ -2976,6 +2976,10 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         verdicts[member] = {**answer, "after": after}
                         ready({member: verdicts[member]})
                 pending = [(m, s) for m, s in pending if m not in verdicts or "land" in verdicts[m]]
+                if rerun:       # red on record here, what it fails has no pass left for those behind
+                    red_files = {Path(_file(test)) for test in fix.get("tests") or rerun.passed}
+                    rerun.passed = {test: took for test, took in rerun.passed.items()
+                                    if Path(_file(test)) not in red_files}
                 rebuild = True
 
             def probe_siblings(tests):

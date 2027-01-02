@@ -242,10 +242,10 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.assertFalse({"land", "fix"} & {key for n in (3, 4) for key in self.line.verdict(n)})
         self.assertEqual(self.line.whole(), before)
 
-    def test_a_saved_full_check_never_covers_under_a_cached_red(self):
+    def test_a_saved_full_check_never_covers_under_a_cached_red_nor_passes_its_test_behind_it(self):
         storage = self.line.rig.path / ".git"
         (storage / "release").touch()
-        self.line.rig.commit({"t/1": RAN + 'test ! -f second.txt || test ! -e "$storage/breaks"\n'})
+        self.line.rig.commit({"t/1": RAN + 'test ! -e "$storage/breaks" || ! grep -qs x second.txt fourth.txt\n'})
         for name in ("first", "second", "third", "fourth"):
             self.line.member({f"{name}.txt": "x"})
         runs = [member / "run.json" for member in self.line.members]
@@ -270,8 +270,8 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         for run, text in zip(runs, waiting):
             run.write_text(text)
         self.assertEqual(self.line.land().code, 0)
-        self.assertEqual(self.line.verdict(2)["fix"]["tests"], ["t/1"])
-        self.assertTrue(all(self.line.verdict(n).get("behind") for n in (3, 4)))
+        self.assertEqual([self.line.verdict(n)["fix"]["tests"] for n in (2, 4)], [["t/1"]] * 2)
+        self.assertTrue(self.line.verdict(3).get("behind"))
         self.assertEqual(self.line.whole(), 1)
 
     def test_an_answer_from_other_evidence_is_a_turn_of_the_saved_full_check_too(self):
