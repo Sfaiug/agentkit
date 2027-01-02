@@ -398,7 +398,7 @@ class EachMoment(unittest.TestCase):
         self.said("124%", "48%", "111 GB")
         self.term.keys(*["Down"] * 7)           # past the other machines, still the home's
         top, _ = self.said("away", "", "", back=0)
-        self.assertIn("↑↓ move   ←→ back in time   + add   ", self.term.screen())
+        self.assertIn("↑↓ move   ←→ back in time   tab next tab   + add   ", self.term.screen())
         self.term.keys("Right", "Left", "Left")         # no further than the last
         self.said("300%", "75%", "98 GB", back=2)
         shown = settled(self.term, "300%")      # bright in all three, but not what is over full
