@@ -2,12 +2,17 @@
 
 from contextlib import closing
 import json
+from pathlib import Path
 import sqlite3
+import subprocess
+import threading
 import unittest
 from unittest.mock import patch
 
 import test_owner_words as fixture
 from agentkit import behind, config, deliver, done_check, gitcall, hand_in, history, parsed, record, worker
+from fixtures.akbin import Home
+from fixtures.gitrig import Rig
 
 
 class CombinedEvidence(unittest.TestCase):
@@ -19,6 +24,126 @@ class CombinedEvidence(unittest.TestCase):
         self.stack.enter_context(patch.object(done_check.staffing, "collect_usage", return_value={}))
         self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
         self.enterContext(patch.object(done_check.asks, "listed", return_value=[]))
+
+    def reports(self, teams, lines=1):
+        self.append(fixture.prompt(20, "Send reports."))
+        rig = Rig(self.enterContext(Home()), files={"sample": "clean"})
+        for name in ("daily", "weekly"):
+            directory = config.RUNS / name
+            directory.mkdir()
+            (directory / "run.json").write_text(json.dumps({
+                "run_id": name, "launched_session": "lagoon", "state": "pass", "merged": True,
+                "merge_sha": rig.head(), "project": str(rig.path)}))
+        done_check.asks.listed.return_value = [f"owner/1.md | Send reports. | item {n}" for n in range(lines)]
+        self.enterContext(patch.object(done_check, "checkers", return_value=teams))
+        self.enterContext(patch.object(done_check, "LINES", 1))
+        return rig
+
+    def answer(self, out, env, words="ran it"):
+        given = json.loads(Path(json.loads(env[hand_in.CHECKS_ENV])["asks"]).read_text())
+        n, = given["mine"]
+        out.mkdir()
+        Path(given["holds"]).write_text(f"{n} | {words}\n")
+        hand_in.write(out / hand_in.FILE, [{"kind": "turn"}, {"kind": "done"}])
+        return n
+
+    def test_only_the_two_active_reviews_have_checkouts_of_the_same_commit(self):
+        rig = self.reports([["astra"], ["opus"]], lines=2)
+        commit = rig.head()[:12] + " init"
+        (config.ENV / "widgets.env").write_text("REPORT_SETTING=private-value\n")
+        together, turns = threading.Barrier(2, timeout=10), []
+        changes, run = [], subprocess.run
+
+        def git(args, **kw):
+            if "worktree" not in args:
+                return run(args, **kw)
+            changes.append("start")
+            try:
+                return run(args, **kw)
+            finally:
+                changes.append("end")
+
+        def turn(_cfg, model, ask, _workspace, out, *, env, places, **_kw):
+            tree, = places
+            together.wait()
+            active = set(config.WT.glob("plan-*/main"))
+            sample = (tree / "sample").read_text()
+            (tree / "sample").write_text(model)
+            n = self.answer(out, env)
+            if n == 1 and model == "astra":
+                rig.commit({"sample": "later"})
+            turns.append((n, model, tree, active, ask, env, sample))
+            together.wait()
+
+        with patch.object(done_check, "TURNS", 2), patch.object(worker, "turn", turn), \
+                patch.object(subprocess, "run", git), \
+                patch.object(done_check.plan, "default_branch", wraps=done_check.plan.default_branch) as pin:
+            self.assertFalse(done_check.gaps(self.cfg, "lagoon", self.record())[0])
+        pin.assert_called_once_with(rig.path)
+        self.assertEqual(changes, ["start", "end"] * 8)     # four adds and four removes, never overlapping
+        self.assertCountEqual([(n, model) for n, model, *_ in turns],
+                              [(n, model) for n in (1, 2) for model in ("astra", "opus")])
+        trees = {tree for _, _, tree, *_ in turns}
+        self.assertEqual(len(trees), 4)
+        for n, _, tree, active, ask, env, sample in turns:
+            self.assertEqual(active, {path for line, _, path, *_ in turns if line == n})
+            self.assertIn(f"{tree}: {rig.path} at {commit}", ask)
+            self.assertEqual([path for path in trees if str(path) in ask], [tree])
+            self.assertNotIn("private-value", ask)
+            self.assertNotIn("REPORT_SETTING", env)
+            self.assertEqual(sample, "clean")
+        self.assertEqual(json.loads(config.seat_file("answers", "lagoon").read_text())["code"],
+                         {str(rig.path): commit})
+        self.assertFalse(list(config.WT.glob("plan-*")))
+
+    def test_a_fallback_and_a_second_opinion_each_start_clean(self):
+        self.reports([["astra", "opus"]])
+        turns = []
+
+        def turn(_cfg, model, ask, _workspace, out, *, env, places, **_kw):
+            tree, = places
+            trial = tree / "trial"
+            turns.append((model, tree, ask, list(config.WT.glob("plan-*/main")), trial.exists()))
+            trial.touch()
+            if len(turns) == 1:
+                raise config.Error("refused")
+            if ask.startswith("# Which of these"):
+                self.answer(out, env, "no gap: sent")
+            else:
+                out.mkdir()
+                gap = {"kind": "finding", "path": "asks.md", "line": 1, "what": "no mail",
+                       "why": "asked for", "evidence": {"quote": "Send reports."}}
+                hand_in.write(out / hand_in.FILE, [{"kind": "turn"}, gap, {"kind": "done"}])
+
+        with patch.object(worker, "turn", turn):
+            self.assertFalse(done_check.gaps(self.cfg, "lagoon", self.record())[0])
+        self.assertEqual([model for model, *_ in turns], ["astra", "opus", "astra"])
+        self.assertEqual(len({tree for _, tree, *_ in turns}), 3)
+        for _, tree, ask, active, dirty in turns:
+            self.assertIn(str(tree), ask)
+            self.assertEqual(active, [tree])
+            self.assertFalse(dirty)
+        self.assertFalse(list(config.WT.glob("plan-*")))
+
+    def test_a_failed_checkout_is_missing_only_from_its_own_turn(self):
+        rig = self.reports([["astra"], ["opus"]])
+        turns = []
+
+        def turn(_cfg, _model, ask, _workspace, out, *, places, env, **_kw):
+            turns.append((ask, places, list(config.WT.glob("plan-*/main"))))
+            self.answer(out, env)
+
+        with patch.object(done_check, "TURNS", 1), patch.object(worker, "turn", turn), \
+                patch.object(done_check.plan, "_link_node_modules", side_effect=[OSError("unavailable"), None]):
+            self.assertFalse(done_check.gaps(self.cfg, "lagoon", self.record())[0])
+        (first, places, active), (second, other, trees) = turns
+        self.assertIn(f"{rig.path}: checkout failed", first)
+        self.assertEqual((places, active), ([], []))
+        tree, = trees
+        self.assertEqual(other, [tree])
+        self.assertIn(f"{tree}: {rig.path} at ", second)
+        self.assertEqual(json.loads(config.seat_file("answers", "lagoon").read_text())["code"], {})
+        self.assertFalse(list(config.WT.glob("plan-*")))
 
     def test_the_checker_releases_other_sessions_records(self):
         self.append(fixture.prompt(20, "Send daily reports."))
