@@ -228,10 +228,11 @@ class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=2))
+        self.stack.enter_context(patch.object(gate, "whole_checks_that_fit", return_value=1))
         self.target()
 
-    def target(self, suite=HIDING, **files):
-        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n", **files})
+    def target(self, suite=HIDING):
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         self.base = run.git(self.repo, "rev-parse", "HEAD")
 
     def join(self, name, joined, **files):
@@ -255,23 +256,31 @@ class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
         wait, rows = self.landed("bad", **{"hidden.txt": "99\n"})
         self.assertEqual((wait["fix"]["piece"], wait["fix"]["failed"], rows), ("", ["t_tax"], [(HIDING, 1)] * 2))
         self.assertEqual(self.landed("good")[1], [(HIDING, 0)])     # a red proved nothing
-        self.assertEqual(self.landed("later", **{"later.txt": "x\n"})[1],
-                         [(f"AK_SHARD={k}/2 {HIDING}", 0) for k in (1, 2)])
+        split = [(f"AK_SHARD={k}/2 {HIDING}", 0) for k in (1, 2)]
+        self.assertEqual(self.landed("later", **{"later.txt": "x\n"})[1], split)
         fresh = HIDING + " # fresh"     # owes a whole pass of its own
         _, rows = self.landed("rewrite", **{"AGENTS.md": f"---\ntests: {fresh}\n---\n"})
-        self.assertEqual([row for row in rows if "AK_SHARD=" not in row[0]], [(fresh, 0)])
+        self.assertCountEqual(rows, [(fresh, 0), *split])
 
     def test_narrowing_and_rebuilding_run_whole_even_after_a_pass(self):
         ahead = self.join("ahead", 1, **{"ahead.txt": "ok"})
         price = self.join("price", 2, **{"hidden.txt": "99"})
         docs = self.join("docs", 3, **{"docs.txt": "ok"})
-        with patch.object(gate, "whole_checks_that_fit", return_value=1):
-            land.check_line(self.turn)
+        land.check_line(self.turn)
         self.assertIn("fix", self.wait(price))
         for member in (ahead, docs):
             self.assertIn("land", self.wait(member))
         self.assertTrue(all(isinstance(cmd, gate.Unsharded) and not kw["only"]
                             for (cmd,), _, kw in self.checks))
+
+    def test_a_proven_rewrite_cannot_probe_the_unproven_target_in_pieces(self):
+        other = NAMED.replace("broken.txt", "hidden.txt")
+        proven(self.repo, self.turn.name, other)
+        price = self.join("price", 1, **{"hidden.txt": "99"})
+        rewrite = self.join("rewrite", 2, **{"AGENTS.md": f"---\ntests: {other}\n---\n"})
+        land.check_line(self.turn)
+        self.assertIn("fix", self.wait(price))
+        self.assertIn("land", self.wait(rewrite))
 
     def test_a_clone_leaves_after_an_outage_and_the_lander_dies_after_the_tip_passes(self):
         suite = 'if [ -z "$AK_SHARD" ]; then test ! -f price.txt && test ! -f ../outage; fi'
@@ -285,8 +294,7 @@ class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
             second = self.join("second", 2, **{"b.txt": "b"})
         outage = config.WT / "outage"
         outage.touch()
-        with patch.object(turns, "transient_delay", return_value=0), \
-                patch.object(gate, "whole_checks_that_fit", return_value=1):
+        with patch.object(turns, "transient_delay", return_value=0):
             land.check_line(self.turn)
             shutil.rmtree(second)
             land.check_line(self.turn)
@@ -308,7 +316,8 @@ class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
                 if split == "proof":        # older than price, which was found red whole since
                     proven(self.repo, self.turn.name, HIDING)
                 elif split:     # of the same tree and commands, as another clone's check leaves it
-                    land.note(self.turn, [tree] * (split == "green"), "other", checks=[HIDING, HIDING + " (AK_SHARD unset)"],
+                    checks = [HIDING, HIDING + " (AK_SHARD unset)"] if split == "green" else [HIDING]
+                    land.note(self.turn, [tree] * (split == "green"), "other", checks=checks,
                               red_stacks={tree: {"command": HIDING, "piece": "1/2"}} if split == "red" else None)
                 land.check_line(self.turn)
                 fix = self.wait(price)["fix"]

@@ -1581,11 +1581,9 @@ def _prove_tip(turn, held, log):
     log(f"{upstream} at {tip[:12]} settles the {len(left)} merged ahead of its whole suite")
 
 
-def _never_whole(directory, state, command, repo=None):
-    """Whether `command` can split but had not passed for `repo`, by default the member's own, on
-    its line when the member in `directory` started: ten green pieces skipped the one test that
-    failed a first customer's price, and it merged (31 Dec 2026).  A sibling's later pass changes
-    nothing, so no retry of a check owed whole trusts the split."""
+def _needs_whole(directory, state, command, repo=None):
+    """A split needs a pass on this line before the run began. Ten green pieces once
+    skipped the failing price test. A sibling's later pass cannot change a retry's mode."""
     from . import gate, history, verification_result
     wait = state["waiting_on"]
     return command in state.get("landing_whole", ()) or (
@@ -1595,20 +1593,18 @@ def _never_whole(directory, state, command, repo=None):
 
 
 def _evidence_names(checks, cold):
-    """`checks` as the line's evidence names them: one of `cold` also as run whole, so that no
-    pass or red of its pieces, another clone's included, answers for it."""
+    """Keep the original name for delivery. Only unsplit evidence has the second name,
+    which no executable command can have."""
     return [name for cmd in checks
             for name in ((cmd, "\0" + cmd) if cmd in cold else (cmd,))]
 
 
 def _as_run(command, red):
-    """`command` in the mode `red` was found in: only the same one can compare or clear it."""
     from . import gate
     return gate.Unsharded(command) if red.get("whole") and red["command"] == command else command
 
 
 def _ran_whole(command):
-    """The `whole` mark of a red `command` showed with AK_SHARD unset, for `_as_run`."""
     from . import gate
     return {"whole": True} if isinstance(command, gate.Unsharded) else {}
 
@@ -2204,7 +2200,7 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
     (`red_part`), {} where it ran out of memory again, or None where an unmerged run in it was
     stopped before its red pieces went whole again: they had hours to go for a tree nobody will
     land, so the check ends there, interrupted in history, its runs' rows kept.  Those of
-    `checks` in `cold`, by default the member's own `_never_whole`, run whole."""
+    `checks` in `cold`, by default the member's own `_needs_whole`, run whole."""
     from . import gate
     log_path = directory / f"lander-{tree}.log"
     parts, exits, flaky = [], [], []
@@ -2232,8 +2228,10 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
     with suppress(_Obsolete), check_activity.prepare(members, isolating=isolating), landing_history.check(
             directory, state, identity, "check", batch, collect=clean_timings is not None,
             shadow=shadow, scratch=scratch) as attempt:
-        runs = [gate.Unsharded(cmd) if (_never_whole(directory, state, cmd) if cold is None
-                                        else cmd in cold) else cmd for cmd in checks]
+        if cold is None:
+            checks = list(checks)
+            cold = {cmd for cmd in checks if _needs_whole(directory, state, cmd)}
+        runs = [gate.Unsharded(cmd) if cmd in cold else cmd for cmd in checks]
         ok, text, red = _check(directory, state, scratch, runs, log_path, log, suite=suite,
                                exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt,
                                clean_timings=clean_timings, checked_target=checked_target,
@@ -2567,7 +2565,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             for member, saved, _, _, own, _ in stacks:
                 own_checks[member] = set(_batch_commands([own], suite))
                 cold.update(cmd for cmd in own_checks[member] - cold if any(
-                    _never_whole(member, saved, cmd, where) for where in {str(repo), saved["repo"]}))
+                    _needs_whole(member, saved, cmd, where) for where in {str(repo), saved["repo"]}))
             whole = {member: checks & cold for member, checks in own_checks.items()}
             # The first stack has no green prefix to attribute a cached failure to.
             # Retry its own check after a kill or flake; later evidence survives a crash.
@@ -2865,7 +2863,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     # whose whole check, first, held a line 87 minutes at a time to land one to
                     # five members (13 Nov 2026).
                     top = len(stacks) - 1
-                    carried[:] = [part for part in carried if part["command"] in commands(top)]
+                    probeable = set(commands(top)) - cold
+                    carried[:] = [part for part in carried if part["command"] in probeable]
                     for part in list(carried):
                         if (tuple(stacks[top][3:]) in answers or rebuild or target_red
                                 or stopped()):
@@ -2968,6 +2967,9 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                             # that stack's `tests:` line does: its tests that failed run there.
                             runs = narrowing and (index, narrowing) not in passed_alone and (
                                 command if index >= owner else suite)
+                            # A new command's red cannot authorize a piece of an unproven suite.
+                            if runs in cold:
+                                runs = None
                             group, snapshots = batch(index)
                             if runs:
                                 excused = spared(runs, excused)
