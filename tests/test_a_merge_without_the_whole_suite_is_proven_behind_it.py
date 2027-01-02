@@ -1048,6 +1048,24 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             land.check_line(self.turn)
         self.assertEqual(("land" in self.wait(mender), self.owed()), (True, []))
 
+    def test_a_stopped_member_cannot_prove_the_target_it_never_lands_on(self):
+        self.merge("broken", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        mender = self.member("mender", 2, **{"test_tax.sh": "true\n"})
+        check = self.gate_run
+
+        def stop(*args, **kw):
+            with record.record(mender) as state:
+                state["state"] = "stopped"
+            return check(*args, **kw)
+
+        with patch.object(self, "gate_run", stop):
+            land.check_line(self.turn)
+        self.assertNotIn("land", self.wait(mender))
+        self.assertEqual(self.owed(), ["broken"])
+        with patch.object(gate, "derived_heavy_limit", return_value=2), patch.object(land, "_blame_tip"):
+            land.check_line(self.turn)
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["broken"]))
+
     def test_an_unsplit_comparison_cannot_clear_or_replace_the_targets_split_red(self):
         suite = 'flag=price; [ -z "$AK_SHARD" ] || flag=broken; ' + NAMED.replace("broken.txt", "$flag.txt")
         self.over_named_red(suite)
@@ -1058,6 +1076,13 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertNotIn("excused", self.wait(price)["fix"])
         self.assertEqual(self.wait(price)["fix"]["failed"], ["t_tax"])
         self.assertEqual((land.red_tests(self.turn, tree), self.owed()), (["t_tax"], ["earlier"]))
+        aside = self.member("aside", 3, **{"aside.txt": "ok"})
+        land.check_line(self.turn)
+        self.assertEqual(("land" in self.wait(aside), "over" in self.wait(aside)), (True, False))
+        self.assertEqual(self.checks[-1][2]["known"], {})
+        self.assertEqual((land.red_tests(self.turn, tree), self.owed()), (["t_tax"], []))
+        with record.record(aside) as state:
+            state["state"] = "stopped"
         red_main.RedMain.ready_repair(self, self.prepared[0][0])
         later = self.member("later", 101, **{"price.txt": "bad"})
         land.check_line(self.turn)

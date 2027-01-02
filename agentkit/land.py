@@ -1233,6 +1233,8 @@ def check_line(turn, log=lambda _: None):
             else:
                 candidates = [(directory, state)]
             sent, snapshots, offered, cut = set(), dict(candidates), {}, len(candidates)
+            unproven = [merge["run"] for merge in owed if not merge.get("proven")] if checked else []
+            proved = set()
 
             def publish(answers, whole=None):
                 """Write each verdict offered this pass that still stands, under the recovery
@@ -1326,6 +1328,12 @@ def check_line(turn, log=lambda _: None):
                                           {fix.get("piece"): fix.get("tests") or
                                            fix.get("failed", ())}, ())
                     sent.update(fresh)
+                    if unproven and any(answer.get("land") in proved and "tested" not in answer
+                                        and not answer.get("over") for answer in fresh.values()):
+                        behind.prove(turn, unproven)
+                        log(f"{upstream} at {tip[:12]} passed in a stack check and proves "
+                            f"the {len(unproven)} merges it held")
+                        unproven.clear()
                     if checked and not held.moved:
                         # kept at once: a pass killed after this moved the line all the same
                         held.moved = True
@@ -1339,7 +1347,7 @@ def check_line(turn, log=lambda _: None):
                     "repairs: this pass lands a stack red in nothing else over them, unproven")
             verdicts = (_check_members(turn, candidates, repo, tip, target_tree, log, prefix=prefix,
                                       ready=publish, held=held, tip_green=tip_green, over=over,
-                                      owed=owed)
+                                      proved=proved if unproven else None)
                         if checked else {directory: verdict})
             if not verdicts:
                 return
@@ -2425,7 +2433,7 @@ def _recheck_hold(turn, members, repo, tip, target_tree, log, ready, held, input
 
 
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
-                   tip_green=None, over=None, owed=()):
+                   tip_green=None, over=None, proved=None):
     from . import gate, run
     if prefix:
         wait = prefix[-1][1]["waiting_on"]
@@ -2440,7 +2448,6 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
         if inputs and _recheck_hold(turn, members, repo, tip, target_tree, log, ready, held, inputs):
             return {}
     pending, verdicts = list(members), {}
-    unproven = [merge["run"] for merge in owed if not merge.get("proven")]
     heads = {}      # each PR's head on GitHub, read once a pass
     tip_green = set(tip_green or ())   # the pieces the target's tip passed on this pass, the
                                        # pass's own re-probe of a paused piece included
@@ -2633,7 +2640,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         cover(index, evidence["checks"], evidence["tested"], evidence["at"],
                               evidence.get("code"), evidence.get("unsplit", ()))
 
-            def answer_tree(index, checks, check, failed=None):
+            def answer_tree(index, checks, check, failed=None, over_used=()):
                 nonlocal short
                 answer = check.result()
                 if answer is None:      # a run in it was stopped: `stopped` rebuilds without it
@@ -2649,13 +2656,12 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     short = True
                 elif "land" in answer:
                     cover(index, checks, tree, failed=answer.get("over"))
-                    if (unproven and not answer.get("over") and not excused
+                    # Record for `ready` (`publish`): only a tree that actually keeps its place
+                    # in line and gets its `land` verdict proves the target's owed merges.
+                    if (proved is not None and not answer.get("over") and not over_used
                             and (target_suite := gitcall.declared_at(repo, tip, "tests"))
                             and target_suite in checks):
-                        behind.prove(turn, unproven)
-                        log(f"{stacks[index][0].name}'s check passed {upstream} at {tip[:12]} "
-                            f"and proves the {len(unproven)} merges it held")
-                        unproven.clear()
+                        proved.add(tree)
                 else:
                     if failed is None:
                         carried[:] = answer.pop("parts")
@@ -2940,7 +2946,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                 job = pool.submit(_check_tests, member, saved, scratch, tree,
                                                   runs, failing["fix"]["piece"], tests, log,
                                                   excused, group, snapshots)
-                                running[job] = index, None, narrowing
+                                running[job] = index, None, narrowing, ()
                             else:
                                 if (batched and red_index is not None and index < red_index
                                         and not (running or over or target_red or carried) and held.moved
@@ -2997,18 +3003,18 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                                   checks, log, suite, excused, group, target_tree,
                                                   (repo, upstream, tip), covered=snapshots,
                                                   isolating=red_index is not None, cold=cold)
-                                running[job] = index, checks, None
+                                running[job] = index, checks, None, excused
                             active.add(stacks[index][3:])
                         if not running:
                             break
                         check = next(as_completed(running))
-                        index, checks, failed = running.pop(check)
-                        answer_tree(index, checks, check, failed)
+                        index, checks, failed, over_used = running.pop(check)
+                        answer_tree(index, checks, check, failed, over_used)
                         decide()
                 finally:
                     # Keep suffix evidence even if a wake or verdict write crashes.
-                    for check, (index, checks, failed) in running.items():
-                        answer_tree(index, checks, check, failed)
+                    for check, (index, checks, failed, over_used) in running.items():
+                        answer_tree(index, checks, check, failed, over_used)
             if target_red or stale or short or not rebuild:
                 break
             # A culprit just left, and the members still waiting need another whole check, hours
