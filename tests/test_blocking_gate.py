@@ -304,8 +304,8 @@ class BlockingGate(unittest.TestCase):
                 run.git(self.wt, *brought, "-q", "origin/main")
                 self.head, self.lp.validation = run.git(self.wt, "rev-parse", "HEAD"), run.commit_identity(self.wt)
                 self.lp.state = json.loads(state)
-                self.assertEqual(self.review(), "FAIL")     # what base did before that main tells nothing now
-                self.assertNotIn("base", self.lp.state["review_records"][0]["evidence"])
+                self.assertEqual(self.review(), "FAIL")
+                self.assertEqual(self.lp.state["review_records"][0]["evidence"]["base"]["returncode"], 7)
                 self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
                 self.lp.state = json.loads(state)
                 self.assertEqual(self.review(flagged), "PASS")

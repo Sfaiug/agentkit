@@ -232,13 +232,13 @@ class FixerReport(unittest.TestCase):
         self.assertIn("api.py:1 - earlier defect", self.lp.findings)
         self.assertIn("proof fail on both the reviewed commit and base at api.py:1. This", self.lp.findings)
         self.assertIn("its proof passes on base", self.lp.findings)
-        self.assertEqual(self.lp.findings.count(", as an earlier review ran it:\n"), 1)     # the replayed one's
         # main moved: what its older commit did tells nothing of base now
-        self.lp.state["base_sha"] = proof.run.git(self.wt, "commit-tree", f"{self.base}^{{tree}}", "-p", self.base, "-m", "Main moves")
+        self.lp.state["base_sha"] = moved = proof.run.git(self.wt, "commit-tree", f"{self.base}^{{tree}}", "-p", self.base, "-m", "Main moves")
         self.assertEqual(self.review(), "FAIL")
         self.assertIn("api.py:1 - earlier defect", self.lp.findings)
-        self.assertNotIn("## For the fixer", self.lp.findings)
-        self.assertNotIn("its proof passes on base", self.lp.findings)
+        self.assertIn(f"\n  Base {moved}:\n  [exit 7]\n", self.lp.findings)
+        self.assertNotIn(self.base, self.lp.findings)
+        self.assertIn("proof fail on both the reviewed commit and base at api.py:1. This", self.lp.findings)
 
 
 if __name__ == "__main__":

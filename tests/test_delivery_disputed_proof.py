@@ -178,7 +178,8 @@ class DisputedProof(unittest.TestCase):
         def found(what, line, command, code=1, why="Breaks callers"):
             return {"kind": "finding", "path": "api.py", "line": line, "what": what, "why": why,
                     "requirement": "Fix the flag.", "cited": "present", "handed": "follow-up",
-                    "evidence": {"run": command, "returncode": code, "output": "said then"}}
+                    "evidence": {"run": command, "commit": "c0", "returncode": code, "output": "said then\n",
+                                 "base": {"sha": "b0", "returncode": 0, "output": "base then\n"}}}
         change = "20270101-0900-write"
         for start, name, verdict, rows in (
                 (1, change, "FAIL", [found("flag is wrong", 1, self.flag_fixed, 7), found("flag is wrong", 1, self.flag_fixed, 8),
@@ -204,10 +205,9 @@ class DisputedProof(unittest.TestCase):
                 blocking = [(row["what"], row["line"], row["evidence"]["commit"])
                             for row in self.lp.state["review_records"] if row["kind"] == "finding"]
                 self.assertEqual(blocking, [("flag is wrong", 2, self.head)] * (verdict == "FAIL"))
-                self.assertNotIn("passes on base", self.lp.findings)    # that attempt's base: none was asked here
-                kept = json.dumps(self.lp.state["inherited"]) + (self.lp.round_dir / "earlier.json").read_text()
-                self.assertNotIn("said then", kept)     # nor what it read then
+                self.assertNotIn("passes on base", self.lp.findings)    # it did for that attempt alone
                 prompt = self.prompt()
+                self.assertNotIn(" then\n", prompt + self.lp.findings)   # nor what it read then
                 for text in ("- api.py:1 - mode is wrong - Breaks callers\n  proof: true - fixed (the proof passes now)\n",
                              "- api.py:1 - mode is wrong - Breaks readers\n  proof: true - fixed (the proof passes now)\n",
                              f"- api.py:1 - flag is wrong - Breaks callers\n  proof: {self.flag_fixed} - "
@@ -228,6 +228,15 @@ class DisputedProof(unittest.TestCase):
         # one answer holds for the whole run, also where the next review judges the whole change again
         self.assertEqual(self.review(), "PASS")
         self.assertNotIn("## What earlier attempts", self.prompt())
+
+    def test_who_mends_what_an_earlier_attempt_left_sees_what_base_did(self):
+        self.attempts()
+        # its builder as that attempt read it, its fixer as ak ran both now
+        built = prompts.inherited_section(prompts.inherited_findings(self.lp))
+        self.assertIn(f"challenge it): Fix the flag.\n  $ {self.flag_fixed}\n  Commit c0:\n  [exit 7]\n  said then\n  \n"
+                      "  Base b0:\n  [exit 0]\n  base then\n", built)
+        self.assertEqual(self.review(["uphold", "api.py:2", "The task says so."], ["concede", "api.py:3", "It never read it."]), "FAIL")
+        self.assertIn(f"\n  Commit {self.head}:\n  [exit 7]\n  \n  Base {self.base}:\n  [exit 7]\n", self.lp.findings)
 
     def interrupt_review(self, *answers):
         main = hand_in.main

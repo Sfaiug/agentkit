@@ -156,7 +156,6 @@ def item_text(row, site=None):
             base = evidence["base"]
             restored = (" (cited path restored from the reviewed commit)"
                         if base.get("cited_path_restored") else "")
-            restored += ", as an earlier review ran it" if row.get("replayed") else ""
             text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
     if "since" in evidence:
         text += f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since"
