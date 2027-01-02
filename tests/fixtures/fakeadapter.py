@@ -272,9 +272,12 @@ def hand_in(ak, argv, workspace, prompt):
     def once(args):
         return subprocess.run([ak, "hand-in", *args], cwd=workspace, capture_output=True, text=True)
     done, retried = once(argv), []
-    if argv == ["done"] and done.returncode and "this repository has real users." in done.stderr:
-        retried.append(["done", "none", "fixture"])
-        done = once(retried[-1])
+    if argv == ["done"] and done.returncode and (channel := os.getenv("AK_HAND_IN")):
+        with open(channel) as records:
+            checks = json.loads(records.readline()).get("checks", {})
+        if checks.get("real_users"):
+            retried.append(["done", "none", "fixture"])
+            done = once(retried[-1])
     holds = re.search(r"(?:saw` to|for each to) (\S+)[,:]", Path(prompt).read_text())
     if argv == ["done"] and done.returncode and holds:
         with open(holds[1], "a") as answers:
