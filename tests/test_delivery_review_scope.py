@@ -199,16 +199,23 @@ class FixerReport(unittest.TestCase):
         self.assertEqual(prompts.inside_fix(self.lp, {"path": "api.py", "line": 1}, self.base, head), 1)
 
     def test_a_check_base_cannot_start_is_read_from_the_run_that_could(self):
-        check, commits = self.wt / "check.sh", []
+        check, test, commits = self.wt / "check.sh", self.wt / "tests/check.sh", []
         check.write_text("#!/bin/sh\nexit 3\n")
+        test.write_text("#!/bin/sh\ncat default.conf || exit 2\nkill -TERM $$\n")
         for mode in 0o644, 0o755:
             check.chmod(mode)
+            test.chmod(mode)
+            if commits:
+                (self.wt / "default.conf").write_text("retries=3\n")
             self.commit(f"Mode {mode:o}")
             commits.append(proof.run.git(self.wt, "rev-parse", "HEAD"))
-        self.lp.cmds = ["./check.sh"]
-        for command, exits, restored in ("./check.sh", 3, True), ("./none.sh", 127, False):
+        self.lp.cmds = ["./check.sh", "test -s default.conf"]
+        # the last reads the new file as well, and is the one to report though it does not finish
+        for command, exits, restored, said in (("./check.sh", 3, True, ""), ("./none.sh", 127, False, ""),
+                                               ("exec tests/check.sh", -15, False, "retries=3\n")):
             tried = prompts.proof_before(self.lp, command, self.directory / "proof.log", *commits, cited="check.sh")
             self.assertEqual((tried["returncode"], tried["cited_path_restored"]), (exits, restored))
+            self.assertIn(said, tried["output"])
 
     def test_a_long_proof_with_crlf_reloads_the_whole_finding_and_warning(self):
         command = r"printf 'request %d failed\r\n' {1..500}; exit 1"

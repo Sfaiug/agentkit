@@ -626,18 +626,18 @@ def proof_before(lp, command, log_path, revision, head, cited=None, proof=None, 
     older fault.  It keeps its own files, as one named like a test or by a check may be the very product
     that broke, and the tests it has not are laid over: failing as `proof` and `again` do it has that
     fault.  Else the other new files a check names are laid over too, and a pass decides (15 findings in
-    8 of 445 runs were weighed wrongly, Dec 2026), else the first of these that could run.  Only where
-    none could start is a file of its own replaced or removed, first by all tests, then by all files a
+    8 of 445 runs were weighed wrongly, Dec 2026), else the last that failed, else the first that started.
+    Only where none could start are files of its own replaced or removed as well, first tests, then all a
     check names: a mix of both versions says nothing of `revision`."""
-    named, tests = tests_between(lp, revision, head), tests_between(lp, revision, head, named=False)
+    named, tests = tests_between(lp, revision, head), {*tests_between(lp, revision, head, named=False)}
     # a folder on one side and a file on the other are one place
     own = [f"{path}/" for path in changed_paths(lp, head, "--diff-filter=a", since=revision)]
-    kept = tuple(path for path in named
-                 if not any(f"{path}/".startswith(had) or had.startswith(f"{path}/") for had in own))
-    proofs = []
-    bare = tuple(path for path in kept if path in tests)
-    for laid in dict.fromkeys((bare, kept, tuple(tests), tuple(named))):
-        if not {*laid} <= {*kept} and any(each["returncode"] not in (126, 127) for each in proofs):
+    new = {path for path in named
+           if not any(f"{path}/".startswith(had) or had.startswith(f"{path}/") for had in own)}
+    proofs, started = [], []
+    for laid in dict.fromkeys(tuple(path for path in named if path in each)
+                              for each in (new & tests, new, new | tests, {*named})):
+        if started and not new.issuperset(laid):
             break
         proofs.append(proof_on(lp, command, log_path.with_stem(f"{log_path.stem}{len(proofs) or ''}"),
                                revision, head, cited=cited, laid=laid))
@@ -645,7 +645,9 @@ def proof_before(lp, command, log_path, revision, head, cited=None, proof=None, 
             return proofs[-1]
         if proof and fails_alike(proof, again, proofs[0]):
             return proofs[0]
-    return next(filter(hand_in.proof_failed, proofs[bare != kept:]), proofs[0])
+        if proofs[-1]["returncode"] not in (126, 127):
+            started.append(proofs[-1])
+    return next(filter(hand_in.proof_failed, reversed(started)), (started or proofs)[0])
 
 
 def fails_alike(proof, again, base):
