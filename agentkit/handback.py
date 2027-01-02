@@ -424,7 +424,8 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
         opening = result_opening(run_dir, state, cfg, way)
         if gone and relaunch:
             parts += [f"relaunch: {relaunch}", ""]
-        elif way and way.removeprefix("continue: ") not in opening:     # a parked merge's opening names none
+        elif way and way.removeprefix("continue: ") not in opening.partition("\nNext: ")[2]:
+            # a parked merge's opening has no Next, and its reason may quote another run's resume
             parts += [way, ""]
         save_result(run_dir, opening + "\n" + "\n".join(parts))
 

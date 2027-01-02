@@ -339,7 +339,9 @@ class Parked(unittest.TestCase):
                 self.assertNotIn("--rounds", transitions.continue_line(waiting, run_dir))
                 if name == "conflict":      # with rounds left: its opening names no next step, so the report's end does
                     early = [{**waiting["round_summaries"][0], "summary": "Fixed parser"}]
-                    handback.write_result(run_dir, {**waiting, "round_summaries": early, "findings": ""}, [])
+                    quoted = f"origin/main itself fails: ak run resume {run_dir.name}-schema"     # another run's
+                    handback.write_result(run_dir, {**waiting, "round_summaries": early, "findings": "",
+                                                    "merge_note": quoted}, [])
                     self.assertEqual((run_dir / "result.md").read_text().splitlines()[-1],
                                      f"continue: ak run resume {run_dir.name}")
                 with patch.object(run, "commit_identity", return_value=identity), \

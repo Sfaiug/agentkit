@@ -74,7 +74,7 @@ class CapacityRetryLine(CapacityResumeOwner):
                 finally:
                     hidden.chmod(0o700)
                 self.assertEqual(self.said(text), [b"run", os.fsencode(target / "task.md")]) if moves[0] == read else \
-                    self.assertEqual(text.count("ak run resume"), moves[-1] == "resume", text)
+                    self.assertNotIn("\ncontinue: ", text)
 
     def test_a_delivered_run_whose_worktree_is_gone_has_no_relaunch(self):
         target = self.receipt("merged", state="pass", verdict="PASS", merged=True, worktree=str(config.WORK / "gone"), round_summaries=[GOOD_ROUND])
