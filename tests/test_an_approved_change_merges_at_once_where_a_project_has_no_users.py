@@ -1318,6 +1318,29 @@ class Join(JoinBench):
                 self.assertEqual(merge.call_count, lands)
                 self.assertEqual(lp.state.get("waiting_on"), None if lands else place)
 
+    def test_a_repair_of_an_early_deliverys_red_required_check_waits_for_the_line(self):
+        lp = self.passed()
+        saved, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
+
+        def repair(*args):
+            (lp.wt / "fix.txt").write_text("fixed\n")
+            run.git(lp.wt, "add", ".")
+            run.git(lp.wt, "commit", "-m", "fix")
+            self.chosen(lp)
+            return "## Summary\nFixed."
+
+        for reds, back in ((0, False), (1, True)):
+            lp.state = {**json.loads(saved), "landing_reds": reds}
+            run.git(lp.wt, "reset", "--hard", head)
+            with (self.subTest(reds=reds), patch.object(roundloop, "execute", side_effect=repair) as fixer,
+                  patch.object(deliver, "checks", return_value=(False, "required checks failed: unit"))):
+                self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: deliver.wait_checks(lp, step.URL)))
+                self.assertEqual(lp.state["final_check"], {"where": "behind"})
+                lp.state["waiting_on"]["joined"] = 10
+                self.parked(lp)
+                fixer.assert_called_once()
+                self.assertEqual(lp.state["waiting_on"]["joined"] > 10, back)
+
     def test_a_saved_delivery_resolves_a_new_conflict_outside_the_lock_then_delivers_once(self):
         lp = self.passed(shared="branch intent\n")
         # A narrow clone keeps origin/main at its old tip even after delivery fetched the new one.

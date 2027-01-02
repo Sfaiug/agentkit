@@ -1860,7 +1860,8 @@ def rejoin_line(lp, upstream, reason, *, checked_turn=None):
         return False
     turn = checked_turn or turn_path(lp, upstream)
     wait = lp.state["waiting_on"]
-    if wait.get("behind"):
+    # A red required check ended the early delivery: its repair waits for the whole check.
+    if wait.get("behind") and "fix" not in wait:
         raise _Reintegrate(reason)
     back = ("fix" in wait and landing_count(wait["fix"]) == "landing_reds"
             and lp.state.get("landing_reds", 0) > 1)
