@@ -3,7 +3,7 @@ mark, its name, past its last number, another row's while the keys hold the high
 page's own mark of that row there, its title and key line as they were, so no row opens a page of
 its own, ↓ moves on from the row the highlight is on, and the same press again leaves the page as
 it opened, config.toml as it was.  A click answered after the page turned is on what it draws
-then, and the pointer onto `esc back` lights that alone.
+then, and the pointer onto `esc back` lights that beside the row.
 Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_screen.py's
 history, with a dead proxy, clicks typed as tests/test_key_one_highlight.py types them and the
 highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
@@ -81,17 +81,14 @@ class YourRunsIsOnePage(unittest.TestCase):
         term.type("j" + click(1, shown.index(AT_40[6]) + 1))
         settled(term, ECHO_40, body=AT_40[4:], title=title, tail=KEYS_40)
 
-    def test_enter_and_a_click_off_a_rows_mark_then_the_pointer_on_esc_back_light_it_alone(self):
+    def test_the_pointer_on_esc_back_lights_it_beside_the_row(self):
         term = self.open()
         shown = settled(term, AT_100[3:4], tail=ORCH_KEYS)
-        row = shown.index(AT_100[3]) + 1
+        # Enter and a click on the orchestrator in use turn nothing before it
         term.keys("Enter")
-        # the pointer then onto `esc back`: its item lit, no row
-        term.type(click(4, row) + point(ORCH_KEYS.index("esc back") + 1, shown.index(ORCH_KEYS) + 1))
-        reads = []
-        term.wait(lambda _: reads.append(read(term.screen(colours=True)))
-                  or reads[-1][1] == [ORCH_KEYS] and titled(reads[-1][0]))
-        self.assertEqual(body_lines(reads[-1][0]), body_lines(shown))
+        term.type(click(4, shown.index(AT_100[3]) + 1)
+                  + point(ORCH_KEYS.index("esc back") + 1, shown.index(ORCH_KEYS) + 1))
+        settled(term, [AT_100[3], ORCH_KEYS], tail=ORCH_KEYS)
 
 
 if __name__ == "__main__":

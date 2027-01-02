@@ -74,10 +74,17 @@ class RowsKeepTheirSize(Sandbox):
                 self.assertEqual(lit.index("builds"), other.index("builds"))
                 self.assertTrue(name in other or "…" in other)
                 # both marks and the lit word, each whole where a click does it
+                spots = sorted(places[1][1][:-1])
                 stood = [(what, lit[start - 1:end].strip(" []"))
-                         for start, end, _, _, what in sorted(places[1][1][:-1])]
+                         for start, end, cell, _, what in spots if isinstance(cell, int)]
                 self.assertEqual([what for what, _ in stood], [text for _, text in stood])
                 self.assertLessEqual({*whole[:2], whole[on]}, {text for _, text in stood})
+                # past the others an arrow to the next, both where the row has the cells for them
+                words = [whole.index(text) for _, text in stood]
+                ends = {("←", words[2] - 1), ("→", words[-1] + 1)} - {("←", 1), ("→", 5)}
+                arrows = {(cell, what) for *_, cell, _, what in spots if not isinstance(cell, int)}
+                self.assertTrue(arrows == ends or arrows < ends and
+                                spots[2][0] - spots[1][1] - 1 < table.ARROW, lit)
 
     def test_a_price_and_the_sum_take_no_other_column_or_line_off_the_page(self):
         accounts = ["default", "two", "three"]
@@ -108,18 +115,29 @@ class RowsKeepTheirSize(Sandbox):
             ("", "plan", "left this week", "new week"), (3, 1), rows, width, 1, {1: words}, on, was)
         with patch.object(terminal, "colour_depth", return_value=0):
             _, places = draw(40, None)
-            self.assertEqual([cell[4] for cell in places[1][1][:-1]], ["w", "f"])
+            self.assertEqual([cell[4] for cell in places[1][1][:-1]], ["w", "f", 2])
             _, at_remove = draw(40, 2, places)
-            self.assertEqual([cell[4] for cell in at_remove[1][1][:-1]], ["f", "r"])
+            self.assertEqual([cell[4] for cell in at_remove[1][1][:-1]], [0, "f", "r"])
             # lighting an already-standing word keeps both words in the same columns
             lines, hovered = draw(40, 1, at_remove)
             self.assertEqual(hovered[1], at_remove[1])
             self.assertIn("[reset Fable] remove", lines[1])
             # moving left brings the hidden word back; widening restores them all
             _, left = draw(40, 0, hovered)
-            self.assertEqual([cell[4] for cell in left[1][1][:-1]], ["w", "f"])
+            self.assertEqual([cell[4] for cell in left[1][1][:-1]], ["w", "f", 2])
             _, wide = draw(80, 1, hovered)
             self.assertEqual([cell[4] for cell in wide[1][1][:-1]], ["w", "f", "r"])
+            # beside a word with room for one arrow alone stands the one to the next
+            self.assertEqual([cell[4] for cell in draw(27, 1)[1][1][1][:-1]], ["f", 2])
+            with patch.object(terminal, "utf8", return_value=False):
+                self.assertIn(" < [reset Fable] remove", draw(40, 1, at_remove)[0][1])
+                self.assertIn("[reset weekly] reset Fable  >", draw(40, 0, hovered)[0][1])
+            # The last word fits in the space its arrow leaves. Hovering keeps it there.
+            words = [(word, word) for word in (
+                "sign in", "reset standard", "reset Fable", "reset 5h", "remove")]
+            lines, places = draw(44, 2)
+            self.assertIn("← [reset Fable] reset 5h  remove", lines[1])
+            self.assertEqual(draw(44, 3, places)[1], places)
         # hovering the left of `reset Fable` after moving to `remove`, then clicking, spends Fable
         (config.STATE / "usage.json").write_text(json.dumps({"providers": {"anthropic": {
             "resets": 4, "reset_kinds": [{"kind": "weekly", "left": 1, "usable": True},
@@ -140,13 +158,25 @@ class RowsKeepTheirSize(Sandbox):
         def keys():
             for _ in range(3):
                 yield send(b"\x1b[C")
+            # the arrow before them lights the word it leads to, and spends nothing
+            row, line = screen_row()
+            col = line.index("←") + 1
+            yield send(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode())
+            self.assertIn("[reset weekly] →", screen_row()[1])
+            self.assertEqual(spent, [])
+            for _ in range(2):
+                yield send(b"\x1b[C")
             row, line = screen_row()
             self.assertIn("reset Fable [remove]", line)
             col = line.index("reset Fable") + 2
             yield send(f"\x1b[<35;{col};{row}M".encode())
             self.assertIn("[reset Fable] remove", screen_row()[1])
-            yield send(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode())
-            yield send(b"\x1b")
+            click = f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
+            yield send(click)
+            self.assertIn("spend it?  yes [no]", screen_row()[1])
+            os.write(writer, click + b"\x1b[D\r\x1b")     # the question itself takes no press
+            while True:         # one read more where the pointer, over what came up, is due first
+                yield read_key(0)
 
         with patch.object(sys, "stdin", stdin), redirect_stdout(io.StringIO()), \
                 patch.multiple(terminal, width=lambda: 40, utf8=lambda: True,

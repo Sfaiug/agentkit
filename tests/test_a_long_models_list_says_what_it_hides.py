@@ -142,6 +142,20 @@ class AtManyHeights(Sandbox):
                             mock.patch.object(terminal, "height", return_value=height):
                         top = self.moved(body, places, listed, here, top, (), listed)
 
+    def test_any_other_page_counts_them_right_under_its_rows(self):
+        rows = [("row", n) for n in range(9)]
+        places = {n: (row, [(1, 80, None)]) for n, row in enumerate(rows)}
+        for utf8, said in (True, "  ↑ 1 more  ↓ 4 more"), (False, "  ^ 1 more  v 4 more"):
+            with self.subTest(utf8=utf8), mock.patch.multiple(
+                    terminal, utf8=lambda: utf8, height=lambda: 12, width=lambda: 80,
+                    read_key=lambda *_a, **_kw: terminal.Key("esc")), \
+                    mock.patch.object(terminal, "frame", return_value={}) as frame:
+                menu.matrix_key("acme", [f"row {n}" for n in range(9)], places, rows, rows[4], 1,
+                                "a note", "  esc back")
+                self.assertEqual([terminal.plain(line, spaced=True) for line in frame.call_args[0][1]],
+                                 [*(f"row {n}" for n in range(1, 5)), said, "  a note"])
+                self.assertEqual(frame.call_args[1]["more"], "")
+
     def moved(self, body, places, rows, here, top, over=(), listed={}):
         """The top of the page once the highlight comes to `here` from a page at `top`, `over`
         the lines of the model a list is open for, its name alone on a page of two, and `listed`

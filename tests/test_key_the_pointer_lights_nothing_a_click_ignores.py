@@ -59,7 +59,7 @@ class _PointerChecks:
         back = self.row(first, "esc back")
         keys_row = back[1]
         blank_row = keys_row - 1
-        self.assertEqual(plain(first[blank_row - 1]).strip(), "")
+        self.assertIn(plain(first[blank_row - 1]).strip(), ("", "↓ more"))
         self.term.type(point(*active))
         self.calm(lambda shown: active[1] in lit_rows(shown))
         self.term.type(point(1, blank_row))

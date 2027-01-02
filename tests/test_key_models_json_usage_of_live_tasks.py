@@ -58,6 +58,17 @@ class ModelsJsonUsageOfLiveTasks(WeekMeters):
                          {"max": {"points": {"acme": {"Max": 5}}, "unrated": 1_000.67},
                           "low": {"points": {"acme": {"Max": 5}}, "unrated": 1_000.67}})
 
+    def test_live_tasks_say_no_more_than_all_where_the_orchestrator_changed_release(self):
+        # nova-6's one task, live, takes all its tokens; nova-7's go half to each of its two, one
+        # live: 1,234,567 of 1,234,568, both to six significant digits
+        self.seat(35, 1_234_566, model="nova-6", orchestrator="nova", effort="high")
+        self.seat(35, 2, model="nova-7", orchestrator="nova", effort="high")
+        crew, = self.teams([run("fix-api", 5, orchestrator_model="nova-6"),
+                            run("fix-docs", 4, orchestrator_model="nova-7"),
+                            run("fix-login", 2, orchestrator_model="nova-7", **FAILED)])["crews"]
+        self.assertEqual([crew[part]["orchestrator"]["unrated"] for part in ("usage", "usage_live")],
+                         [1_234_570] * 2)
+
     def test_a_team_with_no_task_live_says_the_empty_usage(self):
         self.seat(35, 2_000, model="anvil-9", orchestrator="nova", effort="high")
         self.turn(35, (100_000, 0, 0, 0), run_id="fix-api", role="executor")

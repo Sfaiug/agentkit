@@ -67,10 +67,13 @@ class Machine(namedtuple("Machine", "name checks said")):
         said = self.said
         if not said:
             return f"{shown}: {self.kind} · never answered"
+        disk = said["disk_free_mb"]
+        if (room := readings.recorded_host_free(said)) is not None:
+            disk = min(disk, room)
         words = [self.kind, f"{said['system']} {said['processor']}",
                  f"{said['cores']} cores, load {said['load']:.1f}",
                  f"{_gb(said['memory_mb'])}, {_gb(said['free_mb'])} free",
-                 f"{_gb(said['disk_free_mb'])} disk free",
+                 f"{_gb(disk)} disk free",
                  *(["on power" if said["power"] else "on battery"] if said["battery"] else []),
                  f"last answered {_when(said['at'])}"]
         return f"{shown}: {' · '.join(words)}"

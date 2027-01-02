@@ -112,11 +112,13 @@ class ClaudeResetInTheMenu(unittest.TestCase):
         return self.term.wait(lambda screen: offered(screen) and UNLIT in lines(screen))
 
     def spend_fable(self):
-        """`spend a Fable reset` pressed on Claude's line: moved onto, then Enter, and the
+        """`spend a Fable reset` pressed on Claude's line: moved onto, then Enter and `yes`, and the
         moment just before the key went."""
         self.listed()
         self.term.keys("Right", "Right")
         self.term.wait(lambda screen: LIT.format("reset Fable") in lines(screen))
+        self.term.keys("Enter", "Left")
+        self.term.wait("spend it? [yes] no")
         pressed = time.time()
         self.term.keys("Enter")
         return pressed

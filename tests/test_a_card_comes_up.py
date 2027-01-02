@@ -1,7 +1,7 @@
 """A card that asks comes up as a page does, in a page's time (motion.FADE), on its screen's clock,
 and a key is answered as it is read: an arrow draws it at rest, a click answers it as drawn.  On a
 true-colour terminal and a clock moving only as the waits run (tests/test_breathing.py): `stop` on
-a working seat, the count of its runs landing as the test says, and a subscription's removal."""
+a working seat, the count of its runs landing as the test says, and a removal alone on its page."""
 
 from contextlib import redirect_stdout
 import io
@@ -16,6 +16,7 @@ from agentkit import menu, motion, terminal
 
 Key = terminal.Key
 QUESTION = menu.STOP_ASK.format("fix-api")
+MEANS = "Nothing new starts on it, and its login is signed out on this machine and no other."
 BACK = re.compile(r"\x1b\[48;2;[\d;]+m|;48;2;\d+;\d+;\d+")       # a background
 
 
@@ -133,10 +134,12 @@ class ComingUp(test_breathing.MainScreen):
         self.assert_breathing(waits[landed][2], waits[dark:-1])
 
     def remove(self, *script, at=-1, news=None):
-        """`− remove` under Claude II, the card's waits answered from `script` (`answering`) and
-        none removed: each wait's timeout, when it was asked, and what was written before it."""
-        # its providers alone: a removal goes no further than its save, never signing anything out
-        cfg = {"providers": {"anthropic": {"accounts": ["default", "b2"]}}}
+        """A removal's card on a page that holds nothing else, its waits answered from `script`
+        (`answering`) and none removed: each wait's timeout, when it was asked, and what was
+        written before it."""
+        clock = motion.Clock()
+        ask = menu.asking(clock, lambda card, keys: menu.framed(
+            clock, "config · acme", card, 0, card, keys))
         out, waits, answer = io.StringIO(), [], answering(self.sleep, script, at, news)
         out.isatty = lambda: True
 
@@ -147,8 +150,7 @@ class ComingUp(test_breathing.MainScreen):
             return answer(timeout)
         with patch.object(menu, "wait_key", wait_key), redirect_stdout(out), \
                 patch.object(terminal, "_TAKEN", test_breathing.Keyboard()):
-            said = menu.config_remove_provider(cfg, ("anthropic", "b2", "Claude II"))
-        self.assertEqual((said, cfg["providers"]["anthropic"]["accounts"]), ("", ["default", "b2"]))
+            self.assertFalse(ask("Remove acme?", MEANS, "Remove"))
         return waits
 
     def test_down_half_way_up_draws_the_card_at_rest_and_esc_after_it_no_more(self):
@@ -169,10 +171,9 @@ class ComingUp(test_breathing.MainScreen):
         self.assertAlmostEqual(waits[asked + 2][1] - waits[asked][1], motion.FADE / 2)
         self.assertNotIn("✓ Keep", waits[asked + 2][2])               # closed
         self.assertEqual(self.stopped, [])
-        # and so does the terminal widening, on the card removing a subscription
-        means = menu.REMOVE_SUBSCRIPTION_ASK[1]
+        # and so does the terminal widening, on a removal's card
         self.cols = next(width for width in range(60, 121) if len(terminal.wrap(
-            means, width - 2)) > len(terminal.wrap(means, 118)))       # widened, a line less
+            MEANS, width - 2)) > len(terminal.wrap(MEANS, 118)))       # widened, a line less
         waits = self.remove(None, "✓ Keep", at=1, news=lambda: setattr(self, "cols", 120))
         self.assertAlmostEqual(waits[1][1] - waits[0][1], motion.FRAME)     # read at FADE / 2,
         self.assertLess(ink(waits[1][2], "✓ Keep"), light("text"))          # the card coming up

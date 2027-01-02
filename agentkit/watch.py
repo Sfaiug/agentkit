@@ -4117,6 +4117,7 @@ def announce_state(session, cfg=None, look=False, **facts):
         if read:
             with suppress(config.Error, OSError, ValueError):
                 facts["records"] = read()
+        was_asking = look and seat_read(name).get("state") == "asking"
         if look:
             facts["harness"], facts["live"] = look_at(session, cfg=cfg, held=held, **({"saw": on_look} if on_look is not None else {}))
             if dismissed:
@@ -4132,13 +4133,24 @@ def announce_state(session, cfg=None, look=False, **facts):
         answer = session_state(name, session=session, cfg=cfg, previous=previous, for_bar=facts, **facts)
         if observed is not None:
             observed.update(session=session, live=dict(facts["live"]))
+        went_on = _stamp(previous.get("went_on"))
+        if answer["word"] != "needs you" and not owner_question(notify.last(name)):
+            # `paused` carries no `since`, and a card pass may have seen a dialog the row never did.
+            # A gone seat with a run or wait reads `working` before its standing question, which still stands.
+            at = time.time() if facts.get("now") is None else facts["now"]
+            seen_on = _stamp(at if was_asking or answer["since"] is None and previous.get("word") != answer["word"]
+                             else answer["since"])
+            if seen_on is not None and seen_on > (went_on or 0):
+                went_on = seen_on
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]
+                or previous.get("went_on") != went_on
                 or previous.get("word_from") != decided
                 or looked and previous.get("looked_from") != decided):
             seat_write(name, word=answer["word"], reason=answer["reason"],
                        unsent=answer.get("unsent", ""), word_since=answer["since"],
+                       **({"went_on": went_on} if went_on != previous.get("went_on") else {}),
                        word_from=decided, **({"looked_from": decided} if looked else {}))
         if (look and answer["word"] == "needs you" and answer.get("question")
                 and not session.get("legacy") and not any(session.get(key) for key in orch.CLOSED)
@@ -7077,11 +7089,36 @@ def usage_out(name):
     come, not one `seat_account` guessed, which it guesses anew as each passes; or its login ended,
     which no moment brings back.  A line for it waits for its usage, or for its move to a model that
     has some."""
-    waiting = seat_read(name).get("usage_wait") or {}
+    waiting = seat_read(name).get("usage_wait")
+    if not isinstance(waiting, dict):
+        return False
     if waiting.get("signed_out"):
         return True
     until = _stamp(waiting.get("until"))
     return until is not None and until > time.time() and not waiting.get("guessed")
+
+
+def holds_line(name):
+    """What keeps a line from that open seat's chat, by its last look, as `ak run status` says it."""
+    if config.paused(name):
+        return "its session is paused"
+    if usage_out(name):
+        return "its session is out of usage"
+    found = seat_read(name)
+    if found.get("state") == "asking":
+        return "its chat has a question open"
+    if not _composer_open(orch.seat_harness(config.resolved_record(name) or {}), found):
+        return "its chat is in a turn"      # its hook's turn too, under a composer drawn open
+    thread = _main_route(name, None)[1]
+    if thread is None:
+        return "its chat cannot be reached yet"
+    if thread is False and found.get("state") == "draft":   # a server takes a line past any text (`_offer_main`)
+        return "its chat holds unsent text"
+    if relaunch_first(name, None):
+        return "its chat goes on with its cut-off turn first"
+    if thread and found.get("unasked"):     # a typed line asks it on its way (`kept_asked_first`)
+        return "its chat has a question to ask first"
+    return "until its chat is free"
 
 
 def untyped(session, cfg=None):

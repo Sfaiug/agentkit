@@ -1,11 +1,13 @@
 """`config · your runs`, each row lit and pressed whole, and what `ak models` prints: what the team
 merged and took, then a table a role of its models by the tasks they did (`own.by_role`), the three
-laid as one so a figure stands at the same place in each.  The owner, 25 Dec 2026: "it should be
-clear to the user what is shown. If it's not clear, then we're doing something wrong"."""
+laid as one so a figure stands at the same place in each; on the page, under them, the lit row with
+each of its partners (`own.partners`).  The owner, 25 Dec 2026: "it should be clear to the user what
+is shown. If it's not clear, then we're doing something wrong"."""
 
 import copy
+from functools import cache
 
-from . import config, kept_count, ledger, menu, money, own, terminal, usage
+from . import config, kept_count, ledger, look, menu, money, own, terminal, usage
 
 TITLE = f"config · your runs, last {ledger.WINDOW // 86400} days"
 WORDS = {"orchestrator": "orchestrates", "executor": "builds", "reviewer": "reviews"}
@@ -63,34 +65,50 @@ def _split(rows, cfg, older):
             [row for row in rows if row["in_use"] and row["all"] < own.FEW], line * bool(folds))
 
 
-def laid(mine, cfg, paid, width, lit=None, together=False, every=None, older=False):
+@look.one_look()        # a row's name asks the harnesses' manifests: read once a draw
+def laid(mine, cfg, paid, width, lit=None, together=False, every=None, older=False,
+         pairs=None, about=None):
     """The team's lines and tables with their row positions (`_tables`), reserving enough
     room for everyone's tasks on the page so marking a model leaves the tables in place, and a
-    muted line on what has no rate or no price."""
-    amounts = own.UsageAmounts(paid)
+    muted line on what has no rate or no price; and the lines on `about`, the row lit last, (role,
+    `own.mark_of`), with each of its partners in `pairs` (`own.partners`), as many whichever it
+    is."""
+    amounts, pairs = own.UsageAmounts(paid), pairs or {}
     team = _team(mine["team"], amounts, width, together)
     if every is not None:
         team += [""] * (len(_team(every, own.UsageAmounts(paid), width, True)) - len(team))
-    lines, places = _tables(mine, cfg, width, amounts, lit, older)
+    lines, places, part = _tables(mine, cfg, width, amounts, lit, older, pairs, about)
     for said in amounts.notes(cfg):
         lines += ["", *(f"  {terminal.styled(line, 'muted')}"
                         for line in terminal.wrap(said, width - 2))]
-    return team + lines, {len(team) + line: row for line, row in places.items()}
+    return team + lines, {len(team) + line: row for line, row in places.items()}, part
 
 
-def _tables(mine, cfg, width, amounts, at, older):
-    """`mine`'s three tables in `width`, row `at` lit, and what row each of their lines is,
-    {line: (role, its number in `mine[role]`, or OLDER)}: its mark as `c` draws it, its model,
-    effort and `own.figures`, those merged with a bar of them, one line each, and under them its
-    `_foot`."""
+def _tables(mine, cfg, width, amounts, at, older, pairs, about):
+    """`mine`'s three tables in `width`, row `at` lit, what row each of their lines is,
+    {line: (role, its number in `mine[role]`, or OLDER)}, and the lines of row `about` with each of
+    its partners in `pairs`: a row its mark as `c` draws it, its model, effort and `own.figures`,
+    those merged with a bar of them, one line each, and under a role's or a row's its `_foot`."""
     parts = {role: _split(mine[role], cfg, older) for role in own.ROLES}
+    named = cache(lambda one: _named(cfg, own.model_row(one)))      # partners are rows again
     sized = own.UsageAmounts(amounts.paid)      # no note says what an amount not drawn lacks
-    said = {role: [(*_named(cfg, row), *own.figures(role, row, sized))
+    said = {role: [(*named(own.mark_of(row)), *own.figures(role, row, sized))
                    for row in [mine[role][n] for n in shown] + folded]
             for role, (shown, folded, _, _) in parts.items()}
+    marked = {role: {own.mark_of(row): row for row in mine[role] if row["in_use"]}
+              for role in own.PAIR}
+    beside = {held: {one: (*named(one), *_beside(held[0], row, sized))
+                     for one, row in its.items()}
+              for held, its in pairs.items()}
+    feet = {}
+    for held, its in pairs.items():
+        team = marked[own.PARTNER[held[0]]]
+        feet[held] = _foot(cfg, [team[one] for one in team if one not in its], "", width)
     currency = amounts.paid["currency"]
     sign = usage.SIGNS[currency] if terminal.utf8() else currency
-    sizes, name_w, bar, ends = _sizes(sum(said.values(), []), sign, width)
+    sizes, name_w, bar, ends = _sizes(
+        [row for of in (*said.values(), *(its.values() for its in beside.values())) for row in of],
+        sign, width)
     dim, muted = (lambda text, kind=kind: terminal.styled(text, kind) for kind in ("dim", "muted"))
     lines, places = [], {}
 
@@ -103,35 +121,66 @@ def _tables(mine, cfg, width, amounts, at, older):
         cells = _left(label, sizes[0]), tasks, merged, _left(between, sizes[3]), *last
         return "  " + "  ".join(_right(text, size) for text, size in zip(cells, sizes) if size)
 
+    def head(role, word):
+        return line(role, terminal.styled(word, "bold"), dim("tasks"),
+                    dim(own.MERGED.ljust(bar and bar + 5)), map(dim, own.COLUMNS[role]),
+                    dim("time"), dim(sign))
+
+    def told(role, marked, on, row, name, effort, tasks, *rest):
+        """`role`'s `row` beside `name` and `effort`, those of a row of `marked`, `on` or not."""
+        kind, text = ("accent", str) if on else ("dim", muted)
+        mark = menu.ROLE_MARKS[not terminal.utf8()][2 * (marked != "orchestrator") + (not on)]
+        merged, *own_figures, took, price = rest or [""] * 3
+        name = terminal.pad(name, name_w)
+        return line(role, f"{terminal.styled(mark, kind)} {text(name)} {muted(effort)}",
+                    muted(tasks), merged and terminal.share_line(
+                        row["live"] / row["tasks"], bar, kind) + text(merged.rjust(5)),
+                    map(text, own_figures), text(took), text(price)).rstrip()
+
     for role in own.ROLES:
-        lines += ["", line(role, terminal.styled(WORDS[role], "bold"), dim("tasks"),
-                           dim(own.MERGED.ljust(bar and bar + 5)), map(dim, own.COLUMNS[role]),
-                           dim("time"), dim(sign))]
+        lines += ["", head(role, WORDS[role])]
         shown, _, few, fold = parts[role]
-        for n, (name, effort, tasks, *rest) in zip(shown, said[role]):
+        for n, figures in zip(shown, said[role]):
             row = mine[role][n]
-            kind, text = ("accent", str) if row["in_use"] else ("dim", muted)
-            mark = menu.ROLE_MARKS[not terminal.utf8()][
-                2 * (role != "orchestrator") + (not row["in_use"])]
-            merged, *own_figures, took, price = rest or [""] * 3
-            if rest and sizes[5]:
-                price = amounts.took(row, (role,))
-            name = terminal.pad(name, name_w)
-            drawn = line(role, f"{terminal.styled(mark, kind)} {text(name)} {muted(effort)}",
-                         muted(tasks), merged and terminal.share_line(
-                             row["live"] / row["tasks"], bar, kind) + text(merged.rjust(5)),
-                         map(text, own_figures), text(took), text(price)).rstrip()
+            drawn = told(role, role, row["in_use"], row, *figures)
+            if sizes[5]:        # the notes speak of its partners' amounts too, lit or not
+                if row["tasks"] >= own.FEW:
+                    amounts.took(row, (role,))
+                for one in pairs.get((role, own.mark_of(row)), {}).values():
+                    if one["live"]:
+                        amounts.took(one, (role,))
             places[len(lines)] = role, n
             lines.append(terminal.highlight(drawn) if at == (role, n) else drawn)
         for n, text in enumerate(_foot(cfg, few, fold, width)):
             places[len(lines)] = role, OLDER
             lines.append(terminal.highlight(text, not n) if at == (role, OLDER) else text)
-    return lines, places
+    part = []
+    if about:
+        role, other = about[0], own.PARTNER[about[0]]
+        its, rows = beside.get(about, {}), pairs.get(about, {})
+        team = marked[other]
+        noun = "builder" if other == "executor" else "reviewer"
+        title = " ".join(filter(None, named(about[1]))) + f" with each {noun}"
+        part = ["", terminal.rule_line(width), "  " + terminal.cut(title, width - 2),
+                head(role, "") if its else f"  {dim(f'under {own.FEW} tasks with each')}",
+                *(told(role, other, one in team, rows[one], *its[one]) for one in sorted(
+                    its, key=lambda one: (one not in team, -rows[one]["tasks"]))),
+                *feet.get(about, ())]
+        most = max((len(pairs[held]) + len(foot) for held, foot in feet.items()), default=0)
+        part += [""] * (4 + most - len(part))
+    return lines, places, part
+
+
+def _beside(role, row, amounts):
+    """What `role`'s `row` says beside one partner: where none of their tasks merged no time nor
+    price, as one in all is no neighbour of one a merged task."""
+    said = own.figures(role, row, amounts)
+    return said if row["live"] else [*said[:-2], own.dash(), own.dash()]
 
 
 def _foot(cfg, few, fold, width):
-    """The lines under a role's rows: `fold`, and what is in use of the `few` tasks, model by model
-    with its efforts."""
+    """The lines under a role's rows, or a row's partners: `fold`, and what is in use of the `few`
+    tasks, model by model with its efforts."""
     models = {}
     for row in few:
         name, effort = _named(cfg, row)
@@ -206,6 +255,7 @@ def show(cfg):
     dont let this be the case. The two should not be linked."; and of a row that opened a page of
     its own: "I also dont really like that the page is able to go multiple layers deep."."""
     outer, menu._held = menu._held, (cfg, menu.NOT_READ)
+    terminal.keep_lit()
     try:
         with menu._HubWake() as hub:
             _show(menu.holding(cfg), hub)
@@ -217,7 +267,8 @@ def show(cfg):
 
 def _show(cfg, hub):
     title, turned, mine, older = TITLE, {}, None, False
-    here, top, size, step, prior, clock = None, 0, None, 0, None, menu.motion.Clock(page=True)
+    here, about, top, size, step, prior = None, None, 0, None, 0, None
+    clock = menu.motion.Clock(page=True)
     got, stamp = kept_count.read()
     if got is None:
         snapshot = copy.deepcopy(cfg)   # Esc can hand cfg back to c before the reader starts
@@ -235,7 +286,7 @@ def _show(cfg, hub):
                 if role == "orchestrator" or (tuple(one) in marked[role]) != on:
                     marked = own.flip(marked, role, tuple(one))
             mine, paid = own.by_role(got[1], marked, got[2], cfg, now), money.month(cfg, got[0])
-            every = own.summed(got[1])
+            every, pairs = own.summed(got[1]), own.partners(got[1], marked, cfg)
         width = terminal.layout_width()
         parts = {role: _split(mine[role], cfg, older) for role in own.ROLES}
         spots = {(role, n): ("row", role, n if n == OLDER else own.mark_of(mine[role][n]))
@@ -245,10 +296,14 @@ def _show(cfg, hub):
         folds = [("row", role, OLDER) for role, (*_, fold) in parts.items() if fold]
         if here not in rows:        # a row that folds leaves the light on the line it went into
             here, top = next((at for at in (here and (*here[:2], OLDER), *rows) if at in rows), None), 0
+        # on a line of no model the partners of the row lit before stay, else the first row's stand
+        about = next((at for at in (here and here[1:], about, *(at[1:] for at in rows))
+                      if at and at[1] != OLDER), None)
         lit = None if terminal.away() else next((at for at in spots if spots[at] == here), None)
         # These lines count whoever planned, so another orchestrator changes no word either.
         together = any(marked[role] != opened[role] for role in own.PAIR)
-        lines, drawn = laid(mine, cfg, paid, width, lit, together, every, older)
+        lines, drawn, part = laid(mine, cfg, paid, width, lit, together, every, older, pairs,
+                                  about)
         # the owner, 10 Nov 2026, of the orchestrator in use: "when hoverign here, it looks and
         # feels like you can press it, but you cant"
         inert = [at for (role, n), at in spots.items() if (
@@ -263,17 +318,20 @@ def _show(cfg, hub):
             space=does, lit=over) for does, over in (
                 (space, None), (None, False), ("in the team or not", False)))
         sized = bare if len(terminal.key_line(full)) <= len(terminal.key_line(bare)) + 1 else full
+        # under the tables while these keep 6 lines to scroll in, else after them, as one page
+        if menu.page_room(part, sized) < 6:
+            lines, part = lines + part, []
         # ↑ to the first row, or on it, brings the team's line with it, ↓ to the last what is said
         # under it, a resize either's again; the pointer turns no page from under itself, nor a
         # jump past lines of a row taller than the page
-        fits = sum(spots[at] == here for at in drawn.values()) <= max(1, menu.page_room((), sized))
+        fits = sum(spots[at] == here for at in drawn.values()) <= max(1, menu.page_room(part, sized))
         if size != (size := (width, terminal.height())) or step and (fits or (here, top) == prior):
             top = (0 if step <= 0 and here in rows[:1] else
                    len(lines) if step >= 0 and here in rows[-1:] else top)
         prior = here, top
         act, here, _, top = menu.matrix_key(
-            title, lines, places, rows, here, top, "", keys, room_keys=sized, clock=clock,
-            timeout=menu.STIR if hub.fd is None else None, wake=hub.fd)
+            title, lines, places, rows, here, top, "", keys, room_keys=sized, under=part,
+            timeout=menu.STIR if hub.fd is None else None, wake=hub.fd, clock=clock)
         if act == "back":
             return
         step = terminal.step(terminal.Key(act, act))

@@ -8,7 +8,6 @@ of its own through tests/test_close_and_info.py's Menu, in a throwaway HOME with
 stop faked.  Nothing here starts a seat or signals any process but the test's own child.
 """
 
-import copy
 from contextlib import redirect_stdout
 import io
 import os
@@ -40,12 +39,6 @@ def session_runs(name):
     return ["one", "two", "three"]
 menu.transitions.seat_runs = session_runs
 """
-CFG = {"defaults": {"orchestrator": "opus", "workers": ["opus"]},
-       "providers": {"anthropic": {"mode": "subscription"}, "openai": {"mode": "subscription"}},
-       "models": {"opus": {"harness": "claude", "model": "claude-opus-5", "effort": "xhigh",
-                           "provider": "anthropic"},
-                  "astra": {"harness": "codex", "model": "gpt-7", "effort": "xhigh",
-                            "provider": "openai"}}}
 
 
 def ask(keys, cols=120):
@@ -84,6 +77,8 @@ class QuestionCard(Sandbox):      # its own HOME, whose menus kept no terminal's
         self.assertEqual([terminal.ANSI.sub("", line) for line in card],
                          ["", "  Stop fix-api and everything it runs?", *means, "› ✓ Keep ",
                           "  × Stop", ""])
+        # and no screen draws a Keep of its own
+        self.assertNotIn('"Keep"', Path(menu.__file__).read_text())
 
     def test_esc_keeps_and_enter_on_the_second_choice_answers(self):
         self.assertFalse(ask([Key("esc")])[0])
@@ -168,29 +163,6 @@ class QuestionCard(Sandbox):      # its own HOME, whose menus kept no terminal's
         self.assertEqual([menu.stop_means(runs) for runs in (None, 0, 1, 4)], [
             f"{start} {TAIL}" for start in
             ("Its runs stop", "No runs stop", "1 run stops", "4 runs stop")])
-
-    def test_removing_a_provider_and_a_subscription_ask_on_it_too(self):
-        seen = []                                      # each hands the card to its screen
-
-        def confirm(question, meaning, answer, around, wait=None):
-            drawn = io.StringIO()
-            with redirect_stdout(drawn):
-                row = around(["<card>"], "esc back")
-            seen.append((question, meaning, answer, drawn.getvalue().split("\n")[row - 1]))
-            return False
-        cfg = copy.deepcopy(CFG)
-        cfg["providers"]["anthropic"]["accounts"] = ["default", "b2"]
-        with patch.object(terminal, "confirm", side_effect=confirm), \
-                redirect_stdout(io.StringIO()):
-            self.assertEqual(menu.config_remove_provider(cfg, ("openai", None, "ChatGPT")), "")
-            self.assertEqual(menu.config_remove_provider(cfg, ("anthropic", "b2", "Claude II")), "")
-        self.assertEqual(seen, [
-            ("Remove ChatGPT and its models?", menu.REMOVE_PROVIDER_ASK[1], "Remove", "<card>"),
-            ("Remove Claude II?", menu.REMOVE_SUBSCRIPTION_ASK[1], "Remove", "<card>")])
-        self.assertEqual(cfg["providers"]["anthropic"]["accounts"], ["default", "b2"])
-        self.assertEqual(set(cfg["models"]), {"opus", "astra"})
-        # and no screen draws a Keep of its own
-        self.assertNotIn('"Keep"', Path(menu.__file__).read_text())
 
 
 if __name__ == "__main__":

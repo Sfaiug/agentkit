@@ -4,6 +4,7 @@
 `compare_omissions` uses measured runs with a recorded trial to count the test seconds and
 alert files a shorter review would leave out. Both read existing evidence on demand.
 `whole_files` tells delivery which files one review's selection ran whole (`deliver._merges_ahead`).
+`retry_files` recovers a complete failed selection's proposal for a fresh retry, never a pass.
 Naming a file cannot prove a test would catch a failure or whose change caused it.
 A run without a proven proposal stays unknown, never a miss.
 """
@@ -270,6 +271,89 @@ def whole_files(run_dir, head, command):
     # Whatever cannot be read as such a receipt proves nothing.
     except Exception:
         return {}
+
+
+def retry_files(run_dir, head, command):
+    """{runner name: Git path} of a complete failed selection's proposal for `command` on `head`,
+    empty on uncertainty. Names what to run again, never what passed."""
+    from . import gate
+
+    if type(command) is not str or not command.strip() or not landing_history._oid(head):
+        return {}
+    try:
+        run = Path(run_dir).name
+        if not run or run in (".", ".."):
+            return {}
+        with _snapshot() as db:
+            # A second round on this head has a receipt of its own, so neither speaks for the head.
+            (number,), = db.execute(
+                "SELECT DISTINCT round FROM checks INDEXED BY checks_run_id "
+                "WHERE run_id=? AND kind='chosen' AND tree=? LIMIT 2", (run, head))
+            if type(number) is not int or number < 1:
+                return {}
+            saved, written = _saved(run_dir, number, head)
+            if saved["command_fingerprint"] != _sha256(command) or not (files := _retry_proposal(saved["tests"])):
+                return {}
+            rows = db.execute(
+                "SELECT command, split_id, rerun, exit, narrow, requested_at, started_at, finished_at, "
+                "selected_times " + _CHOSEN + "ORDER BY rowid LIMIT ?",
+                (run, number, head, CHECKS + 1)).fetchall()
+        if not rows or len(rows) > CHECKS:
+            return {}
+        now, primary, narrowed, timed = time.time(), {}, set(), set()
+        packed, expanded, unmeasured = RECEIPT, RECEIPT, 0
+        for index, (cmd, split, rerun, code, narrow, requested, started, finished, blob) in enumerate(rows):
+            if (cmd != command or not all(type(v) is int for v in (rerun, code, narrow))
+                    or rerun != int(index > 0) or narrow not in (0, 1) or not gate.ran_to_end(code)):
+                return {}
+            if narrow:
+                if (blob is not None or code == 0 or split not in primary or split in narrowed
+                        or primary[split][0] == 0
+                        or not batch_replay._in_order(primary[split][1], requested, started, finished, now)):
+                    return {}
+                narrowed.add(split)
+            elif split in primary or not batch_replay._in_order(written, requested, started, finished, now):
+                return {}
+            else:
+                if code != 0 or blob is None:
+                    if code != 0 and blob is not None:
+                        return {}
+                    unmeasured += 1
+                else:
+                    if type(blob) is not bytes or len(blob) > packed:
+                        return {}
+                    packed -= len(blob)
+                    group, size = _group_times(blob, expanded)
+                    expanded -= size
+                    if not group.keys() <= files.keys() or not timed.isdisjoint(group):
+                        return {}
+                    timed.update(group)
+                primary[split] = (code, finished)
+        if (not history.complete_chosen_groups(primary)
+                or not any(code != 0 for code, _ in primary.values())
+                or len(files) - len(timed) < unmeasured):
+            return {}
+        return files
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    # Whatever cannot be read as such a failed selection proves nothing.
+    except Exception:
+        return {}
+
+
+def _retry_proposal(tests):
+    """Whole-file runner-name -> Git-path mapping from `saved['tests']`, or {} on any uncertainty."""
+    if type(tests) is not list or not tests:
+        return {}
+    files = {}
+    for item in tests:
+        name = item.get("name") if type(item) is dict else None
+        if (type(name) is not str or name in files or len(name) > landing_history._TEST_BYTES
+                or len(name.encode()) > landing_history._TEST_BYTES
+                or not round_tests._whole_file(path := verification_patterns._DOT.sub("", name))):
+            return {}
+        files[name] = path
+    return files
 
 
 def _saved(run_dir, number, head):

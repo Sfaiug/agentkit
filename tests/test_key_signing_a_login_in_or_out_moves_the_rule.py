@@ -4,7 +4,7 @@ no `esc back`, and the header rule's light glides past `motion.WAIT` with its ch
 unchanged; keys sent meanwhile are let go, Esc among them, so once it ends the page is the one
 it would have been with no key sent.
 
-`Remove` picked on `Claude II`'s card (tests/test_key_a_removed_login_fades_out.py's home) waits
+`yes` picked on `Claude II`'s row (tests/test_key_a_removed_login_fades_out.py's home) waits
 on its adapter's `logout`, `signing out Claude II`; released, the page is up without `Claude
 II` and config.toml lists `default` alone.  `Claude II` added on `+ add a subscription`
 (tests/test_key_a_login_just_added_comes_up.py's home) waits on its `login-end`, `asking Claude
@@ -45,7 +45,7 @@ class SigningALoginInOrOutMovesTheRule(unittest.TestCase):
         removed.ARemovedLoginFadesOut.updates)
 
     def on_card(self, env):
-        """`Claude II`'s remove card open (`removing`), its sign-out held."""
+        """`Claude II`'s row asking (`removing`), its sign-out held."""
         removed.ARemovedLoginFadesOut.on_card(self, env)
         self.held = self.hold("logout")
 
@@ -84,7 +84,7 @@ class SigningALoginInOrOutMovesTheRule(unittest.TestCase):
 
     def test_signing_a_login_out_moves_the_rule(self):
         self.removing({"COLORTERM": "truecolor"})
-        # the card's fade begun on the held clock, then past it
+        # the row's fade begun on the held clock, then past it
         self.term.wait(lambda _: any(removed.ASKED in update for update in self.updates()))
         began = removed.PICKED + removed.LEAVES + 0.05
         self.at(began)

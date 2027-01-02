@@ -1,10 +1,11 @@
 """`config · your runs` turns its page with the keys.  On 100 by 9 cells (three body
 lines, the first row opening under its heading, the team line above the pane) ↓ brings each row with
-its heading, and ↑ on the first row and ↓ on the last change nothing, as on a pane that holds the
-whole page, the row staying lit, as the row a key after them moves to or marks says.  On a pane
-short of three lines ↓ to the last row takes the team line off it and ↑ to the first brings it back;
-the pointer onto the first row lights it on a page that stands still, and onto no row puts it out,
-the next key moving on from there.  The only row there is turns to either end.
+its heading, the last with what stands under it, its partners, and ↑ on the first row and ↓ on the
+last change nothing, as on a pane that holds the whole page, the row staying lit, as the row a key
+after them moves to or marks says.  On a pane short of three lines ↓ to the last row takes the team
+line off it and ↑ to the first brings it back; the pointer onto the first row lights it on a page
+that stands still, and onto no row leaves it lit, the next key moving on from there.  The only row
+there is turns to either end.
 Black-box: `AK_BIN` in a terminal in every colour over one row a table, with a dead proxy, the
 highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
@@ -62,7 +63,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.open((100, 9))
         settled(self.term, WHOLE[3:4], WHOLE[2:4], ORCH_KEYS, head=HEAD)
         settled(self.term, WHOLE[6:7], WHOLE[5:7], KEYS, "Up", "Down", head=HEAD)
-        settled(self.term, WHOLE[9:10], WHOLE[8:10], KEYS, "Down", head=HEAD)
+        settled(self.term, WHOLE[9:10], WHOLE[9:10], KEYS, "Down", head=HEAD)    # over its partners
         settled(self.term, WHOLE[3:4], WHOLE[2:4], ORCH_KEYS, "Down", "Up", "Up", head=HEAD)
 
     def test_the_only_row_turns_to_the_lines_over_it_and_to_those_under_it(self):
@@ -96,7 +97,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, WHOLE[6:7], unmarked, KEYS, "Up", head=HEAD)
 
     def test_the_pointer_turns_no_page_and_a_key_to_the_first_row_brings_the_team_line(self):
-        self.open((100, 16), TEAMS)
+        self.open((100, 24), TEAMS)     # six lines under the tables are the lit row's partners'
         settled(self.term, AT_100[3:4], AT_100[:10], ORCH_KEYS, head=HEAD)
         # another orchestrator marked, so the first row is one the pointer lights
         page = [*AT_100[:3], "  ○" + AT_100[3][3:], "  ●" + AT_100[4][3:], *AT_100[5:]]

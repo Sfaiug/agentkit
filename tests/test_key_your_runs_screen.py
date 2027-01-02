@@ -18,7 +18,7 @@ import test_key_a_seats_own_changes_take_their_share_of_its_usage as owned
 from test_key_models_json_week_meters import DAY, HOUR, THEN
 from test_key_models_json_counts_tasks_by_team import history, run
 import test_key_models_own_tables as tables
-from test_key_models_own_tables import AT_40 as OWN_40, KEPT, home_of, used_home
+from test_key_models_own_tables import AT_40 as OWN_40, KEPT, home_of, reviews, used_home
 from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ in the team or not   esc back"
@@ -50,16 +50,25 @@ AT_40 = [*OWN_40[:2], "", *OWN_40[2:5], "  ○ Acme…     low        25%       
          *OWN_40[5:8], "  □ gale      high       50%         –", *OWN_40[8:]]
 NOVA_40, BOLT_40, CRUX_40, ECHO_40 = (AT_40[n:n + 1] for n in (5, 9, 13, 14))
 KEYS_40 = "  esc back"      # the last of the two lines KEYS takes there
-FULL_40 = (40, len(AT_40) + 8)      # the tabs take two
+FULL_40 = (40, len(AT_40) + 14)     # the tabs take two and the lit row's partners six
 
 
 def body_lines(shown):
     """The lines from the team's to the last before the key line's, one line or two."""
+    # not how many rows are out of view
+    shown = ["" if re.fullmatch(r"(  [↑↓] (\d+ )?more)+", line) else line for line in shown]
     tabs = next((n + 2 for n, line in enumerate(shown) if "  Machines" in line), 2)
     shown = [*shown[:2], *shown[tabs:]]
     end = max((i for i in range(2, len(shown)) if not shown[i] and any(shown[i:])), default=2)
+    # nor the lit row's partners under them
+    end = next((i - 1 for i in range(3, end) if shown[i].startswith("──")), end)
     # and the lit row without its `›`, as `ak models` prints it
     return [line.replace("›", " ", 1) for line in shown[2 + (shown[2:3] == [""]):end]]
+
+
+def upper(screen):
+    """`screen` but the lit row's partners, which stand under a rule of their own."""
+    return re.split(r"\n.*\n *[─-]{20}", screen)[0]
 
 
 def counted(term, team, rows, *keys):
@@ -69,7 +78,7 @@ def counted(term, team, rows, *keys):
         else f"  {lead}   no tasks yet"
     term.keys(*keys)
     return term.wait(lambda screen: f"\n{first}" in screen and rows == " ".join(
-        map("".join, re.findall(r"(?m)^[ ›] ([●○■□]) .*?  +(\d+)(?:  .*)?$", screen))))
+        map("".join, re.findall(r"(?m)^[ ›] ([●○■□]) .*?  +(\d+)(?:  .*)?$", upper(screen)))))
 
 
 last_line = lambda shown: next((l for l in reversed(shown) if l), "")
@@ -218,14 +227,14 @@ class OlderModels(unittest.TestCase):
         config = self.home.path / ".agentkit/config.toml"
         written, term = config.read_bytes(), Terminal(self.home, size=(100, 30), env=ENV)
         term.open("Your runs")
-        folded, shown = (lambda s: "+ 2 older " in s and "hale" not in s,
-                         lambda s: "− older " in s and "□ hale" in s and s.count("□ dale") == 2)
+        folded, shown = (lambda s: "+ 2 older " in s and "hale" not in upper(s),
+                         lambda s: "− older " in s and "□ hale" in upper(s) and upper(s).count("□ dale") == 2)
         click = lambda text: next("".join(f"\x1b[<0;{line.index(text) + 1};{n}{end}" for end in "Mm")
                                   for n, line in enumerate(lines(term.screen()), 1) if text in line)
         term.wait(folded)
         for press, want in (("+", shown), ("+", folded), ("+ 2 older", shown), ("− older", folded), ("+ older models", shown),
-                            ("hale", lambda s: "■ hale" in s and "□ dale" in s and "Marked together" in s),
-                            ("+", lambda s: "■ hale" in s and "dale" not in s and "+ 1 older " in s),
+                            ("hale", lambda s: "■ hale" in upper(s) and "□ dale" in upper(s) and "Marked together" in s),
+                            ("+", lambda s: "■ hale" in upper(s) and "dale" not in s and "+ 1 older " in s),
                             ("hale", lambda s: folded(s) and "\n›   + 2 older " in s and "␣" not in s)):
             term.type(press if press == "+" else click(press))
             term.wait(want)
@@ -233,6 +242,87 @@ class OlderModels(unittest.TestCase):
             term.keys(*keys)
             last = term.wait(want)
         self.assertTrue(shown(last) and config.read_bytes() == written)
+
+
+class EachPartner(unittest.TestCase):
+    """crux reviewed 44 tasks of bolt, 50 of gale, 19 of echo and 20 of hale, which `c` keeps no
+    longer; echo, which is not marked, 50 of bolt and 5 of gale; 20 of bolt's given crux at low
+    were never read, and 5 at no effort known, so they stand beside no reviewer.  Nova's count as
+    its row does, under the reviewers marked, but at low, where that leaves none, under any."""
+    PARTS = {
+        "Acme Nova 7 Plus high with each builder": ["■ Bolt 3 max 49", "□ gale high 50",
+                                                    "□ hale high 20"],
+        "Acme Nova 7 Plus low with each builder": ["■ Bolt 3 max 20"],
+        "Bolt 3 max with each reviewer": ["■ Crux 2[ medium 44", "□ echo medium 50",
+                                          "□ Crux 2[ low 20"],
+        "gale high with each reviewer": ["■ Crux 2[ medium 50"],
+        "Crux 2[ medium with each builder": ["■ Bolt 3 max 44", "□ gale high 50",
+                                             "□ hale high 20"],
+        "echo medium with each builder": ["■ Bolt 3 max 50"]}
+
+    def setUp(self):
+        built = OWN_TEAMS[2][3]
+        self.home = home_of([
+            ("now", 44, 23, {}), ("gale", 50, 25, built), ("echo", 30, 0, {"reviewer": "echo"}),
+            ("low", 20, 0, {"reviewer": "echo", "orchestrator_effort": "low"}),
+            ("pale", 5, 0, {**built, "reviewer": "echo"}),
+            ("few", 19, 9, {**built, "executor": "echo"}),
+            ("hale", 20, 10, {**built, "executor": "hale"}), ("given", 20, 0, {
+                "reviewer_effort": "low", "rounds_used": 0, "reviewer_seconds": 0}),
+            ("ungiven", 5, 0, {"reviewer_effort": None, "rounds_used": 0, "reviewer_seconds": 0})],
+            lambda name, *of: [] if "given" in name else reviews(name, *of))
+        self.addCleanup(self.home.close)
+        self.term = Terminal(self.home, size=(100, 46), env=ENV)
+        self.term.open("Your runs")
+
+    def part(self, title, *keys):
+        """The lines from the rule over `title` to the key line, once `keys` show both there."""
+        self.term.keys(*keys)
+        shown = lines(self.term.wait(lambda s: f"\n  {title}\n" in re.sub(" +\n", "\n", s)
+                                     and "esc back" in s))
+        return shown, next(n for n, line in enumerate(shown) if line.strip() == title) - 1
+
+    def test_the_lit_row_stands_with_each_partner_and_nothing_moves(self):
+        at, step = set(), ()
+        for title, partners in self.PARTS.items():
+            shown, rule = self.part(title, *step)
+            step = ("Down",)
+            at.add((rule, shown.index(last_line(shown))))
+            self.assertEqual(set(shown[rule]), {"─"})
+            rows = [" ".join(line.split()) for line in shown[rule + 3:] if line[2:3] in [*"■□"]]
+            self.assertEqual([row[:len(want)] for row, want in zip(rows, partners)], partners)
+            self.assertEqual(len(rows), len(partners), title)
+            if "Nova" in title:         # a check belongs to no builder
+                self.assertIn("missed asks", shown[rule + 2])
+                self.assertEqual(rows[0].split()[7:], ["–"] * 3)
+            if title.startswith("Bolt"):        # none of echo's merged: no time or price of one
+                self.assertEqual(rows[1].split()[-2:], ["–"] * 2)
+            if title.startswith("gale"):        # `+ 1 older` is no model: gale's stay
+                self.term.keys("Down")
+                self.term.wait(lambda s: re.search(r"(?m)^› +\+ 1 older", s))
+                self.assertEqual(self.part(title)[1], rule)
+        self.assertEqual(len(at), 1, at)
+        # echo marked too: gale's few tasks with it are named, nova's row and its partner count its
+        shown, rule = self.part("gale high with each reviewer", "Space", *["Up"] * 3)
+        self.assertEqual(shown[rule + 4:rule + 5], ["    under 20 tasks  echo medium"])
+        shown, rule = self.part("Acme Nova 7 Plus high with each builder", *["Up"] * 3)
+        self.assertRegex("\n".join(shown[:rule]), r"(?m)^› ● Acme Nova 7 Plus +high +79 ")
+        self.assertRegex(shown[rule + 3], r"^  ■ Bolt 3 +max +79 ")
+        # Both builders marked, gale did more with crux but nothing with nova at low.
+        shown, rule = self.part("Crux 2[ medium with each builder",
+                                *["Down"] * 3, "Space", "Down", "Down")
+        self.assertEqual([" ".join(line.split()[:2]) for line in shown[rule + 3:rule + 5]],
+                         ["■ gale", "■ Bolt"])
+        shown, rule = self.part("Acme Nova 7 Plus low with each builder", *["Up"] * 4)
+        self.assertEqual(shown[rule + 4], "    under 20 tasks  gale high")
+
+    def test_on_a_short_screen_the_part_is_scrolled_to(self):
+        self.term.resize(40, 60)
+        self.part("Acme Nova 7 Plus high with each build…")     # cut to the page
+        self.term.resize(100, 16)
+        self.term.wait(lambda s: "orchestrates" in s and "echo" not in s and "with each" not in s)
+        shown, rule = self.part("echo medium with each builder", *["Down"] * 6)
+        self.assertIn("Bolt 3", shown[rule + 3])
 
 
 class EndsWithItsTables(owned.WeekMeters):

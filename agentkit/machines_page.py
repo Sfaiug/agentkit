@@ -48,7 +48,7 @@ def cells(machine, took, work):
     said, why, stored = machine.said or {}, idle(machine), ""
     bars = why, ""
     if got := readings._usable(json.dumps({**said, "home": ""}).encode()):
-        _, load, memory, share, free, host = got[1]
+        _, load, memory, share, _, free, host = got[1]
         bars = bars if why else (meter(load, 100, 1), meter(memory, 90, 2))
         if free is not None:
             free = free if host is None else min(free, host)

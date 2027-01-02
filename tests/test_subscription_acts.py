@@ -86,14 +86,16 @@ class SubscriptionActs(Sandbox):
 
     def test_enter_runs_the_act_drawn_while_its_reading_moves(self):
         # The owner moves onto `− remove` and a probe brings a reset in as Enter is pressed:
-        # Enter removes, and spends nothing.
+        # Enter asks, `yes` removes, nothing is spent; a reset gone as it asks leaves Esc the page's.
+        self.cfg["providers"]["anthropic"]["accounts"] = ["default", "two"]     # so one may go
+        config.save(self.cfg)
         reading, removed, spent = {}, [], []
-        keys = iter([terminal.Key("right"), terminal.Key("enter"), terminal.Key("esc")])
+        keys = iter(map(terminal.Key, ("right", *["enter", "left"] * 2, "enter", "esc")))
 
         def read(*_args, **_kwargs):
             key = next(keys)
             if key.name == "enter":
-                reading["resets"] = 1
+                reading["resets"] = 1 - len(removed)
             return key
         for name, fake in (("usage_rows", lambda _cfg, **_kw: [("anthropic", "Claude", dict(reading),
                                                                 None)]),
@@ -105,6 +107,69 @@ class SubscriptionActs(Sandbox):
         self.stack.enter_context(patch.object(terminal, "frame", return_value={}))
         menu.config_subscriptions(self.cfg, None)
         self.assertEqual((spent, removed), ([], ["Claude"]))
+
+    def test_a_yes_over_a_config_changed_since_spends_nothing(self):
+        mine, spent = self.cfg["providers"]["anthropic"], []
+        mine["accounts"] = ["default", "two"]
+        config.save(self.cfg)
+
+        def taken():        # another window takes the login out, then Enter on `yes`
+            config.save({**self.cfg, "providers": {
+                **self.cfg["providers"], "anthropic": {**mine, "accounts": ["two"]}}})
+            return terminal.Key("enter")
+        steps = iter([*(lambda key=key: terminal.Key(key) for key in ("right", "enter", "left")), taken])
+        with patch.object(usage, "replenish", side_effect=lambda *_a, **_kw: spent.append(1)), \
+                patch.object(terminal, "read_key", side_effect=lambda *_a, **_kw: next(steps)()), \
+                patch.object(terminal, "frame", return_value={}):
+            self.assertEqual(menu.config_subscriptions(self.cfg, None), menu.CHANGED)
+        self.assertEqual(spent, [])
+
+    def test_a_new_reading_ends_the_spend_question_and_drops_a_gone_reset(self):
+        reading = {"resets": 4, "reset_kinds": [
+            {"kind": "weekly", "left": 2, "usable": True},
+            {"kind": "Fable", "left": 2, "usable": True}]}
+        shown, kept = [], []
+
+        def change(resets, *kinds):
+            reading.update(resets=resets, reset_kinds=[*kinds])
+            return None
+        steps = iter([
+            lambda: terminal.Key("right"),      # onto `reset weekly`
+            lambda: terminal.Key("right"),      # onto `reset Fable`
+            lambda: terminal.Key("enter"),      # asks: 1 of its 2 Fable resets
+            lambda: change(3, {"kind": "weekly", "left": 2, "usable": True},
+                           {"kind": "Fable", "left": 1, "usable": True}),
+            lambda: terminal.Key("enter"),      # asks again: its last Fable reset
+            lambda: change(2, {"kind": "weekly", "left": 2, "usable": True}),
+            lambda: terminal.Key("esc"),
+        ])
+
+        def frame(_title, body, *_a, **_kw):
+            shown.append("\n".join(terminal.plain(line, spaced=True) for line in body))
+            kept.append(terminal._KEEP)
+            return {}
+        with patch.object(menu, "usage_rows", side_effect=lambda _cfg, **_kw: [
+                ("anthropic", "Claude", dict(reading), None)]), \
+                patch.object(menu, "login_notes", return_value=[(None, None, None)]), \
+                patch.object(terminal, "colour_depth", return_value=0), \
+                patch.object(terminal, "width", return_value=120), \
+                patch.object(terminal, "frame", side_effect=frame), \
+                patch.object(terminal, "read_key", side_effect=lambda *_a, **_kw: next(steps)()):
+            menu.config_subscriptions(self.cfg, None)
+        self.assertIn("spends 1 of its 2 Fable resets", shown[3])
+        self.assertIn("reset weekly [reset Fable] remove", shown[4])
+        self.assertIn("spends its last Fable reset", shown[5])
+        self.assertIn("reset weekly  remove", shown[6])
+        self.assertNotIn("reset Fable", shown[6])
+        self.assertEqual(kept, [False, False, False, True, False, True, False])
+        stale = time.time() - usage.PROBE_TRUSTED_FOR - 1
+        for prov, act in (({"resets": 0}, ("spend", None)),
+                          ({"resets": 2, "resets_stale_since": stale, "reset_kinds": [
+                              {"kind": "Fable", "left": 2, "usable": True}]}, ("spend", "Fable")),
+                          ({"resets": 2, "reset_kinds": [
+                              {"kind": "Fable", "left": 2, "usable": False}]}, ("spend", "Fable"))):
+            self.assertEqual(menu.what_goes(self.cfg, ("anthropic", "Claude", prov, None), act)[1],
+                             ())
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""
@@ -148,8 +213,8 @@ class SubscriptionActs(Sandbox):
     def test_the_last_row_removed_leaves_the_highlight_on_the_new_last(self):
         last = len(self.rows) - 1
         # Enter there opens `+ add a subscription`, which Esc leaves, no subscription's act run
-        self.assertEqual(self.drive(*["down"] * last, "right", "right", "enter", "down",
-                                    "enter", "esc"), ([], [self.rows[last]]))
+        self.assertEqual(self.drive(*["down"] * last, "right", "right", "enter", "left", "enter",
+                                    "down", "enter", "esc"), ([], [self.rows[last]]))
 
     def test_a_page_with_no_subscription_still_adds_one(self):
         added = []
@@ -179,14 +244,12 @@ class SubscriptionActs(Sandbox):
                         if what == ("sub", 1) for first, _last, cell, *_ in cells if cell == 1)
 
         steps = iter([
-            lambda: terminal.Key("right"),
-            lambda: terminal.Key("enter"),
+            *(lambda key=key: terminal.Key(key) for key in ("right", "enter", "left", "enter")),
             lambda: terminal.Key("point", col=3, row=act_first_col()[0]),
             lambda: terminal.Key("click", col=3, row=act_first_col()[0]),
             lambda: terminal.Key("click", col=1, row=1),
             lambda: terminal.Key("click", col=act_first_col()[1], row=act_first_col()[0]),
-            lambda: terminal.Key("left"),
-            lambda: terminal.Key("esc"),
+            *(lambda key=key: terminal.Key(key) for key in ("left", "enter", "left", "esc")),
         ])
         self.stack.enter_context(patch.object(menu, "config_spend_reset", side_effect=spend))
         self.stack.enter_context(patch.object(terminal, "frame", side_effect=frame))
@@ -195,12 +258,12 @@ class SubscriptionActs(Sandbox):
         menu.config_subscriptions(self.cfg, None)
         shown = ["\n".join(body) for body, _ in frames]
         # after enter, point on the row, click on it, click on blank header: note stays visible
-        for index in (2, 3, 4, 5):
+        for index in (4, 5, 6, 7):
             self.assertIn(note, shown[index], f"frame {index} lost the note")
-        # clicking the act's first column (act == 0) ran it and replaced the note; a key cleared it
+        # clicking the act's first column asked, `yes` ran it, replacing the note; a key cleared it
         self.assertEqual(len(spent), 2)
-        self.assertIn("Claude · 100% left", shown[6])
-        self.assertNotIn("Claude · 100% left", shown[7])
+        self.assertIn("Claude · 100% left", shown[10])
+        self.assertNotIn("Claude · 100% left", shown[11])
 
 
 if __name__ == "__main__":

@@ -566,7 +566,9 @@ def answered(session, at, typed=None, replies=None, asked=(), withdrawn=False):
         # the needs you he answered has its card retired now, before a retry can take this lock
         card = _card_read(session)
         if not previous:
-            if card.get("word") == "needs you" and not _queue_card_open(session, card):
+            if (card.get("word") == "needs you" and not _queue_card_open(session, card)
+                    and (not withdrawn or watch.session_state(
+                        session, now=at, session={"name": session}, for_bar={}).get("question"))):
                 if at > card["since"]:
                     _retire(card)
                 _card_write(session, {**card, "answered_at": at})
@@ -1001,7 +1003,12 @@ def settled(words=""):
             except (OSError, ValueError, RecursionError, KeyError) as exc:
                 raise config.Error(f"cannot read the alert for {name}: {exc}") from exc
         if one:
-            answered(name, time.time(), replies=one, withdrawn=True)
+            now = time.time()
+            answered(name, now, replies=one, withdrawn=True)
+            card = _card_read(name)
+            if (not (card.get("word") == "needs you" and card.get("sent"))
+                    and watch.session_state(name, now=now, session={"name": name}, for_bar={}).get("question")):
+                _card_write(name, _episode(name, card, "needs you", now))       # what is left has a minute from here
         elif clear(name) != unasked:      # one not drawn yet has joined them
             unasked = None
         with suppress(Exception):       # one that cannot be put away asks on, and is taken back all the same
@@ -1506,6 +1513,11 @@ def _carry_card(session, card):
     return carried
 
 
+def _episode(session, card, word, since):
+    """A card of its own in place of `card`."""
+    return {"word": word, "since": since, "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
+
+
 def shut_count(evidence):
     """Only a shut queue shows the count over the composer."""
     if match := re.match(r"^\? (\d+) questions?(?:\b|$)", evidence):
@@ -1990,8 +2002,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         # A question left standing gets its minute from the answer, a new one from when
         # it was asked. A replacement only the screen says starts at this look.
         since = max(answered_at, declared.get("time", 0)) if answered_here and chat else now
-        card = {"word": "needs you", "since": since,
-                "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
+        card = _episode(session, card, "needs you", since)
     elif card.get("sent"):
         return 0
     card = _update_displayed(card, answer, now)
@@ -2072,7 +2083,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             declared = last(name, include_seen=True)
             previous = watch.seat_read(name)
             # A screen may have observed an intervening episode since our last tick.
-            if card and (previous.get("word_since") or 0) <= card.get("since", 0):
+            if card and max(previous.get("word_since") or 0, previous.get("went_on") or 0) <= card.get("since", 0):
                 previous = {"word": card["word"], "word_since": card["since"]}
             current = watch.session_state(name, now=time.time() if answer is not None else at,
                                           session=seat, records=records,
@@ -2105,13 +2116,15 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                     and not watch.seat_closed_by_owner(name)):
                 kept = _queue_notice_open(name, card)
             opened = card.get("word") != word and not kept or (
+                    # asked anew since a look saw it go on, whether or not a card pass did: its minute is its own
+                    word == "needs you" and answer.get("question") and not card.get("sent")
+                    and (previous.get("went_on") or 0) > card["since"]) or (
                     word == "done" and completion and card.get("completed") and card.get("sent")
                     and card.get("completed") != completion) or (
                     # asked for by name, it is news, though the tick passes over the card that stood
                     word == "needs you" and seat is None and card.get("old") and not card.get("sent"))
             if opened:
-                card = {"word": word, "since": since, "episode": secrets.token_hex(16),
-                        "sent": False, **_carry_card(name, card)}
+                card = _episode(name, card, word, since)
             if answer.get("form_since") and not card.get("sent"):
                 # its list was unread meanwhile, whether or not a look saw it: its minute starts again
                 card["since"] = max([card["since"], *(t for t in (answer.get("since") or 0, answer["form_since"]) if t <= at)])
