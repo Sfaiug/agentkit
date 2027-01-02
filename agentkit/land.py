@@ -1809,7 +1809,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     def owed():
         # A test file the stack adds is on no record yet.
         added = [path for path, old in suite_times.origins(scratch, checked_target[2]).items() if path != old]
-        return dict.fromkeys(prompts.changed_test_paths(None, named=False, changed=added), 0) | listed
+        return dict.fromkeys(prompts.changed_test_paths(None, named=False, changed=added)) | listed
 
     flaky = [] if flaky is None else flaky
     absent = [] if absent is None else absent

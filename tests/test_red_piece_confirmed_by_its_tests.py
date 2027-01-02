@@ -66,7 +66,9 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
             code = piece(env["AK_SHARD"], only, failed)
             if only is not None and ran is not None:
                 ran.extend(only if ran_on_only is None else ran_on_only)
-            return code, "", False
+            if silent := code == worker.TIMEOUT and "silence" in kw:
+                _kw["on_timeout"]("silence", 1)
+            return code, "", silent
 
         with (patch.object(worker, "boxed", side_effect=boxed),
               patch.object(gate, "derived_heavy_limit", return_value=count)):
@@ -141,27 +143,35 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 ("one of it is not named as run", {"ran_on_only": rest[:-1]}, False),
                 ("the failed test did not run alone", {"ran_on_only": []}, False),
                 ("the piece names no failed test", {"flake": []}, False),
-                ("the flake's file is on no record", {"owed": {unseen: 3, **seen}}, False),
+                ("another piece is ended by a signal", {"ends": 139}, False),
+                ("another piece is stopped for silence", {"ends": worker.TIMEOUT}, False),
+                ("the flake's file is on no record", {"owed": {"tests/test_acme.py": None, unseen: 3, **seen}}, False),
+                ("the flake is new in its file", {
+                    "owed": {test: took for test, took in owed.items() if test not in flake},
+                    "asks": [NAMED[1], unseen, *flake]}, True),
                 ("it costs more than a piece", {"owed": {**owed, unseen: 60}}, False),
                 ("nobody says what the tree owes", {"owed": None}, False)):
             with self.subTest(label):
-                how = {"culprit": [], "fails": [], "wavers": [], "flake": flake, "owed": owed, "ran_on_only": None, **change}
-                first, flaky, confirmed = iter([1]), [], {}
+                how = {"culprit": [], "fails": [], "wavers": [], "ends": 0, "asks": rest, "flake": flake, "owed": owed, "ran_on_only": None, **change}
+                first, ends, flaky, confirmed = iter([1]), iter([how["ends"]]), [], {}
 
                 def piece(shard, only, failed):
+                    if shard == "2/4" and (ended := next(ends, 0)):
+                        failed.extend(how["flake"])
+                        return ended
                     wavers = shard == "1/4" and next(first, 0)
                     failed.extend(how["flake"] if wavers else
                                   how["culprit"] if shard == "2/4" or only == how["culprit"] else
-                                  how["fails"] if only == rest else [])
+                                  how["fails"] if only == how["asks"] else [])
                     return int(bool(wavers or failed))
 
                 code, text, killed, retries = self.suite(
-                    piece, count=4, timed={}, flaky=flaky, confirmed=confirmed, finish_all=True,
+                    piece, count=4, silence=60, timed={}, flaky=flaky, confirmed=confirmed, finish_all=True,
                     passes={"1/4": NAMED[1:], "2/4": [] if how["culprit"] else [culprit], "3/4": [one], "4/4": [two]},
                     ran_on_only=how["ran_on_only"], wavers=how["wavers"], owed=how["owed"] and (lambda: how["owed"]))
                 self.assertEqual((code, killed), (int(bool(how["culprit"])), False), text)
                 self.assertEqual(("1/4", None) in retries, not stands, retries)
-                self.assertEqual(("1/1", rest) in retries,
+                self.assertEqual(("1/1", how["asks"]) in retries,
                                  stands or bool(how["fails"] or how["ran_on_only"]), retries)
                 self.assertEqual("its whole replay was omitted" in text, stands)
                 # nothing that failed nowhere

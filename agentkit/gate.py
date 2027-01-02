@@ -4788,9 +4788,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     `spare_replay` is asked before the first such wave where confirmed failures leave it
     nothing to decide (`settled_by`), with all their tests: a function
     it answers is called as the wave is omitted, each of its pieces staying red as it first ended.
-    `owed`, a function, gives {each test the tree owes an answer: its recorded seconds}.  With it, pieces red
-    only by tests that passed run alone pass without going whole again once one more go passes all of those
-    that no piece has, whole files of the red ones among them (`unpassed`).
+    `owed`, a function, gives {each test the tree owes an answer: its seconds, None on no record}.  With it,
+    pieces red only by tests that passed run alone pass without going whole again once one more go passes all
+    of those that no piece has, whole files of the red ones among them (`unpassed`).
     `helper_free` is called at most once, as a helper's place that passed its pieces ends with
     none waiting, another piece still out and none known red: optional work may use the room.
     Only a stop it raises counts.
@@ -5937,22 +5937,27 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 def unpassed(which):
                     """What `owed` still asks where each piece at `which` is red only by tests that passed run
                     alone: the tests no go passed and all in those red tests' files, without the files of
-                    confirmed reds.  [] where that cannot be told, or would cost more than a piece, as it can
-                    after a runner that stops at its first failure."""
-                    failed = [repeated.get(index, named.get(index, results[index]))[3] for index in which]
-                    if owed is None or not all(failed) or steady(sum(failed, [])):
+                    confirmed reds.  [] where that cannot be told, as beside a piece stopped for silence or
+                    memory (`last`), or would cost more than a piece, as it can after a runner that stops at
+                    its first failure."""
+                    reds = [repeated.get(index, named.get(index, results[index])) for index in which]
+                    failed = [test for *_, tests, _ in reds for test in tests]
+                    if owed is None or silenced or starved or steady(failed) or not all(
+                            tests and ran_to_end(code) and not killed for code, _, killed, tests, _ in reds):
                         return []
                     passed, costs = {}, owed()
                     for go, test in printed:
                         suite_times.add(passed, {test: go.kept.get(test)})
                     passed = suite_times.resolve_labels(passed)
-                    again, red = ({_test_file(test) for tests in named_red for test in tests}
-                                  for named_red in (failed, confirmed.values()))
+                    again, red = (set(map(_test_file, tests)) for tests in (failed, sum(confirmed.values(), [])))
                     rest = [test for test in costs if (path := _test_file(test)) and path not in red
                             and (path in again or test not in passed)
                             and suite_times.runner_path(test) and (Path(cwd) / path).is_file()]
-                    return rest if again <= set(map(_test_file, rest)) and (
-                        sum(map(costs.get, rest)) * count <= sum(costs.values())) else []
+                    if not again <= {_test_file(test) for test in rest if costs[test] is not None} or (
+                            sum(costs[test] or 0 for test in rest) * count > sum(filter(None, costs.values()))):
+                        return []
+                    # One new in its file is on no record, and may fail only after the others there.
+                    return rest + [test for test in dict.fromkeys(failed) if not _in_tests(test, rest)]
 
                 def answer(index, ended=None):
                     try:

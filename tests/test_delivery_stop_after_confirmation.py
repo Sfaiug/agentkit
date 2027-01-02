@@ -142,17 +142,24 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
 
     def test_a_test_that_wavers_in_company_sends_no_piece_whole_again(self):
         """Its runner stopped there, short of a test on no record yet: that one runs as well."""
+        self.wavers("t/4", {"t/test_new": RAN})
+        self.assertEqual(sorted(self.started()), ["1/4", "2/4", "3/4", "4/4"])
+        self.assertTrue((self.line.rig.path / ".git" / "ran-test_new").exists())
+
+    def test_a_test_on_no_record_that_wavers_sends_its_piece_whole_again(self):
+        self.wavers("t/test_new", {})
+        self.assertEqual(sorted(self.started()), ["1/4", "1/4", "2/4", "3/4", "4/4"])
+
+    def wavers(self, test, files):
         storage = self.line.rig.path / ".git"
         for marker in ("ran-2", "release"):
             (storage / marker).touch()
-        self.line.member({"suite.sh": self.stops_early, "t/test_new": RAN, "t/4": RAN + (
+        self.line.member({"suite.sh": self.stops_early, **files, test: RAN + (
             'test -e "$storage/wavered" || { touch "$storage/wavered"; exit 1; }\n')})
         self.line.member({"ok.txt": "good"})
         done = self.home.ak("run", "--lander", self.line.line, timeout=600,
                             env={"AK_HOST_READINGS": READINGS})
         self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertEqual(sorted(self.started()), ["1/4", "2/4", "3/4", "4/4"])
-        self.assertTrue((storage / "ran-test_new").exists())
         for n in (1, 2):
             self.assertIn("land", self.line.verdict(n))
 
