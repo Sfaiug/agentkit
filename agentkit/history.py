@@ -2024,11 +2024,13 @@ def _reviews_read():
 def review_ends():
     """{(run_id, review_id): (left, at)}: how many faults each review left that block
     (`hand_in.Review.faults`), its replays' too, and when it ended.  A row from before `what`
-    counts as one of its own."""
+    counts as one of its own, as does each where a read finds no such column: it adds none."""
     with _LOCK, contextlib.closing(_connect(readonly=True)) as connection:
+        have = {row[1] for row in connection.execute("PRAGMA table_info(findings)")}
+        what = "what" if "what" in have else "NULL"
         return {tuple(review): (left, at) for *review, left, at in connection.execute(
             "SELECT run_id, review_id, COUNT(DISTINCT CASE WHEN kind = 'finding' THEN "
-            "COALESCE(path || ':' || line || ':' || what, rowid) END), MAX(at) FROM findings "
+            f"COALESCE(path || ':' || line || ':' || {what}, rowid) END), MAX(at) FROM findings "
             "GROUP BY run_id, review_id")}
 
 
