@@ -111,7 +111,7 @@ def summed(teams, setting, values):
     for team in teams:
         for value in values:
             sums.update(team["at"].get((setting, value), ()))
-    return sums
+    return Counter({key: Fraction(sum_) for key, sum_ in sums.items()})
 
 
 def done(sums, at_once=1, lines=None):

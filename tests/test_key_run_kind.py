@@ -94,7 +94,7 @@ class SeatPr(unittest.TestCase):
             gh = GitHub(home)
             akconfig.write(home, ["opus", "astra"])
             fakeadapter.install(home, claude="pass", codex="pass")
-            Seat(home, "acme", cwd=rig.path, alive=False,
+            Seat(home, "acme", cwd=rig.path, asleep=True,
                  record={"workers": ["opus", "astra"]}, planned=True)
             rig.branch("contrib", {"contrib.txt": "c\n"})
             url = gh.open_pr(rig, "contrib")

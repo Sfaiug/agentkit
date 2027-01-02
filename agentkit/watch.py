@@ -82,9 +82,12 @@ MIDTURN_LINE = ("Your process was ended, not by you, in the middle of a turn. "
 # ... and one reopened while it asked the owner: its harness marks the open question interrupted
 ASKED_LINE = ("Your process was ended, not by you, while your question to the owner was still "
               "open. Ask it again.")
-# ... and one whose turn its usage cut off, on an account with usage again, this or another
-ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
+# ... and one whose turn its usage or its login's end cut off, on an account that can go on
+ACCOUNT_LINE = ("Your turn was cut off when its usage ran out or its login ended, and it can go on now. "
                 "Continue that turn and finish it; do not start over.")
+# ... as typed until 1 January 2027: one an upgrade finds in a composer still gets its Enter
+OLD_ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
+                    "Continue that turn and finish it; do not start over.")
 # ... and, after any of these or alone, one whose background work went with its process
 HELD_LINE = ("Your process was ended, not by you, while it held background work: {}. Resume "
              "what can be resumed and start the rest again.")
@@ -1118,7 +1121,7 @@ def _own_lines(name, harness, session, *, mark=None, pane=None, owner=True):
     resume = config.manifest(harness).get("resume")
     key = resume.get("key") if isinstance(resume, dict) else None
     marked = (mark.get("line") or MIDTURN_LINE) if isinstance(mark, dict) else None
-    return (marked, ACCOUNT_LINE, MIDTURN_LINE, MOVED_LINE, ASKED_LINE, CONTINUE_LINE,
+    return (marked, ACCOUNT_LINE, OLD_ACCOUNT_LINE, MIDTURN_LINE, MOVED_LINE, ASKED_LINE, CONTINUE_LINE,
             key, own_line(name, harness, session, pane=pane, owner=owner))
 
 
@@ -2640,14 +2643,17 @@ def _turn_failure(harness, name, pane, failed_fact=None, *, recorded=...):
     return line, orch.harness_plugin(harness).failure(line)[0], error_said(harness, lines)
 
 
+def _stuck_text(text):
+    return bool(LOGIN_HINT.search(text) or TERMINAL_FAILURE.search(text))
+
+
 def stuck_on(harness, tail, name=None):
     """Login trouble or a blocked operation, not a test summary or an error above progress.
 
     In the error that seat's harness recorded last, where it keeps a record.
     """
     said = recorded_error(harness, name)
-    line = output_line(content_lines(harness, tail)) if said is None else said
-    return bool(LOGIN_HINT.search(line) or TERMINAL_FAILURE.search(line))
+    return _stuck_text(output_line(content_lines(harness, tail)) if said is None else said)
 
 
 # --- what a live seat is doing ----------------------------------------------
@@ -9319,10 +9325,14 @@ def health(cfg, state, dry_run, log, names=None):
                         if (not _same_pane(session) or pane_text(session) != pane
                                 or name in sync_seen(state, load_state()) or stalls.get(name, {}).get("told")):
                             continue
+                        recorded = recorded_error(harness, name)
+                        if recorded is not None and not _stuck_text(recorded):
+                            continue
                         text = stuck_notice(name, harness)
-                        if at_prompt:
+                        if at_prompt and not recorded:
                             # nothing is running and the user has opened this seat since: it is
-                            # sitting at its own prompt, which is not a seat stuck on anything
+                            # sitting at its own prompt, which is not a seat stuck on anything;
+                            # a recorded turn failure is explicit, so an idle prompt never hides it
                             if not dry_run:
                                 entry["told"] = now
                             log(f"{name}: no progress for an hour, but sitting at its own prompt; "
@@ -9331,6 +9341,7 @@ def health(cfg, state, dry_run, log, names=None):
                             log(f"would notify needs: {text}")
                         elif tell_stall(name, entry, text, log):
                             entry["told"], entry["notice"] = now, text
+                            _write_state(state)     # its row is drawn before this pass has ended, too
                             log(f"{name}: no progress for an hour; asked the user")
                 continue
             if done_unprompted(name, records, cfg=cfg, harness=harness, found=live):

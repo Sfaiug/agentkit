@@ -107,7 +107,7 @@ out = pathlib.Path(sys.argv[6])
                            "# Fixture", ["true"], "context")
         self.lp.rnd = 1
         self.lp.validation = run.commit_identity(self.wt)
-        self.fails = "python3 -c " + shlex.quote('import api; print("proof on", api.mode); exit(7)')
+        self.fails = "python3 -c " + shlex.quote('import api; print("proof on", api.mode); print("old bug"); exit(7)')
         self.regression = "PYTHONPATH=. python3 'tests/proof [1].py'"
 
     def commit(self, message):
@@ -146,7 +146,7 @@ out = pathlib.Path(sys.argv[6])
     def test_replays_do_not_share_bytecode_across_commits_or_findings(self):
         # Same-size sources and equal whole-second mtimes make stale bytecode look valid.
         python = 'import os; os.utime("same.py", (1700000000, 1700000000)); import same; '
-        old = "python3 -c " + shlex.quote(python + 'print("saw", same.value); exit(9)')
+        old = "python3 -c " + shlex.quote(python + 'print("saw", same.value); print("old bug"); exit(9)')
         new = "python3 -c " + shlex.quote(
             python + 'print("saw", same.value); exit(7 if same.value == "head" else 0)')
         self.assertEqual(self.review(finding("legacy.py:1", "old defect", old),
@@ -246,6 +246,11 @@ out = pathlib.Path(sys.argv[6])
         self.assertEqual(self.lp.state["review"]["overridden"], "the checkout changed after verification")
         self.assertIn("proof on branch", self.lp.findings)
         self.assertNotIn("proof on unchecked edit", self.lp.findings)
+
+    def test_the_next_fix_is_measured_from_the_commit_the_reviewer_was_given(self):
+        self.lp.validation = {**self.lp.validation, "head_sha": self.base}      # the checkout moved after ak's check
+        self.assertEqual(self.review(), "FAIL")
+        self.assertEqual([self.lp.state[key] for key in ("delta_from", "reviewed_sha")], [self.head] * 2)
 
     def test_a_checkout_changed_while_a_pass_chooses_its_tests_fails_it_though_none_is_chosen(self):
         def chosen(lp):

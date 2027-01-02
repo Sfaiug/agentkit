@@ -7820,9 +7820,11 @@ def stand_in_value(age, takes):
 
 
 def _typical(seconds):
-    """A length of time on a screen: `69 s` below two minutes,
+    """A length of time on a screen: `1.2 s` below ten seconds, `69 s` below two minutes,
     `4 min` or `4.2 min` below an hour, `1.5 h` from an hour."""
     seconds = max(0.0, seconds)
+    if seconds < 9.95:
+        return f"{seconds:.1f}".removesuffix(".0") + " s"
     if seconds < 119.5:
         return f"{round(seconds)} s"
     if seconds < 3597:

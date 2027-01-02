@@ -36,6 +36,19 @@ CASE = """import unittest
 class Charge(unittest.TestCase):
     def test_fee(self): self.assertEqual(4, 4)
 """
+EARLY_EXIT = """import os, unittest
+class Charge(unittest.TestCase):
+    def test_fee(self): os._exit(0)
+    def test_total(self): self.assertEqual(99, 100)
+"""
+INTERRUPTED = """import signal, unittest
+class Charge(unittest.TestCase):
+    def test_a(self):
+        unittest.installHandler()
+        signal.raise_signal(signal.SIGINT)
+        self.assertEqual(4, 4)
+    def test_b(self): self.assertEqual(99, 100)
+"""
 
 
 class RepoSuiteFixture:
@@ -481,7 +494,7 @@ class Pending(unittest.TestCase):
         passed = run_suite()
         self.assertEqual(passed.returncode, 0, passed.stderr)
         self.assertIn(b"test_fee", passed.stderr)
-        for source in ("", "raise ImportError\n", CASE.replace("4, 4", "4, 5"),
+        for source in ("", "raise ImportError\n", EARLY_EXIT, INTERRUPTED, CASE.replace("4, 4", "4, 5"),
                        CASE + "    def test_tax(self): self.fail()\n",
                        CASE.replace("class Charge", "@unittest.skip('later')\nclass Charge")):
             with self.subTest(source=source):
@@ -599,7 +612,8 @@ class Pending(unittest.TestCase):
             with self.subTest(path=path):
                 for files in ({"tests/test_tax.py": plain}, {"prices/__init__.py": ""}, {"docs/usage.md": "Usage\n"}):
                     self.assertEqual(found({path: plain, **files}), suite_entry.PYTEST)
-                for files in ({path: CASE}, {path: "print('x')\n"}, {path: plain, "tests/test_tax.py": CASE},
+                self.assertEqual(found({path: CASE}), suite_entry.ROOT_UNITTEST if path == "test_fee.py" else None)
+                for files in ({path: "print('x')\n"}, {path: plain, "tests/test_tax.py": CASE},
                               {path: CASE, "tests/test_tax.py": CASE}, {path: plain, "tests/conftest.py": ""},
                               # The background check reads neither of these, so launch must not either.
                               {path: plain + "#" * verification_history.RULE_BYTES},
@@ -715,6 +729,134 @@ class Pending(unittest.TestCase):
             self.assertIsNone(verification_history.subject(self.repo, head))
             (self.root / "lost").rename(stored)
         self.assertEqual(found(head), (suite_entry.UNITTEST, suite_entry.UNITTEST))
+
+    def test_root_unittest_modules_verify_without_a_tests_line(self):
+        charge = ("import unittest\nfrom prices import price\nclass Charge(unittest.TestCase):\n"
+                  "    def test_price(self): self.assertGreaterEqual(price(100), 100)\n")
+        smoke = "from unittest import TestCase\nclass Smoke(TestCase):\n    def test_one(self): self.assertLess(1, 2)\n"
+        (self.repo / "test_charge.py").write_text(charge)
+        (self.repo / "test_smoke.py").write_text(smoke)
+        (self.repo / "src/billing").mkdir(parents=True)
+        (self.repo / "src/billing/__init__.py").write_text("")
+        heads = []
+        for amount in (100, 99):
+            (self.repo / "prices.py").write_text(f"def price(n): return {amount}\n")
+            self.git("add", ".")
+            self.git("commit", "-qm", f"price {amount}")
+            heads.append(self.git("rev-parse", "HEAD"))
+        (self.repo / "untracked.py").write_text("raise Exception()\n")
+        (self.repo / "test_charge.py").write_text("ignored")
+        for head, outcome in zip(heads, ("pass", "fail")):
+            subject = verification_history.subject(self.repo, head)
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=head), suite_entry.ROOT_UNITTEST)
+            self.assertEqual(subject and subject[2], suite_entry.ROOT_UNITTEST)
+            answer = verification_worker.check(self.repo, head, "origin/main",
+                                               {**check_gate.suite_env(), "AK_HEAVY_TURN": "1"})
+            self.assertEqual((answer["outcome"], answer["command_sha256"]),
+                             (outcome, verification_service._digest(suite_entry.ROOT_UNITTEST)))
+        self.assertEqual((self.repo / "test_charge.py").read_text(), "ignored")
+        self.git("update-ref", "refs/remotes/origin/main", heads[0])
+        self.git("update-ref", config.RULES_REF, heads[0])
+        run.require_project_contract(self.repo)
+        self.launch("root-unittest", ["true"])
+        self.assertEqual(self.finals(), [["true"], [suite_entry.ROOT_UNITTEST]])
+
+        # Abstain on mixed collections, *_test.py, or competing indicators; allow explicit overrides.
+        plain = "def test_tax(): assert 1 + 1 == 2\n"
+        for extra, expected in (
+                ({"charge_test.py": CASE}, None), ({"tests/test_tax.py": CASE}, None),
+                ({"test_tax.py": plain}, None), ({"tests/__init__.py": "load_tests = None\n"}, None),
+                ({"AGENTS.md": "---\ntests: none\n---\n"}, None),
+                ({"AGENTS.md": "---\ntests: custom\n---\n"}, "custom")):
+            self.git("reset", "-q", "--hard", heads[0])
+            for name, body in extra.items():
+                (self.repo / name).parent.mkdir(exist_ok=True)
+                (self.repo / name).write_text(body)
+            self.git("add", ".")
+            self.git("commit", "-qm", "case")
+            tip = self.git("rev-parse", "HEAD")
+            self.assertEqual(gitcall.declared_suite(self.repo, ref=tip), expected, extra)
+            self.assertEqual((verification_history.subject(self.repo, tip) or (None, None, None))[2], expected, extra)
+
+        # Runtime guards: require a real passing call from a root test_*.py module and refuse links.
+        self.git("reset", "-q", "--hard", heads[0])
+        (self.repo / "test_smoke.py").unlink()
+        (self.repo / "unittest.py").write_text("raise SystemExit(0)\n")
+        (self.repo / "prices.py").write_text(CASE + "def ok(): pass\n")
+        (self.repo / "sub").mkdir()
+        (self.repo / "sub/__init__.py").write_text("")
+        (self.repo / "sub/test_other.py").write_text(CASE)
+        module = self.repo / "test_charge.py"
+
+        def passes(source):
+            module.write_text(source)
+            return not subprocess.run(["bash", "-c", suite_entry.ROOT_UNITTEST], cwd=self.repo,
+                                      capture_output=True).returncode
+
+        skipped = CASE.replace("class", "@unittest.skip('later')\nclass")
+        self.assertTrue(passes(CASE))
+        self.assertFalse((self.repo / "__pycache__").exists())
+        self.assertTrue(passes("import functools, unittest\nclass C(unittest.TestCase):\n"
+                               "    def check(self, n): self.assertEqual(n, 4)\n"
+                               "    test_fee = functools.partialmethod(check, 4)\n"))
+        self.assertTrue(passes("from unittest.mock import patch\n"
+                               f"with patch('os.getcwd', side_effect=FileNotFoundError): exec({CASE!r})\n"))
+        self.assertTrue(passes("import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
+                               "    async def test_ok(self): self.assertEqual(4, 4)\n"))
+        (self.repo / "base64.py").write_text("def b64encode(data): return b'YQ'\n")
+        self.assertFalse(passes("import unittest\nfrom base64 import b64encode\nclass C(unittest.TestCase):\n"
+                                "    def test_pad(self): self.assertEqual(b64encode(b'a'), b'YQ==')\n"))
+        (self.repo / "base64.py").unlink()
+        for bad in ("", "x = 0\n", "def test_silent(): assert False\n", skipped,
+                    "import sys\nsys.exit(0)\n",
+                    "import sys, unittest\nclass C(unittest.TestCase):\n    def test_x(self): sys.exit(0)\n",
+                    EARLY_EXIT,
+                    "import atexit, os, unittest\natexit.register(os._exit, 0)\n"
+                    "class C(unittest.TestCase):\n    def test_b(self): self.assertEqual(99, 100)\n",
+                    INTERRUPTED,
+                    "import unittest\nclass C(unittest.TestCase):\n"
+                    "    async def test_fee(self): self.assertEqual(99, 100)\n",
+                    "import unittest\nclass C(unittest.TestCase):\n"
+                    "    def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+                    "import unittest\nclass C(unittest.TestCase):\n"
+                    "    async def test_fee(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+                    "import unittest\nfrom unittest.mock import patch\nclass C(unittest.TestCase):\n"
+                    "    def test_ok(self): self.assertEqual(4, 4)\n"
+                    "    @patch('os.sep', '/')\n    def test_gen(self, _):\n        yield 4\n        self.fail()\n",
+                    "import unittest\nclass C(unittest.IsolatedAsyncioTestCase):\n"
+                    "    def test_gen(self):\n        yield 4\n        self.assertEqual(99, 100)\n",
+                    "import unittest\nasync def check(): assert False\n"
+                    "def load_tests(l, t, p): return unittest.TestSuite([unittest.FunctionTestCase(check)])\n",
+                    "from prices import Charge\n",
+                    "import prices\nclass Sub(prices.Charge): pass\n",
+                    "import functools, prices, unittest\nclass C(unittest.TestCase):\n"
+                    "    test_fee = functools.partialmethod(prices.Charge.test_fee)\n",
+                    "import prices, unittest\nclass C(unittest.TestCase):\n    test_fee = prices.Charge.test_fee\n",
+                    "import prices, unittest\ndef load_tests(l, t, p):\n"
+                    "    return unittest.TestSuite([unittest.FunctionTestCase(prices.ok)])\n"):
+            with self.subTest(bad=bad):
+                self.assertFalse(passes(bad))
+        outside = self.root / "outside.py"
+        outside.write_text("open('followed', 'w').close()\n" + CASE)
+        module.unlink()
+        module.symlink_to("prices.py")
+        self.assertNotEqual(subprocess.run(["bash", "-c", suite_entry.ROOT_UNITTEST], cwd=self.repo,
+                                           capture_output=True).returncode, 0)
+        module.unlink()
+        (self.repo / "zone").mkdir()
+        cached = {"test_cached.py": "", "shared.py": "import shared\n"}
+        for late, load in {"test_z.py": "", "zone/__init__.py": "", **cached}.items():
+            if late in cached:
+                shutil.copy2(outside, self.repo / late)
+                subprocess.run(["python3", "-E", "-m", "compileall", "-q", late], cwd=self.repo, check=True)
+            (self.repo / "test_z.py").write_text(load)
+            (self.repo / "test_a.py").write_text(f"import os\nos.symlink({str(outside)!r}, 'link')\n"
+                                                 f"os.replace('link', {late!r})\n")
+            self.assertFalse(passes(CASE), late)
+            self.assertTrue((self.repo / late).is_symlink())
+            self.assertFalse((self.repo / "followed").exists())
+            (self.repo / late).unlink()
+            shutil.rmtree(self.repo / "__pycache__", ignore_errors=True)
 
     def test_only_plain_asserting_functions_imply_pytest(self):
         plain = b"def test_fee() -> None:\n    fee = 4\n    assert fee > 0\n"
@@ -1023,7 +1165,8 @@ class Pending(unittest.TestCase):
                                f"with patch('os.getcwd', side_effect=FileNotFoundError): exec({CASE!r})\n"))
         self.assertTrue(passes("import os, sys\nsys.path.insert(0, os.path.dirname(__file__) + '/..')\n"
                                "import test_smoke\n" + CASE))
-        for source in ("", skipped, failing, partial % "check, 5", partial % "test_smoke.Charge.test_fee",
+        for source in ("", skipped, failing, EARLY_EXIT, INTERRUPTED, partial % "check, 5",
+                       partial % "test_smoke.Charge.test_fee",
                        "import sys\nsys.argv[:] = ['x', '--help']\n" + failing,
                        "from test_smoke import Charge as Smoke\n" + skipped,
                        "import test_smoke, unittest\nclass Bulk(test_smoke.Charge):\n"
@@ -1068,6 +1211,72 @@ class Pending(unittest.TestCase):
             (tests / late).unlink()
         shutil.rmtree(tests)
         self.assertNotEqual(subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True).returncode, 0)
+
+    def test_standalone_node_needs_one_clear_collection(self):
+        test = b"const test = require('node:test'); test('price', () => {});"
+        esm = b'import { test } from "node:test"; test("fee", () => {});'
+        project = {"price.cjs": b"module.exports = n => n;", "price.test.js": test}
+
+        def discover(files):
+            paths = suite_entry.unittest_paths(files)
+            if paths:
+                return suite_entry.flat_suite({path: files[path] for path in paths})
+
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("ran during discovery")):
+            command = discover(project)
+            self.assertEqual(shlex.split(command), ["node", "--test", shlex.split(suite_entry.NODE_TEST)[-1]])
+            for name in ("test.js", "test-fee.cjs", "fee_test.mjs", "tests/fee-test.js", "tests/fee.test.mjs",
+                         "test/charge.js"):
+                body = esm if name.endswith(".mjs") else test
+                self.assertEqual(discover({"lib/price.js": b"exports.price = 1", name: body}), command, name)
+            self.assertEqual(suite_entry.unittest_paths(["src/price.cjs"]), [])
+            self.assertIsNone(discover({"test.js": test}))
+            named = b"'use strict';\n// Prices\n" + test.replace(b"const test", b"const { test }")
+            self.assertEqual(discover({**project, "test/fee.cjs": named}), command)
+            self.assertIsNone(discover({**project, "src/other.js": b"describe('fee', () => {});"}))
+            self.assertIsNone(discover({**project, "fee.test.mjs": test}))
+            self.assertIsNone(discover({**project, "fee.test.cjs": esm}))
+            for name in ("test_fee.js", "tests/test_fee.js", "price.spec.js", "tests/charge.js", "extra.js",
+                         "src/fee.test.js", "tests/unit/fee.test.js", "__tests__/fee.js", "node_modules/fee.js",
+                         "package.json", "web/package.json", "package-lock.json", "jest.config.js", "deno.json",
+                         "test_env.sh", "tests/test_fee.py", "Makefile", "Cargo.toml", "go.mod"):
+                self.assertIsNone(discover({**project, name: test}), name)
+            for body in (b"", b"describe('fee', () => {});", b"// " + test, b"/*\n" + test + b"\n*/",
+                         b"const message = `\n" + test + b"\n`;", b"function unused() {\n" + test + b"\n}",
+                         b"if (false) { " + test + b" }", test.replace(b"node:test", b"vitest"),
+                         test + b"require('mocha');"):
+                self.assertIsNone(discover({**project, "fee.test.js": body}), body)
+
+    def test_standalone_node_verifies_committed_prices_without_npm(self):
+        if not shutil.which("node"):
+            if os.environ.get("AGENTKIT_ACCEPTANCE_REQUIRED") == "1":
+                self.fail("node is required")
+            self.skipTest("node is unavailable")
+        price, fee = self.repo / "src/price.cjs", self.repo / "tests/fee.test.mjs"
+        price.parent.mkdir()
+        fee.parent.mkdir()
+        imports = ("import assert from 'node:assert/strict';\nimport test from 'node:test';\n"
+                   "import price from '../src/price.cjs';\n")
+        fee.write_text(imports + "test('fee', () => assert.equal(price(100), 100));")
+        heads = []
+        for amount in (100, 99):
+            price.write_text(f"module.exports = n => {amount};")
+            self.git("add", ".")
+            self.git("commit", "-qm", "price")
+            heads.append(self.git("rev-parse", "HEAD"))
+        fee.write_text("stale")
+        (self.repo / "package.json").write_text("{}")
+        for head, outcome in zip(heads, ("pass", "fail")):
+            command = gitcall.declared_suite(self.repo, ref=head)
+            self.assertEqual(verification_history.subject(self.repo, head)[2], command)
+            answer = verification_worker.check(self.repo, head, "origin/main",
+                                               {**check_gate.suite_env(), "AK_HEAVY_TURN": "1"})
+            self.assertEqual((answer["outcome"], answer["command_sha256"]),
+                             (outcome, verification_service._digest(command)))
+        for body in ("", "test.skip('fee', () => {});", "test.todo('fee');"):
+            fee.write_text(imports + body if body else "")
+            result = subprocess.run(["bash", "-c", command], cwd=self.repo, capture_output=True, timeout=60)
+            self.assertNotEqual(result.returncode, 0, body)
 
     def test_only_plain_node_test_gets_the_reporter(self):
         def discover(test, **package):

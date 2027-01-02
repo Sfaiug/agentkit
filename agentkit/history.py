@@ -2221,18 +2221,26 @@ def _name_seats(connection, *tables):
                                   (name,)).fetchone() for name in tables)
 
 
-def _seat_tokens(connection, table, tokens):
-    """The SQL summing `tokens` of the rows in `table` that name a done's seat, from its `began`
-    to its `at`: NULL for an intent begun before the first done naming a seat, as part of its
-    rows may name none, and where the history lacks what it reads."""
+def _seat_tokens(connection, since, until, table, counts, role="NULL"):
+    """Each done in the range, by its conversation and time, with the sum of the `counts` its seat's
+    rows of `role` in `table` report from its `began` to its `at`, if any does.  Nor is one there that
+    began before the first done naming a seat, where such a row names none: it may be its own."""
     if not _name_seats(connection, "dones", table):
-        return "NULL"
-    # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`)
+        return {}
+    # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`); rows from before
+    # the column came are all its own
     columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-    own = " AND part.role IS NULL" if "role" in columns else ""
-    return (f"(SELECT SUM({tokens}) FROM {table} AS part "
-            f"WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at{own} "
-            "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))")
+    own = f" AND {'part.role' if 'role' in columns else 'NULL'} IS {role}"
+    whole = ", ".join(f"CASE typeof({name}) WHEN 'integer' THEN {name} END" for name in counts.split())
+    rows = f"{table} AS part ON part.at BETWEEN dones.began AND dones.at{own} AND part.seat"
+    sums = {}       # made here, as one absurd count overflows SQLite's integers and fails every done
+    for conversation, at, *reported in connection.execute(
+            f"SELECT dones.conversation, dones.at, {whole} FROM dones JOIN {rows} = dones.seat "
+            "WHERE dones.at BETWEEN ? AND ? AND (dones.began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL) "
+            f"OR NOT EXISTS (SELECT 1 FROM (SELECT 1) JOIN {rows} IS NULL))", (since, until)):
+        for count in (count for count in reported if count is not None):
+            sums[conversation, at] = sums.get((conversation, at), 0) + count
+    return sums
 
 
 def delivery_receipts(since, until):
@@ -2243,18 +2251,19 @@ def delivery_receipts(since, until):
     Usage sums each role's reported run totals once, including failures. A reporting
     run can still lack turn reports. Each review's usage_matched compares its recorded
     path against that run's reviewer turns, or is None where comparison is unavailable.
-    The orchestrator's and the checker's usage are the seat's own (`_seat_tokens`).
+    The orchestrator's and the checker's usage are the seat's own (`_seat_tokens`), the checker's twice:
+    `turn_tokens` adds every turn of its checks filed since 28 December 2026, a check without a result too.
     None if the database cannot answer.
     """
     by_done = {}
     try:
         with contextlib.closing(_connect(readonly=True)) as connection:
             connection.execute("BEGIN")
-            orchestrator = _seat_tokens(connection, "seat_usage", "tokens")
-            checker = _seat_tokens(connection, "done_checks",
-                                   "input + cache_write + cache_read + output")
+            orchestrator = _seat_tokens(connection, since, until, "seat_usage", "tokens")
+            checker = _seat_tokens(connection, since, until, "done_checks", "input cache_write cache_read output")
+            checking = _seat_tokens(connection, since, until, "seat_usage", "tokens", "'reviewer'")
             rows = connection.execute(
-                f"SELECT conversation, began, at, {orchestrator}, {checker} FROM dones "
+                "SELECT conversation, began, at FROM dones "
                 "WHERE at BETWEEN ? AND ? ORDER BY at",
                 (since, until)).fetchall()
             if rows and connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone():
@@ -2274,7 +2283,7 @@ def delivery_receipts(since, until):
         return None
 
     receipts = []
-    for conversation, began, at, orchestrator, checker in rows:
+    for conversation, began, at in rows:
         runs = by_done.get((conversation, at), {})
         live = None
         if (conversation or "").strip() and began is not None and all(
@@ -2282,8 +2291,9 @@ def delivery_receipts(since, until):
             passed = [run["live_at"] for run in runs.values() if run["final_state"] == "pass"]
             if passed and None not in passed:
                 live = max(passed)
-        usage = {"orchestrator": {"reported_tokens": orchestrator},
-                 "checker": {"reported_tokens": checker}}
+        usage = {"orchestrator": {"reported_tokens": orchestrator.get((conversation, at))},
+                 "checker": {"reported_tokens": checker.get((conversation, at)),
+                             "turn_tokens": checking.get((conversation, at))}}
         for role in ("executor", "reviewer"):
             values = [value for run in runs.values() if isinstance(value := run[f"{role}_tokens"], int)]
             usage[role] = {"reported_tokens": sum(values) if values else None,
@@ -3091,42 +3101,31 @@ def machine_name(name=None):
     return name or socket.gethostname()
 
 
-def piece_lengths(since, until):
-    """Each machine's median test piece in seconds, by the name `checks` records: of its finished
-    `AK_SHARD=` rows whose `started_at` is in `[since, until)` and whose `exit` is none of
-    `helper`'s own failures.  A missing table or column, or any read error, gives `{}`."""
-    from . import helper
-    pieces = {}
+def test_lengths(since, until):
+    """What a test file takes on each machine, in seconds, by the name `checks` records, of the
+    chosen tests asked for in `[since, until)`: where most files ran the median one, and on any
+    other machine as much more or less as the files both ran took there, for each is handed
+    different tests.  One that ran none of the same has no figure; a read error gives `{}`."""
+    import zlib
+    ran = {}
     try:
-        if not (math.isfinite(since) and math.isfinite(until) and since < until):
-            return {}
-        with _LOCK:
-            connection = _connect(readonly=True)
-            try:
-                if {"place", "command", "exit", "started_at", "finished_at"} <= {
-                        row[1] for row in connection.execute("PRAGMA table_info(checks)")}:
-                    failed = (*helper.GONE, helper.FULL)
-                    marks = ",".join("?" * len(failed))
-                    for who, started, finished in connection.execute(
-                        "SELECT place, started_at, finished_at FROM checks "
-                        "WHERE typeof(place) = 'text' AND place <> '' "
-                        f"AND {_TIMED_SHARDS} AND started_at >= ? AND started_at < ? "
-                        f"AND typeof(exit) = 'integer' AND exit NOT IN ({marks})",
-                        (since, until, *failed)):
-                        if math.isfinite(length := finished - started):
-                            pieces.setdefault(who, []).append(length)
-            finally:
-                connection.close()
+        with _LOCK, contextlib.closing(_connect(readonly=True)) as connection:
+            # by the runs not over before it, whose checks an index finds: none finds them by time
+            for who, repo, times in connection.execute(
+                    "SELECT place, repo, selected_times FROM runs CROSS JOIN checks USING (run_id) "
+                    "WHERE (runs.finished_at IS NULL OR runs.finished_at >= ?) "
+                    "AND checks.kind = 'chosen' AND place <> '' AND selected_times IS NOT NULL "
+                    "AND requested_at >= ? AND requested_at < ?", (since, since, until)):
+                files = ran.setdefault(who, {})
+                for name, seconds in json.loads(zlib.decompress(times)).items():
+                    files.setdefault((repo, name), []).append(seconds)
     except Exception:
         return {}
-
-    def middle(values):
-        # halving before adding avoids float overflow when two large lengths average
-        ordered = sorted(values)
-        mid = len(ordered) // 2
-        return ordered[mid] if len(ordered) % 2 else ordered[mid - 1] / 2 + ordered[mid] / 2
-
-    return {who: middle(lengths) for who, lengths in pieces.items()}
+    took = {who: {one: median(got) for one, got in files.items()} for who, files in ran.items()}
+    most = took[max(ran, key=lambda who: sum(map(len, ran[who].values())))] if ran else {}
+    beside = {who: [seconds / most[one] for one, seconds in files.items() if most.get(one)]
+              for who, files in took.items()}
+    return {who: median(most.values()) * median(shares) for who, shares in beside.items() if shares}
 
 
 def _runs_where(condition, values, suite=None):

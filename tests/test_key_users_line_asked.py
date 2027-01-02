@@ -27,7 +27,7 @@ class UsersLineAsked(unittest.TestCase):
         self.addCleanup(self.home.close)
         akconfig.write(self.home, ["opus", "astra"])
         self.fakes = fakeadapter.install(self.home, claude="work", codex="pass")
-        Seat(self.home, "acme", alive=False, planned=True)
+        Seat(self.home, "acme", asleep=True, planned=True)
 
     def launch(self, rig, *, seat=True, constraints=()):
         task = taskfile.write(self.home, rig.path, "Fix api", constraints=constraints)

@@ -41,7 +41,7 @@ class SeatAccountLast(unittest.TestCase):
             def record(name, account):
                 home.write(f".agentkit/state/session-{name}.json", {
                     "orchestrator": "alpha", "workers": ["beta"], "account": account,
-                    "cwd": str(rig.path), "created": 1})
+                    "cwd": str(rig.path), "created": 1, "asleep": 2})   # not reopened at a run's end
                 home.write(f".agentkit/state/plan-{name}.md", PLAN_LINE + "\n")
 
             if seat is not None:

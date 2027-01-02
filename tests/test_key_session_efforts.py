@@ -41,7 +41,7 @@ class TwoSeatsOnOneModel(unittest.TestCase):
         akconfig.write(cls.home, ["opus", "astra"])
         cls.fakes = fakeadapter.install(cls.home, claude="work", codex="pass")
         for effort in ("high", "max"):
-            Seat(cls.home, f"acme-{effort}", cwd=cls.rig.path, alive=False, planned=True,
+            Seat(cls.home, f"acme-{effort}", cwd=cls.rig.path, asleep=True, planned=True,
                  record={"reviewers": ["astra"], "efforts": {"opus": {"effort": effort}}})
         # a first launch that failed: a closed seat with a plan or a past gives up its name to none
         Seat(cls.home, "acme-failed", cwd=cls.rig.path, alive=False,
@@ -73,7 +73,7 @@ class SeatsFromBefore(unittest.TestCase):
         self.seat("atoll-ran")
 
     def seat(self, name):
-        Seat(self.home, name, model="fable", cwd=self.rig.path, alive=False, planned=True,
+        Seat(self.home, name, model="fable", cwd=self.rig.path, asleep=True, planned=True,
              record={"reviewers": ["astra"]})
 
     def pick_max(self, key, *to):

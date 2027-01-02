@@ -2123,7 +2123,14 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             gitcall.commit_leftovers(lp.wt, lp.log, lp.artifacts, lp.state)
         # read once, so the change the reviewer is given and the commit recorded are one
         head = at = gitcall.git(lp.wt, "rev-parse", head)
-        diff = prompts.capped(lp, gitcall.git(lp.wt, "diff", f"{lp.base_sha}...{head}", check=False))
+
+        def review_diff(*revisions):
+            # A failed converter can leave a partial diff that looks complete.
+            return prompts.capped(lp, gitcall.git(
+                lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                *revisions, "--"))
+
+        diff = review_diff(f"{lp.base_sha}...{head}")
         work = whole = f"## Diff ({lp.base_sha}...HEAD in {lp.wt})\n```diff\n{diff}\n```"
         # a later round judges what changed since the last review, nothing where its fixer
         # disputed every finding, where that review handed in findings for a fix to answer: after
@@ -2131,11 +2138,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         # brought it here is nobody's fix round), the whole change is judged again
         delta = delta_from if record and earlier else None
         if delta:
-            # checked, and past what a repository's settings hide or convert: an empty diff is then
-            # no change, never one git could not show
-            changed = prompts.capped(lp, gitcall.git(
-                lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
-                delta, head, "--")) or "(nothing changed)"
+            changed = review_diff(delta, head) or "(nothing changed)"
             work = (f"## Fix delta ({delta[:12]}...HEAD in {lp.wt}; what changed since the "
                     f"last review)\n```diff\n{changed}\n```")
         paths = prompts.changed_test_paths(lp, head)
@@ -2642,10 +2645,10 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     transitions.drop_error_retry(lp.state, episode=True)
     fixed_from = lp.state.get("reviewed_sha") if lp.rnd > 1 else None     # round 1 judges a build, not a fix
     if validation.get("head_sha"):
-        lp.state["delta_from"] = validation["head_sha"]     # every review, recorded or not
+        lp.state["delta_from"] = at     # every review, recorded or not
         # the same commit, kept through an integration that takes `delta_from`: the fix the
         # next review's findings are placed against (`prompts.inside_fix`)
-        lp.state["reviewed_sha"] = validation["head_sha"]
+        lp.state["reviewed_sha"] = at
     lp.save()
     own = hand_in.Review([row for row in submitted.records if not row.get("replayed")])   # ak's replays are no reviewer's catch
     history.record_review(lp.state.get("run_id"), str(review_dir.resolve()),

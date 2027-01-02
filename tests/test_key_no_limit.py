@@ -48,7 +48,7 @@ class NoLimit(unittest.TestCase):
             with self.subTest(front=front):
                 self.prepare("orchestrator_lines", front=front)
                 gh = GitHub(self.home)
-                Seat(self.home, "acme", model="opus", cwd=self.rig.path, alive=False, planned=True)
+                Seat(self.home, "acme", model="opus", cwd=self.rig.path, asleep=True, planned=True)
                 self.rig.branch("rewrite-table", {"contrib.txt": "row\n" * 500})
                 url = gh.open_pr(self.rig, "rewrite-table", title="Rewrite the table")
                 done = self.home.ak("run", "--review-pr", url, "--no-merge", cwd=self.rig.path,
