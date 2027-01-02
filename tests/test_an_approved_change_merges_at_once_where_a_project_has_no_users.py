@@ -517,26 +517,30 @@ class Join(JoinBench):
                 deliver.join_line(lp, lp.upstream, Mock(side_effect=KeyboardInterrupt))
             joined, head = json.dumps(lp.state), run.git(lp.wt, "rev-parse", "HEAD")
             go.assert_called_once()
-            # The same files, as a test can still count commits; a limit it fails; the test as the review ran it.
-            for least, lands, ran in ((100, True, 2), (102, False, 3), (98, False, 3)):
+            # The same files, as a test can still count commits; a limit it fails; the test as the review ran
+            # it, which another file can break, alone and beside a newly changed one.
+            for ran, (least, lands, *more) in enumerate(((100, True), (102, False), (98, True), (98, True, "t/ok.sh")), 2):
                 self.limit(least)
+                for name in more:
+                    (self.owner / name).write_text("true  # more\n")
                 run.git(self.owner, "commit", "--allow-empty", "-am", "release")
                 run.git(self.owner, "push", "origin", "main")
                 lp.state = json.loads(joined)
                 run.git(lp.wt, "reset", "--hard", head)
                 self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if lands else self.parked(lp)
-                self.assertEqual(go.call_count, ran)
+                self.assertEqual((go.call_count, go.call_args.kwargs["only"]), (ran, ["./t/limit.sh", "t/limit.sh", *more]))
         lp.state, lock = json.loads(joined), deliver.merge_lock
         run.git(lp.wt, "reset", "--hard", head)
         lp.state.update(line_pass=deliver._approval(lp.state), line_checks=[HANDED], line_tree=lp.state["review"]["tree_sha"])
-        for least, act in ((97, lambda: (self.limit(100), (self.owner / "other").write_text("restored\n"), self.advance())),
-                           (96, self.drop_checks),
-                           (95, lambda: (self.limit(102), (self.owner / "AGENTS.md").write_text(contract("none", users="none")), self.advance()))):
+        for least, ran, act in ((97, 2, lambda: (self.limit(100), (self.owner / "other").write_text("restored\n"), self.advance())),
+                                (96, 1, self.drop_checks),
+                                (95, 1, lambda: (self.limit(102), (self.owner / "AGENTS.md").write_text(contract("none", users="none")), self.advance()))):
             lp.state.pop("waiting_on", None)
             self.limit(least, push=True)
-            with self.goes(lp) as go, patch.object(deliver, "merge_lock", lambda *a, f=act: (f(), lock(*a))[1]):
-                self.parked(lp)
-            go.assert_called_once()
+            acts = iter([act])
+            with self.goes(lp) as go, patch.object(deliver, "merge_lock", lambda *a: (next(acts, int)(), lock(*a))[1]):
+                self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True)) if ran > 1 else self.parked(lp)
+            self.assertEqual(go.call_count, ran)
             lp.state.pop("line_pass", None)
 
     def test_a_saved_full_pass_covers_a_selected_test_only_until_it_changes(self):
