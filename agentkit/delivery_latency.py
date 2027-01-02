@@ -1,18 +1,9 @@
-"""How long a change takes from its first review approval to verified live, against the owner's
-targets: a median of at most a minute, and 95 percent live within five minutes.
+"""Time each change once to verified live.  `from_handoff` starts at the first handoff
+and `measure` starts at the first review approval.
 
-The cohort counts each change once (`runs.change`, else a run's own id; never its folder, head,
-plan or pull request) from its earliest timed approval across all its attempts and heads, even
-one a later round overturned or whose review never finished (a run's first, kept as ak stood
-behind it), through every repair, retry and deployment, to the first verified live moment of a
-passing attempt at or after it.  A change without one by `now` is unfinished:
-its age counts against every target it has passed.  An attempt is live only with its receipt, a
-real merge, and a passing `health` probe of that run and merge completed after its finish by
-`now`, timed no earlier than either receipt or probe (an older follower stamped the probe's
-start); a bare receipt, or a history lacking merges or probes, stays unfinished.  Read from a
-history snapshot's `runs`, `reviews` and `checks` alone, it cannot know an approval recorded
-without its time (an older install's, which gives no measurement at all), nor a change live that
-ak never verified live (a project without a real `health:`), which stays unfinished.
+Both clocks follow a change (`runs.change`, else the run's own id) across all attempts and
+heads to the first passing attempt verified live at or after the start.  Without proof by
+`now` the change stays unfinished and misses every deadline it has reached.
 """
 
 import sqlite3
@@ -88,37 +79,62 @@ def measure(db, since, until, now, project=None):
     matching probe (none where history lacks them).  SQLite orders every number before any text or
     blob, so `<= :now` refuses a time of either.
     """
+    try:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+    except sqlite3.Error:
+        return None
+    # A run can keep its first approval even when the review never finished or was overturned.
+    first = ", first_approved_at, first_approved_head" if {
+        "first_approved_at", "first_approved_head"} <= columns else ""
+    own = f" UNION ALL SELECT run_id{first} FROM attempts" if first else ""
+    events = ("SELECT run_id, at FROM (SELECT run_id, approved_at AS at, reviewed_head_sha AS head "
+              f"FROM reviews{own}) WHERE {GIT_ID.format('head')}")
+    return _measure(db, since, until, now, project, first, events)
+
+
+def from_handoff(db, since, until, now, project=None):
+    """As `measure`, from the first handoff even if never approved.  PRs arrive with code
+    ready to check.  A snapshot lacking run kinds or phases gives no measurement."""
+    # open_step closes executor and opens done-when at the same instant.  Either alone
+    # could be a checkpoint or a repair's preflight.
+    prs = "('PR', 'seat PR')"
+    events = (f"SELECT run_id, started_at AS at FROM attempts WHERE kind IN {prs} "
+              "UNION ALL SELECT e.run_id, d.started_at FROM phases e JOIN phases d "
+              "ON d.run_id = e.run_id AND d.started_at = e.ended_at "
+              "JOIN attempts r ON r.run_id = e.run_id "
+              "WHERE e.phase = 'executor' AND d.phase = 'done-when' "
+              f"AND typeof(r.kind) = 'text' AND r.kind <> '' AND r.kind NOT IN {prs} "
+              "AND e.started_at BETWEEN r.started_at AND e.ended_at AND d.started_at < 9e999")
+    return _measure(db, since, until, now, project, ", kind", events)
+
+
+def _measure(db, since, until, now, project, extra, events):
+    """Take the first of `events` (run_id, at) per change before applying the window."""
     scope = " AND suite_repository_id = :project" if project is not None else ""
     try:
-        # a run's own first approval is one more to weigh, where its history keeps one
-        columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
-        first = ", first_approved_at, first_approved_head" if {
-            "first_approved_at", "first_approved_head"} <= columns else ""
-        own = f" UNION ALL SELECT run_id{first} FROM attempts" if first else ""
         live = proven(db)
         proof = ", final_state, live_at, finished_at, merge_sha" if live else ""
-        # the window's changes' live moments, joined once to their first approvals: a correlated
+        # the window's changes' live moments, joined once to their first events: a correlated
         # MIN would read every attempt again for each change, and only these attempts' probes
         # are read; a history lacking merges or probes proves none live, keeping the cohort
         tail = (f", lives AS (SELECT firsts.id, {live} AS live "
                 f"FROM firsts JOIN attempts ON {CHANGE} = firsts.id "
-                "WHERE live_at >= approved) "
-                "SELECT approved, MIN(live) FROM firsts "
+                "WHERE live_at >= began) "
+                "SELECT began, MIN(live) FROM firsts "
                 "LEFT JOIN lives ON lives.id = firsts.id GROUP BY firsts.id"
-                if live else " SELECT approved, NULL FROM firsts")
+                if live else " SELECT began, NULL FROM firsts")
         rows = db.execute(
-            f"WITH attempts AS (SELECT run_id, started_at, change{proof}{first} "
+            f"WITH attempts AS (SELECT run_id, started_at, change{proof}{extra} "
             f"FROM runs WHERE abs(started_at) < 9e999{scope}), "
-            "approvals AS (SELECT run_id, approved_at AS at, reviewed_head_sha AS head "
-            f"FROM reviews{own}), "
-            f"firsts AS (SELECT {CHANGE} AS id, MIN(at) AS approved "
-            f"FROM attempts JOIN approvals USING (run_id) WHERE {GIT_ID.format('head')} AND at > 0 "
+            f"events AS ({events}), "
+            f"firsts AS (SELECT {CHANGE} AS id, MIN(at) AS began "
+            "FROM attempts JOIN events USING (run_id) WHERE at > 0 "
             "AND at BETWEEN attempts.started_at AND :now GROUP BY id "
-            f"HAVING approved >= :since AND approved < :until){tail}",
+            f"HAVING began >= :since AND began < :until){tail}",
             {"project": project, "since": since, "until": until, "now": now}).fetchall()
     except sqlite3.Error:
         return None
-    cohort = [(now - approved, None if live is None else live - approved) for approved, live in rows]
+    cohort = [(now - began, None if live is None else live - began) for began, live in rows]
     latencies = sorted(took for _, took in cohort if took is not None)
     return {"latencies": latencies, "unfinished": sorted(age for age, took in cohort if took is None),
             "completed": summary(latencies),
