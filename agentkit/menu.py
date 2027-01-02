@@ -874,6 +874,9 @@ class Live:
                 continue                 # away since the wait: what it would read, nobody draws
             try:
                 self.poll()
+                # What `c` and its pages open on, read here once an hour: parsed as the page is
+                # drawn, it took Settings up to 160 ms on a busy host.
+                kept_count.read(), kept_count.same_work()
             except Exception:
                 # This thread is the only one reading the menu's rows, so a round that raises is
                 # dropped, not let end it, and what it could not read stays drawn as last read; a
