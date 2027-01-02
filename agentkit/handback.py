@@ -424,7 +424,7 @@ def write_result(run_dir, state, cmds, log=None, cfg=None, relaunch=None):
         opening = result_opening(run_dir, state, cfg, way)
         if gone and relaunch:
             parts += [f"relaunch: {relaunch}", ""]
-        elif way and "\nNext: " not in opening:     # a parked merge's
+        elif way and "\nNext: " not in opening:     # a parked run: its merge waits, or it stalled
             parts += [way, ""]
         save_result(run_dir, opening + "\n" + "\n".join(parts))
 
