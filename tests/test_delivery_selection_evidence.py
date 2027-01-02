@@ -25,6 +25,7 @@ BEFORE = NOW - round_tests.WINDOW
 SINCE = BEFORE - round_tests.WINDOW
 LINE = "sh suite.sh --token=secret-value"
 SHARDED = ': "$AK_SHARD"; sh suite.sh'
+NOTHING = {}, frozenset()    # what `retry_evidence` answers on any doubt
 
 
 def strict_json(path):
@@ -4031,6 +4032,28 @@ class SelectionEvidence(Selection):
                           vs.whole_files(run_dir, head, None)), ({}, expected, expected))
         self.assertEqual(receipt.read_bytes(), before)
 
+    def test_retry_evidence_names_exactly_what_clean_groups_recorded(self):
+        vs, run_dir, head, _, at, add = self._retry_setup(("./t/limit.sh", "t/limit.sh", "t/ok.sh", "t/slow.sh"))
+        files = {"./t/limit.sh": "t/limit.sh", "t/limit.sh": "t/limit.sh", "t/ok.sh": "t/ok.sh",
+                 "t/slow.sh": "t/slow.sh"}
+        groups = [f"{'1' * 24}:{part}/3" for part in (1, 2, 3)]
+        for first, second, names in (
+            # A test without a time of its own ran all the same. The other spelling of its path did not.
+            ({"t/ok.sh": 1, "./t/limit.sh": None}, None, {"t/ok.sh", "./t/limit.sh"}),
+            ({"t/ok.sh": 1}, {"t/limit.sh": 2}, {"t/ok.sh", "t/limit.sh"}),
+            (None, None, set()),
+        ):
+            with self.subTest(first=first, second=second):
+                self._drop_chosen()
+                add(groups[0], 0, selected=first)
+                add(groups[2], 1)
+                add(groups[1], 0, selected=second)
+                evidence = vs.retry_evidence(run_dir, head, LINE)
+                self.assertEqual(evidence, (files, names))
+                self.assertIs(type(evidence[1]), frozenset)
+                self.assertEqual(vs.retry_files(run_dir, head, LINE), files)
+                self.assertEqual((vs.whole_files(run_dir, head, LINE), vs.whole_files(run_dir, head, None)), ({}, {}))
+
     def test_whole_files_without_command_bridges_missing_times_only_on_one_clean_green_selection(self):
         import zlib
 
@@ -4107,7 +4130,7 @@ class SelectionEvidence(Selection):
             os.utime(receipt, (at, at))
             self.assertEqual(vs.whole_files(run_dir, head, None), {}, bad)
 
-    def test_retry_files_rejects_ambiguous_contradictory_or_malformed_history(self):
+    def test_retry_evidence_rejects_ambiguous_contradictory_or_malformed_history(self):
         from agentkit import gate, worker
 
         vs, run_dir, head, _, at, add = self._retry_setup()
@@ -4156,7 +4179,7 @@ class SelectionEvidence(Selection):
             with self.subTest(case=label):
                 self._drop_chosen()
                 build()
-                self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+                self.assertEqual(vs.retry_evidence(run_dir, head, LINE), NOTHING)
 
         base_match()
         self.assertTrue(vs.retry_files(run_dir, head, LINE))
@@ -4167,7 +4190,7 @@ class SelectionEvidence(Selection):
             good_blob, = db.execute("SELECT selected_times FROM checks WHERE split_id=?", (g2,)).fetchone()
             with db:
                 db.execute("UPDATE checks SET exit=1 WHERE split_id=?", (g1,))
-            self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+            self.assertEqual(vs.retry_evidence(run_dir, head, LINE), NOTHING)
             for col, val, where in (
                 ("rerun", 0, "narrow=1"), ("narrow", 2, "narrow=1"), ("rerun", 2, "narrow=1"),
                 ("exit", 1.5, "narrow=1"), ("finished_at", None, "narrow=1"),
@@ -4179,7 +4202,7 @@ class SelectionEvidence(Selection):
                 base_match()
                 with db:
                     db.execute(f"UPDATE checks SET {col}=? WHERE {where}", (val,))
-                self.assertEqual(vs.retry_files(run_dir, head, LINE), {}, (col, val))
+                self.assertEqual(vs.retry_evidence(run_dir, head, LINE), NOTHING, (col, val))
             self._drop_chosen()
             add(g2, 1, t=at + 1)
             add(g1, 0, t=at + 1)
@@ -4187,18 +4210,18 @@ class SelectionEvidence(Selection):
             for flags in ((0, 0), (1, 0), (1, 1)):
                 with db:
                     db.executemany("UPDATE checks SET rerun=? WHERE rowid=?", zip(flags, order))
-                self.assertEqual(vs.retry_files(run_dir, head, LINE), {}, flags)
+                self.assertEqual(vs.retry_evidence(run_dir, head, LINE), NOTHING, flags)
             self._drop_chosen()
             add(None, 1, t=at + 1)
             with db:
                 db.execute("UPDATE checks SET rerun=1 WHERE kind='chosen'")
-            self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+            self.assertEqual(vs.retry_evidence(run_dir, head, LINE), NOTHING)
 
-    def test_retry_files_validates_receipt_bounds_readonly_and_stops(self):
+    def test_retry_evidence_validates_receipt_bounds_readonly_and_stops(self):
         vs, run_dir, head, receipt, at, add = self._retry_setup()
         missing = self.root / "missing.db"
         with patch.object(history, "path", return_value=missing):
-            self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+            self.assertEqual(vs.retry_evidence(run_dir, head, LINE), NOTHING)
         self.assertFalse(missing.exists())
 
         tok = "1" * 24
@@ -4206,27 +4229,27 @@ class SelectionEvidence(Selection):
         add(f"{tok}:2/2", 0, t=at + 1, selected={"t/ok.sh": 1.0})
         add(f"{tok}:1/2", 1, narrow=True, t=at + 3)
         orig = receipt.read_bytes()
-        expected = {"./t/limit.sh": "t/limit.sh", "t/limit.sh": "t/limit.sh", "t/ok.sh": "t/ok.sh"}
-        self.assertEqual(vs.retry_files(run_dir, head, LINE), expected)
+        expected = {"./t/limit.sh": "t/limit.sh", "t/limit.sh": "t/limit.sh", "t/ok.sh": "t/ok.sh"}, {"t/ok.sh"}
+        self.assertEqual(vs.retry_evidence(run_dir, head, LINE), expected)
 
         for args in ((run_dir, head, None), (run_dir, head, ""), (run_dir, head, "   "), (run_dir, head, "other"),
                      (run_dir, "../bad", LINE), (run_dir, "0" * 40, LINE), ("", head, LINE), (".", head, LINE), ("..", head, LINE)):
-            self.assertEqual(vs.retry_files(*args), {})
-        for bound, val, want in (("CHECKS", 2, {}), ("CHECKS", 3, expected), ("RECEIPT", len(orig) - 1, {})):
+            self.assertEqual(vs.retry_evidence(*args), NOTHING)
+        for bound, val, want in (("CHECKS", 2, NOTHING), ("CHECKS", 3, expected), ("RECEIPT", len(orig) - 1, NOTHING)):
             with patch.object(vs, bound, val):
-                self.assertEqual(vs.retry_files(run_dir, head, LINE), want)
+                self.assertEqual(vs.retry_evidence(run_dir, head, LINE), want)
 
         def write_receipt(raw, mtime=at):
             receipt.write_bytes(raw if isinstance(raw, bytes) else raw.encode())
             os.utime(receipt, (mtime, mtime))
-            return vs.retry_files(run_dir, head, LINE)
+            return vs.retry_evidence(run_dir, head, LINE)
 
         for bad in ("../outside.sh", "./../outside.sh", "/tmp/elsewhere", "t/spec.py::test_fun",
                     "t/spec.py#case", "t/spec.py:1", "t/with space.sh", "t\\win.sh", ".git/HEAD",
                     "./.git/HEAD", "t//ok.sh", "./", ".", "", "./" * 2048 + "a.sh", 123):
             saved = json.loads(orig)
             saved["tests"][0]["name"] = bad
-            self.assertEqual(write_receipt(json.dumps(saved)), {}, bad)
+            self.assertEqual(write_receipt(json.dumps(saved)), NOTHING, bad)
 
         for mutate in (lambda s: s["tests"].append(s["tests"][0]), lambda s: s.__setitem__("tests", []),
                        lambda s: s.__setitem__("tests", ["t/ok.sh"]), lambda s: s.pop("tests"),
@@ -4235,19 +4258,19 @@ class SelectionEvidence(Selection):
                        lambda s: s.__setitem__("decided_at", at + 5)):
             saved = json.loads(orig)
             mutate(saved)
-            self.assertEqual(write_receipt(json.dumps(saved)), {})
+            self.assertEqual(write_receipt(json.dumps(saved)), NOTHING)
 
-        self.assertEqual(write_receipt(orig, at + 100), {})
-        self.assertEqual(write_receipt('{"round": 1, "round": 1}'), {})
+        self.assertEqual(write_receipt(orig, at + 100), NOTHING)
+        self.assertEqual(write_receipt('{"round": 1, "round": 1}'), NOTHING)
         target = self.round_dir / "real.json"
         target.write_bytes(orig)
         os.utime(target, (at, at))
         receipt.unlink()
         receipt.symlink_to(target.name)
-        self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+        self.assertEqual(vs.retry_evidence(run_dir, head, LINE), NOTHING)
         for stop in (gitcall.Stopped("stop"), record.StopRequested("stop")):
             with patch.object(vs, "_snapshot", side_effect=stop):
-                self.assertRaises(type(stop), vs.retry_files, run_dir, head, LINE)
+                self.assertRaises(type(stop), vs.retry_evidence, run_dir, head, LINE)
 
 
 if __name__ == "__main__":

@@ -1323,6 +1323,8 @@ def reviewer_changes(wt, out_dir, log):
     with _review_index(out_dir) as path:
         index = {**env, "GIT_INDEX_FILE": str(path)}
         git(wt, "read-tree", head, env=index)
+        # Refresh stat info so clean tracked files reuse borrowed objects even on a read-only source.
+        git(wt, "update-index", "-q", "--refresh", check=False, env=index)
         skipped = []
 
         def snapshot():
@@ -1335,7 +1337,26 @@ def reviewer_changes(wt, out_dir, log):
                 log(f"WARN skipped unreadable reviewer paths: {exc}")
             return git(wt, "write-tree", env=index)
 
-        tree = snapshot()
+        # Date the private index past every file for the first snapshot so unchanged files
+        # restored or dated at/ahead of this clock reuse borrowed objects, then restore its
+        # mtime so later same-size edits are still checked.
+        try:
+            orig = path.stat()
+        except OSError:
+            orig = None
+        if orig is not None:
+            for stamp in (0xFFFFFFFF * 10**9 + 999_999_999, 0x7FFFFFFF * 10**9 + 999_999_999):
+                try:
+                    os.utime(path, ns=(orig.st_atime_ns, stamp))
+                    break
+                except (OSError, OverflowError):
+                    pass
+        try:
+            tree = snapshot()
+        finally:
+            if orig is not None:
+                with suppress(OSError):
+                    os.utime(path, ns=(orig.st_atime_ns, orig.st_mtime_ns))
         if not skipped:
             shutil.copyfile(path, Path(wt, FIRST_LOOK))
         try:
