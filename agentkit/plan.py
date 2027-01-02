@@ -392,11 +392,11 @@ def default_branch(repo):
     pinned commit's file sizes without creating a checkout."""
     env = {**git_env(), **config.repo_env(repo)}
 
-    def git(*args, cwd=repo):
+    def git(*args, cwd=repo, data=None):
         try:
             result = subprocess.run(["git", "-C", str(cwd), "-c", "core.hooksPath=/dev/null", *args],
-                                    env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                                    text=True, errors="replace", timeout=60)
+                                    env=env, input=data, stdin=subprocess.DEVNULL if data is None else None,
+                                    capture_output=True, text=True, errors="replace", timeout=60)
         except subprocess.TimeoutExpired:
             raise config.Error(f"cannot check {repo.name}'s default branch: git did not finish") from None
         if result.returncode:
@@ -429,6 +429,14 @@ def default_branch(repo):
                         git("worktree", "prune")
 
     def blob_sizes():
+        # In a partial clone ls-tree would fetch each missing blob on a separate connection.
+        if git("config", "--bool", "--default=false", "remote.origin.promisor") == "true":
+            objects = git("rev-list", "--objects", "--no-object-names", "--missing=print", "--no-walk", sha)
+            missing = "".join(oid[1:] + "\n" for oid in objects.splitlines() if oid.startswith("?"))
+            if missing:
+                # A missing tree needs its contents too, whatever the clone's usual filter.
+                git("fetch", "--stdin", "--no-filter", "--no-tags", "--no-prune",
+                    "--no-recurse-submodules", "--no-write-fetch-head", "origin", data=missing)
         # No filenames in the output. Gitlinks have no blob to check out.
         sizes = git("ls-tree", "-r", "--format=%(objectsize)", sha)
         return [int(size) for size in sizes.splitlines() if size != "-"]

@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess
 import threading
@@ -16,7 +17,7 @@ from unittest.mock import patch
 import test_owner_words as fixture
 from agentkit import (behind, config, deliver, done_check, gitcall, hand_in, history, parsed, record,
                       review_space, turns, worker)
-from fixtures.akbin import Home
+from fixtures.akbin import Home, LOG
 from fixtures.gitrig import Rig
 
 
@@ -115,6 +116,29 @@ class CombinedEvidence(unittest.TestCase):
             self.assertEqual(log.getvalue().count("waiting for disk space"), 1)
         self.assertEqual(len(listings), 2)
         self.assertEqual(additions, [7 * unit] * 4)
+
+    def test_a_partial_clone_fetches_missing_blobs_for_the_pinned_tree_in_one_batch(self):
+        home = self.enterContext(Home())
+        rig = Rig(home)
+        rig.origin("config", "uploadpack.allowFilter", "true")
+        repo = home.path / "code/partial"
+        rig.git("clone", "-q", "--filter=blob:none", rig.bare.as_uri(), str(repo))
+        old = rig.commit({"gone": "earlier"})
+        files = {f"dir/{n}": f"body {n}" for n in range(10)}
+        rig.commit({"gone": None, **files})
+        upload = home.refuse("upload-pack", LOG + 'exec git-upload-pack "$@"\n')
+        rig.git("-C", str(repo), "config", "remote.origin.uploadpack", shlex.quote(str(upload)))
+
+        with ExitStack() as stack:
+            _, for_turn = done_check.finished_code([{"project": str(repo)}], stack)
+            with for_turn() as (message, trees):
+                self.assertIn(str(repo), trees, message)
+                tree = trees[str(repo)]
+                self.assertEqual({name: (tree / name).read_text() for name in files}, files)
+        # Fetch the branch, find the default, fetch the missing blobs.
+        self.assertEqual(len(home.calls("upload-pack")), 3)
+        listing = rig.git("-C", str(repo), "rev-list", "--objects", "--missing=print", "--no-walk", old)
+        self.assertIn("?" + rig.git("rev-parse", f"{old}:gone"), listing)
 
     def test_a_tree_without_a_size_is_reported_and_never_checked_out(self):
         rig = Rig(self.enterContext(Home()))
