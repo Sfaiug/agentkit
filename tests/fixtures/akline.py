@@ -10,7 +10,8 @@ member is a reviewed branch off main and a run directory (`run.json`, `task.md`)
 line, in join order, numbered with the members of every line in its Home.  Host readings are
 injected (`AK_HOST_READINGS`), and a woken member's resume refuses at once (a worker's worker's
 run), so a verdict stays on its record to be read.  A `tests:` line the project starts with that
-names `AK_SHARD` has passed here before (`Line.proven`), so its checks are an established split's.
+names `AK_SHARD` has passed here before (`Line.proven`), so its checks are an established split's;
+`proven` records that for a project whose own `ak run` makes the line.
 
     from fixtures.akline import Line
     line = Line({"t/ok.sh": "true\\n"})
@@ -68,6 +69,48 @@ def started(home, *runs):
         db.executemany("INSERT INTO runs (run_id) VALUES (?)", [(run,) for run in runs])
 
 
+def proven(rig, command, line=None):
+    """Put on record, as an older ak left it, that the split `command` passed whole on `line`, by
+    default the one ak lands the rig's `main` in, in two pieces, for the repository the clone's
+    config names now."""
+    line = line or ".merge-%s.lock" % hashlib.sha256(
+        os.fsencode(rig.bare) + b"\norigin/main").hexdigest()
+    tag = uuid.uuid4().hex[:24]
+    run, head, tree = f"passed-{tag}", "a" * 40, "b" * 40
+    repository = hashlib.sha256(os.fsencode(rig.path.resolve())).hexdigest()[:12]
+    # a suite's own name counts only beside a repository's, as in a clone ak makes for a check
+    for name in ("ak.repository", "ak.suiteRepository"):
+        told = rig.git("config", "--local", "--default", "", "--get", name)
+        if not re.fullmatch("[0-9a-f]{12}", told):
+            break
+        repository = told
+    seal = json.dumps({"v": 1, "base": "c" * 40, "tree": tree,
+                       "commands": hashlib.sha256(json.dumps([command]).encode()).hexdigest()})
+    started(rig.home, run)
+    with closing(sqlite3.connect(rig.home.path / ".agentkit/history.db")) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS checks (run_id TEXT, round INTEGER, kind TEXT, "
+                   "command TEXT, tree TEXT, place TEXT, exit INTEGER, requested_at REAL, "
+                   "started_at REAL, finished_at REAL, rerun INTEGER, narrow INTEGER, "
+                   "repository_id TEXT, split_id TEXT)")
+        db.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
+        db.execute("CREATE TABLE IF NOT EXISTS landing_decisions (line TEXT, run_id TEXT, "
+                   "tree_sha TEXT, head_sha TEXT, members TEXT, batch_size INTEGER, "
+                   "decision TEXT, started_at REAL, finished_at REAL, outcome TEXT, "
+                   "after_check INTEGER, through_check INTEGER, verification_shadow TEXT)")
+        for k in (1, 2):
+            last = db.execute(
+                "INSERT INTO checks (run_id, kind, command, tree, place, exit, requested_at, "
+                "started_at, finished_at, rerun, narrow, repository_id, split_id) "
+                "VALUES (?, 'landing', ?, ?, 'here', 0, 0.2, 0.2, 0.3, 0, 0, ?, ?)",
+                (run, f"AK_SHARD={k}/2 {command}", head, repository, tag)).lastrowid
+        db.execute(
+            "INSERT INTO landing_decisions (line, run_id, tree_sha, head_sha, members, "
+            "batch_size, decision, started_at, finished_at, outcome, after_check, "
+            "through_check, verification_shadow) "
+            "VALUES (?, ?, ?, ?, ?, 1, 'check', 0.1, 0.4, 'pass', ?, ?, ?)",
+            (line, run, tree, head, json.dumps([run]), last - 2, last, seal))
+
+
 class Line:
     def __init__(self, tests, home=None, name="acme"):
         """`tests`, path -> text, are the target's tests (`t/<name>`) and any other files; a
@@ -83,42 +126,8 @@ class Line:
             self.proven(suite)
 
     def proven(self, command):
-        """Put on record, as an older ak left it, that the split `command` passed whole on this
-        line, in two pieces, for the repository the clone's config names now."""
-        tag = uuid.uuid4().hex[:24]
-        run, head, tree = f"passed-{tag}", "a" * 40, "b" * 40
-        repository = hashlib.sha256(os.fsencode(self.rig.path.resolve())).hexdigest()[:12]
-        # a suite's own name counts only beside a repository's, as in a clone ak makes for a check
-        for name in ("ak.repository", "ak.suiteRepository"):
-            told = self.rig.git("config", "--local", "--default", "", "--get", name)
-            if not re.fullmatch("[0-9a-f]{12}", told):
-                break
-            repository = told
-        seal = json.dumps({"v": 1, "base": "c" * 40, "tree": tree,
-                           "commands": hashlib.sha256(json.dumps([command]).encode()).hexdigest()})
-        started(self.home, run)
-        with closing(sqlite3.connect(self.home.path / ".agentkit/history.db")) as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS checks (run_id TEXT, round INTEGER, kind TEXT, "
-                       "command TEXT, tree TEXT, place TEXT, exit INTEGER, requested_at REAL, "
-                       "started_at REAL, finished_at REAL, rerun INTEGER, narrow INTEGER, "
-                       "repository_id TEXT, split_id TEXT)")
-            db.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
-            db.execute("CREATE TABLE IF NOT EXISTS landing_decisions (line TEXT, run_id TEXT, "
-                       "tree_sha TEXT, head_sha TEXT, members TEXT, batch_size INTEGER, "
-                       "decision TEXT, started_at REAL, finished_at REAL, outcome TEXT, "
-                       "after_check INTEGER, through_check INTEGER, verification_shadow TEXT)")
-            for k in (1, 2):
-                last = db.execute(
-                    "INSERT INTO checks (run_id, kind, command, tree, place, exit, requested_at, "
-                    "started_at, finished_at, rerun, narrow, repository_id, split_id) "
-                    "VALUES (?, 'landing', ?, ?, 'here', 0, 0.2, 0.2, 0.3, 0, 0, ?, ?)",
-                    (run, f"AK_SHARD={k}/2 {command}", head, repository, tag)).lastrowid
-            db.execute(
-                "INSERT INTO landing_decisions (line, run_id, tree_sha, head_sha, members, "
-                "batch_size, decision, started_at, finished_at, outcome, after_check, "
-                "through_check, verification_shadow) "
-                "VALUES (?, ?, ?, ?, ?, 1, 'check', 0.1, 0.4, 'pass', ?, ?, ?)",
-                (self.line, run, tree, head, json.dumps([run]), last - 2, last, seal))
+        """`command` passed whole on this line before, as `proven` records it."""
+        proven(self.rig, command, self.line)
 
     def close(self):
         self.home.close()
