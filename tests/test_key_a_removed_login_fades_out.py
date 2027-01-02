@@ -1,6 +1,6 @@
-"""A login removed on `Subscriptions` fades out where its card stood before it goes: `− remove`
-under `Claude II`, Claude's second login, and `Remove` picked, part way through `motion.LEAVES`
-the card's question stands on its row in an ink between its own and the screen's background;
+"""A login removed on `Subscriptions` fades out where it stands before it goes: `remove` on
+`Claude II`, Claude's second login, and `yes` picked, part way through `motion.LEAVES`
+the question stands on its row in an ink between its own and the screen's background;
 past it the Subscriptions page is up without `Claude II`, Claude's first login on it, and
 config.toml lists that login alone.  At 8 colours nothing fades.  Even when the save waits on
 the config lock, only the sign-out wait (tests/test_key_signing_a_login_in_or_out_moves_the_rule.py)
@@ -27,8 +27,8 @@ import test_key_saving_roles_and_the_config_waits_with_the_rule as saving
 
 EIGHT = {"TERM": "xterm", "COLORTERM": ""}
 LEAVES = 0.2                    # motion.LEAVES
-OPENED, PICKED = 1000.0, 1010.0     # the page up; `Remove` picked, the card at rest
-ASKED = "Remove Claude II?"
+OPENED, PICKED = 1000.0, 1005.0     # the page up; `yes` picked, the row at rest, no redraw due
+ASKED = "remove it?"
 SIGNING_OUT = "signing out Claude II"   # its sign-out's wait, which may come first
 
 
@@ -41,7 +41,7 @@ class ARemovedLoginFadesOut(unittest.TestCase):
                           seats.ARemovedPastSessionFadesOut.updates)
 
     def on_card(self, env):
-        """`Claude II`'s remove card open in a terminal with `env`, `Keep` lit."""
+        """`Claude II`'s row asking in a terminal with `env`, `no` lit."""
         self.home = Home()
         self.addCleanup(self.home.close)
         fakeadapter.install(self.home, claude="pass")
@@ -58,15 +58,15 @@ class ARemovedLoginFadesOut(unittest.TestCase):
         self.at(OPENED)
         self.term.wait(lambda screen: title(screen) == PAGE)
         self.to("Claude II")
-        self.term.keys("Right", "Right", "Enter")          # `− remove`, last on its line
-        self.term.wait("› ✓ Keep")
+        self.term.keys("Right", "Right", "Enter")          # `remove`, last on its line
+        self.term.wait("⏎ no")
 
     def removing(self, env, *, hold_save=False):
-        """`Remove` picked on `Claude II`'s card in a terminal with `env`: the screen's looks as
+        """`yes` picked on `Claude II`'s row in a terminal with `env`: the screen's looks as
         the pick found them, at rest."""
         self.on_card(env)
-        self.term.keys("Down")
-        self.term.wait("› × Remove")
+        self.term.keys("Left")
+        self.term.wait("⏎ yes")
         self.at(PICKED)
         before = settled(self.term, ASKED)
         self.raw = self.home.root / "raw"
@@ -85,7 +85,7 @@ class ARemovedLoginFadesOut(unittest.TestCase):
         return (title(screen) == PAGE and row_at(screen, "Claude II") is None
                 and row_at(screen, "Claude") is not None)
 
-    def test_the_card_fades_out_and_then_the_login_is_gone(self):
+    def test_the_row_fades_out_and_then_the_login_is_gone(self):
         before = self.removing({"COLORTERM": "truecolor"})
         row = next(n for n, line in enumerate(before) if ASKED in plain(line))
         ink, ground = rgb(look([before[row]], ASKED)), rgb(look(before, "config"), 48)
@@ -94,7 +94,7 @@ class ARemovedLoginFadesOut(unittest.TestCase):
         self.shows(lambda rows: plain(rows[row]) == plain(before[row])
                    and between(rgb(look([rows[row]], ASKED)), ink, ground))
         self.at(PICKED + LEAVES + 0.05)
-        self.term.wait("+ add a subscription")
+        self.term.wait(lambda screen: row_at(screen, "Claude") is not None)     # the page anew
         self.at(PICKED + LEAVES + 1.0)     # past the Subscriptions page's rise back up
         self.term.wait(self.gone)
         self.assertEqual(akconfig.read(self.home)["providers"]["anthropic"]["accounts"],
@@ -104,7 +104,7 @@ class ARemovedLoginFadesOut(unittest.TestCase):
         self.removing(EIGHT)
         self.assert_page_first()
 
-    def test_at_eight_colours_a_slow_save_never_brings_the_card_back(self):
+    def test_at_eight_colours_a_slow_save_never_brings_the_question_back(self):
         self.removing(EIGHT, hold_save=True)
         self.assert_page_first()
 

@@ -205,6 +205,7 @@ class SubscriptionPriceQuestion(Sandbox):
                 ("pro", 18, "up other 1 5 enter", 15),
                 ("pro", 18, "down other esc", None),
                 ("pro", 18, "+ other esc", None),
+                ("max 5x", 90, "up right right enter keep", None),      # `remove it?` let go
                 ("pro", 18, "120 up enter 90 esc down enter", None),    # resized as one is typed
                 ("Max 40x", None, "", None))):                  # a plan of no known price
             config.save(self.cfg)
@@ -223,7 +224,7 @@ class SubscriptionPriceQuestion(Sandbox):
                 yield from map(terminal.Key, ("down", "enter", "enter"))
                 if paid:                            # its plan named by its first reading alone
                     self.assertNotIn(asks, shown())
-                    yield from map(terminal.Key, ("right", "enter"))    # keep it on the removal card
+                    yield from map(terminal.Key, ("right", "enter"))    # `remove it?`, let go
                     path = config.STATE / "usage.json"
                     reading = json.loads(path.read_text())
                     reading["providers"]["anthropic"]["accounts"]["new"]["plan"] = plan
@@ -259,7 +260,6 @@ class SubscriptionPriceQuestion(Sandbox):
                     patch.multiple(terminal, frame=drawn, read_key=Mock(side_effect=keyed()),
                                    width=lambda: wide), \
                     patch.object(menu, "_add_picked", add), \
-                    patch.object(menu, "config_remove_provider", return_value=""), \
                     patch.object(logins, "renewed", lambda *_: self.write_state(
                         {**first, "new": (None if paid else plan, None)}, [])):
                 menu.config_subscriptions(self.cfg, None)

@@ -178,10 +178,11 @@ class EveryScreenComesUp(Screens):
         self.comes_up([*["Right"] * at, "Enter"], "Zeta Cloud")
 
     def test_a_card_asked_comes_up(self):
-        self.term.open("Subscriptions")
-        self.term.wait("+ add a subscription")
-        # `− remove` under the first
-        ink = self.comes_up(["Right", "Right", "Enter"], "× Remove")
+        Seat(self.home, "acme", model="mid", screen="claude-working-pane.txt")
+        self.term.wait("● working")
+        self.term.keys(*["Right"] * 5)          # its last option
+        self.term.wait("⏎ stop")
+        ink = self.comes_up(["Enter"], "× Stop")
         # the card waits on no clock: the signal alone draws it again, here landing on each of
         # the program's threads but the first, as the system may hand it to any; one ending
         # meanwhile loses its own, and the threads that stay hear theirs
@@ -189,7 +190,7 @@ class EveryScreenComesUp(Screens):
         since = self.raw.stat().st_size
         self.assertIn(0, [tgkill(pid, int(task.name), signal.SIGWINCH)
                           for task in Path(f"/proc/{pid}/task").iterdir() if task.name != str(pid)])
-        self.assertEqual(set(self.inks("× Remove", since)), {ink})
+        self.assertEqual(set(self.inks("× Stop", since)), {ink})
 
     def test_a_new_seats_row_comes_up(self):
         Seat(self.home, "acme", model="mid", screen="claude-working-pane.txt", planned=True)

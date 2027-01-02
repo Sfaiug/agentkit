@@ -24,7 +24,7 @@ from test_key_removed_subscription_signs_out import Subscriptions, row_at
 class RemovingOneSubscriptionKeepsTheRest(Subscriptions):
     def test_the_usual_login_goes_alone(self):
         # the two left are numbered afresh, so it is `Claude III` that leaves the page
-        screen = self.remove("Claude I", "  Remove Claude I?", gone="Claude III")
+        screen = self.remove("Claude I", "  signs it out on this machine", gone="Claude III")
         self.assertIsNotNone(row_at(screen, "Claude I"))
         self.assertIsNotNone(row_at(screen, "Claude II"))
         saved = akconfig.read(self.home)
@@ -35,7 +35,7 @@ class RemovingOneSubscriptionKeepsTheRest(Subscriptions):
         self.assertTrue(self.codex.exists())
 
     def test_the_last_subscription_takes_its_provider_and_its_models(self):
-        self.remove("ChatGPT", "  Remove ChatGPT and its models?")
+        self.remove("ChatGPT", "  signs it out and takes its models too")
         saved = akconfig.read(self.home)
         self.assertEqual(list(saved["providers"]), ["anthropic"])
         self.assertEqual(saved["providers"]["anthropic"]["accounts"], ["default", "a1", "b2"])

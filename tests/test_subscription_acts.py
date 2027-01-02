@@ -86,9 +86,11 @@ class SubscriptionActs(Sandbox):
 
     def test_enter_runs_the_act_drawn_while_its_reading_moves(self):
         # The owner moves onto `− remove` and a probe brings a reset in as Enter is pressed:
-        # Enter removes, and spends nothing.
+        # Enter asks about the removal, `yes` removes, and nothing is spent.
+        self.cfg["providers"]["anthropic"]["accounts"] = ["default", "two"]     # so one may go
+        config.save(self.cfg)
         reading, removed, spent = {}, [], []
-        keys = iter([terminal.Key("right"), terminal.Key("enter"), terminal.Key("esc")])
+        keys = iter(map(terminal.Key, ("right", "enter", "left", "enter", "esc")))
 
         def read(*_args, **_kwargs):
             key = next(keys)
@@ -148,8 +150,8 @@ class SubscriptionActs(Sandbox):
     def test_the_last_row_removed_leaves_the_highlight_on_the_new_last(self):
         last = len(self.rows) - 1
         # Enter there opens `+ add a subscription`, which Esc leaves, no subscription's act run
-        self.assertEqual(self.drive(*["down"] * last, "right", "right", "enter", "down",
-                                    "enter", "esc"), ([], [self.rows[last]]))
+        self.assertEqual(self.drive(*["down"] * last, "right", "right", "enter", "left", "enter",
+                                    "down", "enter", "esc"), ([], [self.rows[last]]))
 
     def test_a_page_with_no_subscription_still_adds_one(self):
         added = []
