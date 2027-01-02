@@ -17,9 +17,9 @@ from fixtures.akbin import Home
 from fixtures.akscreen import ENV
 from test_key_models_own_tables import HEADS
 
-MID, BOLT = "■ Acme Mid 5 low 0", "■ Bolt 3 low 0"
+FEW = "under 20 tasks Acme Mid 5 low"
 OWN = ["Your team no tasks yet", *(" ".join(line.split()) for line in (
-    HEADS[0], MID.replace("■", "●"), HEADS[1], MID, BOLT, HEADS[2], MID, BOLT))]
+    HEADS[0], FEW, HEADS[1], f"{FEW} Bolt 3 low", HEADS[2], f"{FEW} Bolt 3 low"))]
 
 
 class ModelsCommand(unittest.TestCase):

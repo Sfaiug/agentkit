@@ -18,7 +18,7 @@ from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 from test_key_models_own_tables import MODELS as BASE_MODELS, NOVA, reviews
-from test_key_your_runs_screen import HEAD, body_lines, counted, your_runs_drawn
+from test_key_your_runs_screen import HEAD, counted, your_runs_drawn
 
 MODELS = {**BASE_MODELS, "sage": {"harness": "claude", "label": "Acme Sage 6"}}
 # Two orchestrators with the same builder (bolt max) and reviewer (crux medium), plus one task
@@ -63,29 +63,20 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
             counted(term, "Your team: 28 of 44", "○24 ●20 ■44 ■44", "Down", "Space")
 
     def test_unreviewed_assigned_effort_and_seatless_task_stay_accounted_for(self):
-        # One reviewed task under nova, one blocked before review under sage with assigned
-        # reviewer_effort="medium" (matching marked crux medium), and one seatless task
-        # (orchestrator None). Your team and Bolt count all 3, Crux medium counts the 2
-        # reviewed tasks, and neither sage's 1 task nor crux's at no effort recorded has a row.
+        # 20 reviewed tasks under nova, 19 blocked before review under sage with assigned
+        # reviewer_effort="medium" (matching marked crux medium), and 20 seatless tasks
+        # (orchestrator None). Your team and Bolt count all 59, Crux medium the 40 reviewed,
+        # and neither sage's 19 nor crux's at no effort recorded have a row.
         teams = [
-            ("nova", 1, 1, {}),
-            ("unreviewed", 1, 0, {"orchestrator": "sage", "reviewer_effort": "medium",
+            ("nova", 20, 20, {}),
+            ("unreviewed", 19, 0, {"orchestrator": "sage", "reviewer_effort": "medium",
                                   "rounds_used": 0, "reviewer_seconds": 0,
                                   "final_state": "blocked", "verdict": None,
                                   "changed_lines": None}),
-            ("seatless", 1, 1, {"orchestrator": None, "orchestrator_effort": None}),
+            ("seatless", 20, 20, {"orchestrator": None, "orchestrator_effort": None}),
         ]
         with home_with(teams) as home:
-            _, shown = self.open_your_runs(home)
-            body = body_lines(shown)
-            self.assertEqual(body[0], "  Your team   3 tasks")
-            rows = {" ".join(line.split()[:-1]): int(line.split()[-1])
-                    for line in body if line[2:3] in [*"●○■□"]}
-            self.assertEqual(rows, {
-                f"● {NOVA} high": 1,
-                "■ Bolt 3 max": 3,
-                "■ Crux 2[ medium": 2,
-            })
+            counted(self.open_your_runs(home)[0], "Your team: 40 of 59", "●20 ■59 ■40")
 
 
 if __name__ == "__main__":

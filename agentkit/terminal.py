@@ -618,7 +618,7 @@ ARROWS = (("↑↓", "←→"), ("up/down", "left/right"))   # ... where each pa
 MOVING = {*(text.split()[0] for text in MOVE_KEYS), *ARROWS[0], *ARROWS[1]}
 
 
-def keys(*rest, space=None, enter, move=True, tab=False):
+def keys(*rest, space=None, enter, move=True, tab=False, lit=None):
     """A screen's key line: MOVE_KEYS, left out where `move` is False
     as nothing moves there (a field typed in), or for words what ↑↓, then ←→, do there,
     `↑↓ move`, then on a `tab` of `c` the key to the next one, what Space does (`space`) and Enter
@@ -627,7 +627,8 @@ def keys(*rest, space=None, enter, move=True, tab=False):
     and a click on a mark does the same; Enter goes forward -- opens, starts, answers -- and
     flips no mark but a main row's option, which either presses (`seat_options`)."""
     ascii_ = not utf8()
-    if OVER.lit():      # the light is on what stands over the page
+    # the light is on what stands over the page; `lit` False says the line as with it on the page
+    if OVER.lit() if lit is None else lit:
         space, enter, move = None, "open", True
     named = ([MOVE_KEYS[ascii_]] if move is True else
              [f"{arrows} {word}" for arrows, word in zip(ARROWS[ascii_], move or ())])

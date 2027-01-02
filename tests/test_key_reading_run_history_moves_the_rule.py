@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
+from test_key_models_json_counts_tasks_by_team import history, run
 from test_key_restart_says_restarting import OFFLINE, lines
 from test_key_your_runs_screen import your_runs_drawn
 
@@ -47,8 +48,8 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         new.replace(clock)
 
     def home(self, held):
-        """A home with one unfinished run whose turn's `harness` receipt only the run-history
-        read opens; `held`, a FIFO nothing answers until `let_go`."""
+        """A home with 20 tasks of its team and one unfinished run whose turn's `harness` receipt
+        only the run-history read opens; `held`, a FIFO nothing answers until `let_go`."""
         home = Home()
         self.addCleanup(home.close)
         fakeadapter.install(home, claude="pass", codex="pass")
@@ -58,12 +59,17 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         turn.mkdir()
         receipt = turn / "harness"
         os.mkfifo(receipt) if held else receipt.write_text("claude\n")
+        team = {"orchestrator": "opus", "orchestrator_effort": "xhigh", "executor": "opus",
+                "executor_effort": "xhigh", "reviewer": "astra"}
+        history(home, [run(f"fix-{n}", n / 24, **team) for n in range(20)],
+                [(f"fix-{n}", 1, "xhigh") for n in range(20)])
         with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
-            db.execute("CREATE TABLE runs (run_id TEXT, kind TEXT, finished_at REAL, counted_turns TEXT)")
+            db.execute("ALTER TABLE runs ADD counted_turns TEXT")
             db.execute("CREATE TABLE turn_usage (run_id TEXT, role TEXT, turn TEXT, account TEXT, "
                        "model TEXT, began REAL, at REAL, input INTEGER, cache_write INTEGER, "
                        "cache_read INTEGER, output INTEGER)")
-            db.execute("INSERT INTO runs VALUES (?, ?, ?, ?)",
+            db.execute("INSERT INTO runs (run_id, kind, finished_at, counted_turns) "
+                       "VALUES (?, ?, ?, ?)",
                        ("fix-api-open", "task", None, json.dumps([str(turn)])))
             db.execute("INSERT INTO turn_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        ("fix-api-open", "executor", str(turn), "default", "opus",
@@ -157,8 +163,8 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         seconds = itertools.count(1011)
         shown = lines(term.wait(lambda s: self.at(term.home.root / "clock", next(seconds))
                                 or any("□" in line for line in lines(s))))
-        self.assertEqual([line for line in shown if "□" in line],
-                         ["› □ Opus 5.5 xhigh       0"])
+        self.assertEqual([line.split()[:6] for line in shown if "□" in line],
+                         [["›", "□", "Opus", "5.5", "xhigh", "20"]])
 
     def test_settings_opens_while_nothing_can_read_the_history(self):
         term = self.config(self.home(held=True)[0])

@@ -32,6 +32,15 @@ class KeptCountAndOpen(Sandbox):
             menu.your_runs_page.show(self.cfg)
             return frame.call_args.args[1]
 
+    def test_a_page_too_narrow_for_the_money_has_no_note_on_it(self):
+        _, _, (team,), worked = sample_count(self.cfg, points=10 ** 9)
+        now, marked = menu.team_over(self.cfg, self.cfg["defaults"])
+        marked["executor"] = {("codex", "bolt", None, "high"): True}    # so the team's line has none
+        mine = own.by_role([{**team, "live": 0}], marked, worked, self.cfg, now)
+        for width, noted in ((100, True), (40, False)):
+            shown = menu.your_runs_page.laid(mine, self.cfg, money.month(self.cfg, {}), width)[0]
+            self.assertEqual("no price" in "\n".join(shown), noted)
+
     def test_kept_count_round_trip_schedule_lock_failure_priority_and_open(self):
         self.stack.enter_context(patch.dict(os.environ, {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}))
         config.save(self.cfg)

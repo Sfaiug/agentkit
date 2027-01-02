@@ -1,9 +1,9 @@
 """On `config · your runs` a model not marked as the page opens has a row only at an effort ak
 recorded and with 20 tasks or more in the history the page read, whatever is marked; one marked
-as it opens keeps its row at the effort it is used at, its few tasks alone.  Of bolt's 30 tasks
+as it opens with fewer is named under them at the effort it is used at.  Of bolt's 30 tasks
 at max, 30 with no effort recorded and gale's 5 at high, each reviewed by crux, only bolt at
 max has a row.  Crux counts those 30 tasks and all 65 once no builder is marked.  With gale
-marked in the config too, gale's row is there and crux counts 35.  Black-box: `AK_BIN` in a
+marked in the config too, gale is named so and crux counts 35.  Black-box: `AK_BIN` in a
 terminal in every colour over that history, written as tests/test_key_models_own_tables.py
 writes its own, with a dead proxy; fails against /bin/false."""
 
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import MODELS, home_of
+from test_key_models_own_tables import KEPT, home_of
 from test_key_your_runs_highlight import COLOURED
 from test_key_your_runs_screen import counted
 
@@ -45,10 +45,10 @@ class YourRunsListsOnlyWhatAkRecordedEnoughOf(unittest.TestCase):
         term = self.open("Your team: 20 of 30", "●30 ■30 ■30")
         counted(term, "Marked together: 35 of 65", "●65 □30 ■65", "Down", "Space")
 
-    def test_a_builder_of_few_tasks_marked_in_the_config_keeps_its_row(self):
-        akconfig.write(self.home, {**MODELS, "gale": "codex"}, orchestrator="nova",
+    def test_a_builder_of_few_tasks_marked_in_the_config_counts_without_a_row(self):
+        akconfig.write(self.home, KEPT, orchestrator="nova",
                        workers=["bolt", "gale"], reviewers=["crux"])
-        self.open("Your team: 25 of 35", "●35 ■30 ■5 ■35")
+        self.open("Your team: 25 of 35", "●35 ■30 ■35").wait("under 20 tasks  gale high")
 
 
 if __name__ == "__main__":
