@@ -991,10 +991,12 @@ def gate_holds():
 
 
 def _selected_times(times):
-    """Keep a clean group's exact test labels and seconds together or none of them."""
+    """Keep a clean group's exact test labels and seconds together or none of them. A test that ran
+    without a time of its own (`suite_times.selected`) took 0."""
     try:
         if type(times) is not dict or not times:
             return None
+        times = {name: 0 if seconds is None else seconds for name, seconds in times.items()}
         import zlib
         from .verification_selection import RECEIPT
 

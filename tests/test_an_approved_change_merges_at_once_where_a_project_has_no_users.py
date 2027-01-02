@@ -599,6 +599,7 @@ class Join(JoinBench):
             self.integrate_target(lp)
             return self.decided(lp, run=True)
         self.assertTrue(moved("other", "t/ok.sh"))
+        self.assertTrue(moved("other", "t/ok.sh", "t/old.sh", selected={"t/ok.sh": 1, "t/old.sh": None}))
         for args, kw in ((("t/foo#1.py", "t/ok.sh", "t/foo#1.py::limit"), {}), (("t/ok.sh", "t/link.sh"), {}), (("other.py", "t/gone.sh"), {}),
                          (("t/link.sh", "t/link.sh"), {"edit": lambda p: (p.unlink(), p.write_text("true\n"))}), (("t/ok.sh", "t/ok.sh"), {"selected": None}),
                          (("t/old.sh", "t/old.sh"), {"edit": lambda p: p.rename(p.with_name("new.sh"))}), (("t/new.sh", "t/new.sh"), {"again": True})):

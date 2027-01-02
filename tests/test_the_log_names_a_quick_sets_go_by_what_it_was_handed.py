@@ -174,11 +174,11 @@ class TheLogNamesAQuickSetsGoByWhatItWasHanded(Sandbox):
         self.assertEqual(self.measured(script(missing_file, report), only=files),
                          (False, ["absent", "absent"]))
 
-        # Extra or missing timing lines keep exact one-for-one report matching.
-        for out in (report + "PASS  tax.py::test_import (0.2s)\n", "PASS  tax.py (1s)\n"):
+        # A file that ran without a time has none; a time nobody asked for leaves nothing.
+        for out, left in (("PASS  tax.py (1s)\n", {"tax.py": 1, "fee.py": None}),
+                          (report + "PASS  tax.py::test_import (0.2s)\n", "absent")):
             with self.subTest(out=out):
-                self.assertEqual(self.measured(script(cases, out), only=files),
-                                 (True, ["absent"]))
+                self.assertEqual(self.measured(script(cases, out), only=files), (True, [left]))
 
         # Explicit case requests allow no parent, sibling or deeper case extras.
         for extra in ("tax.py", "tax.py::test_b", "tax.py::test_a::more"):

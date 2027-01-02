@@ -6483,7 +6483,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         costs = suite_times.selected(log_path, only, clean_start[0])
                         if costs is not None:
                             ended["selected"] = costs
-                            if deciding is not None:
+                            # Setup is what is left of the go, so no test may leave its time out.
+                            if deciding is not None and None not in costs.values():
                                 deciding["setup"] = elapsed - math.fsum(costs.values())
                         waited(clock() - began)
                 go = left - (deadline - clock())
