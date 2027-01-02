@@ -1356,15 +1356,16 @@ class RealUsers(JoinBench):
         self.parked(lp)
         self.assertIn("no reviewer answer", lp.state["error"])
 
-    def checked(self, **files):
+    def checked(self, moved=True, **files):
         lp = self.approved(chosen=None, risk=("access", "changes sign-in checks"),
                            **{"app/Sign_In.py": "work", **files})
         self.parked(lp)
         tree = lp.state["review"]["tree_sha"]
         lp.state["waiting_on"].update(land=tree, after={})
         land.note(deliver.turn_path(lp, lp.upstream), [tree], lp.run_dir.name, checks=["true"])
-        (self.owner / "other").write_text("merged meanwhile")
-        self.advance()
+        if moved:
+            (self.owner / "other").write_text("merged meanwhile")
+            self.advance()
         return lp
 
     def test_a_pass_counts_after_a_clean_rebase(self):
@@ -1567,10 +1568,19 @@ class RealUsers(JoinBench):
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
         self.assertEqual(lp.base_sha, run.git(self.owner, "rev-parse", "HEAD"))
 
-    def test_a_pass_on_an_unlanded_change_goes_back(self):
-        lp = self.checked()
-        lp.state["waiting_on"]["after"] = {"earlier": "a" * 40}
-        self.parked(lp)
+    def test_a_pass_outlives_one_stacked_ahead_that_does_not_land(self, moved=False):
+        lp = self.checked(moved=moved)
+        (lp.wt / "earlier.txt").write_text("stacked ahead")
+        run.git(lp.wt, "add", "earlier.txt")
+        stack = run.git(lp.wt, "write-tree")
+        run.git(lp.wt, "rm", "-f", "earlier.txt")
+        lp.state["waiting_on"].update(land=stack, after={"earlier": "a" * 40})
+        land.note(deliver.turn_path(lp, lp.upstream), [stack], lp.run_dir.name, checks=["true"])
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual((lp.state["final_check"], lp.state["line_tree"]), ({"where": "behind"}, stack))
+
+    def test_a_pass_outlives_one_stacked_ahead_on_a_target_that_moved(self):
+        self.test_a_pass_outlives_one_stacked_ahead_that_does_not_land(moved=True)
 
     def test_one_checked_on_top_wakes_once_the_one_that_lands_anew_merged(self):
         lp, woken = self.checked(), []
@@ -1585,7 +1595,7 @@ class RealUsers(JoinBench):
 
         def wake(name, _log):
             woken.append((name, record.read_state(lp.run_dir)["merged"]))
-            if not woken[-1][1]:    # it finds the one ahead of it not landed, and goes back
+            if not woken[-1][1]:    # its own checks failed on that target, and it goes back
                 record.save_state(later, {**on_top, "waiting_on": {"line": wait["line"], "joined": 1}})
 
         with patch.object(config, "RUNS", later.parent), patch.object(watch, "launch_resume", side_effect=wake):

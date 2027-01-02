@@ -1925,14 +1925,6 @@ def _line_target_ready(lp, upstream, *, fetch):
     return True
 
 
-def _predecessors_landed(wait):
-    for name in wait.get("after", ()):
-        state = run_record.read_state(config.RUNS / name) or {}
-        if not (state.get("merged") or state.get("on_target")):
-            return False
-    return True
-
-
 @contextmanager
 def _rewrite(lp, how, tip=None):
     """Git records this attempt's mark with the branch update, even if ak dies before lp.write()."""
@@ -2004,8 +1996,10 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                 if (not wait.get("behind")
                         and _merges_ahead(lp, tip, turn.name,
                                           checked=(kept := _line_checks(lp, turn, wait, tip)) is not None)[0]
-                        and roundloop.current_review(lp) and _predecessors_landed(wait)):
-                    # A moving target could cost the same approval a whole suite forever.
+                        and roundloop.current_review(lp)):
+                    # A moving target could cost the same approval a whole suite forever, and so could one
+                    # stacked ahead that does not land: 41 of the 49 places of five green checks went back
+                    # for that alone (29 Dec 2026 to 2 Jan 2027). A pass is each change's own.
                     # Rejoin outside the lock on a new tree or a conflict, never on a failed read.
                     code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
                     if code in (0, 1) and tree.strip() != wait["land"]:
