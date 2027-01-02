@@ -84,6 +84,7 @@ class Machine(Home):
         self.remote = (None, None)      # how its git calls to the origin fail: `break_remote`
         self._faulting = threading.Lock()   # while a call takes its fault: a write's, one push's
         self.held = threading.Semaphore(0)      # released for each call the origin holds silent
+        self.clock = None       # a minute passed for each byte in it: `skip_silence`
         self._starting, self._started = threading.Lock(), []
         self.sshd = self.tmux_dir / "sshd.sock"     # short, as a socket's path must be
         # ak's cgroups beside its home, never in it: a copy of a home carries none to another
@@ -146,6 +147,21 @@ class Machine(Home):
                         os.kill(pid, signal.SIGKILL)
                 for pid in running:
                     _wait_gone(pid)
+
+    def skip_silence(self):
+        """Pass a minute on this machine's monotonic clock for each call the origin holds silent.
+        The caller is told nothing, as by a real silent peer: only a wait with a timeout of its
+        own looks at the clock again, and one without still waits for ever."""
+        self.clock = self.root / "minutes"
+        self.clock.touch()
+        self.env["PYTHONPATH"] = str(self.at / "bin")
+        clock = str(self.at / "minutes")
+        (self.bin / "sitecustomize.py").write_text(f"""import os, selectors, time
+real, wait = time.monotonic, selectors.PollSelector.select
+time.monotonic = lambda: real() + 60 * os.stat({clock!r}).st_size
+selectors.PollSelector.select = lambda self, timeout=None: wait(
+    self, None if timeout is None else min(timeout, 0.05))
+""")
 
     def hang(self):
         """Have ssh to this machine take the connection and answer nothing, its command neither
@@ -252,6 +268,9 @@ def _session(peer, caller, machines):
                                      f"{os.strerror(errno.EHOSTUNREACH)}\n".encode())
                 elif how == "silent":
                     hung = True
+                    if caller.clock:
+                        with caller.clock.open("ab") as clock:
+                            clock.write(b"+")
                     caller.held.release()
                 else:
                     out = fds[1]
