@@ -220,7 +220,7 @@ def piece(repo, commit, target, env, index, total, times, limit):
                 frozen_times=times)
 
 
-def compare_partition(repo, commit, target, env, total, times, limit):
+def compare_partition(repo, commit, target, env, total, times, limit, *, observe=None):
     """`verification_coverage.partition`'s summary, `kind` "split", where shares 1 to `total` of
     `commit`'s split-capable `tests:` command pass and together name each test exactly once that
     the same command, passing with AK_SHARD unset, names; None for anything else.
@@ -230,7 +230,10 @@ def compare_partition(repo, commit, target, env, total, times, limit):
     first did, `DROPPED` aside, launches nothing.  `limit` seconds, at most the slowest delivery target as for
     any background sample, cover everything, checkouts included, and the first answer no later
     share could mend ends it.  It compares one split on these inputs: never a whole check, nor a
-    receipt to deliver on."""
+    receipt to deliver on.
+
+    `observe` receives {share, outcome, reported, labels} after each attempt, including the
+    reference (share None). A declined run is unknown with no count or labels."""
     started = time.monotonic()
     digest = _times_sha256(total, times, limit)
     if digest is None or limit > max(delivery_latency.TARGETS):
@@ -252,7 +255,12 @@ def compare_partition(repo, commit, target, env, total, times, limit):
             share = f"{index}/{total}" if index else None
             result = _run(repo, commit, target, env, partial(_piece, share, digest), share,
                           left=left, frozen_times=times, ready=ready)
-            if result is None or result["outcome"] != "pass":
+            outcome = result["outcome"] if result is not None else "unknown"
+            if observe is not None:
+                observe(dict(share=share, outcome=outcome,
+                             reported=len(result["ran"]) if result is not None else None,
+                             labels=result["labels"].copy() if result is not None else []))
+            if outcome != "pass":
                 return None
             left()
             if index:

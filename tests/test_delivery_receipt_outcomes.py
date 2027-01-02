@@ -648,6 +648,16 @@ class DeliveryReceipts(Sandbox):
         self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 2)
         self.assertIsNone(verification_selection.compare_omissions(1))
 
+    def test_a_test_that_ran_without_a_time_leaves_its_proposal_unmeasured(self):
+        self.failed_tip()
+        self.approve(groups=[(None, {"ok.t": 2, "bad.t": None})])
+        self.propose(["ok.t", "bad.t"], reason="ranked", shadow_omissions=[1])
+        self.assertEqual(verification_selection.compare(1)["observed"], 1)
+        self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 0)
+        self.assertEqual(verification_selection.compare_omissions(1)["observed"], 0)
+        self.assertEqual(verification_selection.whole_files(config.RUNS / "land", "d" * 40, SUITE),
+                         {"ok.t": "ok.t", "bad.t": "bad.t"})
+
     def test_measured_needs_one_complete_chosen_split_in_any_order(self):
         self.failed_tip()
         token = "a" * 24

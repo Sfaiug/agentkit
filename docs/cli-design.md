@@ -16,14 +16,14 @@ Layout is 40 to 120 columns, listings to 100 (owner, 18 Nov
 2026): narrower gets no fix. A project's or harness's name is bold, flush left over its seats or
 models, two spaces in; a blank line parts projects.
 
-Rows are fixed columns, sized once per draw, split by two-space gutters, never `·`:
+Rows are fixed columns, sized once per draw, two-space gutters, never `·`:
 number, first's `■` or blank, name, model, state, count, tasks, line.
-Actions end the lit row so rows keep their size (`table.laid`).
-`remove` asks there, `no` lit.
+Actions end the lit row so rows keep size (`table.laid`).
+`remove`, `reset` ask there, `no` lit.
 
-Drop columns first. Wrap at words, indent continuations and trim trailing spaces.
-Keep words, glyphs and sentences whole. Use `terminal.cut`, `terminal.wrap`, `terminal.pad`,
-`terminal.cells`, `terminal.plain`, `terminal.styled`.
+Drop columns first. Wrap at words, indent continuations, trim trailing spaces.
+Keep words, glyphs, sentences whole; arrows lead on (`menu.page_more`). Use `terminal.cut`,
+`terminal.wrap`, `terminal.pad`, `terminal.cells`, `terminal.plain`, `terminal.styled`.
 
 ## Words
 

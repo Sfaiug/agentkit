@@ -1262,20 +1262,22 @@ class CheckoutRemoval(unittest.TestCase):
         for f in (head, outside):
             os.utime(f, (1000000000, 1000000000))
         atimes = {p: p.lstat().st_atime_ns for p in (docs, hidden, links, nested, head, outside)}
-        kept = [docs, hidden, links, nested, unreadable_child, broken_git, cut,
-                fresh, writing, busy, leftover, *extra_kept]
+        kept = [docs, hidden, links, nested, unreadable_child, broken_git, cut, fresh, *extra_kept]
+        skipped = (writing, busy, leftover)
         with patch.object(gc.retention, "process_paths", return_value={str(busy)}):
             preview = self._preview("--automatic", "--dry-run")
             for folder in (empty, seat):
                 self.assertIn(f"gc: would remove orphan-worktree {folder}: no run record", preview)
             for folder in kept:
+                self.assertIn(f"gc: would keep worktree {folder}: no run record, ", preview)
+            for folder in skipped:
                 self.assertNotIn(str(folder), preview)
             removed = self._auto_gc()
         self.assertEqual(set(removed), {str(empty), str(seat)})
         self.assertFalse(empty.exists())
         self.assertFalse(seat.exists())
         self.assertNotIn(str(seat), self.git(self.repo, "worktree", "list", "--porcelain"))
-        for folder in kept:
+        for folder in (*kept, *skipped):
             self.assertTrue(folder.is_dir(), folder)
         for folder, before in atimes.items():
             self.assertEqual(folder.lstat().st_atime_ns, before, folder)

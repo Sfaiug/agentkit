@@ -33,8 +33,10 @@ def failing_run(cls, front=None):
     cls.addClassCleanup(cls.home.close)
     cls.rig = Rig(cls.home, "widgets")
     akconfig.write(cls.home, ["opus", "astra"], settings={"extra_rounds": 0})
-    # each fixer disputes it, as a fixer's done waits on every earlier finding's proof
-    cls.fakes = fakeadapter.install(cls.home, claude=["work", "dispute"], codex=[REVIEW, "uphold"])
+    # each fixer disputes it, as a fixer's done waits on every earlier finding's proof, and the
+    # second by evidence of its own, as the first's was turned down
+    again = {"final": "Disputed.", "hand_in": [["dispute", "retry.txt:1", "not a defect", "--run", "test -s retry.txt"], ["done"]]}
+    cls.fakes = fakeadapter.install(cls.home, claude=["work", "dispute", again], codex=[REVIEW, "uphold"])
     task = taskfile.write(cls.home, cls.rig.path, "Add retry file", front=front)
     cls.done = cls.home.ak("run", str(task), "--no-merge", timeout=300)
     cls.run_dir = taskfile.only_run(cls.home)
@@ -118,8 +120,10 @@ class TwoRoundBudget(unittest.TestCase):
         self.assertIn("rounds: 2 of 2", self.result)
         self.assertIn(LINE, self.result)
 
-    def test_the_result_says_how_to_carry_it_on_up_to_three_rounds(self):
-        self.assertIn(f"continue: ak run resume {self.run_dir.name} --rounds 3", self.result)
+    def test_the_look_its_result_names_says_how_to_carry_it_on_up_to_three_rounds(self):
+        name = self.run_dir.name
+        self.assertIn(f"Next: resume it as `ak run status {name}` says, else split the task", self.result)
+        self.assertIn(f"continue: ak run resume {name} --rounds 3", self.home.ak("run", "status", name).out)
 
 
 if __name__ == "__main__":

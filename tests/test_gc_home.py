@@ -6,17 +6,20 @@ are the fixture's.  The clock moves forward to age files, since utime cannot bac
 inode's change time.
 """
 
+from contextlib import redirect_stdout
 import errno
+import io
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, job as jobs, macbridge, orch, retention
+from agentkit import config, file_blocks, gc, job as jobs, macbridge, orch, record, retention
 
 DAY = 86400
 REPO = Path(__file__).resolve().parent.parent
@@ -698,6 +701,290 @@ class GcHome(Sandbox):
                 writer[0].close()
                 busy.unlink()
                 keep.unlink()
+
+    def scratch_run(self, name, age, *, work=..., payload=b"output\n", **extra):
+        directory = config.RUNS / name
+        directory.mkdir(parents=True, exist_ok=True)
+        workspace = config.WORK / name if work is ... else work
+        if workspace is not None and payload is not None:
+            workspace.mkdir(parents=True, exist_ok=True)
+            (workspace / "summary.txt").write_bytes(payload)
+        when = self.now - age
+        state = {"run_id": name, "title": name, "state": "pass", "verdict": "PASS",
+                 "scratch": True, "repo": None,
+                 "worktree": str(workspace) if workspace is not None else None,
+                 "launched_session": None, "started_at": when, "finished_at": when,
+                 "pid": 99999999, "process_identity": None, "rounds": 1, **extra}
+        record.save_state(directory, state)
+        (directory / "result.md").write_text("result\n")
+        return directory, workspace
+
+    def preview(self, *argv):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(gc.cmd_gc(list(argv)), 0)
+        return out.getvalue()
+
+    def checkout(self, name, state, age=DAY, **extra):
+        wt = config.WT / name
+        wt.mkdir()
+        fields = dict(repo=str(self.root), worktree=str(wt), merged=False,
+                      started_at=self.now - age - 60, finished_at=self.now - age)
+        self.ended(name, owner=None, state=state, **(fields | extra))
+        return wt
+
+    def test_automatic_preview_explains_only_retained_checkouts_and_excludes_their_data(self):
+        stopped = self.checkout("later", "stopped", 2 * DAY, stop_kept=True)
+        pending = self.checkout("pending", "pass", 3600, merge_note="private\nmessage")
+        failed = self.checkout("fix", "fail", handed_back=True, rounds=1, round_summaries=[{}])
+        blocked = self.checkout("question", "blocked", finished_at=None, error="private")
+        error = self.checkout("broken", "error", checkout_kept=True, finished_at=self.now + DAY)
+        selected = self.checkout("done", "fail", handed_back=True)
+        self.checkout("unrelated", "stopped", worktree=str(stopped))
+        self.checkout("wrong-id", "pass", run_id="pending")
+        self.checkout("active", "running")
+        self.checkout("scratch", "pass", scratch=True)
+        self.checkout("old", "pass", 8 * DAY)
+        (stopped / "notes").write_bytes(b"x" * 8192)
+        data = selected / "output"
+        data.write_bytes(b"y" * 4096)
+
+        removal = f"gc: would remove ended-worktree {selected}"
+        self.assertEqual(self.preview("--dry-run").splitlines(), [removal])
+        lines = self.preview("--dry-run", "--automatic").splitlines()
+        self.assertEqual(lines[0], removal)
+        self.assertCountEqual(lines[1:-1], [
+            f"gc: would keep worktree {stopped}: kept when the run stopped 2d ago",
+            f"gc: would keep worktree {pending}: passed 1h ago, no merge recorded",
+            f"gc: would keep worktree {failed}: run failed 1d ago",
+            f"gc: would keep worktree {blocked}: run blocked",
+            f"gc: would keep worktree {error}: run ended in error, could not save work"])
+        self.assertIn(f"estimate of {data.stat().st_blocks * 512} bytes", lines[-1])
+        self.assertEqual((stopped / "notes").read_bytes(), b"x" * 8192)
+
+    def test_keep_lines_are_safe_on_a_strict_terminal_with_partial_records(self):
+        self.checkout("caf\u00e9\n\x1b[31mred", "stopped", stop_kept="false", finished_at=True)
+        with io.TextIOWrapper(io.BytesIO(), "ascii") as out, redirect_stdout(out):
+            self.assertEqual(gc.cmd_gc(["--automatic", "--dry-run"]), 0)
+            out.seek(0)
+            kept, summary = out.read().splitlines()
+        self.assertTrue(kept.endswith(r"/caf\xe9 red: run stopped"), kept)
+        self.assertEqual(summary, "gc: no eligible artifacts")
+
+    def test_automatic_preview_follows_selection_when_records_change_before_the_checkout_visit(self):
+        gone = self.checkout("gone", "stopped", stop_kept=True)
+        selected = self.checkout("selected", "blocked", handed_back=True)
+        retry = self.checkout("retry", "error", 32 * DAY, finished_at=None, checkout_kept=True)
+        retry_dir = config.RUNS / retry.name
+        children = retention.children
+
+        def change_records(path, **kw):
+            if path == config.WT:
+                for wt in (gone, selected):
+                    (config.RUNS / wt.name / "run.json").unlink()
+                record.save_state(retry_dir, {**record.read_state(retry_dir), "finished_at": self.now})
+            return children(path, **kw)
+
+        with patch.object(retention, "children", change_records):
+            *actions, counts, estimate = self.preview("--automatic", "--dry-run").splitlines()
+        self.assertCountEqual(actions, [
+            f"gc: would remove ended-worktree {selected}",
+            f"gc: would keep worktree {gone}: no run record, recent",
+            f"gc: would retry saving old-run {retry_dir} and remove it only if the save succeeds"])
+        self.assertTrue(counts.startswith("gc: worktrees kept without a run record"))
+        self.assertTrue(counts.endswith(" 1 recent"))
+        self.assertIn("incomplete estimate", estimate)
+
+    def test_scratch_old_run_preview_shows_and_estimates_workspace_once(self):
+        old_dir, old_work = self.scratch_run("old-output", 32 * DAY, payload=b"n" * 131072)
+        _, young_work = self.scratch_run("young-output", DAY, payload=b"y" * 131072)
+        # Hard-link a file between run dir and scratch output to verify single-estimate overlap.
+        shared = old_work / "shared.bin"
+        shared.write_bytes(b"s" * 16384)
+        os.link(shared, old_dir / "shared.bin")
+
+        for automatic in (False, True):
+            items = [i for i in gc.gc_plan(automatic=automatic) if i["kind"] == "old-run"]
+            self.assertEqual([i["path"] for i in items], [str(old_dir)])
+            self.assertEqual(items[0].get("scratch_output"), str(old_work))
+            self.assertNotIn("scratch_uncertain", items[0])
+
+        scanned = []
+        real_scandir = os.scandir
+
+        def watch_scandir(target):
+            if isinstance(target, int):
+                scanned.append(os.fstat(target).st_ino)
+            return real_scandir(target)
+
+        with patch.object(file_blocks, "estimate", side_effect=AssertionError("manual estimate")), \
+                patch.object(os, "scandir", side_effect=watch_scandir):
+            plain = self.preview("--dry-run")
+        self.assertNotIn(old_work.stat().st_ino, scanned)
+        self.assertIn(f"gc: would remove old-run {old_dir}", plain)
+        self.assertIn(f"gc: would also remove scratch output {old_work} with this run", plain)
+        self.assertNotIn(str(young_work), plain)
+        self.assertNotIn("estimate of", plain)
+
+        expected, incomplete = file_blocks.estimate([
+            {"action": "remove", "kind": "old-run", "path": str(p)} for p in (old_dir, old_work)])
+        self.assertFalse(incomplete)
+        self.assertGreaterEqual(expected, 131072 + 16384)
+        with patch.object(file_blocks, "estimate", wraps=file_blocks.estimate) as est:
+            auto = self.preview("--dry-run", "--automatic")
+        est.assert_called_once()
+        self.assertIn(f"gc: would remove old-run {old_dir}", auto)
+        self.assertIn(f"gc: would also remove scratch output {old_work} with this run", auto)
+        self.assertNotIn(str(young_work), auto)
+        self.assertIn(f"gc: estimate of {expected} bytes of file data.", auto)
+        self.assertNotIn("incomplete estimate", auto)
+        self.assertEqual((old_work / "summary.txt").stat().st_size, 131072)
+
+        # A retry_save item alongside a scratch old-run must still mark the estimate incomplete.
+        plan = [*gc.gc_plan(automatic=True),
+                {"action": "remove", "kind": "ended-worktree",
+                 "path": str(config.WT / "retry"), "retry_save": True}]
+        with patch.object(gc, "gc_plan", return_value=plan):
+            mixed = self.preview("--dry-run", "--automatic")
+        self.assertIn(f"gc: incomplete estimate of {expected} bytes of file data.", mixed)
+
+        # Real collection performs no estimate scan and removes both via the single old-run item.
+        with patch.object(file_blocks, "estimate", side_effect=AssertionError("real estimate")), \
+                patch.object(gc, "pack_repositories"):
+            removed = gc.gc(lambda _: None)
+        self.assertEqual(removed, [str(old_dir)])
+        self.assertFalse(old_dir.exists() or old_work.exists())
+        self.assertTrue((young_work / "summary.txt").is_file())
+
+    def test_scratch_old_run_preview_excludes_held_leftover_missing_unrelated_and_linked(self):
+        big = b"x" * 131072
+        held_dir, held_work = self.scratch_run("held", 32 * DAY, payload=big)
+        self.holds(held_work / "summary.txt")
+
+        left_dir, left_work = self.scratch_run("leftover", 32 * DAY, payload=big)
+        config._write_json(config.STATE / "gc-leftovers.json", {str(left_work): self.now})
+
+        miss_dir, miss_work = self.scratch_run("missing", 32 * DAY, payload=None)
+
+        sibling = config.WORK / "other-owner"
+        sibling.mkdir(parents=True)
+        (sibling / "summary.txt").write_bytes(big)
+        sib_dir, _ = self.scratch_run("wrong-id", 32 * DAY, work=sibling, payload=None)
+
+        outside = self.root / "outside-work"
+        outside.mkdir()
+        (outside / "summary.txt").write_bytes(big)
+        out_dir, _ = self.scratch_run("outside", 32 * DAY, work=outside, payload=None)
+
+        not_scratch_dir, not_scratch_work = self.scratch_run(
+            "not-scratch", 32 * DAY, payload=big, scratch=False)
+
+        link_target = self.root / "link-target"
+        link_target.mkdir()
+        (link_target / "summary.txt").write_bytes(big)
+        link_work = config.WORK / "linked"
+        link_work.symlink_to(link_target)
+        link_dir, _ = self.scratch_run("linked", 32 * DAY, work=link_work, payload=None)
+
+        file_work = config.WORK / "plain-file"
+        file_work.write_bytes(big)
+        file_dir, _ = self.scratch_run("plain-file", 32 * DAY, work=file_work, payload=None)
+
+        expected_runs = [left_dir, miss_dir, sib_dir, out_dir, not_scratch_dir, link_dir, file_dir]
+        excluded_paths = [held_dir, held_work, left_work, miss_work, sibling, outside,
+                          not_scratch_work, link_work, link_target, file_work]
+        size, incomplete = file_blocks.estimate([
+            {"action": "remove", "kind": "old-run", "path": str(d)} for d in expected_runs])
+        self.assertFalse(incomplete)
+        self.assertLess(size, 131072)
+
+        for flags in (("--dry-run",), ("--dry-run", "--automatic")):
+            out = self.preview(*flags)
+            for run_dir in expected_runs:
+                self.assertIn(f"gc: would remove old-run {run_dir}", out)
+            for path in excluded_paths:
+                self.assertNotIn(str(path), out)
+            self.assertNotIn("scratch output", out)
+            if "--automatic" in flags:
+                self.assertIn(f"gc: estimate of {size} bytes of file data.", out)
+                self.assertNotIn("incomplete estimate", out)
+
+        # A symlinked ~/.agentkit/work root must also be excluded and never walked.
+        real_work = self.root / "real-work"
+        shutil.move(str(config.WORK), str(real_work))
+        config.WORK.symlink_to(real_work)
+        try:
+            sym_dir, _ = self.scratch_run("under-link", 32 * DAY, work=config.WORK / "under-link",
+                                          payload=None)
+            (real_work / "under-link").mkdir()
+            (real_work / "under-link" / "summary.txt").write_bytes(big)
+            auto = self.preview("--dry-run", "--automatic")
+            self.assertIn(f"gc: would remove old-run {sym_dir}", auto)
+            self.assertNotIn("scratch output", auto)
+            self.assertNotIn(str(config.WORK / "under-link"), auto)
+        finally:
+            config.WORK.unlink()
+            shutil.move(str(real_work), str(config.WORK))
+
+    def test_scratch_old_run_preview_warns_without_walking_uncertain_targets(self):
+        big = b"z" * 131072
+        d, w = self.scratch_run("uncertain", 32 * DAY, payload=big)
+        run_size, incomplete = file_blocks.estimate([
+            {"action": "remove", "kind": "old-run", "path": str(d)}])
+        self.assertFalse(incomplete)
+        self.assertLess(run_size, 131072)
+
+        def check_uncertain(reason):
+            scanned = []
+            real_scandir = os.scandir
+
+            def watch_scandir(target):
+                scanned.append(os.fstat(target).st_ino if isinstance(target, int)
+                               else os.stat(target).st_ino)
+                return real_scandir(target)
+
+            with patch.object(os, "scandir", side_effect=watch_scandir):
+                plain = self.preview("--dry-run")
+                auto = self.preview("--dry-run", "--automatic")
+            self.assertNotIn(w.stat().st_ino, scanned)
+            expected_line = f"gc: may also remove scratch output {w} with this run ({reason})"
+            for out in (plain, auto):
+                self.assertIn(f"gc: would remove old-run {d}", out)
+                self.assertIn(expected_line, out)
+                self.assertNotIn(f"would also remove scratch output {w}", out)
+            self.assertNotIn("estimate of", plain)
+            self.assertIn(f"gc: incomplete estimate of {run_size} bytes of file data.", auto)
+
+        ledger = config.STATE / "gc-leftovers.json"
+        ledger.write_text("{corrupt")
+        try:
+            check_uncertain("leftovers ledger unreadable")
+        finally:
+            ledger.unlink()
+
+        state = record.read_state(d)
+        record.save_state(d, {**state, "scratch": "yes"})
+        try:
+            check_uncertain("run record scratch flag is not a boolean")
+        finally:
+            record.save_state(d, state)
+
+        real_lstat = os.lstat
+
+        def deny_work(path, *args, **kwargs):
+            if Path(path) == w:
+                raise PermissionError(errno.EACCES, "denied")
+            return real_lstat(path, *args, **kwargs)
+
+        with patch.object(os, "lstat", side_effect=deny_work):
+            check_uncertain("scratch output could not be inspected")
+
+        # An external hard link inside a valid scratch workspace yields an incomplete estimate.
+        outside = self.root / "kept-hardlink"
+        os.link(w / "summary.txt", outside)
+        auto = self.preview("--dry-run", "--automatic")
+        self.assertIn(f"gc: would also remove scratch output {w} with this run", auto)
+        self.assertIn(f"gc: incomplete estimate of {run_size} bytes of file data.", auto)
 
 
 if __name__ == "__main__":

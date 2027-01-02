@@ -616,6 +616,7 @@ class SelectionEvidence(Selection):
             self.assertNotIn("call_matches", saved)
             with (patch.object(v, "argument_matcher", return_value=None),
                   patch.object(v, "message_matcher", return_value=None),
+                  patch.object(v, "expanded_message_matcher", return_value=None),
                   patch.object(v, "_lookup", wraps=v._lookup) as reads):
                 self.assertEqual(self._receipt(head), (chosen, saved))
             for read in reads.call_args_list:
@@ -1335,6 +1336,79 @@ class SelectionEvidence(Selection):
         for limit in ("MAX_COMBINATIONS", "MAX_BYTES", "MAX_QUERY_TERMS"):
             with patch.object(verification_patterns, limit, 1):
                 self.assertIsNone(matcher((t_ok[0] + b"\n'one two three'", t_ok[1] + b"\n'one two three'"), (tool.encode(), touched.encode())))
+
+    def test_message_expansion_uses_the_last_slot_and_counts_each_unchanged_reader_once(self):
+        source = 'reason = "awaiting payment update"\nlabel = f"{n} open orders remain"\n'
+        expansion = 'return f"awaiting payment update, {info}"\n'
+        helper = 'class Order:\n    def price(self): return 1\nassert "open orders remain" in text\n'
+        old = 'assert f"invoice {product}: awaiting payment update" in text\n'
+        new = 'assert f"receipt {fee}: awaiting payment update, two days" in text\n'
+        peer = old.replace("product", "item")
+        self._commit({"tool.py": source, "edit.py": helper + old, "other.t": peer * 2,
+                      "tie.t": old.replace("product", "extra"), "binary.t": peer + "\0",
+                      "use.py": "import edit\nprice = edit.Order.price\n", "tool_empty.t": "pass\n",
+                      "AGENTS.md": f"---\ntests: {SHARDED}\n---\n"}, "base")
+        self.base = self.head()
+        self._commit({"tool.py": source + expansion, "edit.py": helper.replace("1", "2") + old + new}, "expand")
+        head, v = self.head(), verification_patterns
+        path = self.round_dir / f"selection-{head}.json"
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        self.times = {"limit.py": round_tests.LONGEST, "edit.py": 2, "other.t": 8, "binary.t": 4}
+        prior = ["edit.py", "limit.py"]
+        with (patch.object(v, "_edit_blobs", wraps=v._edit_blobs) as edits,
+              patch.object(round_tests.alike_tests, "_read", wraps=round_tests.alike_tests._read) as scan):
+            got, saved = self._receipt(head)
+            self.assertEqual((got, saved["message_matches"], edits.call_count, scan.call_count),
+                             ([*prior, "other.t"], ["other.t"], 1, 1))
+            self.assertEqual(saved["tests"][-1], dict(name="other.t", estimated_seconds=8, reason="message_reader"))
+        target = self.wt / "other.t"
+        target.write_text(peer)
+        self.assertEqual(self._receipt(head), (prior, saved))
+        target.write_text(peer * 2)
+        self.assertEqual(self._receipt(head), (got, saved))
+        for extra, picked, reason in (({"tie.t": 10}, [], "ranked"), ({"./part.py": 3}, [], "ranked"),
+                                      ({"use.py": 2}, ["use.py"], "method_reader"),
+                                      ({"tool_empty.t": 9}, ["tool_empty.t"], "path_coedit")):
+            path.unlink()
+            with patch.dict(self.times, extra):
+                chosen, data = self._receipt(head)
+                self.assertEqual((chosen, data["tests"][-1]["reason"]), ([*prior, *picked], reason))
+                self.assertNotIn("message_matches", data)
+        # A moved message takes precedence even when no peer checks it.
+        self._commit({"tool.py": source.replace("label =", "if n: label =") + expansion}, "move label")
+        with patch.object(v, "expanded_message_matcher") as fallback:
+            self.assertEqual(self._receipt(self.head())[0], prior)
+            fallback.assert_not_called()
+
+    def test_message_expansion_requires_one_shape_and_both_expectations_in_one_edit(self):
+        v = verification_patterns
+        phrase = b'"awaiting payment update"\n'
+        detail = b'f"awaiting payment update, {info}"\n'
+        old = b'f"invoice {product}: awaiting payment update"\n'
+        new = b'f"receipt {fee}: awaiting payment update, two days"\n'
+        source, test = (phrase, phrase + detail), (old, old + new)
+
+        def matcher(src=source, edit=test, **extra):
+            return v.expanded_message_matcher(lambda: dict(tool=src, edit=edit, **extra), {"edit", "second"})
+
+        score = matcher()
+        self.assertEqual(score(old.replace(b"product", b"thing")), 1)
+        for other in (new, old + b"\0", old.replace(b"invoice", b"receipt"), old.replace(b":", b"!"),
+                      old.replace(b"product", b"p.name"), old.replace(b"product", b"a} {b"), old.strip(b'f"\n')):
+            self.assertEqual(score(other), 0, other)
+        for src in ((phrase, detail), (phrase + detail, phrase + detail + b" "),
+                    (phrase, phrase + detail.replace(b"awaiting", b"still awaiting")),
+                    (phrase, phrase + detail.replace(b"info", b"a}, {b"))):
+            self.assertIsNone(matcher(src=src))
+        for edit in ((old, new), (old, old + new.replace(b"two days", b"")),
+                     (old, old + new.replace(b",", b"!")), (old + new, old + new + b" ")):
+            self.assertIsNone(matcher(edit=edit))
+        self.assertIsNone(matcher(edit=(old, old + b" "), second=(b" ", new)))
+        both = old + old.replace(b"invoice", b"bill")
+        self.assertIsNone(matcher(edit=(both, both + new)))
+        for limit in ("MAX_COMBINATIONS", "MAX_BYTES", "MAX_QUERY_TERMS"):
+            with patch.object(v, limit, 0):
+                self.assertIsNone(matcher())
 
     def test_message_matches_share_scan_verify_peers_and_respect_pressure_aliases_and_errors(self):
         from agentkit import alike_tests, suite_maintenance as sm, verification_selection
@@ -3895,6 +3969,208 @@ class SelectionEvidence(Selection):
                                                late=True, result=dict(self.reply, reported=0, outcome="unknown",
                                                                       labels=[], absent=self.reply["asked"],
                                                                       place="helper")))
+
+    def _retry_setup(self, tests=("./t/limit.sh", "t/limit.sh", "t/ok.sh")):
+        from agentkit import verification_selection as vs
+
+        run_dir, head, at = config.RUNS / "edit", self.head(), 1_700_000_000.0
+        history.start_run("edit", repo=self.repo)
+        receipt = self.round_dir / f"selection-{head}.json"
+        receipt.unlink(missing_ok=True)
+        round_tests._publish((receipt, "edit", 1, head), at - 10, None, LINE,
+                             [(name, "edited", None) for name in tests], dict, None)
+        os.utime(receipt, (at, at))
+        self.enterContext(patch.object(vs.time, "time", return_value=at + 100))
+
+        def add(split, code, *, narrow=False, t=at + 1, rnd=1, kind="chosen", tree=head, cmd=LINE, selected=None):
+            with patch.object(history.time, "time", side_effect=[t + 0.1, t + 0.5]):
+                with history.check((run_dir, rnd, kind, tree, split), cmd, t, narrow=narrow) as x:
+                    x.update(exit=code, **({"selected": selected} if selected is not None else {}))
+
+        return vs, run_dir, head, receipt, at, add
+
+    def _drop_chosen(self):
+        with closing(history._connect()) as db, db:
+            db.execute("DELETE FROM checks")
+
+    def test_retry_files_recovers_complete_failed_selection_and_keeps_whole_files_empty(self):
+        vs, run_dir, head, receipt, at, add = self._retry_setup()
+        expected = {"./t/limit.sh": "t/limit.sh", "t/limit.sh": "t/limit.sh", "t/ok.sh": "t/ok.sh"}
+        tok, before = "1" * 24, receipt.read_bytes()
+
+        # Grouped failure with green sibling, then matching failed narrowed replay; unrelated kinds stay out.
+        add(f"{tok}:1/2", 1, t=at + 1)
+        add(f"{tok}:2/2", 0, t=at + 1, selected={"t/ok.sh": 1.0})
+        add(None, 0, t=at + 2, kind="chosen-rest")
+        add(None, 1, t=at + 2, kind="chosen-base", tree="b" * 40)
+        add(None, 0, t=at + 2, rnd=2, tree="b" * 40)
+        self.assertEqual(vs.retry_files(run_dir, head, LINE), expected)
+        add(f"{tok}:1/2", 2, narrow=True, t=at + 3)
+        self.assertEqual(vs.retry_files(run_dir, head, LINE), expected)
+        self.assertEqual((vs.whole_files(run_dir, head, LINE), vs.whole_files(run_dir, head, None)), ({}, {}))
+
+        # Multiple failed groups in reverse order, each with a matching failed narrow.
+        self._drop_chosen()
+        for split, code, narrow, t in ((f"{tok}:2/2", 1, False, at + 1), (f"{tok}:2/2", 3, True, at + 2),
+                                       (f"{tok}:1/2", 1, False, at + 3), (f"{tok}:1/2", 1, True, at + 4)):
+            add(split, code, narrow=narrow, t=t)
+        self.assertEqual(vs.retry_files(run_dir, head, LINE), expected)
+
+        # Unsplit and single-group helper runs, with and without a matching failed narrow.
+        for split in (None, f"{tok}:1/1"):
+            self._drop_chosen()
+            add(split, 1, t=at + 1)
+            self.assertEqual(vs.retry_files(run_dir, head, LINE), expected)
+            add(split, 1, narrow=True, t=at + 2)
+            self.assertEqual(vs.retry_files(run_dir, head, LINE), expected)
+
+        # A clean passing selection belongs only to whole_files, never retry_files.
+        self._drop_chosen()
+        add(None, 0, t=at + 1, selected=dict.fromkeys(expected, 1.0))
+        self.assertEqual((vs.retry_files(run_dir, head, LINE), vs.whole_files(run_dir, head, LINE)), ({}, expected))
+        self.assertEqual(receipt.read_bytes(), before)
+
+    def test_retry_files_rejects_ambiguous_contradictory_or_malformed_history(self):
+        from agentkit import gate, worker
+
+        vs, run_dir, head, _, at, add = self._retry_setup()
+        tok, other = "1" * 24, "2" * 24
+        g1, g2 = f"{tok}:1/2", f"{tok}:2/2"
+
+        def base_match():
+            self._drop_chosen()
+            add(g1, 1, t=at + 1)
+            add(g2, 0, t=at + 1)
+            add(g1, 1, narrow=True, t=at + 3)
+
+        cases = (
+            ("green", lambda: (add(g1, 0), add(g2, 0))),
+            ("early-narrow", lambda: (add(g1, 1, narrow=True, t=at + 1), add(g1, 1, t=at + 2), add(g2, 0, t=at + 2))),
+            ("partial", lambda: add(g1, 1)),
+            ("second-token", lambda: (add(g1, 1), add(g2, 0), add(f"{other}:1/2", 1), add(f"{other}:2/2", 0))),
+            ("unsplit-and-split", lambda: (add(None, 1), add(f"{tok}:1/1", 0))),
+            ("repeated-primary", lambda: (add(g1, 1), add(g2, 0), add(g1, 1))),
+            ("repeated-narrow", lambda: (base_match(), add(g1, 1, narrow=True, t=at + 4))),
+            ("mixed-cmd", lambda: (add(g1, 1), add(g2, 0, cmd="true"))),
+            ("mixed-narrow-cmd", lambda: (add(g1, 1, t=at + 1), add(g2, 0, t=at + 1),
+                                          add(g1, 1, narrow=True, t=at + 2, cmd="true"))),
+            ("second-round", lambda: (add(g1, 1), add(g2, 0), add(g1, 1, rnd=2))),
+            ("null-round", lambda: (add(g1, 1), add(g2, 0), add(g1, 1, rnd=None))),
+            ("recovered-narrow", lambda: (add(g1, 1, t=at + 1), add(g2, 0, t=at + 1),
+                                          add(g1, 0, narrow=True, t=at + 2))),
+            ("narrow-green", lambda: (add(g1, 1, t=at + 1), add(g2, 0, t=at + 1), add(g2, 1, narrow=True, t=at + 2))),
+            ("unmatched-narrow", lambda: (add(g1, 1, t=at + 1), add(g2, 0, t=at + 1),
+                                          add(f"{other}:1/2", 1, narrow=True, t=at + 2))),
+            ("too-many-groups", lambda: [add(f"{tok}:{i}/4", int(i == 1)) for i in range(1, 5)]),
+            ("outside-proposal", lambda: (add(g1, 1), add(g2, 0, selected={"t/other.sh": 1}))),
+            ("dup-group-name", lambda: (add(f"{tok}:1/3", 1), add(f"{tok}:2/3", 0, selected={"t/ok.sh": 1}),
+                                        add(f"{tok}:3/3", 0, selected={"t/ok.sh": 1}))),
+            ("none-left-failed", lambda: (add(g1, 1), add(g2, 0, selected={"./t/limit.sh": 1, "t/limit.sh": 1,
+                                                                           "t/ok.sh": 1}))),
+            ("none-left-unmeasured", lambda: (add(f"{tok}:1/3", 1), add(f"{tok}:2/3", 0),
+                                              add(f"{tok}:3/3", 0, selected={"./t/limit.sh": 1, "t/limit.sh": 1}))),
+            *((f"exit-{c}", lambda c=c: (add(g1, c), add(g2, 0)))
+              for c in (None, gate.SUITE_BUSY, worker.TIMEOUT, 125, 126, 127, 137, -9)),
+            *((f"narrow-exit-{c}", lambda c=c: (add(g1, 1, t=at + 1), add(g2, 0, t=at + 1),
+                                                add(g1, c, narrow=True, t=at + 2)))
+              for c in (None, gate.SUITE_BUSY, worker.TIMEOUT, 137)),
+        )
+        for label, build in cases:
+            with self.subTest(case=label):
+                self._drop_chosen()
+                build()
+                self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+
+        base_match()
+        self.assertTrue(vs.retry_files(run_dir, head, LINE))
+        with closing(sqlite3.connect(history.path())) as db:
+            self._drop_chosen()
+            add(g1, 0, t=at + 1, selected={"./t/limit.sh": 1, "t/limit.sh": 1})
+            add(g2, 0, t=at + 1, selected={"t/ok.sh": 1})
+            good_blob, = db.execute("SELECT selected_times FROM checks WHERE split_id=?", (g2,)).fetchone()
+            with db:
+                db.execute("UPDATE checks SET exit=1 WHERE split_id=?", (g1,))
+            self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+            for col, val, where in (
+                ("rerun", 0, "narrow=1"), ("narrow", 2, "narrow=1"), ("rerun", 2, "narrow=1"),
+                ("exit", 1.5, "narrow=1"), ("finished_at", None, "narrow=1"),
+                ("selected_times", good_blob, "narrow=1"), ("selected_times", b"bad", f"split_id='{g2}'"),
+                ("requested_at", at + 1.2, "narrow=1"), ("started_at", at + 2.5, "narrow=1"),
+                ("finished_at", at + 2.9, "narrow=1"), ("finished_at", at + 200, "narrow=1"),
+                ("finished_at", float("nan"), "narrow=1"), ("split_id", f"{tok}:01/2", f"split_id='{g1}'"),
+            ):
+                base_match()
+                with db:
+                    db.execute(f"UPDATE checks SET {col}=? WHERE {where}", (val,))
+                self.assertEqual(vs.retry_files(run_dir, head, LINE), {}, (col, val))
+            self._drop_chosen()
+            add(g2, 1, t=at + 1)
+            add(g1, 0, t=at + 1)
+            order = [r for r, in db.execute("SELECT rowid FROM checks ORDER BY rowid")]
+            for flags in ((0, 0), (1, 0), (1, 1)):
+                with db:
+                    db.executemany("UPDATE checks SET rerun=? WHERE rowid=?", zip(flags, order))
+                self.assertEqual(vs.retry_files(run_dir, head, LINE), {}, flags)
+            self._drop_chosen()
+            add(None, 1, t=at + 1)
+            with db:
+                db.execute("UPDATE checks SET rerun=1 WHERE kind='chosen'")
+            self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+
+    def test_retry_files_validates_receipt_bounds_readonly_and_stops(self):
+        vs, run_dir, head, receipt, at, add = self._retry_setup()
+        missing = self.root / "missing.db"
+        with patch.object(history, "path", return_value=missing):
+            self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+        self.assertFalse(missing.exists())
+
+        tok = "1" * 24
+        add(f"{tok}:1/2", 1, t=at + 1)
+        add(f"{tok}:2/2", 0, t=at + 1, selected={"t/ok.sh": 1.0})
+        add(f"{tok}:1/2", 1, narrow=True, t=at + 3)
+        orig = receipt.read_bytes()
+        expected = {"./t/limit.sh": "t/limit.sh", "t/limit.sh": "t/limit.sh", "t/ok.sh": "t/ok.sh"}
+        self.assertEqual(vs.retry_files(run_dir, head, LINE), expected)
+
+        for args in ((run_dir, head, None), (run_dir, head, ""), (run_dir, head, "   "), (run_dir, head, "other"),
+                     (run_dir, "../bad", LINE), (run_dir, "0" * 40, LINE), ("", head, LINE), (".", head, LINE), ("..", head, LINE)):
+            self.assertEqual(vs.retry_files(*args), {})
+        for bound, val, want in (("CHECKS", 2, {}), ("CHECKS", 3, expected), ("RECEIPT", len(orig) - 1, {})):
+            with patch.object(vs, bound, val):
+                self.assertEqual(vs.retry_files(run_dir, head, LINE), want)
+
+        def write_receipt(raw, mtime=at):
+            receipt.write_bytes(raw if isinstance(raw, bytes) else raw.encode())
+            os.utime(receipt, (mtime, mtime))
+            return vs.retry_files(run_dir, head, LINE)
+
+        for bad in ("../outside.sh", "./../outside.sh", "/tmp/elsewhere", "t/spec.py::test_fun",
+                    "t/spec.py#case", "t/spec.py:1", "t/with space.sh", "t\\win.sh", ".git/HEAD",
+                    "./.git/HEAD", "t//ok.sh", "./", ".", "", "./" * 2048 + "a.sh", 123):
+            saved = json.loads(orig)
+            saved["tests"][0]["name"] = bad
+            self.assertEqual(write_receipt(json.dumps(saved)), {}, bad)
+
+        for mutate in (lambda s: s["tests"].append(s["tests"][0]), lambda s: s.__setitem__("tests", []),
+                       lambda s: s.__setitem__("tests", ["t/ok.sh"]), lambda s: s.pop("tests"),
+                       lambda s: s.__setitem__("run_id", "other"), lambda s: s.__setitem__("round", 2),
+                       lambda s: s.__setitem__("head_sha", "a" * 40), lambda s: s.__setitem__("command_fingerprint", "c" * 64),
+                       lambda s: s.__setitem__("decided_at", at + 5)):
+            saved = json.loads(orig)
+            mutate(saved)
+            self.assertEqual(write_receipt(json.dumps(saved)), {})
+
+        self.assertEqual(write_receipt(orig, at + 100), {})
+        self.assertEqual(write_receipt('{"round": 1, "round": 1}'), {})
+        target = self.round_dir / "real.json"
+        target.write_bytes(orig)
+        os.utime(target, (at, at))
+        receipt.unlink()
+        receipt.symlink_to(target.name)
+        self.assertEqual(vs.retry_files(run_dir, head, LINE), {})
+        for stop in (gitcall.Stopped("stop"), record.StopRequested("stop")):
+            with patch.object(vs, "_snapshot", side_effect=stop):
+                self.assertRaises(type(stop), vs.retry_files, run_dir, head, LINE)
 
 
 if __name__ == "__main__":

@@ -233,7 +233,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         state = record.read_state(first)
 
         def waiting(age):
-            expected = "waiting", f"waiting for suite retry {age}"
+            expected = "waiting", f"live, waiting for full tests {age}"
             self.assertEqual(list(statusbar._details(bar_tasks.read("seat"))), [expected])
             self.assertEqual(status._activity(first, state), expected)
 
@@ -264,7 +264,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         for bad in (True, "wrong", [], float("nan"), float("inf"), at - 1, at + 301):
             self.turn.with_suffix(".behind").write_text(json.dumps([dict(original, failed_at=bad)]))
             task = menu.task_projection(record.read_state(first), run_dir=first, now=at + 300)
-            self.assertEqual((task.reason, task.since), ("waiting for suite", at))
+            self.assertEqual((task.reason, task.since), ("live, waiting for full tests", at))
 
     def test_a_failed_attempt_cannot_mark_proven_settled_or_replaced_receipts(self):
         with patch.object(time, "time", return_value=100) as now:
@@ -843,24 +843,25 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             land.check_line(self.turn)
             self.assertEqual(scratch.call_count, 0)
             self.assertEqual(list(statusbar._details(bar_tasks.read("seat"))),
-                             [("waiting", "1-2 waiting for test capacity 1m")])
+                             [("waiting", "1-2 live, waiting for test capacity 1m")])
             state = record.read_state(first)
             limit = time.strftime("%H:%M", time.localtime(since + 300))
             self.assertEqual(status._activity(first, state),
-                             ("waiting", f"waiting for test capacity 1m · hold ends by {limit}"))
+                             ("waiting", f"live, waiting for test capacity 1m · hold ends by {limit}"))
             for change in (dict(pid=9999), dict(merge_sha="a" * 40), dict(finished_at=1)):
                 self.assertEqual(menu.task_projection(state | change, run_dir=first).reason,
-                                 "waiting for suite")
+                                 "live, waiting for full tests")
             late = self._done_merge("late")
             self.assertEqual(menu.task_projection(record.read_state(late), run_dir=late).reason,
-                             "waiting for suite")
+                             "live, waiting for full tests")
             behind.prove(self.turn, [last.name])
             self.assertIsNone(menu.task_projection(record.read_state(last), run_dir=last))
             expired = menu.task_projection(state, run_dir=first, now=since + 300)
-            self.assertEqual(expired.reason, "waiting for suite")
+            self.assertEqual(expired.reason, "live, waiting for full tests")
 
             def queued(*_args, **_kw):
-                self.assertEqual(menu.task_projection(state, run_dir=first).reason, "waiting for suite")
+                self.assertEqual(menu.task_projection(state, run_dir=first).reason,
+                                 "live, waiting for full tests")
                 raise InterruptedError
 
             fits.return_value = True
@@ -1283,8 +1284,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             with patch.object(host, "frozen_cgroup", return_value="/held"):
                 paused = menu.own_tasks([(d, record.read_state(d)) for d in ds])
                 self.assertEqual({t.run: (tuple(t), t.reason) for t in paused}, {
-                    "one": (waiting, "tests suspended"), "two": (waiting, "tests suspended"),
-                    "deploy": (waiting, "waiting for deployment"), "late": (waiting, "waiting for suite")})
+                    "one": (waiting, "live, tests suspended"), "two": (waiting, "live, tests suspended"),
+                    "deploy": (waiting, "waiting for deployment"),
+                    "late": (waiting, "live, waiting for full tests")})
                 with deploying():
                     self.assertEqual(tasks()["deploy"], moving)
             current = record.read_state(one)
@@ -1335,6 +1337,15 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             self.assertNotIn(ds[-1], reader.open)
             self.assertEqual(tasks(), {"deploy": waiting})
 
+    def test_a_live_change_says_so_beside_two_machines_of_one_name(self):
+        runs = [(d, record.read_state(d)) for d in map(self._done_merge, ("one", "two"))]
+        checks = land.check_activity
+        with patch.object(checks, "_machine", return_value=("mini", None)):
+            found = [checks._Check("running tests", 1, place) for place in (None, "acme")]
+        with patch.object(checks, "running_behind", side_effect=found):
+            self.assertEqual([t.reason for t in menu.own_tasks(runs)],
+                             ["live, running tests on mini", "live, running tests on acme"])
+
     def test_behind_shards_retries_failure_isolation_and_defensive_evidence(self):
         live = self._done_merge("live")
         with record.record(one := self.merge("one")) as state:
@@ -1366,10 +1377,11 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             self.assertEqual(behind.owed(self.turn)[:-1],
                              [dict(row, failed_at=now.return_value) for row in original])
             self.assertEqual(menu.task_projection(record.read_state(late), run_dir=late).reason,
-                             "waiting for suite")
-            self.assertEqual({t.reason for t in menu.own_tasks(members[1:])}, {"waiting for suite retry"})
-        self.assertEqual(seen, {("running tests",) * 3, ("retrying tests",) * 3,
-                                ("isolating a failure",) * 3})
+                             "live, waiting for full tests")
+            self.assertEqual([t.reason for t in menu.own_tasks(members[1:])],
+                             ["waiting for full tests", "live, waiting for full tests"])
+        self.assertEqual(seen, {(word, word, f"live, {word}") for word in
+                                ("running tests", "retrying tests", "isolating a failure")})
         waiting = [(2, "waiting")] * 3
         self.assertEqual(menu.own_tasks(members), waiting)
         with activity.scope(two, "behind", attempt="bad", children="bad"):

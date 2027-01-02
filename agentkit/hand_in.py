@@ -3,6 +3,7 @@
 from collections import Counter
 from contextlib import suppress
 from dataclasses import dataclass, field
+import difflib
 import fcntl
 import json
 import os
@@ -29,6 +30,16 @@ FINDINGS_FILE = "findings.json"
 OUTPUT_CAP = 8 * 1024
 ANSWERS = ("uphold", "concede")
 CLOSING = ("done", "blocked", "not-needed")
+RISK_KINDS = ("database", "payments", "access", "none")
+RISK_QUESTION = (
+    "done refused: this repository has real users. Say what a mistake in this change could do to them:\n"
+    '  ak hand-in done database "WHAT"   stored data, or its shape, lost or changed for good\n'
+    '  ak hand-in done payments "WHAT"   money charged, spent or paid out wrongly\n'
+    '  ak hand-in done access "WHAT"     someone let in, shut out, or shown what is not theirs\n'
+    '  ak hand-in done none "WHY"        none of these: what it breaks ends with the release before it\n'
+    "The whole suite passes before anything but none goes live. Judge what the changed lines decide, "
+    "not the words in them; in doubt, name the kind; where two fit, either."
+)
 
 
 def output_excerpt(output, start=0):
@@ -44,7 +55,8 @@ def output_excerpt(output, start=0):
 
 def proof_text(proof):
     status = "did not finish" if proof.get("killed") or proof["returncode"] < 0 else f"exit {proof['returncode']}"
-    return f"[{status}]\n{proof['output']}"
+    # a run started before 2 Jan 2027 saved what it inherited (`prompts.inherited_findings`) without any
+    return f"[{status}]\n{proof.get('output', '')}"
 
 
 def proof_failed(proof):
@@ -133,7 +145,9 @@ def item_text(row, site=None):
         cited = row.get("cited", "ak has not checked it against the task")
         text += ("\nTask requirement (present in the task): " if cited == "present" else
                  f"\nTask requirement (UNVERIFIED: {cited}; challenge it): ") + row["requirement"]
-    evidence = row["evidence"]
+    evidence, base = row["evidence"], row["evidence"].get("base")
+    # until 2 Jan 2027 ak kept base's run though the fix had changed the tests it ran, and did not say whose those were
+    older = base and base.get("tests") != evidence.get("commit")
     if "quote" in evidence:
         text += "\nQuote:\n" + evidence["quote"]
     else:
@@ -141,15 +155,19 @@ def item_text(row, site=None):
         if "commit" in evidence:
             text += f"Commit {evidence['commit']}:\n"
         text += proof_text(evidence)
-        if "base" in evidence:
-            base = evidence["base"]
+        if base:
             restored = (" (cited path restored from the reviewed commit)"
                         if base.get("cited_path_restored") else "")
-            restored += ", as an earlier review ran it" if row.get("replayed") else ""
+            restored += ", as an earlier review ran it, maybe with older tests" if older else ""
             text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
     if "since" in evidence:
-        text += f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since"
-    elif row["kind"] == "finding" and row.get("handed") == "follow-up" and "base" in evidence:
+        # a replay does not re-run `since`, and tests or checks may have changed meanwhile
+        text += (f"\nBlocking: an earlier review saw its proof pass on {evidence['since']}, "
+                 "reviewed before, as the checks stood then"
+                 if row.get("replayed") else
+                 f"\nBlocking: its proof passes on {evidence['since']}, reviewed before, so it broke since")
+    elif (row["kind"] == "finding" and row.get("handed") == "follow-up" and base and not older
+          and base["returncode"] == 0 and not base.get("killed")):      # base may fail it by a later replay
         text += "\nBlocking: its proof passes on base and fails on this commit, so this change caused it"
     if row.get("before"):
         text += "\nBefore the task: " + row["before"]
@@ -187,6 +205,11 @@ class Review:
     @property
     def done(self):
         return bool(self.records) and self.records[-1]["kind"] == "done"
+
+    @property
+    def risk(self):
+        done = self.closing if self.done else None
+        return {"kind": done["risk"], "why": done["why"]} if done and "risk" in done else None
 
     @property
     def findings(self):
@@ -276,12 +299,16 @@ def read(path, *, strict=False):
         records = rows[1:]
         role = rows[0].get("role", "reviewer")
         allowed = (("finding", "follow-up", *ANSWERS, "done") if role.startswith("reviewer")
-                   else ("dispute", *CLOSING) if role.startswith("fixer") else CLOSING)
+                   else ("dispute", *CLOSING) if may_dispute(role, rows[0].get("findings")) else CLOSING)
         if any(row.get("kind") not in allowed for row in records):
             return bad
         for row in records:
             if row["kind"] in ("blocked", "not-needed", *ANSWERS):
                 if not isinstance(row.get("why"), str) or not row["why"].strip():
+                    return bad
+            if row["kind"] == "done" and "risk" in row:
+                if (row["risk"] not in RISK_KINDS
+                        or not isinstance(row.get("why"), str) or not row["why"].strip()):
                     return bad
             if row["kind"] not in CLOSING:
                 item_text(row)
@@ -409,12 +436,24 @@ def dispute_finding(site, findings, verb="dispute"):
     raise config.Error(f"choose a finding for {verb} from {choices}")
 
 
+def objection(finding, evidence):
+    """A dispute's evidence and the proof it stands against.  That proof alone names the finding: it stays
+    when a fix moves the line, to another file too, and when a review hands it in again in other words."""
+    return [each.get(key) for each in (finding["evidence"], evidence) for key in ("run", "quote")]
+
+
+def may_dispute(role, findings):
+    """A fixer, and a builder handed what an earlier attempt at its change was sent back for."""
+    return role.startswith("fixer") or role == "executor" and bool(findings)
+
+
 def owner_check(role, shared_quote_dir):
     return role == "reviewer-scratch" and shared_quote_dir == OWNER_DIR
 
 
 def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=(), *,
-            shared_quote_dir=None, lines=(), words=None, masked=(), commit=None):
+            shared_quote_dir=None, lines=(), words=None, masked=(), commit=None, real_users=False,
+            turned_down=()):
     # bytes a shell passed that are not UTF-8 reach Python as lone surrogates, which the
     # channel keeps but no report can write
     if not all(word.encode(errors="replace").decode() == word for word in argv):
@@ -437,8 +476,12 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         return {"kind": argv[0], "why": argv[1].strip()}
     if argv and argv[0] in ("finding", "follow-up") and not reviewing:
         raise config.Error("finding and follow-up are only for review turns")
-    if argv and argv[0] == "dispute" and not role.startswith("fixer"):
+    if argv and argv[0] == "dispute" and not may_dispute(role, findings):
         raise config.Error("dispute is only for fixer turns")
+    if argv and argv[0] == "done" and real_users and role in ("reviewer", "reviewer-pr"):
+        if len(argv) == 3 and argv[1] in RISK_KINDS and argv[2].strip():
+            return {"kind": "done", "risk": argv[1], "why": argv[2].strip()}
+        raise config.Error(RISK_QUESTION)
     if argv == ["done"]:
         return {"kind": "done"}
     if argv and argv[0] == "dispute":
@@ -515,6 +558,9 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error(f"`{guard}` makes the command pass whatever the code does, so its replay "
                            "could call a defect fixed, or win a dispute, without testing anything; "
                            "write a command whose exit is the check's")
+    if kind == "dispute" and objection(finding, {"run": command, "quote": flags.get("--quote")}) in turned_down:
+        raise config.Error("a review turned that very evidence down against this finding's proof: mend "
+                           "it, or dispute it with other evidence")
     if on_line or (kind == "finding" and "--quote" in flags
                    and str(Path(name).parent) == shared_quote_dir):
         records = (row for row in records if row["kind"] != "finding"
@@ -550,6 +596,13 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
             raise config.Error("a dispute's command must exit 0 to show the behaviour is right")
         evidence = {"run": flags["--run"], "returncode": result.returncode,
                     "output": text}
+        if kind == "finding":
+            # a fault proven once more, "(clean proof)" behind its words, keeps its first ones, an earlier
+            # review's too, and so counts once (`Review.faults`): of 1,042 pairs on one line from 8 Dec 2026
+            # to 2 Jan 2027, 9 were alike from 0.87 up, each one fault twice, and the rest to 0.69
+            what = next((row["what"] for row in (*findings, *disputes, *records)
+                         if "what" in row and (row["path"], row["line"]) == (name, line)
+                         and difflib.SequenceMatcher(None, row["what"], what, False).ratio() > 0.8), what)
     row = {"kind": kind, "path": name, "line": line,
            "what": what, "why": why, "evidence": evidence}
     if kind == "follow-up" and "--before" in flags:
@@ -618,13 +671,16 @@ def failed_proofs(turn, proofs):
     only where no copy starts. A proof that ends its copy before the answer blocks no more than any
     signalled one (`proof_failed`)."""
     from . import record, worker
-    until = time.monotonic() + turn.get("checks", {}).get("limit", record.CEILING_HOURS * 3600)
+    checks = turn.get("checks", {})
+    until = time.monotonic() + checks.get("limit", record.CEILING_HOURS * 3600)
+    # only what `failed_checks` reads: a proof shares its one argument, 131,072 bytes at most, with this
+    only = {"workspace": turn["workspace"], "checks": {"silence": checks["silence"]} if "silence" in checks else {}}
     ask = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import hand_in; "
            "print(flush=True); "    # says the copy started: from here on its proof never runs in the checkout
            "print(json.dumps(hand_in.failed_checks(*json.loads(sys.argv[2]))))")
     failed = []
     for proof in proofs:
-        left, only = until - time.monotonic(), {key: turn[key] for key in ("workspace", "checks") if key in turn}
+        left = until - time.monotonic()
         # Never TMPDIR, which may lie in the checkout: the box writes beside this file, and a copy holds
         # no place that outlives it. Every box needs /var/tmp (`box.TRANSIENT`).
         with tempfile.NamedTemporaryFile(dir="/var/tmp") as said:
@@ -718,19 +774,22 @@ def main(argv):
             asked = checks.get("asks", {})
             if "said" in asked and argv != ["done"]:
                 raise config.Error("write asks.md and finish with `ak hand-in done`")
-            row = checked(argv, rows[0]["workspace"], rows[0].get("role", "reviewer"),
+            role = rows[0].get("role", "reviewer")
+            if argv and argv[0] == "done" and role.startswith("reviewer"):
+                check_disputes(rows[0], rows[1:])
+            row = checked(argv, rows[0]["workspace"], role,
                           rows[0].get("findings", []), rows[0].get("disputes", []), rows[1:],
                           shared_quote_dir=checks.get("shared_quote_dir"),
                           lines=asked.get("lines", ()), words=asked.get("words"),
-                          masked=checks.get("masked", ()), commit=checks.get("commit"))
+                          masked=checks.get("masked", ()), commit=checks.get("commit"),
+                          real_users=bool(checks.get("real_users")),
+                          turned_down=checks.get("turned_down", ()))
             if row["kind"] == "done" and asked:
                 from . import asks
                 if why := (asks.refusal(rows[0]["workspace"], asked["said"], asked["keep"]) if "said" in asked
                            else asks.unanswered(asked, rows[1:])):
                     raise config.Error("done refused: " + why)
-            if row["kind"] == "done" and rows[0].get("role", "reviewer").startswith("reviewer"):
-                check_disputes(rows[0], rows[1:])
-            if row["kind"] == "done" and not rows[0].get("role", "reviewer").startswith("reviewer"):
+            if row["kind"] == "done" and not role.startswith("reviewer"):
                 check_workspace(channel, rows)
                 failed = failed_checks(rows[0], [(f"$ {cmd}", cmd)
                                                for cmd in checks.get("commands", [])])

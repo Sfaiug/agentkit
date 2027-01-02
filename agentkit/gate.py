@@ -4302,7 +4302,8 @@ def check_cheaper(argv):
     holds them in a checkout of its own and as the branch does here, run at the same time, so a
     busy machine slows both alike.  Each side runs as one piece by name and must pass, naming
     and timing each file but those it names as holding no test (`AK_NOT_THERE`); the branch's
-    seconds are at most two thirds of the target's."""
+    seconds are at most two thirds of the target's.  One of the target's own commits, unchanged,
+    fails before any test runs."""
     from . import prompts, roundloop
     here, given = Path.cwd(), argv[:1] == ["--target"]
     # This command and its runners work in two checkouts. Let each find its own .git.
@@ -4311,6 +4312,11 @@ def check_cheaper(argv):
     ref = f"origin/{argv[1]}" if given else gitcall.default_branch(here, print)[1]
     target = gitcall.branch_name(ref)
     tip = gitcall.base_tip(here, ref)
+    # A red landing check is repeated on the target's commits (`roundloop.target_fails`): with no
+    # change there to be faster, both sides' tests would take up to an hour for nothing.
+    if (gitcall.git_out(here, "merge-base", "--is-ancestor", "HEAD", tip)[0] == 0
+            and not gitcall.git(here, "status", "--porcelain", "--untracked-files=normal")):
+        raise SystemExit(f"This is a commit of {target} with no change: nothing to compare")
     argv = argv[2 * given:]
     changed = gitcall.git_bytes(here, "diff", "--name-only", "--no-renames", "-z", f"{tip}...HEAD")
     files = sorted({*argv, *filter(prompts.test_named, changed.split("\0"))})
@@ -6317,8 +6323,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     ran as not there, is red with no re-run, as its runner would report the same again.
     A check of kind `chosen` that is one command, clean on its first go (`_run_suite`'s
     `clean_start`), leaves in its `history.check` dict as `selected` the seconds of each of `only`.
-    A landing's suite that can run in pieces but runs whole (`Unsharded`) is handed AK_RAN, and
-    its pass leaves there as `timings_complete` whether its times answer for each test it ran.
+    A landing or tip suite that can run in pieces but runs whole (`Unsharded`) is handed AK_RAN,
+    and its pass leaves there as `timings_complete` whether its times answer for each test it ran.
     """
     # A fallback still belongs to the slot that asked the helper.
     if run_dir is None:
@@ -6434,9 +6440,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     clean_start = ([] if chosen and first_attempt and only and shard == "1/1"
                                    and len(cmds) == 1 and checked is not None
                                    and checked[2] == "chosen" else None)
-                    whole_landing = (isinstance(cmd, Unsharded) and names_shard(str(cmd))
-                                     and shard is None and checked is not None
-                                     and checked[2] == "landing")
+                    whole_suite = (isinstance(cmd, Unsharded) and names_shard(str(cmd))
+                                   and shard is None and checked is not None
+                                   and checked[2] in ("landing", "tip"))
                     if clean_start is not None:
                         started = time.monotonic()    # the review can pause the limit clock
                     first_attempt = False
@@ -6461,12 +6467,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         known=own_known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
                         helper_free=helper_free, clean_start=clean_start, split_attempts=split_attempts,
-                        **({"whole": ended} if whole_landing else {}),
+                        **({"whole": ended} if whole_suite else {}),
                         **({"git_env": git_env} if git_env is not None else {}))
                     helper_free = None
                     ended["exit"] = None if killed else code
                     end = progress.tell()
-                    if whole_landing and code == 0 and not killed:
+                    if whole_suite and code == 0 and not killed:
                         began = clock()
                         ended["timings_complete"] = suite_times.timings_complete(
                             log_path, ended.get("ran"), offset)
@@ -6477,7 +6483,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         costs = suite_times.selected(log_path, only, clean_start[0])
                         if costs is not None:
                             ended["selected"] = costs
-                            if deciding is not None:
+                            # Setup is what is left of the go, so no test may leave its time out.
+                            if deciding is not None and None not in costs.values():
                                 deciding["setup"] = elapsed - math.fsum(costs.values())
                         waited(clock() - began)
                 go = left - (deadline - clock())

@@ -205,7 +205,8 @@ def record_findings(lp, review_dir, submitted, verdict=None):
     findings = submitted.findings
     sites = dict.fromkeys(
         f"{row['path']}:{row['line']}" for row in findings
-        if "commit" in (proof := row["evidence"]) and "base" in proof and "since" not in proof
+        if "commit" in (proof := row["evidence"]) and "base" in proof
+        and ("since" not in proof or row.get("replayed"))
         and hand_in.proof_failed(proof) and hand_in.proof_failed(proof["base"]))
     if sites:
         text += ("\n## For the fixer\n"
@@ -614,39 +615,45 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
             progress.write(f"\n[{'did not finish' if killed or code < 0 else f'exit {code}'}]\n".encode())
         turns.memory_cap_note(lp.run_dir, lp.log)
         return {"returncode": code, "output": output, "killed": killed,
+                **({"tests": tests_from} if tests_from else {}),
                 **({} if cited is None else {"cited_path_restored": cited in laid})}
     finally:
         worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log, exact=True)
 
 
-def proof_before(lp, command, log_path, revision, head, cited=None):
+def proof_before(lp, command, log_path, revision, head, cited=None, proof=None):
     """`proof_on` the code at `revision`, before the change or its last fix, with the change's tests laid
     over: only what fails there is an older fault.  A file a check names counts as a test, yet may be the
-    very product that broke: `revision` keeps its own, what fails then is run again with the change's laid
-    over too, then with tests alone, and a pass decides (15 findings in 8 of 445 runs were weighed wrongly,
-    Dec 2026), else the first that could run."""
+    very product that broke: `revision` runs without any first, and failing as `proof` does it has that
+    fault.  Else those it has not are laid over too, then all, then tests alone, and a pass decides (15
+    findings in 8 of 445 runs were weighed wrongly, Dec 2026), else the first of these that could run."""
     named, tests = tests_between(lp, revision, head), tests_between(lp, revision, head, named=False)
     # a folder on one side and a file on the other are one place
     own = [f"{path}/" for path in {*changed_paths(lp, head, "--diff-filter=a", since=revision)} - {*tests}]
     kept = tuple(path for path in named
                  if not any(f"{path}/".startswith(had) or had.startswith(f"{path}/") for had in own))
     proofs = []
-    for laid in dict.fromkeys((kept, tuple(named), tuple(tests))):
+    bare = tuple(path for path in kept if path in tests)
+    for laid in dict.fromkeys((bare, kept, tuple(named), tuple(tests))):
         proofs.append(proof_on(lp, command, log_path.with_stem(f"{log_path.stem}{len(proofs) or ''}"),
                                revision, head, cited=cited, laid=laid))
         if proofs[-1]["returncode"] == 0 and not proofs[-1]["killed"]:
             return proofs[-1]
-    return next(filter(hand_in.proof_failed, proofs), proofs[0])
+        if proof and fails_alike(proof, proofs[0]):
+            return proofs[0]
+    return next(filter(hand_in.proof_failed, proofs[bare != kept:]), proofs[0])
 
 
 def fails_alike(proof, base):
-    """Whether `base` shows the fault `proof` does: it fails with that exit code and its last line,
-    if any, says the same, words holding a digit or a slash (a count, a time, a path) left out.  Of 54
-    findings that failed on base too, 10 said otherwise there, most for want of what the change
-    adds; of 10,144 commands run twice on one commit, 110 did (Dec 2026)."""
-    now, then = ([[word for word in line.split() if not re.search(r"[\d/]", word)]
-                  for line in each["output"].strip().splitlines()[-1:]] for each in (proof, base))
-    return hand_in.fails_as(base, proof) and now == then
+    """Whether `base` shows the fault `proof` does: it fails with that exit code, its last line, if any,
+    says the same, and so does a line for each that names an error, words holding a digit or a slash (a
+    count, a time, a path) left out.  A test runner's last line only counts: 8 of the 111 findings it
+    called alike from 15 Dec 2026 to 2 Jan 2027 had failed with another error on base, most for want of
+    what the change adds.  Of 11,120 commands run twice on one commit, 90 said otherwise."""
+    now, then = ([" ".join(word for word in line.split() if not re.search(r"[\d/]", word))
+                  for line in each["output"].strip().splitlines()] for each in (proof, base))
+    errors = {line for line in now if re.search(r"(Error|Exception|Failure)\b", line)}
+    return hand_in.fails_as(base, proof) and now[-1:] == then[-1:] and errors <= {*then}
 
 
 def before_at_base(lp, row):
@@ -694,36 +701,44 @@ def inherited_findings(lp):
                 rows.setdefault((row["path"], row["what"], row["why"], proof["run"], proof["returncode"]),
                                 []).append(row)
         found.update(rows)
-    # what is asked again and how it failed: how that attempt weighed it, and what it read then, stays there
+    # what was proved there is asked again here; how that attempt weighed it stays there, and so does an
+    # earlier commit's pass (`since`) where ak ran the proof again: not on that one, and tests may have changed
     asked = "kind", "path", "line", "what", "why", "requirement"
     lp.state["inherited"] = cite(lp, [
         {**{key: row[key] for key in asked if key in row},
-         "evidence": {key: row["evidence"][key] for key in ("run", "returncode")}}
+         "evidence": {key: value for key, value in row["evidence"].items()
+                      if key != "since" or not row.get("replayed")}}
         for rows in found.values() for row in rows])
     lp.save()
     return lp.state["inherited"]
 
 
 def inherited_section(rows, tried=(), handed=()):
-    """The builder gets the saved proofs. The reviewer gets each replay at its answer site.
+    """The builder gets each proof as that attempt read it, base's run too, as a fixer does. The reviewer
+    gets each replay at its answer site.
     Of 31 that relaunched tasks inherited 9 still failed in what merged (Dec 2026)."""
     if not rows:
         return ""
-    # Only failures as proven get an answer number, shared with the hand-in channel.
-    sites = {id(target["finding"]["evidence"]): site for site, target in hand_in.numbered(handed)}
     lines = ["\n\n## What earlier attempts at this change were sent back for"]
-    for row, now, failing in tried or ((row, None, False) for row in rows):
+    if not tried:
+        for site, row in hand_in.numbered(rows):
+            lines.append("- " + hand_in.item_text(row, site).replace("\n", "\n  "))
+        lines.append("Mend each that still holds, unless this task drops it. Dispute a finding that is wrong "
+                     f"or that the task drops with `{command_help.HAND_IN_DISPUTE}`. A command must exit 0.")
+        return "\n".join(lines)
+    # Only findings left to the reviewer get an answer number.
+    sites = {id(target["finding"]["evidence"]): site for site, target in hand_in.numbered(handed)}
+    for row, now, failing in tried:
         site = sites.get(id(now), f"{row['path']}:{row['line']}")
-        result = " - " + replay_word(row, now, failing).removesuffix("; kept as a note") if now else ""
-        lines.append(f"- {site} - {row['what']} - {row['why']}\n  proof: {row['evidence']['run']}{result}")
+        result = replay_word(row, now, failing).removesuffix("; kept as a note")
+        lines.append(f"- {site} - {row['what']} - {row['why']}\n  proof: {now['run']} - {result}")
     lines.append("Each that still fails is left to you below: uphold it unless this task dropped it "
-                 "or it is no defect. Of the others hand in what still holds, where it stands now."
-                 if tried else "Mend each that still holds, unless this task drops it.")
+                 "or it is no defect. Of the others hand in what still holds, where it stands now.")
     return "\n".join(lines)
 
 
 def dispute_rows(lp):
-    """The disputes the round's fixer handed in, each once."""
+    """The disputes the round's builder or fixer handed in, each once."""
     rows = []
     for file in lp.state.get("dispute_files", []):
         submitted = hand_in.read(file)
@@ -868,7 +883,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         if kind == "follow-up":
             if not lp.scratch and "run" in evidence:
                 command = evidence["run"]
-                base = proof_before(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)
+                base = proof_before(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
+                                    cited=row["path"], proof=evidence)
                 evidence = {"run": command, "commit": lp.base_sha, **base}
                 if deferred:
                     evidence = {"run": command, "commit": head, **proof_on(
@@ -888,7 +904,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if not lp.scratch:
                 evidence["base"] = {"sha": lp.base_sha, **proof_before(
                     lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
-                    cited=row["path"])}
+                    cited=row["path"], proof=evidence)}
             failing = hand_in.fails_as(evidence, row["evidence"])
             if not failing:
                 kind = "note"
@@ -910,7 +926,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         if since not in (None, head) and same_main and (outside or older):
             # a proof that cannot run or finish there shows no break, as on base above
             on_since = proof_before(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
-                                    since, head)
+                                    since, head, proof=evidence)
             if on_since["returncode"] == 0 and not on_since["killed"]:
                 kind, outside, evidence["since"] = "finding", False, since
         if outside:
@@ -939,7 +955,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     if replayed:
         handed = [row for row in records if isinstance(row.get("evidence"), dict)]
         extra = []
-        for row, now, failing in replayed:
+        for index, (row, now, failing) in enumerate(replayed, 1):
             # where the fix left its line, whatever base has there: git's diff tells neither a
             # moved line nor one the change added from one it put back as base has it
             line, touched, sites = placed(lp, row, since, head)
@@ -954,10 +970,11 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
                    and each["path"] == row["path"] and each["line"] in sites for each in handed):
                 continue
-            # the next fixer weighs it against base as the first one did, unless main moved since
-            kept = {key: value for key, value in row["evidence"].items()
-                    if key != "base" or same_main and value["sha"] == lp.base_sha}
-            extra.append({**row, "kind": "finding", "evidence": {**kept, **now}, "replayed": (
+            # the next fixer weighs it against base as the first one did, wherever main stands by now
+            base = {} if lp.scratch else {"base": {"sha": lp.base_sha, **proof_before(
+                lp, now["run"], lp.round_dir / f"replay-{index}-base.log", lp.base_sha, head,
+                cited=row["path"], proof=now)}}
+            extra.append({**row, "kind": "finding", "evidence": {**row["evidence"], **now, **base}, "replayed": (
                 "still failing; it blocks until its proof passes"
                 + ("; the fix changed its line" if touched else ""))})
             lp.log(f"Earlier finding {row['path']}:{row['line']} still fails on this commit")
@@ -1002,12 +1019,12 @@ def review_disputes(lp, head):
     return hand_in.Review(disputes)
 
 
-def dispute_section(disputes, handed):
+def dispute_section(disputes, handed, by):
     """Every proof names the same answer site as its finding, wherever the fix moved it."""
     lines = ["## Earlier findings left to you"]
     for site, target in hand_in.numbered(handed):
         answered = [row for row in disputes.disputes if row["finding"] == target["finding"]]
-        lines.append(f"- {site} - {target['what']} - " + ("disputed by the fixer" if answered else
+        lines.append(f"- {site} - {target['what']} - " + (f"disputed by the {by}" if answered else
                      "an earlier attempt at this change was sent back for it, and its proof still fails"))
         for row in answered:
             row["answer_site"] = site

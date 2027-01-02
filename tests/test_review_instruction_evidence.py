@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import gitcall, hand_in
+from agentkit import config, gitcall, hand_in
 
 RULES = "Run the tests.\r\nNever push.\n"
 RULE = "Keep caf\u00e9 names.\nUse tabs.\n"
@@ -25,6 +25,7 @@ class ReviewInstructionEvidence(unittest.TestCase):
             "HOME": str(self.root), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "PYTHONDONTWRITEBYTECODE": "1", "AGENTKIT_SESSION": "", "AGENTKIT_RUN": "",
             "AK_PARENT_RUN": "", "AK_RUN_LOG": "", "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
+        self.enterContext(patch.object(config, "HOME", self.root / ".agentkit"))
         self.repo = self.root / "acme"
         (self.repo / ".rules/deep").mkdir(parents=True)
         for name, text in (("AGENTS.md", RULES), (".rules/deep/style.md", RULE),

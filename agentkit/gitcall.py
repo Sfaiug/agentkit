@@ -33,7 +33,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from . import config, guard, host, record as run_record, retention, sentences, suite_entry, task as taskfile, worker
+from . import (config, guard, host, record as run_record, retention, review_space, sentences,
+               suite_entry, task as taskfile, worker)
 
 
 # what a test run, a build or an editor drops next to the work, and no reviewer should ever see
@@ -1133,12 +1134,18 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
         except (OSError, AttributeError, TypeError):
             allocated = None
 
+    @contextmanager
+    def inputs(source):
+        with os.scandir(source) as entries:
+            if source == wt:
+                entries = (entry for entry in entries
+                           if entry.name != ".git" and not entry.name.startswith(SANDBOX_PREFIX))
+            yield entries
+
     def copy_files(source, destination):
         destination.mkdir(exist_ok=True)
-        with os.scandir(source) as entries:
+        with inputs(source) as entries:
             for entry in entries:
-                if source == wt and (entry.name == ".git" or entry.name.startswith(SANDBOX_PREFIX)):
-                    continue
                 target = destination / entry.name
                 try:
                     if entry.is_dir(follow_symlinks=False):
@@ -1179,9 +1186,7 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
             writable_review_dirs(checkout, log)
             shutil.rmtree(checkout)
 
-    with ExitStack() as stack:
-        remove_checkout()
-        stack.callback(remove_checkout)
+    def make_copy():
         copy_env = {**_worktree_env(checkout), "GIT_CONFIG": None}
         # A mirror keeps the source's base refs but owns its refs and index; a linked
         # worktree would still let a reviewer move the task branch through shared refs.
@@ -1212,6 +1217,11 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
         if exclude.is_file():
             (checkout / ".git/info").mkdir(exist_ok=True)
             shutil.copyfile(exclude, checkout / ".git/info/exclude")
+
+    remove_checkout()
+    try:
+        with review_space.for_copy(wt, checkout.parent, inputs, log):
+            make_copy()
         if log_allocation:
             size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"
             with suppress(OSError):     # The copy is complete even if its measurement cannot be logged.
@@ -1219,6 +1229,8 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
         prepare(checkout)
         with reviewer_changes(checkout, out_dir, log):
             yield checkout
+    finally:
+        remove_checkout()
 
 
 FIRST_LOOK = ".git/first-look"      # the index of a reviewer's copy as its turn began
@@ -3196,10 +3208,12 @@ def suite_at_tip(wt, oid, env, text):
     if line is not None:
         return line
     env = {**env, **LOCAL_OBJECTS}
-    return suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
-                                lambda: _flat_suite(wt, oid, env),
-                                mode=lambda path: git(wt, "ls-tree", "-z", "--full-tree", oid, "--", path,
-                                                      env={**env, **EXACT_PATHS}).partition(" ")[0])
+    suite = suite_entry.discover(lambda *paths: _tracked_files(wt, oid, env, *paths, decode=bytes),
+                                 lambda native=False: None if native else _flat_suite(wt, oid, env),
+                                 mode=lambda path: git(wt, "ls-tree", "-z", "--full-tree", oid, "--", path,
+                                                       env={**env, **EXACT_PATHS}).partition(" ")[0])
+    # Only the background check looks for plain Python tests beside a native Node script.
+    return suite == suite_entry.NODE_TEST and _background_suite(wt, oid, env) or suite
 
 
 def _flat_suite(wt, oid, env):

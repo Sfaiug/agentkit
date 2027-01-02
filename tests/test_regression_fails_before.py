@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
+import mmap
 import os
 from pathlib import Path
 import shlex
@@ -20,7 +21,7 @@ from fixtures.clock import Clock
 from fixtures.sandbox import account_home
 from fixtures.hand_in import submitting
 from agentkit import box, config, deliver, gate, gitcall, handback, prompts, roundloop, run, worker
-from agentkit import activity, beside_review, history, host, menu, record, retry_slot, turns
+from agentkit import activity, beside_review, history, host, menu, record, replay_python, retry_slot, turns
 
 
 # true only on the old code: both replays are commits on base, the branch's files laid over
@@ -1047,6 +1048,101 @@ class RegressionFailsBefore(unittest.TestCase):
         for value in (None, "regression.sh", "at landing"):
             self.assertEqual(prompts.base_proof_line({"base_proof": value}), "")
         self.assertEqual(prompts.base_proof_line({}), "")
+
+    def installed(self):
+        venv = self.root / ".venv"
+        site = venv / "lib/python3/site-packages"
+        site.mkdir(parents=True)
+        (venv / "lib64").symlink_to("lib")
+        (site / "data.py").write_bytes(b"abc")
+        return venv, site
+
+    def test_installed_contents_show_a_write_that_times_do_not(self):
+        venv, site = self.installed()
+        target = self.root / "module"
+        target.write_bytes(b"def")
+        (site / "linked.py").symlink_to(target)
+        for path in (site / "data.py", target):
+            with (self.subTest(path=path.name), path.open("r+b") as file,
+                  mmap.mmap(file.fileno(), 0) as data):
+                data[0] = 48
+                before = replay_python.contents(venv)
+                self.assertTrue(before)
+                self.assertEqual(replay_python.contents(venv), before)
+                data[0] = 49
+                self.assertNotIn(replay_python.contents(venv), (None, before))
+        for name, change in (("rename", lambda: (site / "data.py").rename(site / "b.py")),
+                             ("mode", lambda: (site / "b.py").chmod(0o700)),
+                             ("empty directory", lambda: (site / "empty").mkdir())):
+            with self.subTest(name):
+                before = replay_python.contents(venv)
+                change()
+                self.assertNotIn(replay_python.contents(venv), (None, before))
+
+    def test_installed_contents_decline_what_they_cannot_know(self):
+        venv, site = self.installed()
+        odd = site / "odd"
+        for target in (venv, site, self.root, "missing", "odd", "/dev/null", "/proc/self/status"):
+            with self.subTest(target=target):
+                odd.symlink_to(target)
+                self.assertIsNone(replay_python.contents(venv))
+                odd.unlink()
+        os.mkfifo(odd)
+        self.assertIsNone(replay_python.contents(venv))
+        odd.unlink()
+        self.assertTrue(replay_python.contents(venv))
+
+        alias = self.root / "alias"
+        alias.symlink_to(venv)
+        self.assertIsNone(replay_python.contents(alias))
+        (venv / "lib").rename(self.root / "elsewhere")
+        (venv / "lib").symlink_to(self.root / "elsewhere")
+        self.assertIsNone(replay_python.contents(venv))
+        (venv / "lib").unlink()
+        (self.root / "elsewhere").rename(venv / "lib")
+
+        for name in ("open", "scandir"):        # root reads what its mode forbids
+            with self.subTest(name), patch.object(replay_python.os, name, side_effect=PermissionError):
+                self.assertIsNone(replay_python.contents(venv))
+
+        # Deeper than a path can name: each step is made from the one above it.
+        fd = os.open(site, os.O_RDONLY)
+        for _ in range(20):
+            os.mkdir("d" * 250, dir_fd=fd)
+            below = os.open("d" * 250, os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = below
+        os.close(fd)
+        self.assertIsNone(replay_python.contents(venv))
+
+    def test_installed_contents_read_each_file_once_within_a_bound(self):
+        venv, site = self.installed()
+        for name in ("one.py", "two.py"):
+            (site / name).symlink_to("data.py")
+        os.link(site / "data.py", site / "hard.py")
+        # lib, lib64, python3, site-packages and four names of one file of three bytes
+        for limit, value, known in (("_MAX_BYTES", 3, True), ("_MAX_BYTES", 2, False),
+                                    ("_MAX_ENTRIES", 8, True), ("_MAX_ENTRIES", 7, False)):
+            with self.subTest(limit=limit, value=value), patch.object(replay_python, limit, value):
+                self.assertEqual(bool(replay_python.contents(venv)), known)
+
+        real = os.fstat
+        seen = []
+
+        def grown(fd):
+            seen.append(fd)
+            if len(seen) == 2:      # after the read, before its last look
+                with (site / "data.py").open("ab") as file:
+                    file.write(b"more")
+            return real(fd)
+
+        with patch.object(replay_python.os, "fstat", grown):
+            self.assertIsNone(replay_python.contents(venv))
+        self.assertEqual(len(seen), 2)
+        for stop in (KeyboardInterrupt, record.StopRequested):
+            with (self.subTest(stop=stop), patch.object(replay_python.os, "open", side_effect=stop),
+                  self.assertRaises(stop)):
+                replay_python.contents(venv)
 
 if __name__ == "__main__":
     REPO = rerun_on_tmpfs(REPO)

@@ -92,7 +92,8 @@ class ResetByHand(unittest.TestCase):
         """The acts on subscription `number`'s line as Subscriptions opens on it, as its meter
         opens it, the lit one bracketed, `keys` (`right`, `enter`) then Esc read there; what
         the page said last is `self.note`."""
-        drawn, keys = [], iter([*keys, "back"])
+        drawn = []
+        keys = iter([*keys, *("left", "enter") * ("enter" in keys), "back"])    # `yes`, as it asks
 
         def matrix_key(_title, body, _places, _rows, here, top, said, *_a, **_kw):
             row = next(terminal.plain(line) for line in body if line.startswith("›"))

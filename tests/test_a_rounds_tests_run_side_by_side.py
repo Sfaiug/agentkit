@@ -564,7 +564,7 @@ class ElsewhereToo(Groups):
                 (files, files + ["tax.py::bad\ufffd"], file_report, "absent"),
                 (files, file_cases + ["tax.py::test_import"], file_report, "absent"),
                 (files, file_cases, file_report + "\nPASS  tax.py::test_import (0.2s)", "absent"),
-                (files, file_cases, "PASS  tax.py (1s)", "absent")):
+                (files, file_cases, "PASS  tax.py (1s)", {"tax.py": 1, "fee.py": None})):
             # Inject lists after decoding so duplicate names reach the timing check.
             named = dict(ran=ran, failed=[], absent=[], flaky=[])
             with self.subTest(req=req, ran=ran, output=output), patch.object(

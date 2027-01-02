@@ -133,7 +133,7 @@ class GcSweep(Sandbox):
     @patch.dict(os.environ, {"LC_ALL": "C.UTF-8"})
     def test_automatic_preview_counts_unrecorded_worktrees_during_selection(self):
         old = self.aged(self.seat(self.repo, "old"), 2 * DAY)
-        self.seat(self.repo, "recent")
+        recent = self.seat(self.repo, "recent")
         detached = config.WT / "detached"
         self.git(self.repo, "worktree", "add", "-q", "--detach", str(detached))
         self.aged(detached, 2 * DAY)
@@ -149,8 +149,13 @@ class GcSweep(Sandbox):
             preview = self.gc("--dry-run", "--automatic")
             self.assertEqual(proof.call_count, 3)
         self.assertEqual(preview, self.gc("--automatic", "--dry-run"))
-        removal, kept, estimate = preview.splitlines()
+        removal, *details, kept, estimate = preview.splitlines()
         self.assertEqual(removal, f"gc: would remove orphan-worktree {old}: no run record")
+        self.assertCountEqual(details, [
+            f"gc: would keep worktree {recent}: no run record, recent",
+            f"gc: would keep worktree {detached}: no run record, may hold work",
+            f"gc: would keep worktree {draft}: no run record, may hold work",
+            f"gc: would keep worktree {unknown}: no run record, unrecognized"])
         self.assertEqual(kept, "gc: worktrees kept without a run record · 1 recent · "
                                "2 may hold work · 1 unrecognized")
         self.assertIn("estimate of", estimate)
@@ -169,6 +174,7 @@ class GcSweep(Sandbox):
             self.assertEqual(gc.cmd_gc(["--automatic", "--dry-run"]), 0)
             out.seek(0)
             self.assertEqual(out.read().splitlines(), [
+                f"gc: would keep worktree {config.WT / 'empty'}: no run record, recent",
                 "gc: worktrees kept without a run record, 1 recent",
                 "gc: no eligible artifacts"])
 
@@ -571,6 +577,131 @@ class GcSweep(Sandbox):
                 self.assertEqual(self.git(wt, "show", ":tracked"), "staged change")
                 self.assertEqual(tracked.read_text(), "later edit\n")
                 self.assertTrue(any("staged work" in line for line in logs), logs)
+
+    def test_settle_keeps_project_cleanup_output_through_repeated_automatic_attempts(self):
+        runs = self.root / "cleanup-runs"
+        self._declare_cleanup(f'echo "$PWD" >> "{runs}"; printf recovered > export.txt')
+        head = self.git(self.repo, "rev-parse", "HEAD")
+        for name, state, merged, extra in (
+                ("merged-pass", "pass", True, {}),
+                ("not-needed", "not_needed", False, {"verdict": None, "not_needed": "done"}),
+                ("not-needed-base", "not_needed", False,
+                 {"verdict": None, "not_needed": "done", "delivery_sha": None, "base_sha": head})):
+            with self.subTest(case=name):
+                runs.unlink(missing_ok=True)
+                directory, wt, branch = self.receipt(name, self.repo, state=state, merged=merged, **extra)
+                logs = []
+                for _ in range(2):
+                    worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                with run_record.recovery_lock(directory):
+                    worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+                gc.gc(lambda _: None, automatic=True)
+                self.assertTrue((directory / "cleanup.log").is_file() and wt.is_dir() and self.branch_exists(self.repo, branch))
+                self.assertTrue(any(f"WARN left worktree {wt}:" in line for line in logs), logs)
+                self.assertEqual((runs.read_text().splitlines(), (wt / "export.txt").read_text()), ([str(wt)], "recovered"))
+                if merged:
+                    self.gc()
+                    self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+                else:
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(stop.cmd_clean([name]), 0)
+                    self.assertFalse(wt.exists())
+                    self.assertEqual((self.git(self.repo, "show", f"{branch}:export.txt"), runs.read_text().splitlines()),
+                                     ("recovered", [str(wt)]))
+
+    def test_settle_distinguishes_cleanup_work_from_clean_and_disposable_completions(self):
+        runs, sub = self.root / "clean-runs", ("-c", "protocol.file.allow=always", "submodule")
+        (self.other / ".gitignore").write_text("*.log\n")
+        self.git(self.other, "add", ".")
+        self.git(self.other, "commit", "-qm", "ignore logs")
+        (self.repo / ".gitignore").write_text("out/\nignored/\ndata/\n.pytest_cache/\n")
+        for rel, body in (("src/a.py", "a = 1\n"), ("dist/app.js", "built")):
+            (self.repo / rel).parent.mkdir(exist_ok=True)
+            (self.repo / rel).write_text(body)
+        self.git(self.repo, "add", ".gitignore", "src", "dist")
+        self.git(self.repo, *sub, "add", "-q", str(self.other), "config")
+        self.git(self.repo, "commit", "-qm", "fixtures")
+        sub_commit = ('cd config && git checkout -q -b saved && printf saved > export.txt && git add export.txt '
+                      '&& git -c user.name=a -c user.email=a@localhost commit -qm saved && git checkout -q --detach HEAD~1')
+        for name, state, merged, cmd, leaf, expected, extra in (
+                ("modified", "pass", True, "printf changed > tracked", "tracked", "changed", {}),
+                ("ignored", "not_needed", False, "mkdir -p out; printf dump > out/export.sql", "out/export.sql", "dump", {}),
+                ("artifact", "pass", True, "printf recovered > report.txt", "report.txt", "recovered", {"artifacts": ["report.txt"]}),
+                ("sub-ignored", "pass", True, "printf sub > config/export.log", "config/export.log", "sub", {}),
+                ("sub-commit", "pass", True, sub_commit, "config/tracked", None, {}),
+                ("nested-repo", "not_needed", False, "cd src && git init -q -b main", "src/.git/HEAD", None, {}),
+                ("committed", "pass", True, 'printf saved > export.txt && git add export.txt && git commit -qm saved',
+                 "export.txt", "saved", {})):
+            with self.subTest(kept=name):
+                self._declare_cleanup(cmd)
+                directory, wt, branch = self.receipt(name, self.repo, state=state, merged=merged, **extra)
+                if name.startswith("sub-"):
+                    self.git(wt, *sub, "update", "-q", "--init")
+                for _ in range(2):
+                    worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                self.assertTrue((directory / "cleanup.log").is_file() and wt.is_dir() and self.branch_exists(self.repo, branch))
+                if expected is not None:
+                    self.assertEqual((wt / leaf).read_text(), expected)
+                elif name == "sub-commit":
+                    self.assertEqual(self.git(wt / "config", "show", "saved:export.txt"), "saved")
+                else:
+                    self.assertTrue((wt / leaf).is_file())
+                if name == "committed":
+                    self.assertEqual(self.git(self.repo, "show", f"{branch}:export.txt"), "saved")
+        # Uncertainty defers; a clean retry then removes.
+        self._declare_cleanup("true")
+        directory, wt, branch = self.receipt("uncertain", self.repo, state="pass", merged=True)
+        logs, diff = [], gitcall._diff_paths
+        with patch.object(gitcall, "_diff_paths", lambda *a, **kw: (
+                (_ for _ in ()).throw(config.Error("index unavailable")) if (directory / "cleanup.log").exists()
+                else diff(*a, **kw))):
+            worktrees.settle_run(run_record.read_state(directory), directory, logs.append)
+        self.assertTrue((directory / "cleanup.log").is_file() and wt.is_dir() and self.branch_exists(self.repo, branch))
+        self.assertTrue(any("index unavailable" in line for line in logs), logs)
+        worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+        self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
+        # Clean controls, pre-existing ignored/submodules, metadata/junk rewrites, unreadable dirs, and deletions remove.
+        declared, meta_files = None, ((".pytest_cache/lastfailed", b"old"), ("out/deps/app-1", b"built"))
+        for name, state, merged, cmd, extra, files in (
+                ("clean-pass", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf __pycache__ scratch.tmp', {},
+                 (("__pycache__/mod.pyc", b"pyc"), ("scratch.tmp", b"temp\n"), ("other.pyc", b"pyc"))),
+                ("clean-not-needed", "not_needed", False, f'echo "$PWD" >> "{runs}"; true',
+                 {"verdict": None, "not_needed": "done", "delivery_sha": None}, ()),
+                ("ignored-build", "pass", True, f'echo "$PWD" >> "{runs}"; true', {}, (("ignored/out.o", b"built"),)),
+                ("with-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; true', {}, "submodule"),
+                ("deinit-submodule", "pass", True, f'echo "$PWD" >> "{runs}"; git submodule deinit -f --all', {}, "submodule"),
+                ("private-data", "pass", True, f'echo "$PWD" >> "{runs}"; chmod -R u+rwx data && rm -rf data', {}, "private"),
+                ("deleted-hard-link", "pass", True, f'echo "$PWD" >> "{runs}"; rm -f out/app', {}, meta_files),
+                ("rewritten-junk", "pass", True, f'echo "$PWD" >> "{runs}"; printf new > .pytest_cache/lastfailed', {}, meta_files),
+                ("restored-tracked", "pass", True, f'echo "$PWD" >> "{runs}"; printf tmp > tracked && git checkout -q -- tracked', {}, meta_files),
+                ("chmod-worktree", "pass", True, f'echo "$PWD" >> "{runs}"; chmod -R u+w .', {}, meta_files),
+                ("emptied-folder", "pass", True, f'echo "$PWD" >> "{runs}"; rm -f build/*', {}, (("build/out.o", b"x"),)),
+                ("deleted-committed", "pass", True, f'echo "$PWD" >> "{runs}"; rm -rf build dist', {}, (("build/out.o", b"x"),))):
+            with self.subTest(clean=name):
+                runs.unlink(missing_ok=True)
+                if cmd != declared:
+                    self._declare_cleanup(cmd)
+                    declared = cmd
+                self.git(self.repo, "gc", "-q")
+                if state == "not_needed":
+                    extra = {**extra, "base_sha": self.git(self.repo, "rev-parse", "HEAD")}
+                directory, wt, branch = self.receipt(name, self.repo, state=state, merged=merged, **extra)
+                if files == "submodule":
+                    self.git(wt, *sub, "update", "-q", "--init")
+                elif files == "private":
+                    (wt / "data").mkdir()
+                    (wt / "data" / "PG_VERSION").write_text("16")
+                    (wt / "data").chmod(0)
+                    self.addCleanup(lambda p=wt / "data": os.path.lexists(p) and p.chmod(0o700))
+                else:
+                    for rel, data in files:
+                        (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+                        (wt / rel).write_bytes(data)
+                    if files is meta_files:
+                        os.link(wt / "out/deps/app-1", wt / "out/app")
+                worktrees.settle_run(run_record.read_state(directory), directory, lambda _: None)
+                self.assertTrue((directory / "cleanup.log").is_file() and runs.read_text().splitlines() == [str(wt)])
+                self.assertFalse(wt.exists() or self.branch_exists(self.repo, branch))
 
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))
@@ -3076,6 +3207,12 @@ class GcSweep(Sandbox):
     def rmdir_path(self, path, *, dir_fd=None):
         return Path(path) if dir_fd is None else Path(os.readlink(f"/proc/self/fd/{dir_fd}")) / path
 
+    def disposable_build(self, wt, automatic):
+        # Reach partial removal in both modes. Only manual GC accepts ignored output.
+        if automatic:
+            self.git(wt, "add", "-f", "build")
+            self.git(wt, "commit", "-qm", "build")
+
     def test_partial_orphan_removal_reports_once_and_keeps_new_saves(self):
         if os.geteuid() == 0:
             self.skipTest("root removes a read-only directory")
@@ -3096,6 +3233,7 @@ class GcSweep(Sandbox):
                     wt.chmod(0o555)
                     self.addCleanup(wt.chmod, 0o755)
                 self.locked_tree(cut)
+                self.disposable_build(cut, automatic)
                 self.aged(cut, 2 * DAY)
                 remove = gc._remove_observed
                 saves = {saved: saved / "src" / "note", cut: cut / "tracked"}
@@ -3130,11 +3268,13 @@ class GcSweep(Sandbox):
             with self.subTest(automatic=automatic):
                 resave = self.seat(self.repo, f"{tag}-resave")
                 self.locked_tree(resave)
+                self.disposable_build(resave, automatic)
                 self.aged(resave, 2 * DAY)
                 # Still has .git after partial removal: busy refusal defers leftover recording
                 # so an idle locked checkout retries on the next pass.
                 locked = self.seat(self.repo, f"{tag}-locked")
                 self.locked_tree(locked)
+                self.disposable_build(locked, automatic)
                 self.aged(locked, 2 * DAY)
                 locked.chmod(0o555)
                 self.addCleanup(locked.chmod, 0o755)
@@ -3311,6 +3451,7 @@ class GcSweep(Sandbox):
                 output = wt / "build" / "out"
                 output.parent.mkdir()
                 output.touch()
+                self.disposable_build(wt, automatic)
                 self.aged(wt, 2 * DAY)
 
                 def finish_build(path, *args, **kw):
@@ -3339,6 +3480,7 @@ class GcSweep(Sandbox):
                 for wt in (open_wt, closed_wt):
                     (wt / "build").mkdir()
                     (wt / "build" / "out").touch()
+                    self.disposable_build(wt, automatic)
                 for wt in (open_wt, closed_wt, intact_wt):
                     self.aged(wt, 2 * DAY)
 
@@ -3409,6 +3551,7 @@ class GcSweep(Sandbox):
                     tag = f"{automatic}-{capacity}"
                     wt = self.seat(self.repo, f"{tag}-draft")
                     self.locked_tree(wt)
+                    self.disposable_build(wt, automatic)
                     self.aged(wt, 2 * DAY)
                     idle = self.aged(self.seat(self.repo, f"{tag}-idle"), 2 * DAY)
                     draft = wt / "tracked"
@@ -3676,6 +3819,26 @@ class GcSweep(Sandbox):
                 self.assertEqual(gc.gc(lambda _: None), [str(idle)])
             self.assertEqual(missed, [ledger])
             self.assertEqual(ledger.read_bytes(), before)
+
+    def test_automatic_orphan_cleanup_keeps_ignored_work_without_a_run_record(self):
+        (self.repo / ".git" / "info" / "exclude").write_text("private/\n")
+        idle = self.aged(self.seat(self.repo, "clean"), 2 * DAY)
+        saved = self.seat(self.repo, "saved")
+        draft = saved / "private" / "records.csv"
+        draft.parent.mkdir()
+        draft.write_text("draft")
+        self.aged(saved, 2 * DAY)
+
+        removal = f"gc: would remove orphan-worktree {saved}"
+        self.assertIn(removal, self.gc("--dry-run"))
+        preview = self.gc("--dry-run", "--automatic")
+        self.assertNotIn(removal, preview)
+        self.assertIn(f"gc: would remove orphan-worktree {idle}", preview)
+        for _ in range(2):
+            gc.gc(lambda _: None, automatic=True)
+            self.assertEqual(draft.read_text(), "draft")
+            self.assertTrue((saved / ".git").is_file())
+            self.assertFalse(idle.exists())
 
     def test_orphan_removes_ignored_links_and_empty_folders_but_keeps_an_edit_to_a_link(self):
         (self.repo / ".git" / "info" / "exclude").write_text("build/\n")

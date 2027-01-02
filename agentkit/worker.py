@@ -56,7 +56,7 @@ GATE = ("[worker judgement] Hand in a **blocking** finding only for what a comma
         "[checked by ak: tests/test_proof_weighed.py] ak replays each finding's command on a clean "
         "checkout of the commit and on the base with changed tests overlaid (scratch: workspace "
         "only): one that passes, hangs or cannot run is a note, and one failing on base too, with "
-        "that exit and the same last line (words holding a digit or a slash aside), is a follow-up "
+        "that exit, last line and errors (words holding a digit or a slash aside), is a follow-up "
         "unless it is at a changed line, cites what the task asks for or passes on the commit the "
         "last review judged, with no newer base taken in since.\n"
         "[worker judgement] A **follow-up** is fixed after the merge: a defect of a kind that would "
@@ -834,8 +834,8 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
     the seconds the box ran, a pair; `used`, a dict, what the command used (`box.reaped`),
     where the box says.
     `failed`, a list, gets the tests the command named as failed, one per line in the file
-    `AK_FAILED` names, `ran` those it named as run, in `AK_RAN`'s, `started` those it named in
-    `AK_STARTED` where it writes `AK_RAN` only on completion, `flaky` those it named as
+    `AK_FAILED` names, `ran` those it named as run, in `AK_RAN`'s, repeats too
+    unless killed, `started` those it named in `AK_STARTED` where it writes `AK_RAN` only on completion, `flaky` those it named as
     failing, then passing on a re-run, in `AK_FLAKY`'s, and `absent` those it named as not
     there, in `AK_NOT_THERE`'s, as it went: a killed one's too, as what it had begun and not
     ended is what hung (`gate.unfinished`). `whole`, a dict, gets the time the command ended as
@@ -929,13 +929,14 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
             with suppress(OSError):
                 whole["ran"] = names(report, repeated=True)
             whole["reading"] = (check or time).monotonic() - began
-        for path, into in named.values():
+        for key, (path, into) in named.items():
             if killed:
                 # Only names AK_ONLY can carry can be retried after a silence stop.
                 from . import suite_times
                 into.extend(filter(suite_times.runner_path, names(path)))
             else:
-                into.extend(names(path))
+                # A test run twice is no clean run of it (`suite_times.selected_ran`).
+                into.extend(names(path, repeated=key == "AK_RAN"))
     return code, text, killed
 
 
@@ -1064,9 +1065,6 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     (out_dir / "account").write_text(turn_env.get(config.ACCOUNT_ENV) or config.DEFAULT_ACCOUNT)
     (out_dir / "model").write_text(entry["model"])
     checks = json.loads(turn_env.pop(hand_in.CHECKS_ENV, "null"))
-    turn_env[hand_in.ENV] = hand_in.start(out_dir, workspace, turn_env.pop(hand_in.CONTINUE, None),
-                                        role=role, findings=turn_env.pop(hand_in.FINDINGS_ENV, None),
-                                        checks=checks)
     base = turn_env.pop(BASE_ENV, None)
     preamble = PREAMBLES[role]
     if hand_in.owner_check(role, (checks or {}).get("shared_quote_dir")):
@@ -1077,6 +1075,11 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
         users_env = gitcall._worktree_env(workspace) if role in ("reviewer", "reviewer-pr") else None
         if users_declared(workspace, base, env=users_env) == "real":
             preamble = preamble.replace(GATE, f"{GATE}\n{REAL_USERS}")
+            if role in ("reviewer", "reviewer-pr"):
+                checks = {**(checks or {}), "real_users": True}
+    turn_env[hand_in.ENV] = hand_in.start(out_dir, workspace, turn_env.pop(hand_in.CONTINUE, None),
+                                        role=role, findings=turn_env.pop(hand_in.FINDINGS_ENV, None),
+                                        checks=checks)
     prompt = out_dir / "prompt.md"
     line = where(workspace)
     prompt.write_text(f"{preamble}\n\n{line}\n\n{body}" if line else f"{preamble}\n\n{body}", encoding="utf-8")

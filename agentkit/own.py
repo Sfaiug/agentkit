@@ -32,7 +32,7 @@ import sys
 
 from . import config, menu, terminal, usage
 from .ledger import HOURS, OWN_COUNTS, ROLES, own_work, recorded, same_release, total
-from .rates import Usage
+from .rates import Usage, lacking
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
 DOING = {"orchestrator": "orchestrating", "executor": "building", "reviewer": "reviewing"}
@@ -388,18 +388,17 @@ class UsageAmounts:
     # the count is shown as well: "Money and share only".
 
     MARK = "*"
+    NOTE = f"{MARK} Usage leaves out tokens with no rate yet"
 
     def __init__(self, paid):
         self.paid = paid
         self.missing, self.unpriced = set(), {}
 
     def marked(self, amount, row, roles):
-        """`amount` with the `MARK` where a hundredth or more of the tokens `roles` took have no
-        rate yet: on 31 Dec 2026 four rows of ten were marked for a thousandth of theirs, and a
-        mark that says nothing hides the one that does."""
+        """`amount` with the `MARK` where it leaves out tokens `roles` took (`lacking`)."""
         used = [row["usage"][role] for role in roles]
-        unrated = sum(part.unrated.total() for part in used)
-        if not unrated or 100 * unrated < unrated + sum(part.valued.total() for part in used):
+        if not lacking(sum(part.unrated.total() for part in used),
+                       sum(part.valued.total() for part in used)):
             return amount
         self.missing.update(model for part in used for model in part.unrated)
         return amount + self.MARK
@@ -410,8 +409,7 @@ class UsageAmounts:
         names = sorted({terminal.plain(config.model_label("", model or "")) or "an unknown model"
                         for model in self.missing})
         plans = dict.fromkeys(plan_name(cfg, *plan) for plan in self.unpriced)
-        return [*[f"{self.MARK} Usage leaves out tokens with no rate yet for {', '.join(names)}."]
-                * bool(names),
+        return [*[f"{self.NOTE} for {', '.join(names)}."] * bool(names),
                 *[f"no amount: no price in {menu.CURRENCY_NAMES[self.paid['currency']]} for "
                   f"{', '.join(plans)} (c, Subscriptions)"] * bool(plans)]
 

@@ -10,14 +10,23 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, record
+from agentkit import config, gitcall, host, record, review_space
 
 SANDBOX = f"{gitcall.SANDBOX_PREFIX}fixture"
+COPY = """import os, sys
+from pathlib import Path
+from agentkit import review_space
+with review_space.for_copy(Path(sys.argv[1]), Path(sys.argv[2]), os.scandir, print):
+    print("copying", flush=True)
+    sys.stdin.readline()
+    os._exit(1)
+"""
 
 
 def tree(root, exact=True):
@@ -50,7 +59,9 @@ class FreshReviewerCopy(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {
             "HOME": str(self.root), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-            "AGENTKIT_SESSION": "", "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": ""}))
+            "AGENTKIT_SESSION": "", "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
+            "AK_HOST_READINGS": "{}"}))
+        self.enterContext(patch.object(config, "HOME", self.root / ".agentkit"))
         self.round, self.logs = self.root / "round-1", []
         self.round.mkdir()
 
@@ -76,6 +87,206 @@ class FreshReviewerCopy(unittest.TestCase):
         (repo / SANDBOX / "leftover.txt").write_text("skip me\n")
         (repo / ".git/source-only").write_text("source git\n")
         return repo
+
+    def test_wait_prices_each_name_at_the_destination_until_the_inputs_fit(self):
+        repo = self.make_repo()
+        (repo / ".git/info/exclude").write_text("local/\n")
+        nested = repo / "local" / SANDBOX
+        nested.mkdir(parents=True)
+        name = os.fsdecode(b"first\n\xff")
+        unit = 65536
+        with (nested / name).open("wb") as file:
+            file.truncate(unit + 1)
+        os.link(nested / name, nested / "second")
+        (nested / "link").symlink_to(name)
+        (repo / "local/other").symlink_to(SANDBOX)
+        target = self.round / "review-checkout"
+        out = self.round / "reviewer-pr-retry1"
+        self.round.rmdir()
+
+        def room(local, backing):
+            os.environ["AK_HOST_READINGS"] = json.dumps(dict(
+                disk_used_mb=100, disk_free_mb=local / 1024**2, virtiofs_free_mb=[backing / 1024**2]))
+
+        def wait(delay):
+            self.assertGreater(delay, 0)
+            self.assertFalse(target.exists())
+            clone.assert_not_called()
+            self.assertLessEqual(clock.sleep.call_count, 2)
+            if clock.sleep.call_count == 1:
+                room(4 * unit, 10 * unit)
+            else:
+                (nested / name).write_bytes(b"x")
+
+        # Two tracked files and two independent copies of a sparse file, each rounded up.
+        room(10 * unit, 6 * unit - 0.25)
+        with patch.object(host, "disk_use", wraps=host.disk_use) as disk, \
+                patch.object(os, "statvfs", return_value=SimpleNamespace(f_frsize=unit)) as fs, \
+                patch.object(gitcall, "clone_borrowing", wraps=gitcall.clone_borrowing) as clone, \
+                patch.object(review_space, "time") as clock:
+            clock.sleep.side_effect = wait
+            with gitcall.reviewer_checkout(repo, out, self.logs.append) as ready:
+                self.assertEqual(clock.sleep.call_count, 2)
+                clone.assert_called_once()
+                self.assertEqual((ready / "local" / SANDBOX / "second").read_bytes(), b"x")
+                self.assertEqual(work(ready), work(repo))
+        self.assertEqual([call.args for call in disk.call_args_list], [(self.round,)] * 3)
+        self.assertEqual([call.args for call in fs.call_args_list], [(self.round,)] * 3)
+        self.assertEqual(len(self.logs), 1)
+        self.assertIn(f"need {6 * unit} bytes, {6 * unit - 1} bytes free", self.logs[0])
+
+    def test_unknown_allocation_unit_still_waits_for_logical_bytes(self):
+        repo = self.make_repo()
+        size = sum((repo / name).stat().st_size for name in ("work.txt", "bin/tool.sh"))
+        with patch.object(os, "statvfs", side_effect=[OSError, SimpleNamespace(f_frsize=None)]), \
+                patch.object(host, "disk_use", side_effect=[(0, (size - 1) / 1024**2),
+                                                           (0, size / 1024**2)]), \
+                patch.object(review_space, "time") as clock, \
+                gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append) as copy:
+            clock.sleep.assert_called_once()
+            self.assertEqual(work(copy), work(repo))
+
+    def room(self, disk, *backing):
+        os.environ["AK_HOST_READINGS"] = json.dumps(dict(
+            disk_used_mb=100, disk_free_mb=disk, virtiofs_free_mb=backing))
+
+    def copy(self, size, wait=None, parent=None):
+        """`for_copy` of `size` MiB, which fails the test if it waits without a `wait`. Each step
+        outside the decision finds its lock free."""
+        source = self.root / f"{size}-mib"
+        source.mkdir(exist_ok=True)
+        with (source / "data").open("wb") as file:
+            file.truncate(size * 1024**2)
+
+        def unlocked(step):
+            def checked(*args):
+                with config.seat_file_lock(config.STATE / "review-space.lock", wait=False) as free:
+                    self.assertTrue(free)
+                return step(*args)
+            return checked
+
+        clock = SimpleNamespace(sleep=unlocked(wait or (lambda _delay: self.fail("waited"))))
+        self.enterContext(patch.object(review_space, "time", clock))
+        return review_space.for_copy(source, parent or self.round, unlocked(os.scandir),
+                                     unlocked(self.logs.append))
+
+    def test_a_copy_reserves_its_bytes_until_it_ends_or_its_process_dies(self):
+        self.room(10)
+        claims = config.STATE / "review-space"
+        with self.copy(6):
+            pass
+        (claims / "notes-1-2").write_text("not a claim\n")
+        other = subprocess.Popen(
+            [sys.executable, "-B", "-c", COPY, self.root / "6-mib", self.round], cwd=REPO,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(other.communicate)
+        self.assertEqual(other.stdout.readline(), "copying\n")
+        waits = []
+
+        def die(delay):
+            waits.append(delay)
+            other.communicate("\n")
+            self.assertEqual(other.returncode, 1)
+
+        with self.copy(2), self.copy(1):
+            pass
+        with self.copy(6, die):
+            self.assertEqual(len(waits), 1)
+            # The ended copies' claims are gone; only this one's and the unrelated file are left.
+            self.assertEqual(len(os.listdir(claims)), 2)
+        self.assertEqual((claims / "notes-1-2").read_text(), "not a claim\n")
+        self.assertEqual(len(self.logs), 1)
+        self.assertIn(f"need {6 * 1024**2} bytes, {4 * 1024**2} bytes free", self.logs[0])
+
+    def test_a_failed_or_stopped_copy_releases_its_bytes(self):
+        self.room(10)
+        with self.assertRaises(ZeroDivisionError), self.copy(6):
+            raise ZeroDivisionError
+        first = self.copy(6)
+        first.__enter__()
+        # A stop that lands as the room returns ends the copy with its claim already made.
+        with patch.object(record, "stop_check", side_effect=[None, record.StopRequested]), \
+                self.assertRaises(record.StopRequested), \
+                self.copy(6, lambda _delay: first.__exit__(None, None, None)):
+            self.fail("stopped copy started")
+        with self.copy(10):
+            pass
+
+    def test_copies_on_two_devices_share_only_a_backing_volume(self):
+        other, stat_path = self.root / "other", os.stat
+
+        def devices(path, *args, **kwargs):
+            return SimpleNamespace(st_dev=7) if path == other else stat_path(path, *args, **kwargs)
+
+        self.enterContext(patch.object(os, "stat", devices))
+        self.room(10)
+        with self.copy(6), self.copy(6, parent=other):
+            pass
+        self.room(10, 12)
+        with self.copy(6), self.copy(6, parent=other):
+            pass
+        self.room(10, 11)
+        with self.copy(6), self.copy(6, lambda _delay: self.room(10, 12), other):
+            self.assertEqual(len(self.logs), 1)
+            self.assertIn(f"{5 * 1024**2} bytes free", self.logs[0])
+
+    def test_a_copy_that_ends_during_a_decision_is_still_counted(self):
+        self.room(10)
+        first, disk_use = self.copy(6), host.disk_use
+        first.__enter__()
+
+        def ends(path):
+            read = disk_use(path)
+            if not waits:
+                self.room(4)
+                first.__exit__(None, None, None)
+            return read
+
+        waits = []
+
+        def wait(delay):
+            waits.append(delay)
+            self.room(6)
+
+        with patch.object(host, "disk_use", ends), self.copy(6, wait):
+            self.assertEqual(len(waits), 1)
+
+    def test_a_copy_that_cannot_claim_its_bytes_never_starts(self):
+        self.room(10)
+        for failing in ((tempfile, "mkstemp"), (Path, "mkdir"), (review_space.fcntl, "flock")):
+            with self.subTest(failing=failing[1]):
+                broken = patch.object(*failing, side_effect=OSError(errno.EIO, "broken"))
+                copy = self.copy(6)
+                with broken, self.assertRaisesRegex(config.Error, "could not reserve"), copy:
+                    self.fail("unreserved copy started")
+        full = patch.object(tempfile, "mkstemp", side_effect=OSError(errno.ENOSPC, "full"))
+        copy = self.copy(6, lambda _delay: full.stop())
+        full.start()
+        with copy:
+            self.assertEqual(len(self.logs), 1)
+
+    def test_stop_during_a_wait_for_full_backing_disk_wins_even_when_room_returns(self):
+        repo = self.make_repo()
+        receipt = self.root / "run.json"
+        receipt.write_text(json.dumps(dict(state="running", pid=os.getpid())))
+        os.environ["AK_HOST_READINGS"] = json.dumps(dict(virtiofs_free_mb=[0]))
+
+        def stop(delay):
+            self.assertFalse(record.held_locks())
+            state = json.loads(receipt.read_text())
+            mark = state["transient_wait"]
+            self.assertEqual(mark["pid"], os.getpid())
+            self.assertEqual(mark["until"], mark["since"] + delay)
+            receipt.write_text(json.dumps(dict(state="stopped")))
+            os.environ["AK_HOST_READINGS"] = json.dumps(dict(disk_used_mb=100, disk_free_mb=100))
+
+        with patch.object(gitcall, "clone_borrowing", side_effect=self.fail), \
+                patch.object(review_space, "time", SimpleNamespace(sleep=stop)), \
+                self.assertRaises(record.StopRequested):
+            with gitcall.reviewer_checkout(repo, self.round / "reviewer", self.logs.append):
+                self.fail("stopped review started")
+        self.assertIn("0 bytes free", self.logs[0])
+        self.assertEqual(os.listdir(self.round), [])
 
     def test_partial_copy_error_omits_incomplete_file_and_keeps_rest(self):
         repo = self.make_repo()
@@ -438,8 +649,9 @@ class FreshReviewerCopy(unittest.TestCase):
         sub.mkdir()
         for ws in (plain, sub):
             for wt_val in (owner, ws):
-                with patch.dict(os.environ, GIT_DIR=str(owner / ".git"), GIT_WORK_TREE=str(wt_val),
-                                GIT_INDEX_FILE=str(owner / ".git/index")):
+                with patch.object(host, "disk_use", side_effect=AssertionError), \
+                        patch.dict(os.environ, GIT_DIR=str(owner / ".git"), GIT_WORK_TREE=str(wt_val),
+                                   GIT_INDEX_FILE=str(owner / ".git/index")):
                     with gitcall.reviewer_checkout(ws, self.round / "plain-out" / "reviewer",
                                                    self.logs.append, self.fail) as got:
                         self.assertEqual(got, ws.resolve())

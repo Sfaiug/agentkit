@@ -33,6 +33,7 @@ _ARGUMENT = re.compile(rb"""(?<![\\\w-])(['"`])([.-]*+\w[\w.-]*+)\1(?![\w-])""")
 _COMMA = re.compile(rb"\s*+,\s*+")
 _FRAGMENT = re.compile(rb"""(['"`])(?=[A-Za-z ]{5,256}\1)([A-Za-z]++(?: [A-Za-z]++){2,})(?=\1)""")
 _TEMPLATE = re.compile(rb"""(?=((['"`])[^'"`\r\n]*+\2))""")
+_ONE_VALUE = re.compile(rb"([^{}]*+)\{[A-Za-z_]\w*+\}([^{}]*+)")
 _MODULE_LINE = re.compile(
     rb"""^[ \t]*+(?:(?:import|export)[ \t]++([^\r\n]{1,4})|import[*{'"])""", re.MULTILINE)
 
@@ -809,6 +810,72 @@ def _fragments(blob):
 
 def _templates(blob):
     return {match[1] for match in _TEMPLATE.finditer(blob) if b"{" in match[1] and b"}" in match[1]}
+
+
+def _message_shape(template):
+    if match := _ONE_VALUE.fullmatch(template, 1, len(template) - 1):
+        return match.groups()
+
+
+def _message_shapes(blob):
+    return {shape for template in _templates(blob) if (shape := _message_shape(template))}
+
+
+def _has_detail(text, prefix, suffix):
+    lead, found, detail = text.partition(prefix)
+    return (bool(found) and not lead[-1:].isalnum() and detail.endswith(suffix)
+            and bool(detail.removesuffix(suffix).strip()))
+
+
+def expanded_message_matcher(read, timed):
+    """Find one old test template kept alongside a new example of a source's expanded message."""
+    if not (edits := read()):
+        return
+    remaining, budget = MAX_COMBINATIONS, MAX_BYTES
+    expansions = set()
+    for path in edits.keys() - timed:
+        old, new = edits[path]
+        before, after = map(_fragments, (old, new))
+        if before is None or after is None:
+            return
+        if not (phrases := before & after):
+            continue
+        for prefix, suffix in _message_shapes(new) - _message_shapes(old):
+            if ((remaining := remaining - len(phrases)) < 0
+                    or (budget := budget - len(prefix) * len(phrases)) < 0):
+                return
+            for phrase in phrases:
+                if prefix.startswith(phrase) and re.match(rb"\W", prefix[len(phrase):]):
+                    expansions.add((phrase, prefix, suffix))
+                    if len(expansions) > MAX_QUERY_TERMS:
+                        return
+    if not expansions:
+        return
+    wanted = set()
+    for path in edits.keys() & timed:
+        old, new = map(_message_shapes, edits[path])
+        added, kept = new - old, new & old
+        if not added or not kept:
+            continue
+        if ((remaining := remaining - len(new) * len(expansions)) < 0
+                or (budget := budget - sum(len(text) for _, text in new) * len(expansions)) < 0):
+            return
+        for phrase, prefix, suffix in expansions:
+            if any(_has_detail(text, prefix, suffix) for _, text in added):
+                wanted.update(shape for shape in kept if shape[1].endswith(phrase)
+                              and not shape[1].removesuffix(phrase)[-1:].isalnum())
+                if len(wanted) > 1:
+                    return
+    if not wanted:
+        return
+
+    def score(blob):
+        nonlocal budget
+        if (budget := budget - len(blob)) < 0:
+            return None
+        return int(b"\0" not in blob and any(_message_shape(m[1]) in wanted for m in _TEMPLATE.finditer(blob)))
+
+    return score
 
 
 def message_matcher(checkout, before, after, edited, timed, read=None):
