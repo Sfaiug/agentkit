@@ -25,6 +25,7 @@ class FailedTwiceRejoinsAtTheBack(Sandbox):
         self.stack.enter_context(patch.object(land, "start_line"))
         self.stack.enter_context(patch.object(deliver, "turn_path", return_value=self.turn))
         self.stack.enter_context(patch.object(deliver.time, "time", side_effect=lambda: self.clock[0]))
+        self.stack.enter_context(patch.object(deliver, "_merges_ahead", return_value=(False, "")))
         self.stack.enter_context(patch.object(roundloop, "integrate", return_value=True))
         self.stack.enter_context(patch.object(roundloop, "fix_final_check", return_value=True))
         for name, joined in (("fix-api", 10), ("fix-docs", 20), ("fix-ui", 30)):

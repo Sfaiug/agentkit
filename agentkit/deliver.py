@@ -1703,10 +1703,10 @@ def join_line(lp, upstream, deliver):
 
 
 def _join_line(lp, upstream, deliver):
-    tip, target, again = None, None, 0
+    tip, target, again, joined = None, None, 0, None
     while True:
         resuming = bool((lp.state.get("waiting_on") or {}).get("line"))
-        if not resuming and not _join(lp, upstream, tip):
+        if not resuming and not _join(lp, upstream, tip, joined):
             return False
         try:
             return land_from_line(lp, upstream, deliver, resuming=resuming)
@@ -1731,11 +1731,11 @@ def _join_line(lp, upstream, deliver):
                 if again:
                     _wait_out(lp, turns.transient_delay(again))
                 continue
-            lp.state.pop("waiting_on")
+            joined = lp.state.pop("waiting_on").get("joined")
             lp.write()
 
 
-def _join(lp, upstream, tip):
+def _join(lp, upstream, tip, joined):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
@@ -1756,7 +1756,7 @@ def _join(lp, upstream, tip):
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
     tip = lp.state.get("target_sha") or upstream
-    wait = {"line": line, "joined": time.time()}
+    wait = {"line": line, "joined": joined or time.time()}      # integrated again, it keeps its place
     ahead, reason = _merges_ahead(lp, tip, line, run=True)
     if ahead:
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
@@ -1814,7 +1814,7 @@ def on_checked_line(lp, upstream, turn):
     return True
 
 
-def rejoin_line(lp, upstream, reason, *, checked_turn=None):
+def rejoin_line(lp, upstream, reason, *, checked_turn=None, tip=None):
     """A rejoining run keeps its place, a first repair of a red check included: checked again
     soon, it meets the target it was fixed against, not one moved by every landing a lap at the
     back takes.  A moved target, a conflict and a wait for the lander say nothing against the
@@ -1826,8 +1826,10 @@ def rejoin_line(lp, upstream, reason, *, checked_turn=None):
         return False
     turn = checked_turn or turn_path(lp, upstream)
     wait = lp.state["waiting_on"]
-    if wait.get("behind"):
-        raise _Reintegrate(reason)
+    # Where changes merge ahead of the suite, one whose pass no longer fits goes as one just approved.
+    if wait.get("behind") or landing.green_delivery(wait) and _merges_ahead(
+            lp, tip or lp.state.get("target_sha"), turn.name, checked=True)[0]:
+        raise _Reintegrate(reason, tip)
     back = ("fix" in wait and landing_count(wait["fix"]) == "landing_reds"
             and lp.state.get("landing_reds", 0) > 1)
     lp.log(f"rejoins the line{' at the back' if back else ''}: {reason}")
@@ -2026,12 +2028,7 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                     del wait["rewrite"]
                     roundloop.abort_integration(lp, how)
                     reason = f"its {how} onto {upstream} at {tip[:12]} stopped on a conflict"
-                    if wait.get("behind"):
-                        if not on_checked_line(lp, upstream, turn):
-                            return False
-                        raise _Reintegrate(reason, tip)
-                    return rejoin_line(lp, upstream, reason + "; the lander checks it again",
-                                       checked_turn=turn)
+                    return rejoin_line(lp, upstream, reason, checked_turn=turn, tip=tip)
                 identity = _finish_rewrite(lp)
                 roundloop.set_base(lp, tip)
                 if identity["tree_sha"] != wait["land"] and not wait.get("behind"):
@@ -2040,10 +2037,10 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                     reason = (f"on {upstream} at {tip[:12]} its tree is {identity['tree_sha'][:12]}, "
                               f"not the {wait['land'][:12]} the lander checked: a change stacked "
                               f"ahead of it has not landed yet, or {upstream} moved")
-                    return rejoin_line(lp, upstream, reason, checked_turn=turn)
+                    return rejoin_line(lp, upstream, reason, checked_turn=turn, tip=tip)
                 if not wait.get("behind") and not _pass_covers(lp, turn, wait, tip):
                     return rejoin_line(lp, upstream, f"the lander's pass does not cover {upstream} at "
-                                       f"{tip[:12]}", checked_turn=turn)
+                                       f"{tip[:12]}", checked_turn=turn, tip=tip)
                 if gitcall.git_out(lp.wt, "diff", "--quiet", tip, "HEAD")[0] == 0:
                     if not on_checked_line(lp, upstream, turn):
                         return False
@@ -2059,7 +2056,7 @@ def land_from_line(lp, upstream, deliver, *, resuming=False):
                     if not ahead:
                         wait.pop("behind")
                         reason = reason or "the target now requires the suite before merging"
-                        return rejoin_line(lp, upstream, reason, checked_turn=turn)
+                        return rejoin_line(lp, upstream, reason, checked_turn=turn, tip=tip)
                 final_check = {"where": "behind"} if wait.get("behind") else {
                     "outcome": "passed", "where": "landing",
                     "sha": identity["head_sha"], "tree_sha": identity["tree_sha"],
