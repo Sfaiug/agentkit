@@ -227,6 +227,104 @@ class QuestionsDuringWork(Sandbox):
         self.assertEqual(watch.questions.pending(SEAT), [SECOND])
         self.assertNotIn("answered", [kind for _, kind, _ in history.owner(0, 1e12)])       # by nobody
 
+    def test_a_dialog_after_an_answered_one_has_its_own_minute(self):
+        for harness, older in [(name, older) for name, _ in config.manifests() for older in (False, True)]:
+            self.setUp()
+            self.harness = harness
+            with self.subTest(harness=harness, older=older):
+                if older:           # asked before both dialogs, and open still
+                    self.asks(FIRST)
+                for after in 0, 45:
+                    self.now += after
+                    self.looked("working", self.fact("working"))        # the first was answered, and a look saw the turn go on
+                    self.assertEqual(self.looked("dialog", self.fact("asking") or self.fact("working"))[0], "needs you")
+                    with self.clock(5):
+                        notify.transition(SEAT)
+                    self.assertEqual(len(self.posts), int(older and after > 0))
+                if not older:       # one asked beside it takes nothing off its minute
+                    self.asks(SECOND)
+                self.assertEqual(len(self.posts), int(older))
+                self.assertEqual(self.carded(), [CARD])
+        # a standing question keeps its minute if its seat exits and reopens while a run or wait goes on
+        for harness, flag, card_while_gone in (("claude", "exited", True), ("codex", "resumable", False), ("claude", "restart", True)):
+            with self.subTest(harness=harness, flag=flag, card_while_gone=card_while_gone):
+                self.setUp()
+                self.harness, live = harness, {"name": SEAT, "attached": False}
+                (config.RUNS / "acme-parser").mkdir(parents=True)
+                record.save_state(config.RUNS / "acme-parser", {"run_id": "acme-parser", "state": "running",
+                                                                "launched_session": SEAT, "started_at": self.now, "finished_at": None})
+                self.asks(FIRST)
+                asked = self.now
+                with self.clock(10), patch.object(orch, "open_seat", return_value=None):
+                    self.assertEqual(watch.announce_state({**live, flag: True}, cfg=self.cfg, look=True,
+                                                          auth_out={}, gh_out={}, token_out={})["word"], "working")
+                    if card_while_gone:
+                        notify.transition(SEAT, now=self.now, seat={**live, flag: True})
+                self.assertEqual(self.looked("prompt", self.fact("at_prompt")), ("needs you", FIRST))
+                self.now = asked
+                self.assertEqual(self.carded(), [CARD])
+
+    def test_a_dialog_s_minute_is_its_own_whatever_saw_it_first_or_was_cut_short(self):
+        for case in ("same", "next", "paused", "card only", "cut short", "cut short, then answered"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.harness, seat = "claude", {"name": SEAT, "attached": False}
+                works, asks = self.fact("working"), self.fact("asking")
+
+                def passes():           # a card pass, before a look has told the seat's row of the dialog
+                    with self.clock(1), self.sees("dialog", asks):
+                        watch.look_at(seat, cfg=self.cfg)
+                        notify.transition(SEAT, now=self.now, seat=seat)
+                    return self.now
+
+                if case == "card only":
+                    self.assertEqual(self.looked("working", works)[0], "working")
+                else:
+                    config.set_seat_paused(SEAT, True)
+                    self.assertEqual(self.looked("working", works)[0], "paused")
+                    config.set_seat_paused(SEAT, False)
+                began = passes()
+                if case != "card only":
+                    self.assertEqual(self.looked("dialog", asks)[0], "needs you")
+                if case != "same":
+                    self.now = began + 49
+                    if case.startswith("cut short"):  # its alert is queued, and the pass ends before its card says so
+                        with patch.object(notify, "_card_write", side_effect=OSError("cut short")):
+                            self.carded()
+                    if case == "cut short, then answered":
+                        notify.answered(SEAT, self.now)
+                    if case == "paused":
+                        config.set_seat_paused(SEAT, True)
+                        self.assertEqual(self.looked("working", works)[0], "paused")
+                        config.set_seat_paused(SEAT, False)
+                    else:
+                        self.assertEqual(self.looked("working", works)[0], "working")
+                        if case == "card only":
+                            self.assertEqual(self.looked("working", works)[0], "working")
+                    began = passes()
+                    notify.retry_pending()
+                self.assertEqual(self.posts, [])
+                for early, posts in (1, []), (0, [CARD]):
+                    self.now = began - early
+                    self.assertEqual(self.carded(), posts)
+                # one look that misses it is no news once its owner was told
+                self.looked("working", works), self.looked("dialog", asks)
+                self.assertEqual(self.carded(), [CARD])
+
+    def test_what_is_no_question_alerts_by_its_first_minute_through_ak_s_own_tries(self):
+        self.harness, began = "claude", self.now
+        failed = {"reason": "its move to another account failed", "since": began}
+        for wait in (failed, None, failed):
+            watch.seat_write(SEAT, usage_wait=wait)
+            self.assertEqual(self.looked("working", self.fact("working"))[0], "needs you" if wait else "working")
+            if wait:
+                notify.transition(SEAT, now=self.now)
+        watch.keep(SEAT, FIRST), watch.keep(SEAT, SECOND)
+        with self.clock(40), patch.object(notify.time, "time", return_value=self.now):
+            notify.main(["settled", FIRST])
+        self.now = began
+        self.assertEqual(self.carded(), [CARD])
+
     def test_a_dialog_s_alert_stands_for_its_question_and_no_other(self):
         for beside, alerts in ((False, [1, 1, 1]), (True, [1, 1, 2])):
             with self.subTest(beside=beside):
