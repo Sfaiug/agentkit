@@ -249,11 +249,13 @@ class GcSweep(Sandbox):
         older = gzip.compress(prefix)
         same = older + gzip.compress(b"saved event\n")
         different = older + gzip.compress(b"other event\n")
+        damaged = bytearray(gzip.compress(b"only copy\n"))
+        damaged[-8] ^= 1  # A bad CRC can hide a mismatch before the decoder returns any bytes.
         cases = []
         for index, (packed, retry) in enumerate((
                 (b"", True), (same, True), (older[:len(older) // 2], True), (same[:-4], True),
                 (older, False), (same + gzip.compress(b"more"), False),
-                (different, False), (different[:-4], False))):
+                (different, False), (different[:-4], False), (bytes(damaged), False))):
             root = directory / f"round-{index + 1}"
             root.mkdir()
             log, part, dest = (root / ("donewhen.log" + suffix) for suffix in ("", ".gz.part", ".gz"))
