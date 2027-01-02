@@ -616,6 +616,7 @@ class SelectionEvidence(Selection):
             self.assertNotIn("call_matches", saved)
             with (patch.object(v, "argument_matcher", return_value=None),
                   patch.object(v, "message_matcher", return_value=None),
+                  patch.object(v, "expanded_message_matcher", return_value=None),
                   patch.object(v, "_lookup", wraps=v._lookup) as reads):
                 self.assertEqual(self._receipt(head), (chosen, saved))
             for read in reads.call_args_list:
@@ -1335,6 +1336,79 @@ class SelectionEvidence(Selection):
         for limit in ("MAX_COMBINATIONS", "MAX_BYTES", "MAX_QUERY_TERMS"):
             with patch.object(verification_patterns, limit, 1):
                 self.assertIsNone(matcher((t_ok[0] + b"\n'one two three'", t_ok[1] + b"\n'one two three'"), (tool.encode(), touched.encode())))
+
+    def test_message_expansion_uses_the_last_slot_and_counts_each_unchanged_reader_once(self):
+        source = 'reason = "awaiting payment update"\nlabel = f"{n} open orders remain"\n'
+        expansion = 'return f"awaiting payment update, {info}"\n'
+        helper = 'class Order:\n    def price(self): return 1\nassert "open orders remain" in text\n'
+        old = 'assert f"invoice {product}: awaiting payment update" in text\n'
+        new = 'assert f"receipt {fee}: awaiting payment update, two days" in text\n'
+        peer = old.replace("product", "item")
+        self._commit({"tool.py": source, "edit.py": helper + old, "other.t": peer * 2,
+                      "tie.t": old.replace("product", "extra"), "binary.t": peer + "\0",
+                      "use.py": "import edit\nprice = edit.Order.price\n", "tool_empty.t": "pass\n",
+                      "AGENTS.md": f"---\ntests: {SHARDED}\n---\n"}, "base")
+        self.base = self.head()
+        self._commit({"tool.py": source + expansion, "edit.py": helper.replace("1", "2") + old + new}, "expand")
+        head, v = self.head(), verification_patterns
+        path = self.round_dir / f"selection-{head}.json"
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        self.times = {"limit.py": round_tests.LONGEST, "edit.py": 2, "other.t": 8, "binary.t": 4}
+        prior = ["edit.py", "limit.py"]
+        with (patch.object(v, "_edit_blobs", wraps=v._edit_blobs) as edits,
+              patch.object(round_tests.alike_tests, "_read", wraps=round_tests.alike_tests._read) as scan):
+            got, saved = self._receipt(head)
+            self.assertEqual((got, saved["message_matches"], edits.call_count, scan.call_count),
+                             ([*prior, "other.t"], ["other.t"], 1, 1))
+            self.assertEqual(saved["tests"][-1], dict(name="other.t", estimated_seconds=8, reason="message_reader"))
+        target = self.wt / "other.t"
+        target.write_text(peer)
+        self.assertEqual(self._receipt(head), (prior, saved))
+        target.write_text(peer * 2)
+        self.assertEqual(self._receipt(head), (got, saved))
+        for extra, picked, reason in (({"tie.t": 10}, [], "ranked"), ({"./part.py": 3}, [], "ranked"),
+                                      ({"use.py": 2}, ["use.py"], "method_reader"),
+                                      ({"tool_empty.t": 9}, ["tool_empty.t"], "path_coedit")):
+            path.unlink()
+            with patch.dict(self.times, extra):
+                chosen, data = self._receipt(head)
+                self.assertEqual((chosen, data["tests"][-1]["reason"]), ([*prior, *picked], reason))
+                self.assertNotIn("message_matches", data)
+        # A moved message takes precedence even when no peer checks it.
+        self._commit({"tool.py": source.replace("label =", "if n: label =") + expansion}, "move label")
+        with patch.object(v, "expanded_message_matcher") as fallback:
+            self.assertEqual(self._receipt(self.head())[0], prior)
+            fallback.assert_not_called()
+
+    def test_message_expansion_requires_one_shape_and_both_expectations_in_one_edit(self):
+        v = verification_patterns
+        phrase = b'"awaiting payment update"\n'
+        detail = b'f"awaiting payment update, {info}"\n'
+        old = b'f"invoice {product}: awaiting payment update"\n'
+        new = b'f"receipt {fee}: awaiting payment update, two days"\n'
+        source, test = (phrase, phrase + detail), (old, old + new)
+
+        def matcher(src=source, edit=test, **extra):
+            return v.expanded_message_matcher(lambda: dict(tool=src, edit=edit, **extra), {"edit", "second"})
+
+        score = matcher()
+        self.assertEqual(score(old.replace(b"product", b"thing")), 1)
+        for other in (new, old + b"\0", old.replace(b"invoice", b"receipt"), old.replace(b":", b"!"),
+                      old.replace(b"product", b"p.name"), old.replace(b"product", b"a} {b"), old.strip(b'f"\n')):
+            self.assertEqual(score(other), 0, other)
+        for src in ((phrase, detail), (phrase + detail, phrase + detail + b" "),
+                    (phrase, phrase + detail.replace(b"awaiting", b"still awaiting")),
+                    (phrase, phrase + detail.replace(b"info", b"a}, {b"))):
+            self.assertIsNone(matcher(src=src))
+        for edit in ((old, new), (old, old + new.replace(b"two days", b"")),
+                     (old, old + new.replace(b",", b"!")), (old + new, old + new + b" ")):
+            self.assertIsNone(matcher(edit=edit))
+        self.assertIsNone(matcher(edit=(old, old + b" "), second=(b" ", new)))
+        both = old + old.replace(b"invoice", b"bill")
+        self.assertIsNone(matcher(edit=(both, both + new)))
+        for limit in ("MAX_COMBINATIONS", "MAX_BYTES", "MAX_QUERY_TERMS"):
+            with patch.object(v, limit, 0):
+                self.assertIsNone(matcher())
 
     def test_message_matches_share_scan_verify_peers_and_respect_pressure_aliases_and_errors(self):
         from agentkit import alike_tests, suite_maintenance as sm, verification_selection
