@@ -129,7 +129,8 @@ while True:
     count = f"{len(cards)} question{'s' * (len(cards) > 1)}"
     rows = [row.replace("2 questions", count) for row in shut] if cards else ["    shift+← edit last"]
     rows = opened if place > 0 else rows
-    print(end="\x1b[2J\x1b[H" + "\r\n".join(over + rows) + f"\x1b[?25{'lh'[typing or place < 1]}\x1b]2;{told} {place} {' '.join(cards)}\a", flush=True)
+    print(end="\x1b[2J\x1b[H" + "\r\n".join(over + rows) + f"\x1b[{';'.join(map(str, typing or [99]))}H\x1b[?25{'lh'[typing != 0 or place < 1]}"
+              f"\x1b]2;{told} {place} {' '.join(cards)}\a", flush=True)
     for key in re.findall(r"\x1b\[1;2[CD]|\x1b|\x1d|[r.]", os.read(0, 999).decode()):
         if key == "r":
             over, shut, opened, cards, place, typing, stood = json.load(open(sys.argv[1]))
@@ -977,10 +978,13 @@ class CodexLiveQuestions(Sandbox):
         notify.answered(SEAT, self.now + 1, replies=[latest])
         self.assertEqual(notify._pending_question_ids(SEAT), [first])
 
-    def test_questions_taken_back_are_put_away_with_their_owners_own_keys(self):
-        """Each row: the cards drawn (`>` the first is open, `_` at its text field or opens there, `!` with no room for its
-        hints, `^` its owner left the queue at that one), the questions on record (`B` skipped, `x` has no card), the one taken back or all,
-        the rows drawn above, what happens, mostly once the pane is read, and the cards left."""
+    def test_one_taken_back_with_its_card_open_asks_no_more(self):
+        self.test_questions_taken_back_are_put_away_with_their_owners_own_keys(opened=True)
+
+    def test_questions_taken_back_are_put_away_with_their_owners_own_keys(self, opened=False):
+        """Each row: the cards drawn (`>` the next one is open, `_` at its text field or opens there, `=` in one without choices,
+        `~` with words in it, `!` with no room for its hints, `^` its owner left the queue at that one), the questions on record (`B` skipped,
+        `x` has no card), the one taken back or all, the rows drawn above, what happens, mostly once the pane is read, and the cards left."""
         drawing, played, told, pending = self.root / "drawing.json", self.root / "queue.py", [0], watch.questions.pending
         played.write_text(QUEUE)
 
@@ -1006,6 +1010,7 @@ class CodexLiveQuestions(Sandbox):
         TMUX_OUT("new-window", "-t", SEAT, "cat")       # which its owner looks at instead
         says()
         aside, quoted = [" Aside ×                 +  ›"], ["• Press ^] skip, or shift+← edit:", *QUEUED[1:]]
+        types = lambda: (drawing.write_text(drawing.read_text().replace("Other", "Teal").replace(", 0, 0]", ", [99, 9], 0]")), says("r"))
         opens, skips = lambda: says("S-Left", "."), lambda: says("S-Left", "C-]", "C-]", ".")
         asks = lambda: watch.keep(SEAT, "Which c?", question_id=codex.question_id("call-a-0", 0))       # under an id of theirs
         comes = lambda: (drawing.write_text(drawing.read_text().replace('"b"]', '"b", "c"]')), says("r"))
@@ -1020,10 +1025,13 @@ class CodexLiveQuestions(Sandbox):
                 ("a ^b c", "a b c", "a", [], None, "b c"), ("a b ^c", "a b c", "b", [], None, "a c"), ("^a b c", "a b c", "c", [], None, "a b"),
                 ("a b a", "a b a", "a", [], None, "b"), ("a c", "a B c", "a", [], None, "c"),
                 ("a", "a a x", "a", [], None, "a"), ("a a", "a a x", "a", [], None, ""),
-                # more than its record asks; fewer, and one stays; an open one; no queue to be seen; none
-                ("a b", "a B", "", [], None, "a b"), ("a b", "a b c", "b", [], None, "a b"), ("> a b", "a b", "", [], None, "> a b"),
-                (">_ a b", "a b", "", quoted, None, "> a b"), ("> a b", "a b", "a", [], None, "> a b"),
-                (">_ a b", "a b", "", [], lambda: says("Escape", "."), "a b"), ("a b", "a b", "", [], "hidden", "a b"),
+                # an open one goes where all go, but not one they have typed in
+                ("> a", "a", "", quoted, None, ""), ("a > b", "a b c", "", [], None, ""), (">_ a b", "a b", "", [], None, ""), (">= a b", "a b", "", [], None, ""),
+                (">~ a b", "a b", "", ["  Type your answer"], None, "> a b"), ("> a b", "a b", "", [], types, "> a b"), ("> a b", "a b", "a", [], None, "> a b"),
+                ("> a b", "a B", "", [], None, "> a b"), ("> a b", "a b", "", [], shared, "> a b"), ("> a b", "a b", "", aside, None, "> a b"),
+                ("> a b", "a b", "", [], lambda: says("Escape", "."), "a b"),
+                # more than its record asks; fewer, and one stays; no queue to be seen; none
+                ("a b", "a B", "", [], None, "a b"), ("a b", "a b c", "b", [], None, "a b"), ("a b", "a b", "", [], "hidden", "a b"),
                 ("", "a", "", quoted, None, ""), ("a b", "a b", "", quoted, opens, "> a b"), ("_ a b", "a b", "", quoted, opens, "> a b"),
                 ("! a b", "a b", "", quoted, opens, "> a b"), ("a b", "a b", "b", quoted, opens, "> a b"), ("a b", "a b", "", quoted, skips, ""),
                 ("a b", "a b", "", [], "asked c", "a b"), ("a b c", "a b", "", [], "asked c", "a b c"),
@@ -1032,6 +1040,8 @@ class CodexLiveQuestions(Sandbox):
                 ("a b", "a b", "", [], torn, "a b"), ("a b", "a b", "a", [], torn, "a b"),
                 ("a b", "a b", "", [], unread, "a b"), ("a b", "a b", "", [], unsure, "a b"), ("a b", "a b", "", aside, None, "a b"),
                 ("a b", "a b", "", [], shared, "a b"), ("a b", "a b", "", [], "refused", "a b"), ("a b", "a b", "", [], "unnamed", "a b")):
+            if (">" in drawn) != opened:
+                continue
             happens, unnamed = [then] if callable(then) else [], then == "unnamed"
 
             def asked(*args):       # one more, just as it reads what to take back
@@ -1055,8 +1065,12 @@ class CodexLiveQuestions(Sandbox):
             if unnamed:     # not known for its launch's, though they look at it
                 TMUX_OUT("select-window", "-t", pane)
             shut = "worked-on" if then == "hidden" else "recounting" if "c" in kept else "queued"
-            drawing.write_text(json.dumps([[*over, WORKING], PANES[shut][1:], SECOND["last"][1:] * ("!" not in drawn),
-                                           re.findall("[a-z]", drawn), drawn.count(">"), drawn.count("_"),
+            cards, before = re.findall("[a-z]", drawn), len(re.findall("[a-z]", drawn.partition(">")[0]))
+            field = "  Type your answer" if "=" in drawn else OPEN[-1].replace("Other", "Teal" if "~" in drawn else "Other")
+            card = [*[f"  {before + 1} of {len(cards)}"] * (len(cards) > 1), *OPEN[1:-1], field, PREV if before else HINT,
+                    *["  shift+← next question"] * (before + 1 < len(cards))]
+            at = [len(over) + 2 + card.index(field), len(field) + 1 if "~" in drawn else re.search("[TO]", field).start() + 1]
+            drawing.write_text(json.dumps([[*over, WORKING], PANES[shut][1:], card * ("!" not in drawn), cards, before + 1 if opened else 0, at if set("_=~") & set(drawn) else 0,
                                            len(re.findall("[a-z]", drawn.partition("^")[0])) + 1 if "^" in drawn else 0]))
             with self.subTest(drawn=drawn, kept=kept, taken=taken, over=over, left=left), ExitStack() as row, \
                     patch.object(orch, "tmux_out", server), patch.object(watch.questions, "pending", asked), \
