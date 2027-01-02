@@ -75,6 +75,31 @@ _NODE_REPORTER_ARG = "--test-reporter=data:text/javascript," + quote(_NODE_REPOR
 NODE_TEST = shlex.join(["npm", "test", "--", _NODE_REPORTER_ARG])
 _DIRECT_NODE_TEST = shlex.join(["node", "--test", _NODE_REPORTER_ARG])
 
+# Require a completion token from the child so os._exit(0) or exec cannot certify an unfinished run.
+# Only the child goes on past this text. The pipe closes on exec, and the parent reads only what
+# is there once the child ends, so a descendant still holding the pipe delays nothing.
+def _observed(runner, killed="1"):
+    return f"""r, w = os.pipe()
+token = os.urandom(16)
+pid = os.fork()
+if pid:
+    os.close(w)
+    _, status = os.waitpid(pid, 0)
+    os.set_blocking(r, False)
+    try:
+        done = os.read(r, 32)
+    except BlockingIOError:
+        done = b""
+    os.close(r)
+    if not os.WIFEXITED(status) or os.WEXITSTATUS(status):
+        sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else {killed})
+    if done != token:
+        sys.exit("{runner} stopped before it finished")
+    sys.exit(0)
+os.close(r)
+"""
+
+
 # Load the installed runner before exposing the checkout and PYTHONPATH to test imports.
 # A project can rewrite what pytest.main returns, so the plugin keeps what pytest itself saw:
 # reports count as in pytest's own Session, and pytest_sessionfinish gets the original status.
@@ -82,7 +107,14 @@ _DIRECT_NODE_TEST = shlex.join(["node", "--test", _NODE_REPORTER_ARG])
 # The shell sees only a status's low byte, so 256, a raw os.system() failure, would read as 0.
 # A host's PYTEST_ADDOPTS can silently deselect tests. Keep only the value ak marked as the
 # project's own (gitcall.addopts_digest): a marker left from another value vouches for nothing.
-CONFIGURED_PYTEST = """python3 -B -E -P -c $'import hashlib, os, sys
+# Ctrl-C reaches the whole group: the observer leaves it to pytest. A signal death keeps the status
+# a shell gives it, as 137 is how the gate knows a memory kill. A forked test can run on to the end
+# of this script too, so only the observed process writes the token.
+CONFIGURED_PYTEST = ("""python3 -B -E -P -c $'import hashlib, os, signal, sys
+
+interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
+""" + _observed("pytest", killed="128 + os.WTERMSIG(status)") + """signal.signal(signal.SIGINT, interrupt)
+observed = os.getpid()
 
 options = os.environ.pop("PYTEST_ADDOPTS", "")
 if hashlib.sha256(os.fsencode(options)).hexdigest() == os.getenv("AK_PROJECT_PYTEST_ADDOPTS_SHA256"):
@@ -127,7 +159,9 @@ status = (status or results.status
           or not results.passed and "pytest reported no passing test calls")
 if isinstance(status, int):
     status = status & 255 or bool(status)
-sys.exit(status)' pytest -p no:cacheprovider""".replace("\n", r"\n")
+if not status and os.getpid() == observed:
+    os.write(w, token)
+sys.exit(status)' pytest -p no:cacheprovider""").replace("\n", r"\n")
 
 # Without local settings pytest searches parent directories, where even a home
 # pytest.ini can deselect failing tests. Keep discovery inside the checkout.
@@ -498,7 +532,6 @@ class MixedLoader(unittest.TestLoader):
 # from elsewhere (for root discovery, a test_*.py module in each required directory, not an imported helper).
 # A coroutine or generator that a test returns never ran, which unittest itself counts as a success. It fails
 # the run by itself too, because @expectedFailure would swallow the error.
-# Require a completion token from the child so os._exit(0) or exec cannot certify an unfinished run.
 # Project code can create a link after the walk. A cached import only stats its source,
 # so check that path as well as every file opened under the discovered root.
 # An argument, removed before project code can read it, says the pinned tests/ is no package, whatever
@@ -540,25 +573,7 @@ from importlib.machinery import SourceFileLoader
 
 tests = {target}
 
-r, w = os.pipe()
-token = os.urandom(16)
-pid = os.fork()
-if pid:
-    os.close(w)
-    _, status = os.waitpid(pid, 0)
-    os.set_blocking(r, False)
-    try:
-        done = os.read(r, 32)
-    except BlockingIOError:
-        done = b""
-    os.close(r)
-    if not os.WIFEXITED(status) or os.WEXITSTATUS(status):
-        sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
-    if done != token:
-        sys.exit("unittest stopped before it finished")
-    sys.exit(0)
-os.close(r)
-
+{_observed("unittest")}
 unrun = []
 def reject_unrun(value):
     if inspect.isawaitable(value) or inspect.isgenerator(value) or inspect.isasyncgen(value):

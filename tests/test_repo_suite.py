@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -475,6 +476,52 @@ def main(args=None, plugins=()):
         self.assertEqual(code("src", 2), 2)
         self.assertFalse((self.repo / "shadowed").exists())
         self.assertEqual(list(self.repo.rglob("__pycache__")), [])
+
+    def test_inferred_pytest_requires_its_own_process_to_finish(self):
+        if subprocess.run(["python3", "-B", "-E", "-P", "-c", "import pytest"], capture_output=True).returncode:
+            self.skipTest("needs pytest")
+        (self.repo / "tests").mkdir()
+        module, conftest = self.repo / "tests/test_price.py", self.repo / "tests/conftest.py"
+        env = {**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_PLUGINS": "", "PYTHONPATH": ""}
+        head = "import atexit, os, signal, time\n"
+        good, bad = "def test_price(): assert 4 == 4\n", "def test_price(): assert 4 == 5\n"
+        # The fork reaches the end of the launcher before the process it came from exits zero.
+        fork = "def test_fork():\n    pid = os.fork()\n    if pid:\n        os.waitpid(pid, 0)\n        "
+        # A daemon that holds the pipe until the test below ends it: a launcher that waits for it hangs.
+        daemon = ("def test_daemon():\n    if os.fork() == 0:\n        null = os.open(os.devnull, os.O_RDWR)\n"
+                  "        os.dup2(null, 1), os.dup2(null, 2)\n        open('daemon', 'w').write(str(os.getpid()))\n"
+                  "        signal.pause()\n    while not (os.path.exists('daemon') and open('daemon').read()):\n"
+                  "        time.sleep(0.01)\n")
+        stopped = b"pytest stopped before it finished"
+        cases = ((good, "", 0, b""), (bad, "", 1, b""),
+                 ("def test_price(): os._exit(0)\n", "", 1, stopped),
+                 (good + "def test_late(): os._exit(0)\n", "", 1, stopped),
+                 (bad, "os._exit(0)\n", 1, stopped),
+                 ("def test_price(): os.execlp('true', 'true')\n", "", 1, stopped),
+                 ("atexit.register(os._exit, 0)\n" + bad, "", 1, stopped),
+                 ("atexit.register(os._exit, 7)\n" + good, "", 7, b""),
+                 (fork + "os._exit(0)\n", "", 1, stopped),
+                 (fork + "assert True\n", "", 0, b""),
+                 ("def test_price(): os.kill(os.getpid(), signal.SIGKILL)\n", "", 137, b""),
+                 # Ctrl-C in a terminal reaches the observer and pytest alike.
+                 ("def test_price():\n    os.killpg(0, signal.SIGINT)\n    time.sleep(60)\n", "", 2, b""))
+        for command in (suite_entry.PYTEST, suite_entry.CONFIGURED_PYTEST):
+            for source, setup, expected, says in cases:
+                with self.subTest(configured=command == suite_entry.CONFIGURED_PYTEST, source=source, setup=setup):
+                    module.write_text(head + source)
+                    conftest.write_text(head + setup)
+                    ended = subprocess.run(["bash", "-c", command], cwd=self.repo, env=env, capture_output=True,
+                                           start_new_session=True)
+                    self.assertEqual(ended.returncode, expected, ended.stderr)
+                    self.assertEqual(ended.stderr.strip(), says)
+            module.write_text(head + daemon)
+            conftest.write_text("")
+            ended = subprocess.run(["bash", "-c", command], cwd=self.repo, env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True, timeout=300)
+            held = self.repo / "daemon"
+            os.kill(int(held.read_text()), signal.SIGKILL)     # alive, or this raises
+            held.unlink()
+            self.assertEqual(ended.returncode, 0)
 
     def test_unittest_package_on_the_rules_tip_runs_at_landing(self):
         tests = self.repo / "tests"
