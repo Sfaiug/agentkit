@@ -545,7 +545,8 @@ def at_commit(commit, source=None, paths=()):
     from . import box
     # sync_subs moves the submodules that are here; the user's setting would reach for missing ones.
     git = shlex.quote(box._ours("git") or "git") + " -c submodule.recurse=false"
-    lines = ["set -eo pipefail", "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_LITERAL_PATHSPECS",
+    lines = ["set -eo pipefail",
+             "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR " + shlex.join(gitcall.EXACT_PATHS),
              "clean() {", "  local d=$1",
              f'  test -z "$({git} -C "$d" ls-files -u)" || {git} -C "$d" reset --quiet --mixed HEAD',
              *(f'  {git} -C "$d" ls-files -z | {git} -C "$d" update-index -z {flag} --stdin'
