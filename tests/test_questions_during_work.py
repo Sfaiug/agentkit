@@ -233,6 +233,55 @@ class QuestionsDuringWork(Sandbox):
         self.assertEqual([typed("Which schema for acme?") for _ in "ab"], [12, 13])      # nobody was told
         self.assertEqual(notify.terminal_notice.call_count, 13)
 
+    def test_one_taken_back_or_answered_and_asked_anew_alerts_once_its_partner_ends(self):
+        def settle(question, step=1):
+            with self.clock(step), self.sees("working", self.fact("working")):
+                self.assertEqual(notify.main(["settled", question]), 0)
+
+        def answer(question, step=1):
+            with self.clock(step):
+                self.assertTrue(notify.answered(SEAT, self.now, replies=[[question]]))
+
+        for status, end_first, end_second, same_clock in (
+                ("delivered", settle, settle, False), ("delivered", settle, answer, False),
+                ("delivered", answer, settle, False), ("delivered", answer, answer, False),
+                ("disabled", settle, settle, False), ("delivered", settle, settle, True)):
+            with self.subTest(status=status, end_first=end_first.__name__,
+                              end_second=end_second.__name__, same_clock=same_clock):
+                self.setUp()
+                self.harness, self.status = "codex", status
+                self.asks(FIRST)
+                self.asks(SECOND)
+                self.assertEqual(len(self.carded()), 1)
+                end_first(FIRST, 0 if same_clock else 1)
+                if same_clock:
+                    with self.clock(0), self.sees("working", self.fact("working")), \
+                            patch.object(orch, "find", return_value={"name": SEAT}):
+                        self.assertEqual(notify.main(["needs", FIRST]), 0)
+                else:
+                    self.asks(FIRST)
+                self.assertEqual(len(self.carded()), 1)
+                end_second(SECOND)
+                self.assertEqual([len(self.carded()) for _ in "ab"], [2, 2])
+                # Merely repeating a standing question keeps its alert once its partner ends.
+                self.asks(SECOND)
+                self.asks(FIRST)
+                end_second(SECOND)
+                self.assertEqual(len(self.carded()), 2)
+        # A pending shared alert is retired once every question it covered has ended.
+        self.setUp()
+        self.harness, self.status = "codex", "pending"
+        self.asks(FIRST)
+        self.asks(SECOND)
+        self.assertEqual(len(self.carded()), 1)
+        first_event = notify._card_key(notify._card_read(SEAT)["episode"])
+        settle(FIRST)
+        self.asks(FIRST)
+        settle(SECOND)
+        self.assertEqual(notify._read_event(first_event)["status"], "disabled")
+        self.status = "delivered"
+        self.assertEqual([len(self.carded()) for _ in "ab"], [2, 2])
+
     def test_one_asked_from_outside_waits_its_minute_too(self):
         for harness, legacy, alerts in (("codex", False, [0, 1, 1]), ("codex", True, [0, 1, 1]),
                                         (None, False, [1, 1, 1])):      # no seat: no later look would send it
