@@ -294,15 +294,19 @@ def selected_ran(names, ran):
 
 
 def selected(path, names, offset=0):
-    """Seconds from one raw command log, read from byte `offset`, or None unless requests and
-    reports match one to one."""
+    """Seconds from one raw command log, read from byte `offset`, or None where it reports a name
+    twice or one not requested.
+
+    Ask only where the runner named each as run (`selected_ran`): one without a report is None, as
+    it passed no test: it holds none, or all were skipped. One such file sent every change whose
+    review ran it into the line once its target had moved (2 Jan 2027)."""
     try:
         times = _reports(path, offset, noise=True)
         requested = list(names)
-        if len(requested) != len(times) or set(requested) != times.keys():
+        if len(set(requested)) != len(requested) or not times.keys() <= set(requested):
             return None
         _positive_total(times.values())
-        return times
+        return dict.fromkeys(requested) | times
     except (OSError, ValueError, OverflowError):
         return None
 

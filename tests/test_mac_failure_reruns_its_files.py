@@ -138,6 +138,8 @@ class MacHandsBackTheNames(unittest.TestCase):
         self.assertEqual(lists(), {"ran": [], "failed": []})
         (out / "failed").write_text("tax\n")
         self.assertEqual(lists(), {"ran": [], "failed": ["tax"]})
+        (out / "ran").write_text("tax\ntax\n")     # a test run twice is no clean run of it
+        self.assertEqual(lists(), {"ran": ["tax", "tax"], "failed": ["tax"]})
         lost = {"ran": None, "failed": None}
         saved = out.rename(self.root / "previous")
         self.assertEqual(lists(), lost)
@@ -182,7 +184,7 @@ class MacHandsBackTheNames(unittest.TestCase):
         (out / "ran").write_text("tests/test_a.py\n\ntests/test_a.py\n")
         self.assertIsNone(helper.failed(away, "1/1", "flaky"))
         self.assertIsNone(helper.failed(away, "1/1"))
-        self.assertEqual(helper.failed(away, "1/1", "ran"), ["tests/test_a.py"])
+        self.assertEqual(helper.failed(away, "1/1", "ran"), ["tests/test_a.py"] * 2)
         (out / "ran").write_text("")
         self.assertEqual(helper.failed(away, "1/1", "ran"), [])
         self.assertEqual(helper.failed(away, "1/1", "not-there"), [])
