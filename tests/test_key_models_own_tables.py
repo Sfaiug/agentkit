@@ -189,7 +189,9 @@ class ModelsOwnTables(unittest.TestCase):
             for columns in (40, WIDE):
                 self.own(columns, home)
         with used_home(merged=0) as home:       # a price in all cuts the names, never leaves
-            self.assertIn("  ● Acme…  high        0%   $3.23 in all", self.priced(columns=40, home=home))
+            shown = self.priced(columns=40, home=home)
+        self.assertIn("  ● Acme…  high        0%   $3.23 in all", shown)
+        self.assertIn("  ■ Bolt 3 max         0%  $10.15 in all", shown)
 
     def test_it_asks_no_board(self):
         self.own(WIDE)
