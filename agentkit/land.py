@@ -585,7 +585,7 @@ def _compare_tip(turn, directory, state, scratch, tip, upstream, tree, suite, pi
     no stack's red is kept, but tests the tip named as not there (`absent`) failed on the member
     alone, its own.  The suite whole decides too for a red `cut` off beside a piece killed
     confirming none (`red_part`'s `interrupted`) that its tests leave unanswered, as for a red
-    that named no piece.  A `gate.Unsharded` `suite` (`_as_run`) passes as "whole" in `green`."""
+    that named no piece."""
     path, whole = directory / "target-probe.log", _ran_whole(suite)
     again, clean, absent = None, False, []
     if tests:
@@ -1584,8 +1584,7 @@ def _prove_tip(turn, held, log):
 
 
 def _needs_whole(directory, state, command, repo=None):
-    """A split needs a pass on this line before the run began. Ten green pieces once
-    skipped the failing price test. A sibling's later pass cannot change a retry's mode."""
+    """A split needs a pass on this line before the run began, even after a sibling passes."""
     from . import gate, history, verification_result
     wait = state["waiting_on"]
     return command in state.get("landing_whole", ()) or (
@@ -1629,9 +1628,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     none: what the checks found then may be the host's, so it gets no `parts`, no later pass
     keeps it and the bare tip answers it afresh (`_check_members`).  So is a red its tests
     confirmed alone beside a piece killed confirming none where the check, sure of that red,
-    started no more pieces, which left no exit (`gate.run_suite`'s `blamed`).
-    A command run `gate.Unsharded` is judged by the tests its last go named, where its runner ended
-    it; its red, marked `whole` (`_as_run`), names no piece, nor `tests`, which would run in one."""
+    started no more pieces, which left no exit (`gate.run_suite`'s `blamed`)."""
     from . import gate
     if ok or not marks:
         return {}
@@ -2194,8 +2191,7 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
     (`red_part`), {} where it ran out of memory again, or None where an unmerged run in it was
     stopped before its red pieces went whole again: they had hours to go for a tree nobody will
-    land, so the check ends there, interrupted in history, its runs' rows kept.  Those of
-    `checks` in `cold`, by default the member's own `_needs_whole`, run whole."""
+    land, so the check ends there, interrupted in history, its runs' rows kept."""
     from . import gate
     log_path = directory / f"lander-{tree}.log"
     parts, exits, flaky = [], [], []
@@ -2815,8 +2811,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     # A piece cut off beside the target's named red, confirming nothing
                     # (`red_part`), asks the tip afresh wherever its stack stands, whatever the
                     # tip passed before: cut off there too, the outage is nobody's.
-                    # One found whole asks it whole wherever it stands, once a pass: the stacks
-                    # ahead may have passed in pieces alone, which can hide the target's own red.
+                    # A prefix green in pieces says nothing about a failure found whole.
                     if ("piece" in fix and fix["command"] == suite and _may_probe_tip(saved, tests)
                             and (fix.get("interrupted") or (
                                 "whole" not in tip_green if fix.get("whole") else

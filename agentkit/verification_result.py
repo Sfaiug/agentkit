@@ -438,8 +438,7 @@ def _passed(db, row, line, repository, command, digest, last, now, landed):
                        + (" AND finished_at IS NOT NULL" if landed else ""), (run,)).fetchone()
     if not owner or owner[0] not in (None, repository):
         return False
-    # Reconstruct the sealed plan in execution order. Each command runs once, either
-    # as a single row or as a contiguous group of pieces sharing one split id.
+    # Reconstruct the sealed plan in execution order, counting each split once.
     commands = []
     for split, group in groupby(rows, lambda row: row[1]):
         pieces = [row[:-1] for row in group]

@@ -216,18 +216,6 @@ class DeliveryReceipts(Sandbox):
                 db.execute("UPDATE landing_decisions SET after_check=2, through_check=3 WHERE rowid=3")
             self.assertFalse(passed("main", project, SUITE))  # two partial decisions
 
-    def test_only_a_pass_by_both_start_and_join_survives_a_resume(self):
-        self.sealed_split()     # finished at 10000
-        with closing(sqlite3.connect(history.path())) as db, db:
-            db.executemany("INSERT INTO landing_decisions(line,decision,finished_at) VALUES('main','hold',11000)",
-                           [()] * batch_replay.LIMIT)
-        for start in (9999, 10001, float("inf")):
-            name = f"waiting-{start}"
-            history.start_run(name, started_at=start)
-            for joined in (9999, 10002):
-                self.assertEqual(verification_result.suite_passed(
-                    "main", "a" * 12, SUITE, before=(name, joined)), min(start, joined) > 10000)
-
     def test_other_lines_probes_and_oversized_attempts_do_not_hide_a_whole_pass(self):
         self.sealed_tip()
         big = "x" * (4 * verification_result.TEXT + 1)
@@ -260,7 +248,15 @@ class DeliveryReceipts(Sandbox):
             self.assertTrue(passed())
             with db:
                 db.execute(add, ("main", "hold"))
+                db.execute("UPDATE landing_decisions SET finished_at=11000 WHERE line='main' AND decision='hold'")
             self.assertFalse(passed())
+        # A run resuming after those holds still sees the tip pass at 10000 if it predates start and join.
+        for start in (9999, 10001, float("inf")):
+            name = f"waiting-{start}"
+            history.start_run(name, started_at=start)
+            for joined in (9999, 10002):
+                self.assertEqual(verification_result.suite_passed(
+                    "main", "a" * 12, SUITE, before=(name, joined)), min(start, joined) > 10000)
 
     def test_a_chosen_check_before_the_whole_suite_is_not_a_repeat_inside_it(self):
         self.attempt("land")

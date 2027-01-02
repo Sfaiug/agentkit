@@ -966,7 +966,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertEqual((self.led(), self.owed(), self.led()), ("tip", [], "fix-c"))
 
     def test_an_unsplit_comparison_cannot_clear_or_replace_the_targets_split_red(self):
-        suite = 'if [ -z "$AK_SHARD" ] && [ ! -f price.txt ]; then exit 0; fi; ' + NAMED
+        suite = 'flag=price; [ -z "$AK_SHARD" ] || flag=broken; ' + NAMED.replace("broken.txt", "$flag.txt")
         self.over_named_red(suite)
         tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
         price = self.member("price", 2, **{"price.txt": "bad"})
@@ -974,7 +974,20 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         land._excuse(self.turn, ["t_tax"], suite)
         self.assertNotIn("excused", self.wait(price)["fix"])
         self.assertEqual(self.wait(price)["fix"]["failed"], ["t_tax"])
+        red_main.RedMain.ready_repair(self, self.prepared[0][0])
+        later = self.member("later", 101, **{"price.txt": "bad"})
+        land.check_line(self.turn)
+        self.assertIn(self.prepared[0][0].name, self.wait(later)["after"])
         self.assertEqual((land.red_tests(self.turn, tree), self.owed()), (["t_tax"], ["earlier"]))
+
+    def test_an_owed_split_cannot_settle_an_unsplit_failure(self):
+        self.merge("earlier", **{"AGENTS.md": '---\ntests: test -n "$AK_SHARD"\n---\n'})
+        docs = self.member("docs", **{"docs.txt": "ok"})
+        land.check_line(self.turn)
+        self.assertTrue(land.unchecked(self.wait(docs)))
+        shutil.rmtree(docs)
+        with patch.object(turns, "transient_delay", return_value=0):
+            self.assertEqual((self.led(), self.owed()), ("tip", ["earlier"]))
 
     def test_a_narrowing_takes_the_turn_of_only_the_members_it_checks(self):
         self.overdue(**{"AGENTS.md": f"---\ntests: {NAMED}\n---\n"})

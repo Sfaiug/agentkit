@@ -84,7 +84,7 @@ class Line:
 
     def proven(self, command):
         """Put on record, as an older ak left it, that the split `command` passed whole on this
-        line before any member joined, in two pieces, for the repository the clone's config names now."""
+        line, in two pieces, for the repository the clone's config names now."""
         tag = uuid.uuid4().hex[:24]
         run, head, tree = f"passed-{tag}", "a" * 40, "b" * 40
         repository = hashlib.sha256(os.fsencode(self.rig.path.resolve())).hexdigest()[:12]

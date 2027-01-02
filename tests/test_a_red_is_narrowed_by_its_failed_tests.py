@@ -233,7 +233,7 @@ class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
 
     def join(self, name, joined, **files):
         member = self.member(name, joined=joined, once="", **files)
-        history.start_run(name, repo=self.repo)     # a run with no row keeps no checks
+        history.start_run(name, repo=self.repo)
         return member
 
     def landed(self, name, **files):
@@ -256,13 +256,14 @@ class TheFirstCheckRunsTheSuiteWhole(NarrowFixture, unittest.TestCase):
         self.assertCountEqual(rows, [(fresh, 0), *split])
 
     def test_narrowing_and_rebuilding_run_whole_even_after_a_pass(self):
-        ahead = self.join("ahead", 1, **{"ahead.txt": "ok"})
+        ahead = self.join("ahead", 1)
         price = self.join("price", 2, **{"hidden.txt": "99"})
         docs = self.join("docs", 3, **{"docs.txt": "ok"})
+        tree = run.git(self.repo, "rev-parse", "ak/price^{tree}")
+        land.note(self.turn, [], "other", checks=[HIDING], red_stacks={tree: {"command": HIDING, "piece": "1/2"}})
         land.check_line(self.turn)
-        self.assertIn("fix", self.wait(price))
-        for member in (ahead, docs):
-            self.assertIn("land", self.wait(member))
+        self.assertEqual(self.wait(price)["fix"].get("failed"), ["t_tax"])
+        self.assertTrue(all("land" in self.wait(member) for member in (ahead, docs)))
         self.assertTrue(all(isinstance(cmd, gate.Unsharded) and not kw["only"]
                             for (cmd,), _, kw in self.checks))
 
