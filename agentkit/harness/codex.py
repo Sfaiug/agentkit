@@ -2167,17 +2167,21 @@ def continue_submission(name, expected, *args, refused=False, **kwargs):
 def start_submission(name, expected, line, message_id, allow, *args, **kwargs):
     """Begin `line`, queued there under `message_id` with nothing beside it but ak's own: an idle thread leaves it
     from its owner's Escape to their next prompt (Codex 0.180.0, 27 Dec 2026).  One begun already is refused."""
-    from . import entries
-    server = None
+    from . import event_entries
+    server, sent = None, {message_id: line}
 
     def standing(client, _target=None):
         nonlocal server
-        server = client
         page = client.call("thread/queue/list", {"threadId": expected})
         # What else waits, on a further page too, would follow the line: another's holds it, as does one of ak's its
         # owner edited there.  Two of ak's, queued by one pass, held each other until they wrote (1 Jan 2027).
-        sent = {row.get("message_id"): row.get("text") for row in entries(
-            config.seat_file("input", name), holding=(b'"message_id"',))} | {message_id: line}
+        if server is None and len(page["data"]) > 1:
+            # Once, before the queue's last read: its owner can edit a line there for as long as this takes.
+            with config.open_regular(config.seat_file("input", name)) as rows:
+                sent.update((row["message_id"], row.get("text")) for row in event_entries(rows)
+                            if row.get("message_id") and row.get("source") == "ak"
+                            and row.get("conversation") == expected)
+        server = client
         ours = {entry["clientUserMessageId"]: entry["id"] for entry in page["data"]
                 if entry["input"] in _result_content(sent.get(entry["clientUserMessageId"]))}
         return (page.get("nextCursor") is None and len(ours) == len(page["data"]) and message_id in ours

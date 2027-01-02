@@ -10,7 +10,7 @@ from fixtures.sandbox import REPO
 from fixtures.seats import SEAT, Seats
 from test_codex_main_result import MainResult, frame, unframe
 from test_seat_error_record import codex_event, failed
-from agentkit import config, handback, job as jobs, looker, notify, orch, record, watch
+from agentkit import config, handback, harness, job as jobs, looker, notify, orch, record, watch
 from agentkit.harness import codex
 
 WAIT = {"kind": "pr", "on": "https://github.com/acme/api/pull/12", "at": 9900, "over": "PR #12 merged"}
@@ -159,7 +159,28 @@ class SideChat(MainResult):
         sent, self.standing[3]["input"] = self.standing[3]["input"], [{"type": "text", "text": "edited by its owner"}]
         passes(4, False)
         self.standing[3]["input"] = sent
-        passes(0, False), passes(0, True)       # begun, then seen
+        # its owner's answer, typed and then queued by a program that names no id
+        typed = harness.load("codex").receipt(config.session_record("acme"), "main", "message_id", "owner")
+        with harness.input_receipt("acme", typed):
+            self.standing.append({"id": "theirs", "clientUserMessageId": None, "input": [{"type": "text", "text": "message_id"}]})
+        passes(5, False)
+        self.standing.pop()
+        kept = self.inputs.rename(self.inputs.with_suffix(".kept"))
+        os.mkfifo(self.inputs)      # holds no pass up, and tells none of them ak's
+        passes(4, False)
+        kept.replace(self.inputs)
+        # its owner edits one as the receipts are read: never after the third, last read of the queue
+        reads, opened = [], config.open_regular
+
+        def edited(path, **how):
+            if path == self.inputs and len(reads) % 3 == 0:
+                self.standing[0]["input"] = [{"type": "text", "text": "edited by its owner"}]
+            return opened(path, **how)
+        self.after_list = lambda: reads.append(1)
+        with patch.object(config, "open_regular", edited):
+            passes(0, False)
+        self.assertNotIn("edited by its owner", json.dumps(self.turns))
+        passes(0, True)     # begun, then seen
 
     def test_a_line_its_owner_s_escape_leaves_standing_begins_once_where_it_may(self):
         self.escaped, theirs = True, {"id": "theirs", "clientUserMessageId": "theirs", "input": []}
