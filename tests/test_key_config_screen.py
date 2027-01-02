@@ -192,7 +192,7 @@ class UsageOverEveryPage(unittest.TestCase):
 
     def test_a_name_is_typed_under_them(self):
         usage = self.open("Machines")[2]
-        self.term.keys("Up", "+", "Enter", *"acme")
+        self.term.keys("Up", "Up", "+", "Enter", *"acme")
         at = "display-message", "-p", "-t", self.term.pane, "#{cursor_y}"
         typed = lambda shown: [int(self.term._ask(*at))] == [
             n for n, line in enumerate(shown) if line.endswith("   acme")]
