@@ -126,8 +126,7 @@ def item_text(row, site=None):
         finding = row["finding"]
         text = item_text(finding, row.get("answer_site"))
         if "first" in finding:      # a replay's evidence took its place since (`prompts.weigh_review`)
-            first = {"kind": "finding", "what": finding["what"], "why": finding["why"], "evidence": finding["first"]}
-            text += "\n" + item_text(first, "As first proven")
+            text += "\n" + item_text(finding["first"], "As first proven")
         text += "\nDispute: " + row["why"]
     else:
         site = site or f"{row['path']}:{row['line']}"

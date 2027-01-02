@@ -949,13 +949,16 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             against = [*row.get("upheld_against", ()), *(
                 [each["evidence"].get("run"), each["evidence"].get("quote")]
                 for each in dispute_rows(lp) if each["finding"] == row)]
-            row = {"first": row["evidence"], **row, "upheld_against": against, "line": line,
+            first = {key: row[key] for key in ("kind", "what", "why", "evidence")}
+            row = {"first": first, **row, "upheld_against": against, "line": line,
                    "finding_id": history.finding_id(row)}
-            # as does the reviewer's own copy of it, in its words where it stands, by its proof
+            # the reviewer's own copy of it, in its words wherever it may stand, by its proof, is that
+            # finding still: it keeps both, and giving it up gives up each report of it (`history`)
             for each in handed:
                 if (each["kind"] == "finding" and each["evidence"].get("run") == now["run"]
-                        and all(each[key] == row[key] for key in ("path", "line", "what"))):
-                    each.update(first=row["first"], upheld_against=[
+                        and each["line"] in sites
+                        and all(each[key] == row[key] for key in ("path", "what"))):
+                    each.update(first=row["first"], finding_id=row["finding_id"], upheld_against=[
                         one for one in against if one in each.get("upheld_against", against)])
             if not failing:
                 extra.append({**row, "handed": row["kind"], "kind": "note", "evidence": now,

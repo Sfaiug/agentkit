@@ -170,13 +170,23 @@ class DisputedProof(unittest.TestCase):
                 self.assertEqual((answer.returncode, "that very evidence" in answer.stderr), (code, code == 2))
 
     def test_a_dispute_after_a_replay_shows_what_first_proved_the_finding(self):
+        gate.run.history.start_run("gate-fixture", repo="acme")
         told = "python3 -S -c 'import api; print(api.mode, api.flag); raise SystemExit(7)'"
         self.assertEqual(self.review(gate.finding("api.py:2", "flag is wrong", told)), "FAIL")
         first = self.head
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
         self.assertEqual(self.review(), "FAIL")
         self.fixer_disputes(["api.py:2", "--run", "true"])
-        self.assertEqual(self.review(CONCEDE), "PASS")
+        # the reviewer's copy, for a reason of its own, on another of the lines the fix split its line into
+        self.write('mode = "fixed"\nflag = (\n    "other"\n)\nextra = 1\n', "Split the flag")
+        copy = ["breaks fixed mode" if word == "breaks callers" else word
+                for word in gate.finding("api.py:3", "flag is wrong", told)]
+        self.assertEqual(self.review(["uphold", "api.py:2", "Required"], copy), "FAIL")
+        self.assertEqual([answer.returncode for answer in self.fixer_disputes(
+            ["api.py:3", "--run", "true"], ["api.py:3", "--run", "test -f api.py"])], [2, 0])
+        self.assertEqual(self.review(["concede", "api.py:3", CONCEDE[2]]), "PASS")
+        # both of its reports were false alarms
+        self.assertEqual(gate.run.history._reviews_read()[2]["gate-fixture"], (2, 2))
         self.assertIn(f"As first proven - flag is wrong - breaks callers\n  $ {told}\n  Commit {first}:\n  [exit 7]\n"
                       f"  branch branch\n  \n  Base {self.base}:\n  [exit 7]\n  base base\n  Dispute: Intentional", self.prompt())
 
